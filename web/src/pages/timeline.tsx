@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { type InfiniteData, type InfiniteQueryObserverResult, useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { type MouseEvent, useEffect, useId, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { SkeletonPage } from '../Skeleton'
@@ -9,11 +9,9 @@ import {
   appendPostPage,
   formatCompactTime,
   formatLinkLabel,
-  isAbortError,
-  listPosts,
   mergePostPages,
   postDetailQueryOptions,
-  postsPageQueryOptions,
+  postsInfiniteQueryOptions,
   profileQueryOptions,
   profilesQueryOptions,
   TIMELINE_BASE,
@@ -126,30 +124,31 @@ type PendingFocus = { kind: 'post'; id: string } | { kind: 'last' } | { kind: 'e
 function TimelineFeedSection({
   profileHandle,
   initialBefore,
-  firstPage,
+  pages,
+  isFetchingNextPage,
+  isFetchNextPageError,
+  onLoadOlder,
   clockNow,
 }: {
   profileHandle: string | null
   initialBefore: string | null
-  firstPage: TimelinePostPage
+  pages: readonly TimelinePostPage[]
+  isFetchingNextPage: boolean
+  isFetchNextPageError: boolean
+  onLoadOlder: () => Promise<InfiniteQueryObserverResult<InfiniteData<TimelinePostPage>>>
   clockNow: number
 }) {
   const scopeKey = `${profileHandle ?? ''}\0${initialBefore ?? ''}`
-  const [olderState, setOlderState] = useState<{ scopeKey: string; pages: TimelinePostPage[] }>(() => ({
-    scopeKey,
-    pages: [],
-  }))
   const [moreStatus, setMoreStatus] = useState<{
     scopeKey: string
     busy: boolean
-    failed: boolean
     announcement: string
-  }>(() => ({ scopeKey, busy: false, failed: false, announcement: '' }))
+  }>(() => ({ scopeKey, busy: false, announcement: '' }))
 
   const inFlightRef = useRef(false)
   const scopeGenRef = useRef(0)
-  const loadMoreCtrlRef = useRef<AbortController | null>(null)
   const loadMoreRef = useRef<HTMLAnchorElement>(null)
+  const loadMoreFocusedRef = useRef(false)
   const listRef = useRef<HTMLOListElement>(null)
   const emptyRef = useRef<HTMLParagraphElement>(null)
   const pendingFocusRef = useRef<PendingFocus>(null)
@@ -157,28 +156,30 @@ function TimelineFeedSection({
   useEffect(() => {
     const gen = ++scopeGenRef.current
     inFlightRef.current = false
+    loadMoreFocusedRef.current = false
     pendingFocusRef.current = null
     return () => {
       if (scopeGenRef.current === gen) scopeGenRef.current = gen + 1
-      loadMoreCtrlRef.current?.abort()
-      loadMoreCtrlRef.current = null
       inFlightRef.current = false
+      loadMoreFocusedRef.current = false
       pendingFocusRef.current = null
     }
   }, [scopeKey])
 
-  const activeOlderPages = olderState.scopeKey === scopeKey ? olderState.pages : []
   const activeMore = moreStatus.scopeKey === scopeKey
     ? moreStatus
-    : { scopeKey, busy: false, failed: false, announcement: '' }
+    : { scopeKey, busy: false, announcement: '' }
+  const busy = activeMore.busy || isFetchingNextPage
+  const failed = !busy && isFetchNextPageError
 
-  const merged = mergePostPages([firstPage, ...activeOlderPages])
+  const merged = mergePostPages(pages)
   const { posts, nextCursor } = merged
 
   useEffect(() => {
     const target = pendingFocusRef.current
-    if (!target) return
+    if (!target || nextCursor !== null) return
     pendingFocusRef.current = null
+    loadMoreFocusedRef.current = false
     if (target.kind === 'post') {
       const link = listRef.current?.querySelector<HTMLElement>(`[data-post-id="${target.id}"] a`)
       if (link) {
@@ -195,30 +196,47 @@ function TimelineFeedSection({
       }
     }
     emptyRef.current?.focus()
-  }, [olderState])
+  }, [moreStatus, pages, nextCursor])
 
   const handleLoadOlder = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
-    if (inFlightRef.current || nextCursor === null) return
+    if (inFlightRef.current || isFetchingNextPage || nextCursor === null) return
 
     inFlightRef.current = true
     const gen = scopeGenRef.current
-    const ctrl = new AbortController()
-    loadMoreCtrlRef.current = ctrl
     const currentPosts = posts
-    const cursorToFetch = nextCursor
+    const prevPageCount = pages.length
+    const loadMoreNode = loadMoreRef.current
+    if (loadMoreNode && document.activeElement === loadMoreNode) {
+      loadMoreFocusedRef.current = true
+    }
 
-    setMoreStatus({ scopeKey, busy: true, failed: false, announcement: 'loading…' })
+    setMoreStatus({ scopeKey, busy: true, announcement: 'loading…' })
 
-    void listPosts({ profile: profileHandle, before: cursorToFetch }, ctrl.signal).then(
-      (nextPage) => {
-        if (ctrl.signal.aborted || scopeGenRef.current !== gen) return
-        if (loadMoreCtrlRef.current === ctrl) loadMoreCtrlRef.current = null
+    void onLoadOlder().then(
+      (result) => {
+        if (scopeGenRef.current !== gen) return
         inFlightRef.current = false
 
+        if (result.isError || result.isFetchNextPageError) {
+          setMoreStatus({ scopeKey, busy: false, announcement: 'could not load older posts' })
+          return
+        }
+
+        const nextPages = result.data?.pages
+        if (!nextPages || nextPages.length <= prevPageCount) {
+          setMoreStatus({ scopeKey, busy: false, announcement: '' })
+          return
+        }
+
+        const nextPage = nextPages[nextPages.length - 1]
         const appended = appendPostPage(currentPosts, nextPage)
-        if (nextPage.next_cursor === null && document.activeElement === loadMoreRef.current) {
+        const shouldRecoverFocus =
+          (loadMoreNode !== null && document.activeElement === loadMoreNode)
+          || (loadMoreFocusedRef.current && (document.activeElement === document.body || document.activeElement === null))
+
+        if (nextPage.next_cursor === null && shouldRecoverFocus) {
           if (appended.firstAddedId !== null) {
             pendingFocusRef.current = { kind: 'post', id: appended.firstAddedId }
           } else if (appended.posts.length === 0) {
@@ -228,24 +246,18 @@ function TimelineFeedSection({
           }
         }
 
-        setOlderState((prev) => ({
-          scopeKey,
-          pages: prev.scopeKey === scopeKey ? [...prev.pages, nextPage] : [nextPage],
-        }))
         setMoreStatus({
           scopeKey,
           busy: false,
-          failed: false,
           announcement: nextPage.next_cursor === null
             ? `${appended.addedCount} more loaded, end of timeline`
             : `${appended.addedCount} more loaded`,
         })
       },
-      (error) => {
-        if (ctrl.signal.aborted || scopeGenRef.current !== gen || isAbortError(error)) return
-        if (loadMoreCtrlRef.current === ctrl) loadMoreCtrlRef.current = null
+      () => {
+        if (scopeGenRef.current !== gen) return
         inFlightRef.current = false
-        setMoreStatus({ scopeKey, busy: false, failed: true, announcement: 'could not load older posts' })
+        setMoreStatus({ scopeKey, busy: false, announcement: 'could not load older posts' })
       },
     )
   }
@@ -279,12 +291,14 @@ function TimelineFeedSection({
             data-timeline-load-older=""
             className={`${buttonLinkClass} min-w-[14ch] px-4`}
             onClick={handleLoadOlder}
-            aria-disabled={activeMore.busy || undefined}
-            aria-busy={activeMore.busy || undefined}
+            onFocus={() => { loadMoreFocusedRef.current = true }}
+            onBlur={() => { loadMoreFocusedRef.current = false }}
+            aria-disabled={busy || undefined}
+            aria-busy={busy || undefined}
           >
-            {activeMore.busy ? 'loading…' : 'load older'}
+            {busy ? 'loading…' : 'load older'}
           </a>
-          {activeMore.failed && (
+          {failed && (
             <span className="font-mono text-xs text-danger" aria-hidden="true">
               could not load older posts
             </span>
@@ -339,13 +353,13 @@ export function Component() {
   const before = useUrlParams().get('before') || null
   const [clockNow] = useState(() => Date.now())
   const profilesQuery = useQuery(profilesQueryOptions())
-  const postsQuery = useQuery(postsPageQueryOptions({ before }))
+  const postsQuery = useInfiniteQuery(postsInfiniteQueryOptions({ before }))
 
   if (postsQuery.isPending) {
     return <SkeletonPage name="timeline" shape="list-detail" />
   }
 
-  if (postsQuery.isError) {
+  if (!postsQuery.data) {
     const retryable = isRetryableError(postsQuery.error)
     return (
       <PageState
@@ -384,7 +398,10 @@ export function Component() {
       <TimelineFeedSection
         profileHandle={null}
         initialBefore={before}
-        firstPage={postsQuery.data}
+        pages={postsQuery.data.pages}
+        isFetchingNextPage={postsQuery.isFetchingNextPage}
+        isFetchNextPageError={postsQuery.isFetchNextPageError}
+        onLoadOlder={() => postsQuery.fetchNextPage()}
         clockNow={clockNow}
       />
     </main>
@@ -397,8 +414,8 @@ export function ProfileComponent() {
   const [clockNow] = useState(() => Date.now())
 
   const profileQuery = useQuery(profileQueryOptions(handle))
-  const postsQuery = useQuery({
-    ...postsPageQueryOptions({ profile: handle, before }),
+  const postsQuery = useInfiniteQuery({
+    ...postsInfiniteQueryOptions({ profile: handle, before }),
     enabled: profileQuery.isSuccess,
   })
 
@@ -456,7 +473,7 @@ export function ProfileComponent() {
         <p className="m-0 py-8 font-mono text-sm text-muted" role="status">
           loading…
         </p>
-      ) : postsQuery.isError ? (
+      ) : !postsQuery.data ? (
         <div role="alert" className="flex flex-wrap items-center gap-3 py-8 font-mono text-sm text-danger">
           <span>{errorMessage(postsQuery.error, 'could not load posts')}</span>
           {isRetryableError(postsQuery.error) ? (
@@ -476,7 +493,10 @@ export function ProfileComponent() {
         <TimelineFeedSection
           profileHandle={profile.handle}
           initialBefore={before}
-          firstPage={postsQuery.data}
+          pages={postsQuery.data.pages}
+          isFetchingNextPage={postsQuery.isFetchingNextPage}
+          isFetchNextPageError={postsQuery.isFetchNextPageError}
+          onLoadOlder={() => postsQuery.fetchNextPage()}
           clockNow={clockNow}
         />
       )}

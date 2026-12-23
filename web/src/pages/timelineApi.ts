@@ -1,4 +1,4 @@
-import { queryOptions } from '@tanstack/react-query'
+import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 import { readJson } from '../api'
 
 export const TIMELINE_BASE = '/timeline'
@@ -350,6 +350,17 @@ export function appendPostPage(existingPosts: readonly TimelinePost[], nextPage:
   }
 }
 
+const NOT_FOUND_MESSAGES = new Map<string, string>([
+  ['profile_not_found', 'profile not found'],
+  ['post_not_found', 'post not found'],
+])
+
+const INVALID_MESSAGES = new Map<string, string>([
+  ['invalid_handle', 'invalid profile handle'],
+  ['invalid_post_id', 'invalid post id'],
+  ['invalid_cursor', 'invalid cursor'],
+])
+
 async function readErrorMeta(response: Response): Promise<{ code?: string }> {
   try {
     const body: unknown = await response.json()
@@ -360,56 +371,49 @@ async function readErrorMeta(response: Response): Promise<{ code?: string }> {
   return {}
 }
 
-async function fetchValidated<T>(
-  url: string,
-  validator: (value: unknown) => value is T,
-  fallbackMessage: string,
-  signal?: AbortSignal,
-  notFoundFallback?: string,
-): Promise<T> {
-  let response: Response
+async function fetchResponse(url: string, fallbackMessage: string, signal?: AbortSignal): Promise<Response> {
   try {
-    response = await fetch(url, { signal, cache: 'no-store' })
+    return await fetch(url, { signal, cache: 'no-store' })
   } catch (cause) {
     if (isAbortError(cause)) throw cause
     throw new TimelineApiError('unavailable', fallbackMessage, { retryable: true, cause })
   }
+}
 
-  if (!response.ok) {
-    const { code } = await readErrorMeta(response)
-    if (response.status === 404) {
-      const notFoundMessage = code === 'profile_not_found'
-        ? 'profile not found'
-        : code === 'post_not_found'
-          ? 'post not found'
-          : notFoundFallback ?? fallbackMessage
-      throw new TimelineApiError('not_found', notFoundMessage, {
-        status: response.status,
-        code: code ?? 'not_found',
-        retryable: false,
-      })
-    }
-    if (response.status === 422) {
-      const invalidMessage = code === 'invalid_handle'
-        ? 'invalid profile handle'
-        : code === 'invalid_post_id'
-          ? 'invalid post id'
-          : code === 'invalid_cursor'
-            ? 'invalid cursor'
-            : fallbackMessage
-      throw new TimelineApiError('invalid', invalidMessage, {
-        status: response.status,
-        code: code ?? 'invalid_request',
-        retryable: false,
-      })
-    }
-    throw new TimelineApiError('unavailable', fallbackMessage, {
+async function classifyHttpError(
+  response: Response,
+  fallbackMessage: string,
+  notFoundFallback?: string,
+): Promise<TimelineApiError> {
+  const { code } = await readErrorMeta(response)
+  if (response.status === 404) {
+    const message = NOT_FOUND_MESSAGES.get(code ?? '') ?? notFoundFallback ?? fallbackMessage
+    return new TimelineApiError('not_found', message, {
       status: response.status,
-      code: code ?? `http_${response.status}`,
-      retryable: true,
+      code: code ?? 'not_found',
+      retryable: false,
     })
   }
+  if (response.status === 422) {
+    const message = INVALID_MESSAGES.get(code ?? '') ?? fallbackMessage
+    return new TimelineApiError('invalid', message, {
+      status: response.status,
+      code: code ?? 'invalid_request',
+      retryable: false,
+    })
+  }
+  return new TimelineApiError('unavailable', fallbackMessage, {
+    status: response.status,
+    code: code ?? `http_${response.status}`,
+    retryable: true,
+  })
+}
 
+async function decodeValidatedJson<T>(
+  response: Response,
+  validator: (value: unknown) => value is T,
+  fallbackMessage: string,
+): Promise<T> {
   try {
     return await readJson<T>(response, validator)
   } catch (cause) {
@@ -421,6 +425,18 @@ async function fetchValidated<T>(
       cause,
     })
   }
+}
+
+async function fetchValidated<T>(
+  url: string,
+  validator: (value: unknown) => value is T,
+  fallbackMessage: string,
+  signal?: AbortSignal,
+  notFoundFallback?: string,
+): Promise<T> {
+  const response = await fetchResponse(url, fallbackMessage, signal)
+  if (!response.ok) throw await classifyHttpError(response, fallbackMessage, notFoundFallback)
+  return decodeValidatedJson(response, validator, fallbackMessage)
 }
 
 export async function listProfiles(signal?: AbortSignal): Promise<TimelineProfileList> {
@@ -492,14 +508,16 @@ export function profileQueryOptions(handle: string) {
   })
 }
 
-export function postsPageQueryOptions(options: { profile?: string | null; before?: string | null }) {
+export function postsInfiniteQueryOptions(options: { profile?: string | null; before?: string | null }) {
   const profile = options.profile || null
   const before = options.before || null
-  return queryOptions({
+  return infiniteQueryOptions({
     queryKey: ['timeline', 'posts', profile ?? '', before ?? ''] as const,
     staleTime: 15_000,
     retry: false,
-    queryFn: ({ signal }) => listPosts({ profile, before }, signal),
+    initialPageParam: before as string | null,
+    getNextPageParam: (lastPage: TimelinePostPage) => lastPage.next_cursor ?? undefined,
+    queryFn: ({ pageParam, signal }) => listPosts({ profile, before: pageParam }, signal),
   })
 }
 

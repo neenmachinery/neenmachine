@@ -224,6 +224,7 @@ class FakeDocument extends FakeNode {
   body: FakeElement
   head: FakeElement
   activeElement: FakeElement | null = null
+  visibilityState: 'visible' | 'hidden' = 'visible'
   defaultView: Record<string, unknown> = {}
 
   constructor() {
@@ -324,6 +325,10 @@ async function mountTimeline(
   })
   doc.defaultView = win
 
+  const realDateNow = Date.now
+  let clockOffsetMs = 0
+  Date.now = () => realDateNow() + clockOffsetMs
+
   const calls: string[] = []
   const restore = replaceGlobals({
     window: win,
@@ -365,15 +370,26 @@ async function mountTimeline(
   })
   await flush()
 
+  const advanceTime = (ms: number) => {
+    clockOffsetMs += ms
+  }
+
+  const triggerFocus = async () => {
+    await act(async () => {
+      win.dispatchEvent(new Event('visibilitychange'))
+    })
+  }
+
   const unmount = async () => {
     await act(async () => {
       root.unmount()
     })
     queryClient.clear()
+    Date.now = realDateNow
     restore()
   }
 
-  return { doc, container, calls, router, unmount }
+  return { doc, win, container, calls, router, advanceTime, triggerFocus, unmount }
 }
 
 const postIds = (doc: FakeDocument) =>
@@ -753,5 +769,214 @@ test('permalink route renders parent context, selected post, direct replies, tru
     expect(missingCtx.doc.querySelector('[role="alert"]')?.textContent).toBe('post not found')
   } finally {
     await missingCtx.unmount()
+  }
+})
+
+test('focus refetch after loading older pages rebuilds one coherent cursor chain without dropping posts', async () => {
+  let shifted = false
+  const ctx = await mountTimeline('/timeline', (url) => {
+    if (url.pathname === '/timeline/api/profiles') return Response.json({ profiles: [ALPHA_PROFILE] })
+    if (url.pathname === '/timeline/api/posts') {
+      const before = url.searchParams.get('before')
+      if (!shifted) {
+        if (!before) return Response.json(page([10, 9], 'c8'))
+        if (before === 'c8') return Response.json(page([8, 7], 'c6'))
+      } else {
+        if (!before) return Response.json(page([12, 11], 'c10'))
+        if (before === 'c10') return Response.json(page([10, 9], 'c8'))
+        if (before === 'c8') return Response.json(page([8, 7], 'c6'))
+      }
+    }
+    throw new Error(`unexpected ${url.pathname}${url.search}`)
+  })
+  try {
+    expect(postIds(ctx.doc)).toEqual([hexId(10), hexId(9)])
+    expect(loadOlderLink(ctx.doc)?.getAttribute('href')).toBe('/timeline?before=c8')
+
+    await act(async () => {
+      loadOlderLink(ctx.doc)!.click()
+    })
+    await flush()
+
+    expect(postIds(ctx.doc)).toEqual([hexId(10), hexId(9), hexId(8), hexId(7)])
+    expect(loadOlderLink(ctx.doc)?.getAttribute('href')).toBe('/timeline?before=c6')
+
+    // New posts arrive at the head; stale window focus refetch must walk the fresh cursor chain rather than
+    // replacing only page 1 while retaining the old page 2 (which would drop posts 10 and 9).
+    shifted = true
+    ctx.advanceTime(20_000)
+    await ctx.triggerFocus()
+    await flush()
+
+    expect(postIds(ctx.doc)).toEqual([hexId(12), hexId(11), hexId(10), hexId(9)])
+    expect(loadOlderLink(ctx.doc)?.getAttribute('href')).toBe('/timeline?before=c8')
+
+    await act(async () => {
+      loadOlderLink(ctx.doc)!.click()
+    })
+    await flush()
+
+    expect(postIds(ctx.doc)).toEqual([hexId(12), hexId(11), hexId(10), hexId(9), hexId(8), hexId(7)])
+    expect(loadOlderLink(ctx.doc)?.getAttribute('href')).toBe('/timeline?before=c6')
+  } finally {
+    await ctx.unmount()
+  }
+})
+
+test('focus refetch overlapping an in-flight load older does not split the cursor chain', async () => {
+  let shifted = false
+  const olderGate = Promise.withResolvers<Response>()
+  const ctx = await mountTimeline('/timeline', (url) => {
+    if (url.pathname === '/timeline/api/profiles') return Response.json({ profiles: [ALPHA_PROFILE] })
+    if (url.pathname === '/timeline/api/posts') {
+      const before = url.searchParams.get('before')
+      if (!before) return Response.json(shifted ? page([12, 11], 'c10') : page([10, 9], 'c8'))
+      if (before === 'c8') return olderGate.promise
+      if (before === 'c10') return Response.json(page([10, 9], 'c8'))
+    }
+    throw new Error(`unexpected ${url.pathname}${url.search}`)
+  })
+  try {
+    await act(async () => {
+      loadOlderLink(ctx.doc)!.click()
+    })
+
+    // While older page c8 is still in flight, new posts arrive and window focus fires past staleTime.
+    shifted = true
+    ctx.advanceTime(20_000)
+    await ctx.triggerFocus()
+    await flush()
+
+    olderGate.resolve(Response.json(page([8, 7], 'c6')))
+    await flush()
+
+    // The resolved chain must remain coherent without dropping posts 10 and 9.
+    expect(postIds(ctx.doc)).toEqual([hexId(10), hexId(9), hexId(8), hexId(7)])
+    expect(loadOlderLink(ctx.doc)?.getAttribute('href')).toBe('/timeline?before=c6')
+  } finally {
+    await ctx.unmount()
+  }
+})
+
+test('load older during an in-flight focus refetch cancels the refetch and keeps a coherent chain', async () => {
+  let headFetches = 0
+  const refetchGate = Promise.withResolvers<Response>()
+  let refetchSignal: AbortSignal | undefined
+  const ctx = await mountTimeline('/timeline', (url, init) => {
+    if (url.pathname === '/timeline/api/profiles') return Response.json({ profiles: [ALPHA_PROFILE] })
+    if (url.pathname === '/timeline/api/posts') {
+      const before = url.searchParams.get('before')
+      if (!before) {
+        headFetches++
+        if (headFetches === 1) return Response.json(page([10, 9], 'c8'))
+        refetchSignal = init?.signal ?? undefined
+        return refetchGate.promise
+      }
+      if (before === 'c8') return Response.json(page([8, 7], 'c6'))
+      if (before === 'c6') return Response.json(page([6, 5], null))
+    }
+    throw new Error(`unexpected ${url.pathname}${url.search}`)
+  })
+  try {
+    await act(async () => {
+      loadOlderLink(ctx.doc)!.click()
+    })
+    await flush()
+    expect(postIds(ctx.doc)).toEqual([hexId(10), hexId(9), hexId(8), hexId(7)])
+
+    ctx.advanceTime(20_000)
+    await ctx.triggerFocus()
+    expect(headFetches).toBe(2)
+    expect(refetchSignal?.aborted).toBe(false)
+
+    await act(async () => {
+      loadOlderLink(ctx.doc)!.click()
+    })
+    await flush()
+
+    expect(refetchSignal?.aborted).toBe(true)
+    expect(postIds(ctx.doc)).toEqual([hexId(10), hexId(9), hexId(8), hexId(7), hexId(6), hexId(5)])
+    expect(loadOlderLink(ctx.doc)).toBeNull()
+
+    refetchGate.resolve(Response.json(page([12, 11], 'c10')))
+    await flush()
+    expect(postIds(ctx.doc)).toEqual([hexId(10), hexId(9), hexId(8), hexId(7), hexId(6), hexId(5)])
+  } finally {
+    await ctx.unmount()
+  }
+})
+
+test('route change aborts an in-flight load older and does not leak posts into the next scope', async () => {
+  const olderGate = Promise.withResolvers<Response>()
+  let olderSignal: AbortSignal | undefined
+  const ctx = await mountTimeline('/timeline', (url, init) => {
+    if (url.pathname === '/timeline/api/profiles') return Response.json({ profiles: [ALPHA_PROFILE] })
+    if (url.pathname === '/timeline/api/profiles/alpha') return Response.json(ALPHA_PROFILE)
+    if (url.pathname === '/timeline/api/posts') {
+      const profile = url.searchParams.get('profile')
+      const before = url.searchParams.get('before')
+      if (!profile && !before) return Response.json(page([9], 'c9'))
+      if (!profile && before === 'c9') {
+        olderSignal = init?.signal ?? undefined
+        return olderGate.promise
+      }
+      if (profile === 'alpha' && !before) return Response.json(page([5], null))
+    }
+    throw new Error(`unexpected ${url.pathname}${url.search}`)
+  })
+  try {
+    await act(async () => {
+      loadOlderLink(ctx.doc)!.click()
+    })
+    expect(olderSignal?.aborted).toBe(false)
+
+    await act(async () => {
+      await ctx.router.navigate('/timeline/profile/alpha')
+    })
+    await flush()
+
+    expect(olderSignal?.aborted).toBe(true)
+    expect(postIds(ctx.doc)).toEqual([hexId(5)])
+
+    olderGate.resolve(Response.json(page([8], null)))
+    await flush()
+    expect(postIds(ctx.doc)).toEqual([hexId(5)])
+  } finally {
+    await ctx.unmount()
+  }
+})
+
+test('focus refetch returning a shorter chain replaces previously loaded older pages', async () => {
+  let shortened = false
+  const ctx = await mountTimeline('/timeline/profile/alpha', (url) => {
+    if (url.pathname === '/timeline/api/profiles/alpha') return Response.json(ALPHA_PROFILE)
+    if (url.pathname === '/timeline/api/posts' && url.searchParams.get('profile') === 'alpha') {
+      const before = url.searchParams.get('before')
+      if (!shortened) {
+        if (!before) return Response.json(page([10, 9], 'c8'))
+        if (before === 'c8') return Response.json(page([8, 7], 'c6'))
+      } else if (!before) {
+        return Response.json(page([12], null))
+      }
+    }
+    throw new Error(`unexpected ${url.pathname}${url.search}`)
+  })
+  try {
+    await act(async () => {
+      loadOlderLink(ctx.doc)!.click()
+    })
+    await flush()
+    expect(postIds(ctx.doc)).toEqual([hexId(10), hexId(9), hexId(8), hexId(7)])
+    expect(loadOlderLink(ctx.doc)?.getAttribute('href')).toBe('/timeline/profile/alpha?before=c6')
+
+    shortened = true
+    ctx.advanceTime(20_000)
+    await ctx.triggerFocus()
+    await flush()
+
+    expect(postIds(ctx.doc)).toEqual([hexId(12)])
+    expect(loadOlderLink(ctx.doc)).toBeNull()
+  } finally {
+    await ctx.unmount()
   }
 })
