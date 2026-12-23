@@ -427,7 +427,15 @@ try {
               await page.waitForURL((url) => url.search === '?folder=machine')
               const machineCol = page.getByRole('listbox', { name: 'machine', exact: true })
               await machineCol.waitFor({ state: 'visible' })
-              await machineRequested
+              let requestDeadline
+              await Promise.race([
+                machineRequested,
+                new Promise((_, reject) => {
+                  requestDeadline = setTimeout(() => {
+                    reject(new Error(`${engine.name()} case 4 repeat safety: timed out after 10s waiting for GET /artifacts/api/files?folder=machine`))
+                  }, 10_000)
+                }),
+              ]).finally(() => clearTimeout(requestDeadline))
               assert.equal(
                 await page.locator('.finder-col', { has: machineCol }).getByRole('status').innerText(),
                 'loading…',
