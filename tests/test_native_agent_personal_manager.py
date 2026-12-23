@@ -1656,6 +1656,13 @@ def test_http_host_calendar_dates_preserve_selected_date_and_s3_due(
     store, monkeypatch, host_tz, expected_noon_utc
 ):
     monkeypatch.setenv("NM_TZ", host_tz)
+    now_host_day = datetime.fromisoformat(expected_noon_utc)
+    # Create on the selected date so the creation floor does not skip the due-day stage.
+    monkeypatch.setattr(
+        pm,
+        "_utc_now",
+        lambda now=None: now_host_day if now is None else now.astimezone(UTC),
+    )
 
     async def check():
         _main, _service, client, _ = await mounted()
@@ -1695,7 +1702,6 @@ def test_http_host_calendar_dates_preserve_selected_date_and_s3_due(
             assert host_tz not in r.text
 
             # S3 personal_manager.due() sees 2026-12-21 as commitment_due_day in host_tz.
-            now_host_day = datetime.fromisoformat(expected_noon_utc)
             stages = {(s.record_id, s.stage) for s in pm.due(now_host_day)}
             assert (cmt["id"], "commitment_due_day") in stages
             # 7 days later (2026-12-28 in host_tz), contact cadence lapses on exact date.
