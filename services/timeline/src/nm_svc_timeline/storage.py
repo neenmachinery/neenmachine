@@ -684,7 +684,7 @@ def list_activity_events(
 
 
 def create_post(payload: PostCreateRequest, author: Author) -> PostResponse:
-    """Atomically insert an immutable post, its links, and its post_created outbox receipt."""
+    """Atomically insert an immutable post, its links, media, and post_created outbox receipt."""
     author_name, author_login = validate_activity_author(author)
     validated_author = Author(author_name, author_login)
     with _transaction(write=True) as db:
@@ -724,6 +724,12 @@ def create_post(payload: PostCreateRequest, author: Author) -> PostResponse:
             db.execute(
                 "INSERT INTO post_links (post_id, position, url) VALUES (?, ?, ?)",
                 (post_id, position, url),
+            )
+        for position, item in enumerate(payload.media):
+            db.execute(
+                "INSERT INTO post_media (post_id, position, artifact_id, alt_text) "
+                "VALUES (?, ?, ?, ?)",
+                (post_id, position, item.artifact_id, item.alt),
             )
         _append_post_created_event(
             db,

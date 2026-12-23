@@ -408,11 +408,11 @@ test('main.tsx registers /timeline in primary pages and profile/post routes in d
   expect(detailsBlock).toContain("path: '/timeline/post/:id'")
 })
 
-test('combined feed renders profile links, newest-first plain text posts, noreferrer links, and no images in slice 3', async () => {
+test('combined feed renders profile links, newest-first plain text posts, noreferrer links, avatars, and post images', async () => {
   const p2 = post(2, {
     body: '<script>alert(1)</script>\nline two',
     links: ['https://example.invalid/pull/123'],
-    media: [{ artifact_id: hexId(77), alt: 'ignored in slice 3', raw_url: `/artifacts/api/files/${hexId(77)}/raw` }],
+    media: [{ artifact_id: hexId(77), alt: 'build chart image', raw_url: `/artifacts/api/files/${hexId(77)}/raw` }],
     reply_to: {
       id: hexId(1),
       profile: { handle: 'beta_ops', display_name: 'Beta Ops', avatar_artifact_id: null, avatar_url: null },
@@ -436,9 +436,14 @@ test('combined feed renders profile links, newest-first plain text posts, norefe
       ['@beta_ops', '/timeline/profile/beta_ops'],
     ])
     expect(postIds(ctx.doc)).toEqual([hexId(2), hexId(1)])
-    // Plain text only, never parsed as HTML, and no img tags rendered in slice 3.
+    // Plain text only, never parsed as HTML; avatars and post media render with lazy/async and alt text.
     expect(ctx.doc.querySelectorAll('script')).toHaveLength(0)
-    expect(ctx.doc.querySelectorAll('img')).toHaveLength(0)
+    const imgs = ctx.doc.querySelectorAll('img')
+    expect(imgs).toHaveLength(3)
+    const mediaImg = imgs.find((img) => img.getAttribute('src') === `/artifacts/api/files/${hexId(77)}/raw`)
+    expect(mediaImg?.getAttribute('alt')).toBe('build chart image')
+    expect(mediaImg?.getAttribute('loading')).toBe('lazy')
+    expect(mediaImg?.getAttribute('decoding')).toBe('async')
     expect(ctx.doc.body.textContent).toContain('<script>alert(1)</script>\nline two')
     expect(ctx.doc.body.textContent).toContain('reply to @beta_ops')
 
@@ -712,7 +717,9 @@ test('profile route renders header, bio, scoped pagination fallback, empty state
     const back = ctx.doc.querySelectorAll('a').find((a) => a.textContent === 'back')
     expect(back?.getAttribute('href')).toBe('/timeline')
     expect(loadOlderLink(ctx.doc)?.getAttribute('href')).toBe('/timeline/profile/alpha?before=c5')
-    expect(ctx.doc.querySelectorAll('img')).toHaveLength(0)
+    const avatars = ctx.doc.querySelectorAll('[data-avatar-img]')
+    expect(avatars).toHaveLength(2)
+    expect(avatars.every((img) => img.getAttribute('src') === ALPHA_PROFILE.avatar_url)).toBe(true)
   } finally {
     await ctx.unmount()
   }
@@ -726,6 +733,7 @@ test('profile route renders header, bio, scoped pagination fallback, empty state
   })
   try {
     expect(emptyCtx.doc.querySelector('h1')?.textContent).toBe('Beta Ops')
+    expect(emptyCtx.doc.querySelector('[data-avatar-fallback]')?.textContent).toBe('B')
     expect(emptyCtx.doc.body.textContent).toContain('no posts yet')
   } finally {
     await emptyCtx.unmount()
@@ -767,7 +775,7 @@ test('permalink route renders parent context, selected post, direct replies, tru
     expect(ctx.doc.body.textContent).toContain('1 of 3')
     const replyPermalink = ctx.doc.querySelectorAll('a').find((a) => a.getAttribute('href') === `/timeline/post/${reply.id}`)
     expect(replyPermalink).toBeDefined()
-    expect(ctx.doc.querySelectorAll('img')).toHaveLength(0)
+    expect(ctx.doc.querySelectorAll('[data-avatar-img]')).toHaveLength(3)
   } finally {
     await ctx.unmount()
   }
