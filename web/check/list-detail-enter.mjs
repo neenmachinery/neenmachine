@@ -88,6 +88,19 @@ try {
           assert.equal(new URL(page.url()).hash, '', `${label}: panel-focused Enter must not open the selected row`)
           assert.equal(new URL(page.url()).searchParams.get('id'), '3')
 
+          const settle = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+
+          // A bubbling Enter can have a text node, not an Element, as its target.
+          const beforeTextEnter = page.url()
+          await row(3).locator('.row-title').evaluate((title) => {
+            const text = title.firstChild
+            if (!(text instanceof Text)) throw new Error('expected a row title text node')
+            text.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+          })
+          await settle()
+          assert.deepEqual(errors, [], `${label}: text-node Enter must not cause a browser error`)
+          assert.equal(page.url(), beforeTextEnter, `${label}: text-node Enter must not navigate`)
+
           // Another-row-focused Enter selects/opens that row instead of navigating to the previous row's href.
           await row(5).focus()
           await page.keyboard.press('Enter')
@@ -100,8 +113,6 @@ try {
           await page.keyboard.press('Enter')
           await detail(3).waitFor()
           assert.equal(new URL(page.url()).searchParams.get('id'), '3')
-
-          const settle = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 
           // List-container-focused Enter opens the selected row.
           await page.locator('.list-column').focus()
