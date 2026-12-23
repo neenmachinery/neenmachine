@@ -256,8 +256,8 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   useDismissOnEscape(side, () => bulk.clear() || dismissPanel())
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement
-      if (listSkips(event, side.current) || busy) return
+      const target = event.target
+      if (!(target instanceof Element) || listSkips(event, side.current) || busy) return
       const step = { ArrowDown: 1, j: 1, ArrowUp: -1, k: -1 }[event.key]
       if (multiple) {
         // Keys on the list are bulk.keyDown's. From inside the open panel, j/k show the next row in it, as in single lists.
@@ -271,6 +271,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       }
       const index = items.findIndex(({ id }) => id === chosen.current)
       if (event.key === 'Enter') {
+        if (!list.current?.contains(target)) return
         const link = target.closest('a, button')
         // Enter on another row's link selects it, as a click would.
         if (index < 0 || (link && !(link instanceof HTMLAnchorElement && link.dataset.id === chosen.current))) return
