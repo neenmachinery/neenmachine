@@ -102,7 +102,7 @@ const fixtures = [
   },
   {
     label: 'timeline', path: '/timeline', sentinel: (page) => page.getByRole('heading', { name: 'timeline', exact: true }),
-    responses: { '/timeline/api/hello': { message: 'hello from timeline' } },
+    responses: { '/timeline/healthz': { status: 'ok' } },
   },
   {
     label: 'artifact detail', path: '/artifacts/ux-artifact-id', sentinel: (page) => page.getByRole('heading', { name: artifact.name, exact: true }),

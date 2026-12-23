@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from nm_core import runs
+from nm_core.config import log_dir
 from nm_core.db import DatabaseBusy, connect
 from nm_svc_timeline import storage
 from nm_svc_timeline.app import app
@@ -587,3 +588,33 @@ def test_guard_read_only_surface_and_database_busy(monkeypatch):
         assert resp.headers["retry-after"] == "1"
         assert resp.headers["cache-control"] == "no-store"
         assert resp.json()["code"] == "database_busy"
+
+
+def test_unexpected_read_error_does_not_log_record_content():
+    canary = "canary9f4c2a1b.invalid"
+    malformed_url = f"ftp://{canary}/p"
+    storage.initialize()
+    with storage._transaction(write=True) as db:
+        _seed_profile(db, "alpha")
+        _seed_post(
+            db,
+            "alpha",
+            "post with malformed stored link",
+            links=[malformed_url],
+            offset_seconds=1,
+        )
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        resp = client.get("/timeline/api/posts")
+
+    assert resp.status_code == 500
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.json() == {
+        "code": "internal_error",
+        "detail": "timeline could not complete the request.",
+    }
+
+    log_text = (log_dir() / "timeline.log").read_text(encoding="utf-8")
+    assert "unexpected timeline request failure" in log_text
+    assert canary not in log_text
+    assert "Traceback" not in log_text

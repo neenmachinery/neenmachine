@@ -324,7 +324,7 @@ const fixtures = [
   { label: 'tasks-create', path: '/tasks?view=tickets&project=ARC&id=new', responses: tasks, sentinel: '#ticket-title:visible' },
   { label: 'tasks-history', path: '/tasks?view=history&project=ARC', responses: { ...tasks, '/tasks/api/tickets': { ...tasks['/tasks/api/tickets'], items: [{ ...ticket, status: 'done' }] } }, sentinel: '.list-column .row' },
   { label: 'tasks-ticket-detail', path: '/tasks?view=tickets&project=ARC&id=ARC-247', responses: tasks, sentinel: '.detail-panel .markdown table', content: [...cells, line], split: 'ordinary', wideShot: true },
-  { label: 'timeline-scaffold', path: '/timeline', responses: { '/timeline/api/hello': { message: 'hello from timeline' } }, sentinel: 'main h1:text-is("timeline")' },
+  { label: 'timeline-scaffold', path: '/timeline', responses: { '/timeline/healthz': { status: 'ok' } }, sentinel: 'main h1:text-is("timeline")' },
   // These routes mount before their held query resolves. The router fallback is only transient.
   { label: 'home-pending', path: '/?id=archive-maintenance', hold: '/api/services', responses: home,
     sentinel: 'main.home [role=status]:text-is("loading home…")',

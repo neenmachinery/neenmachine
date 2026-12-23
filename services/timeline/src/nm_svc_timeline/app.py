@@ -82,7 +82,10 @@ async def request_error(request: Request, exc: RequestValidationError) -> JSONRe
 
 @app.exception_handler(Exception)
 async def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
-    logger.exception("unexpected timeline request failure", exc_info=exc)
+    logger.error(
+        "unexpected timeline request failure: error=%s",
+        type(exc).__name__,
+    )
     return JSONResponse(
         {
             "code": "internal_error",
