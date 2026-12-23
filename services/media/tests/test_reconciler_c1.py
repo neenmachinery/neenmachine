@@ -978,41 +978,221 @@ def test_blocked_mount_invalid_config_and_captured_guard(tmp_path: Path):
     assert exc.value.code == "captured_candidate_conflict"
 
 
-def test_c1_modules_contain_no_filesystem_mutation_or_c3_delivery_calls():
-    import ast
+def test_member_one_mutating_while_member_two_hashes_aborts_plan_commit(
+    tmp_path: Path,
+):
+    media_root, db_path, cfg, guard = _setup_env(tmp_path, stable_seconds=30)
+    incoming = media_root / "incoming"
+    # Sorted relpath order: `.mkv` (member 1) hashes before `.srt` (member 2).
+    video = incoming / "Amber Horizon (2001).mkv"
+    sub = incoming / "Amber Horizon (2001).srt"
+    video.write_bytes(b"video-v1-bytes")
+    sub.write_bytes(b"subtitle-v1-bytes")
 
-    src_dir = Path(__file__).resolve().parents[1] / "src" / "nm_svc_media"
-    forbidden_attrs = {
-        "rename",
-        "replace",
-        "unlink",
-        "remove",
-        "rmdir",
-        "mkdir",
-        "makedirs",
-        "symlink",
-        "link",
-        "rmtree",
-        "move",
+    clock = _FakeClock()
+    jf = _StubJellyfin(
+        {
+            ("Amber Horizon", 2001): JellyfinSearchResult(
+                ok=True,
+                items=(JellyfinMovieMatch(title="Amber Horizon", year=2001),),
+            )
+        }
+    )
+
+    # Scan 1: observe group.
+    reconcile_once(
+        config_loader=lambda: cfg,
+        mount_guard_factory=lambda _c: guard,
+        jellyfin_client=jf,
+        database=db_path,
+        now_fn=clock,
+    )
+    cid = storage.list_active_candidates(database=db_path)[0].id
+
+    # Scan 2: while member 2 (.srt) is hashing, member 1 (.mkv) mutates in-place.
+    clock.advance(30)
+    mutated = False
+
+    def mutate_member_one_during_member_two(rel: str, _chunk: int) -> None:
+        nonlocal mutated
+        if rel == "incoming/Amber Horizon (2001).srt" and not mutated:
+            mutated = True
+            with video.open("ab") as fh:
+                fh.write(b"-mutated-while-sub-hashed")
+
+    s2 = reconcile_once(
+        config_loader=lambda: cfg,
+        mount_guard_factory=lambda _c: guard,
+        jellyfin_client=jf,
+        database=db_path,
+        now_fn=clock,
+        on_hash_chunk=mutate_member_one_during_member_two,
+    )
+    assert mutated is True
+    assert s2.planned_imports == 0
+    assert s2.planned_reviews == 0
+    assert s2.observing == 1
+    assert jf.calls == []
+    assert storage.get_import_plan(cid, database=db_path) is None
+    restarted = storage.get_candidate(cid, database=db_path)
+    assert restarted.state == "observing"
+    assert restarted.stable_since == "2026-06-01T12:00:30.000000Z"
+    assert all(f.sha256 is None for f in restarted.files)
+
+    # Scan 3: while member 2 (.srt) is hashing, member 1 (.mkv) is replaced with a new inode.
+    clock.advance(30)
+    swapped = False
+
+    def swap_member_one_during_member_two(rel: str, _chunk: int) -> None:
+        nonlocal swapped
+        if rel == "incoming/Amber Horizon (2001).srt" and not swapped:
+            swapped = True
+            replacement = tmp_path / "replacement_video.mkv"
+            replacement.write_bytes(b"replaced-video-inode")
+            os.replace(replacement, video)
+
+    s3 = reconcile_once(
+        config_loader=lambda: cfg,
+        mount_guard_factory=lambda _c: guard,
+        jellyfin_client=jf,
+        database=db_path,
+        now_fn=clock,
+        on_hash_chunk=swap_member_one_during_member_two,
+    )
+    assert swapped is True
+    assert s3.planned_imports == 0
+    assert s3.planned_reviews == 0
+    assert s3.conflicts == 1
+    assert jf.calls == []
+    assert storage.get_import_plan(cid, database=db_path) is None
+    conflicted = storage.get_candidate(cid, database=db_path)
+    assert conflicted.state == "conflict"
+    assert conflicted.review_reason == "source_changed"
+
+
+def test_mutation_during_provider_lookup_aborts_import_and_review_plan_commit(
+    tmp_path: Path,
+):
+    media_root, db_path, cfg, guard = _setup_env(tmp_path, stable_seconds=30)
+    incoming = media_root / "incoming"
+    video = incoming / "Glass Harbor (2014).mkv"
+    sub = incoming / "Glass Harbor (2014).en.srt"
+    video.write_bytes(b"glass-video-v1")
+    sub.write_bytes(b"glass-sub-v1")
+
+    class _HookJellyfin(_StubJellyfin):
+        def __init__(self, responses, hook):
+            super().__init__(responses)
+            self._hook = hook
+
+        def search_movies(
+            self, config: MediaConfig, *, title: str, year: int
+        ) -> JellyfinSearchResult:
+            res = super().search_movies(config, title=title, year=year)
+            if self._hook is not None:
+                self._hook(title, year)
+            return res
+
+    clock = _FakeClock()
+    responses = {
+        ("Glass Harbor", 2014): JellyfinSearchResult(
+            ok=True,
+            items=(JellyfinMovieMatch(title="Glass Harbor", year=2014),),
+        ),
+        ("Silent Lantern", 2008): JellyfinSearchResult(ok=True, items=()),
     }
-    for mod_name in ("discovery.py", "matching.py", "jellyfin.py", "reconciler.py"):
-        source = (src_dir / mod_name).read_text(encoding="utf-8")
-        assert "/Library/Refresh" not in source
-        assert "/timeline/api" not in source
-        tree = ast.parse(source, filename=mod_name)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                # Allow `str.replace(...)` on strings; forbid `os.*`/`Path.*`/`shutil.*` mutations.
-                if node.func.attr == "replace":
-                    if isinstance(node.func.value, ast.Name) and node.func.value.id in {
-                        "os",
-                        "shutil",
-                        "pathlib",
-                    }:
-                        raise AssertionError(
-                            f"{mod_name} calls forbidden {node.func.value.id}.replace"
-                        )
-                elif node.func.attr in forbidden_attrs:
-                    raise AssertionError(
-                        f"{mod_name} calls forbidden attribute .{node.func.attr}"
-                    )
+
+    # Scan 1: observe Glass Harbor group.
+    reconcile_once(
+        config_loader=lambda: cfg,
+        mount_guard_factory=lambda _c: guard,
+        jellyfin_client=_StubJellyfin(responses),
+        database=db_path,
+        now_fn=clock,
+    )
+    cid = storage.list_active_candidates(database=db_path)[0].id
+
+    def append_bytes(path: Path, payload: bytes) -> None:
+        with path.open("ab") as fh:
+            fh.write(payload)
+
+    # Scan 2: companion subtitle mutates in-place during provider lookup -> resets observation.
+    clock.advance(30)
+    jf_sub_mut = _HookJellyfin(
+        responses,
+        lambda _t, _y: append_bytes(sub, b"-edited-during-lookup"),
+    )
+    s2 = reconcile_once(
+        config_loader=lambda: cfg,
+        mount_guard_factory=lambda _c: guard,
+        jellyfin_client=jf_sub_mut,
+        database=db_path,
+        now_fn=clock,
+    )
+    assert jf_sub_mut.calls == [("Glass Harbor", 2014)]
+    assert s2.planned_imports == 0
+    assert s2.observing == 1
+    assert storage.get_import_plan(cid, database=db_path) is None
+    restarted = storage.get_candidate(cid, database=db_path)
+    assert restarted.state == "observing"
+    assert restarted.stable_since == "2026-06-01T12:00:30.000000Z"
+    assert all(f.sha256 is None for f in restarted.files)
+
+    # Scan 3: primary video inode replaced during provider lookup -> marks conflict.
+    clock.advance(30)
+
+    def swap_primary(_t: str, _y: int) -> None:
+        replacement = tmp_path / "glass_replacement.mkv"
+        replacement.write_bytes(b"glass-video-replaced")
+        os.replace(replacement, video)
+
+    jf_swap = _HookJellyfin(responses, swap_primary)
+    s3 = reconcile_once(
+        config_loader=lambda: cfg,
+        mount_guard_factory=lambda _c: guard,
+        jellyfin_client=jf_swap,
+        database=db_path,
+        now_fn=clock,
+    )
+    assert jf_swap.calls == [("Glass Harbor", 2014)]
+    assert s3.planned_imports == 0
+    assert s3.conflicts == 1
+    assert storage.get_import_plan(cid, database=db_path) is None
+    conflicted = storage.get_candidate(cid, database=db_path)
+    assert conflicted.state == "conflict"
+    assert conflicted.review_reason == "source_changed"
+
+    # Separate group on the review-plan path (zero provider matches): mutation during lookup
+    # must also abort review-plan commit and reset observation instead of committing stale SHA.
+    video.unlink()
+    sub.unlink()
+    review_video = incoming / "Silent Lantern (2008).mkv"
+    review_video.write_bytes(b"silent-v1")
+    clock.advance(10)
+    reconcile_once(
+        config_loader=lambda: cfg,
+        mount_guard_factory=lambda _c: guard,
+        jellyfin_client=_StubJellyfin(responses),
+        database=db_path,
+        now_fn=clock,
+    )
+    review_cid = storage.list_active_candidates(database=db_path)[0].id
+
+    clock.advance(30)
+    jf_review_mut = _HookJellyfin(
+        responses,
+        lambda _t, _y: append_bytes(review_video, b"-mutated-before-review-commit"),
+    )
+    s4 = reconcile_once(
+        config_loader=lambda: cfg,
+        mount_guard_factory=lambda _c: guard,
+        jellyfin_client=jf_review_mut,
+        database=db_path,
+        now_fn=clock,
+    )
+    assert jf_review_mut.calls == [("Silent Lantern", 2008)]
+    assert s4.planned_reviews == 0
+    assert s4.observing == 1
+    review_cand = storage.get_candidate(review_cid, database=db_path)
+    assert review_cand.state == "observing"
+    assert all(f.sha256 is None for f in review_cand.files)

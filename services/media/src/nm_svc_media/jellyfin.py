@@ -20,7 +20,6 @@ DEFAULT_PROBE_TIMEOUT_SECONDS = 2.0
 DEFAULT_SEARCH_TIMEOUT_SECONDS = 5.0
 _MAX_RESPONSE_BYTES = 64 * 1024
 _MAX_SEARCH_RESPONSE_BYTES = 512 * 1024
-_MAX_SEARCH_ITEMS = 50
 _PROBE_PATH = "/System/Info"
 _MOVIE_REMOTE_SEARCH_PATH = "/Items/RemoteSearch/Movie"
 
@@ -97,7 +96,7 @@ def _parse_search_items(payload: Any) -> tuple[JellyfinMovieMatch, ...] | None:
     if not isinstance(payload, list):
         return None
     matches: list[JellyfinMovieMatch] = []
-    for entry in payload[:_MAX_SEARCH_ITEMS]:
+    for entry in payload:
         if not isinstance(entry, dict):
             continue
         raw_name = entry.get("Name")

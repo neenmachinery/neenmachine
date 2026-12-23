@@ -263,6 +263,45 @@ def _handle_hash_failure(
     return 1, 0
 
 
+def _verify_group_unchanged(
+    incoming_fd: int,
+    expected_dev: int,
+    members: tuple[ObservedFile, ...],
+) -> bool:
+    """Re-stat every group member via `dir_fd` and verify its exact observed tuple."""
+    for member in members:
+        st = stat_regular_file(incoming_fd, member.basename, expected_dev=expected_dev)
+        if st is None:
+            return False
+        if (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) != member.stat_tuple:
+            return False
+    return True
+
+
+def _hash_and_verify_group(
+    incoming_fd: int,
+    expected_dev: int,
+    members: tuple[ObservedFile, ...],
+    *,
+    on_hash_chunk: HashChunkHook | None,
+) -> list[tuple[ObservedFile, str]] | None:
+    """Stream SHA-256 for every member, then re-stat the whole group for consistency."""
+    hashed: list[tuple[ObservedFile, str]] = []
+    for member in members:
+        hres = hash_observed_file(
+            incoming_fd,
+            member,
+            expected_dev=expected_dev,
+            on_chunk=on_hash_chunk,
+        )
+        if not hres.ok or hres.sha256 is None:
+            return None
+        hashed.append((member, hres.sha256))
+    if not _verify_group_unchanged(incoming_fd, expected_dev, members):
+        return None
+    return hashed
+
+
 def _plan_stable_candidate(
     cfg: MediaConfig,
     mount,
@@ -275,30 +314,31 @@ def _plan_stable_candidate(
     database: Path | None,
     on_hash_chunk: HashChunkHook | None,
 ) -> tuple[int, int, int, int]:
-    """Hash, parse, match, and commit either an import plan or a review placement plan.
+    """Hash, parse, match, re-verify, and commit either an import or review plan.
 
     Returns `(observing_delta, planned_imports_delta, planned_reviews_delta, conflicts_delta)`.
     """
     incoming_fd = mount.child_fds["incoming"]
-    hashed: list[tuple[ObservedFile, str]] = []
-    for member in group.members:
-        hres = hash_observed_file(
+
+    def _abort_on_mutation() -> tuple[int, int, int, int]:
+        obs_d, conf_d = _handle_hash_failure(
             incoming_fd,
-            member,
-            expected_dev=mount.root_dev,
-            on_chunk=on_hash_chunk,
+            mount.root_dev,
+            cand,
+            group,
+            now_iso=now_iso,
+            database=database,
         )
-        if not hres.ok or hres.sha256 is None:
-            obs_d, conf_d = _handle_hash_failure(
-                incoming_fd,
-                mount.root_dev,
-                cand,
-                group,
-                now_iso=now_iso,
-                database=database,
-            )
-            return obs_d, 0, 0, conf_d
-        hashed.append((member, hres.sha256))
+        return obs_d, 0, 0, conf_d
+
+    hashed = _hash_and_verify_group(
+        incoming_fd,
+        mount.root_dev,
+        group.members,
+        on_hash_chunk=on_hash_chunk,
+    )
+    if hashed is None:
+        return _abort_on_mutation()
 
     review_files = _to_review_plan_inputs(hashed)
 
@@ -310,6 +350,8 @@ def _plan_stable_candidate(
         proposed_title: str | None = None,
         proposed_year: int | None = None,
     ) -> tuple[int, int, int, int]:
+        if not _verify_group_unchanged(incoming_fd, mount.root_dev, group.members):
+            return _abort_on_mutation()
         storage.commit_review_placement_plan(
             cand.id,
             expected_version=cand.version,
@@ -395,6 +437,9 @@ def _plan_stable_candidate(
             proposed_year=target_plan.year,
         )
 
+    if not _verify_group_unchanged(incoming_fd, mount.root_dev, group.members):
+        return _abort_on_mutation()
+
     dest_by_source = {t.source_basename: t.dest_basename for t in target_plan.members}
     import_files = _to_import_plan_inputs(hashed, dest_by_source)
     try:
@@ -423,6 +468,228 @@ def _plan_stable_candidate(
             )
         raise
     return 0, 1, 0, 0
+
+
+def _index_incoming_groups(
+    groups: tuple[DiscoveredGroup, ...],
+) -> tuple[dict[str, ObservedFile], dict[str, DiscoveredGroup]]:
+    obs_by_relpath: dict[str, ObservedFile] = {}
+    group_by_relpath: dict[str, DiscoveredGroup] = {}
+    for group in groups:
+        for member in group.members:
+            obs_by_relpath[member.relpath] = member
+            group_by_relpath[member.relpath] = group
+    return obs_by_relpath, group_by_relpath
+
+
+def _planned_candidate_intact(
+    cand: CandidateRecord,
+    obs_by_relpath: dict[str, ObservedFile],
+) -> bool:
+    for f in cand.files:
+        obs = obs_by_relpath.get(f.current_relpath)
+        if obs is None or obs.kind != f.kind:
+            return False
+        if obs.stat_tuple != (f.source_dev, f.source_ino, f.size, f.mtime_ns):
+            return False
+    return True
+
+
+def _reconcile_planned_incoming(
+    active_incoming: tuple[CandidateRecord, ...],
+    obs_by_relpath: dict[str, ObservedFile],
+    *,
+    now_iso: str,
+    database: Path | None,
+) -> tuple[set[str], list[CandidateRecord], int]:
+    """Verify planned/captured incoming rows and collect observing rows for stability checks."""
+    planned_owned_relpaths: set[str] = set()
+    observing_candidates: list[CandidateRecord] = []
+    conflicts = 0
+
+    for cand in active_incoming:
+        if _candidate_has_captured_files(cand):
+            # Owned by C2 capture/recovery; never modify in C1.
+            planned_owned_relpaths.update(f.current_relpath for f in cand.files)
+            continue
+
+        if cand.state in ("staging", "queued", "blocked_space"):
+            if _planned_candidate_intact(cand, obs_by_relpath):
+                planned_owned_relpaths.update(f.current_relpath for f in cand.files)
+            else:
+                storage.mark_candidate_conflict(
+                    cand.id,
+                    expected_version=cand.version,
+                    review_reason="source_changed",
+                    cancel_unstarted_plan=(cand.state == "queued"),
+                    now=now_iso,
+                    database=database,
+                )
+                conflicts += 1
+            continue
+
+        if cand.state in ("observing", "matching"):
+            observing_candidates.append(cand)
+
+    return planned_owned_relpaths, observing_candidates, conflicts
+
+
+def _observing_primary_matches(
+    cand: CandidateRecord,
+    group: DiscoveredGroup | None,
+    planned_owned_relpaths: set[str],
+) -> bool:
+    if (
+        group is None
+        or group.primary.relpath != cand.source_relpath
+        or any(r in planned_owned_relpaths for r in group.relpaths)
+    ):
+        return False
+    old_primary = next(
+        (f for f in cand.files if f.current_relpath == cand.source_relpath),
+        None,
+    )
+    if old_primary is None or old_primary.kind != group.primary.kind:
+        return False
+    return (old_primary.source_dev, old_primary.source_ino) == (
+        group.primary.source_dev,
+        group.primary.source_ino,
+    )
+
+
+def _filter_surviving_observing(
+    observing_candidates: list[CandidateRecord],
+    group_by_relpath: dict[str, DiscoveredGroup],
+    planned_owned_relpaths: set[str],
+    *,
+    now_iso: str,
+    database: Path | None,
+) -> tuple[list[tuple[CandidateRecord, DiscoveredGroup]], int]:
+    """Mark vanished, role-changed, or primary-inode-changed observing rows conflicted first."""
+    surviving: list[tuple[CandidateRecord, DiscoveredGroup]] = []
+    conflicts = 0
+    for cand in observing_candidates:
+        group = group_by_relpath.get(cand.source_relpath)
+        if not _observing_primary_matches(cand, group, planned_owned_relpaths):
+            storage.mark_candidate_conflict(
+                cand.id,
+                expected_version=cand.version,
+                review_reason="source_changed",
+                now=now_iso,
+                database=database,
+            )
+            conflicts += 1
+            continue
+        assert group is not None
+        surviving.append((cand, group))
+    return surviving, conflicts
+
+
+def _evaluate_observing_stability(
+    surviving_observing: list[tuple[CandidateRecord, DiscoveredGroup]],
+    *,
+    stable_seconds: int,
+    now_dt: datetime,
+    now_iso: str,
+    database: Path | None,
+) -> tuple[set[str], list[tuple[CandidateRecord, DiscoveredGroup]], int]:
+    """Reset unstable/changed observing candidates and collect groups ready to hash/plan."""
+    handled_primary_relpaths: set[str] = set()
+    ready_to_plan: list[tuple[CandidateRecord, DiscoveredGroup]] = []
+    observing_count = 0
+
+    for cand, group in surviving_observing:
+        handled_primary_relpaths.add(group.primary.relpath)
+        elapsed = (
+            None
+            if cand.stable_since is None
+            else (now_dt - _parse_utc(cand.stable_since)).total_seconds()
+        )
+        needs_reset = (
+            not _files_match_observed(cand, group.members)
+            or elapsed is None
+            or elapsed < 0
+        )
+        if needs_reset:
+            storage.update_observing_candidate(
+                cand.id,
+                expected_version=cand.version,
+                source_relpath=group.primary.relpath,
+                files=_to_observing_inputs(group.members),
+                reset_stable_since=now_iso,
+                now=now_iso,
+                database=database,
+            )
+            observing_count += 1
+        elif elapsed < stable_seconds:
+            observing_count += 1
+        else:
+            ready_to_plan.append((cand, group))
+
+    return handled_primary_relpaths, ready_to_plan, observing_count
+
+
+def _register_new_incoming_groups(
+    groups: tuple[DiscoveredGroup, ...],
+    handled_primary_relpaths: set[str],
+    planned_owned_relpaths: set[str],
+    *,
+    now_iso: str,
+    database: Path | None,
+) -> int:
+    """Create new observing candidates for newly discovered groups (never plans on scan 1)."""
+    created = 0
+    for group in groups:
+        if group.primary.relpath in handled_primary_relpaths:
+            continue
+        if any(r in planned_owned_relpaths for r in group.relpaths):
+            continue
+        storage.create_observed_candidate(
+            source_relpath=group.primary.relpath,
+            files=_to_observing_inputs(group.members),
+            state="observing",
+            location="incoming",
+            stable_since=now_iso,
+            now=now_iso,
+            database=database,
+        )
+        created += 1
+    return created
+
+
+def _plan_ready_candidates(
+    cfg: MediaConfig,
+    mount,
+    jf: JellyfinClient,
+    ready_to_plan: list[tuple[CandidateRecord, DiscoveredGroup]],
+    *,
+    now_dt: datetime,
+    now_iso: str,
+    database: Path | None,
+    on_hash_chunk: HashChunkHook | None,
+) -> tuple[int, int, int, int]:
+    """Hash, match, re-verify, and commit plans for every stable candidate."""
+    observing = 0
+    planned_imports = 0
+    planned_reviews = 0
+    conflicts = 0
+    for cand, group in ready_to_plan:
+        obs_d, imp_d, rev_d, conf_d = _plan_stable_candidate(
+            cfg,
+            mount,
+            jf,
+            cand,
+            group,
+            now_dt=now_dt,
+            now_iso=now_iso,
+            database=database,
+            on_hash_chunk=on_hash_chunk,
+        )
+        observing += obs_d
+        planned_imports += imp_d
+        planned_reviews += rev_d
+        conflicts += conf_d
+    return observing, planned_imports, planned_reviews, conflicts
 
 
 def reconcile_once(
@@ -461,195 +728,80 @@ def reconcile_once(
             now_dt = clock()
             now_iso = _format_utc(now_dt)
 
-            review_verified, conflicts = _reconcile_review_dirs(
+            # Phase 1: verify importer-owned `review/<id>/` directories.
+            review_verified, review_conflicts = _reconcile_review_dirs(
                 mount, now_iso=now_iso, database=database
             )
 
+            # Phase 2: direct scan of `incoming/` and active candidate reconciliation.
             incoming_scan = scan_incoming(mount)
-            obs_by_relpath: dict[str, ObservedFile] = {}
-            group_by_relpath: dict[str, DiscoveredGroup] = {}
-            for group in incoming_scan.groups:
-                for member in group.members:
-                    obs_by_relpath[member.relpath] = member
-                    group_by_relpath[member.relpath] = group
-
+            obs_by_relpath, group_by_relpath = _index_incoming_groups(
+                incoming_scan.groups
+            )
             active_incoming = storage.list_active_candidates(
                 location="incoming", database=database
             )
-
-            planned_owned_relpaths: set[str] = set()
-            observing_candidates: list[CandidateRecord] = []
-
-            for cand in active_incoming:
-                if _candidate_has_captured_files(cand):
-                    # Owned by C2 capture/recovery; never modify in C1.
-                    for f in cand.files:
-                        planned_owned_relpaths.add(f.current_relpath)
-                    continue
-
-                if cand.state in ("staging", "queued", "blocked_space"):
-                    intact = all(
-                        (obs := obs_by_relpath.get(f.current_relpath)) is not None
-                        and obs.kind == f.kind
-                        and obs.stat_tuple
-                        == (f.source_dev, f.source_ino, f.size, f.mtime_ns)
-                        for f in cand.files
-                    )
-                    if intact:
-                        for f in cand.files:
-                            planned_owned_relpaths.add(f.current_relpath)
-                    else:
-                        storage.mark_candidate_conflict(
-                            cand.id,
-                            expected_version=cand.version,
-                            review_reason="source_changed",
-                            cancel_unstarted_plan=(cand.state == "queued"),
-                            now=now_iso,
-                            database=database,
-                        )
-                        conflicts += 1
-                    continue
-
-                if cand.state in ("observing", "matching"):
-                    observing_candidates.append(cand)
-
-            # First pass over observing candidates: mark vanished, role-changed, or
-            # primary-inode-changed candidates conflicted so their active paths release
-            # before any surviving or new group claims them.
-            surviving_observing: list[tuple[CandidateRecord, DiscoveredGroup]] = []
-            for cand in observing_candidates:
-                group = group_by_relpath.get(cand.source_relpath)
-                if (
-                    group is None
-                    or group.primary.relpath != cand.source_relpath
-                    or any(r in planned_owned_relpaths for r in group.relpaths)
-                ):
-                    storage.mark_candidate_conflict(
-                        cand.id,
-                        expected_version=cand.version,
-                        review_reason="source_changed",
-                        now=now_iso,
-                        database=database,
-                    )
-                    conflicts += 1
-                    continue
-
-                old_primary = next(
-                    (f for f in cand.files if f.current_relpath == cand.source_relpath),
-                    None,
-                )
-                if (
-                    old_primary is None
-                    or old_primary.kind != group.primary.kind
-                    or (old_primary.source_dev, old_primary.source_ino)
-                    != (group.primary.source_dev, group.primary.source_ino)
-                ):
-                    storage.mark_candidate_conflict(
-                        cand.id,
-                        expected_version=cand.version,
-                        review_reason="source_changed",
-                        now=now_iso,
-                        database=database,
-                    )
-                    conflicts += 1
-                    continue
-
-                surviving_observing.append((cand, group))
-
-            handled_primary_relpaths: set[str] = set()
-            observing_count = 0
-            planned_imports = 0
-            planned_reviews = 0
-            ready_to_plan: list[tuple[CandidateRecord, DiscoveredGroup]] = []
-
-            for cand, group in surviving_observing:
-                handled_primary_relpaths.add(group.primary.relpath)
-                if not _files_match_observed(cand, group.members):
-                    storage.update_observing_candidate(
-                        cand.id,
-                        expected_version=cand.version,
-                        source_relpath=group.primary.relpath,
-                        files=_to_observing_inputs(group.members),
-                        reset_stable_since=now_iso,
-                        now=now_iso,
-                        database=database,
-                    )
-                    observing_count += 1
-                    continue
-
-                if cand.stable_since is None:
-                    storage.update_observing_candidate(
-                        cand.id,
-                        expected_version=cand.version,
-                        source_relpath=group.primary.relpath,
-                        files=_to_observing_inputs(group.members),
-                        reset_stable_since=now_iso,
-                        now=now_iso,
-                        database=database,
-                    )
-                    observing_count += 1
-                    continue
-
-                elapsed = (now_dt - _parse_utc(cand.stable_since)).total_seconds()
-                if elapsed < 0:
-                    storage.update_observing_candidate(
-                        cand.id,
-                        expected_version=cand.version,
-                        source_relpath=group.primary.relpath,
-                        files=_to_observing_inputs(group.members),
-                        reset_stable_since=now_iso,
-                        now=now_iso,
-                        database=database,
-                    )
-                    observing_count += 1
-                elif elapsed < cfg.stable_seconds:
-                    observing_count += 1
-                else:
-                    ready_to_plan.append((cand, group))
-
-            # Create new observing candidates for newly discovered groups (never plans on scan 1).
-            for group in incoming_scan.groups:
-                if group.primary.relpath in handled_primary_relpaths:
-                    continue
-                if any(r in planned_owned_relpaths for r in group.relpaths):
-                    continue
-                storage.create_observed_candidate(
-                    source_relpath=group.primary.relpath,
-                    files=_to_observing_inputs(group.members),
-                    state="observing",
-                    location="incoming",
-                    stable_since=now_iso,
-                    now=now_iso,
+            planned_owned_relpaths, observing_candidates, planned_conflicts = (
+                _reconcile_planned_incoming(
+                    active_incoming,
+                    obs_by_relpath,
+                    now_iso=now_iso,
                     database=database,
                 )
-                observing_count += 1
+            )
 
-            # Hash, parse, match, and plan each stable candidate.
-            for cand, group in ready_to_plan:
-                obs_d, imp_d, rev_d, conf_d = _plan_stable_candidate(
+            # Phase 3: release vanished/changed observing rows and evaluate stability.
+            surviving_observing, observing_conflicts = _filter_surviving_observing(
+                observing_candidates,
+                group_by_relpath,
+                planned_owned_relpaths,
+                now_iso=now_iso,
+                database=database,
+            )
+            handled_primary_relpaths, ready_to_plan, stable_observing = (
+                _evaluate_observing_stability(
+                    surviving_observing,
+                    stable_seconds=cfg.stable_seconds,
+                    now_dt=now_dt,
+                    now_iso=now_iso,
+                    database=database,
+                )
+            )
+
+            # Phase 4: register newly discovered groups as observing.
+            new_observing = _register_new_incoming_groups(
+                incoming_scan.groups,
+                handled_primary_relpaths,
+                planned_owned_relpaths,
+                now_iso=now_iso,
+                database=database,
+            )
+
+            # Phase 5: hash, match, re-verify, and commit plans for stable groups.
+            plan_observing, planned_imports, planned_reviews, plan_conflicts = (
+                _plan_ready_candidates(
                     cfg,
                     mount,
                     jf,
-                    cand,
-                    group,
+                    ready_to_plan,
                     now_dt=now_dt,
                     now_iso=now_iso,
                     database=database,
                     on_hash_chunk=on_hash_chunk,
                 )
-                observing_count += obs_d
-                planned_imports += imp_d
-                planned_reviews += rev_d
-                conflicts += conf_d
+            )
 
             summary = ReconcileSummary(
                 skipped_reason=None,
                 capacity_state=capacity.state,
                 discovered_groups=len(incoming_scan.groups),
-                observing=observing_count,
+                observing=stable_observing + new_observing + plan_observing,
                 planned_imports=planned_imports,
                 planned_reviews=planned_reviews,
-                conflicts=conflicts,
+                conflicts=review_conflicts
+                + planned_conflicts
+                + observing_conflicts
+                + plan_conflicts,
                 review_verified=review_verified,
             )
             logger.info(

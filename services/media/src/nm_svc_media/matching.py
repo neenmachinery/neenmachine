@@ -140,6 +140,7 @@ _EXPLICIT_YEAR_RE = re.compile(
 _SUBTITLE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 _MATCH_APOSTROPHE_RE = re.compile(r"['’`]")
 _MATCH_PUNCT_RE = re.compile(r"[\s:;\-–—._,/!?()\[\]{}\"+]+")
+_BRACKET_TAG_RE = re.compile(r"\([^()\[\]]+\)|\[[^()\[\]]+\]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +150,7 @@ class ParsedFilename:
     title: str | None
     year: int | None
     normalized_match_title: str | None
+    has_unrecognized_trailing: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,7 +222,29 @@ def _tokenize_for_tags(text: str) -> list[str]:
     cleaned = text.replace("_", " ")
     # Treat dots as separators inside tag inspection (handles H.264, 5.1, WEB.DL).
     cleaned = re.sub(r"[.\s]+", " ", cleaned).strip()
-    return [tok for tok in cleaned.split(" ") if tok]
+    return [stripped for tok in cleaned.split(" ") if (stripped := tok.strip("-"))]
+
+
+def _is_allowlisted_bare_tail(segment: str) -> bool:
+    if any(ch in "()[]" for ch in segment):
+        return False
+    tokens = _tokenize_for_tags(segment)
+    return not tokens or _all_tokens_are_release_tags(tokens)
+
+
+def _is_allowlisted_post_year_tail(tail: str) -> bool:
+    """Return True iff `tail` consists exclusively of separators and allowlisted tags."""
+    if not tail:
+        return True
+    pos = 0
+    for match in _BRACKET_TAG_RE.finditer(tail):
+        if not _is_allowlisted_bare_tail(tail[pos : match.start()]):
+            return False
+        inner_tokens = _tokenize_for_tags(match.group(0)[1:-1])
+        if not inner_tokens or not _all_tokens_are_release_tags(inner_tokens):
+            return False
+        pos = match.end()
+    return _is_allowlisted_bare_tail(tail[pos:])
 
 
 def _all_tokens_are_release_tags(tokens: Sequence[str]) -> bool:
@@ -262,42 +286,34 @@ def _strip_trailing_release_tags(tokens: list[str]) -> list[str]:
     return result
 
 
+def _is_dotted_release_tag_cluster(token: str) -> bool:
+    if "." not in token:
+        return False
+    parts = [part for part in token.split(".") if part]
+    return bool(parts) and _all_tokens_are_release_tags(parts)
+
+
 def _clean_title_segment(raw_segment: str) -> str | None:
     if not raw_segment or any(_is_unsafe_char(ch) for ch in raw_segment):
         return None
-    working = _strip_trailing_bracket_tags(raw_segment)
-    working = working.replace("_", " ")
+    working = _strip_trailing_bracket_tags(raw_segment).replace("_", " ").strip()
+    if not working:
+        return None
 
-    # Convert dots to spaces when dots act as word separators (no spaces present)
-    # or when stripping dotted release tags at the tail.
-    has_spaces = " " in working.strip()
-    if not has_spaces:
-        # Preserve acronyms/initials like "E.T." only if there are no release tags,
-        # otherwise split on dots to separate words and release tags cleanly.
-        tokens = [tok for tok in working.split(".") if tok]
-        tokens = _strip_trailing_release_tags(tokens)
-        candidate = " ".join(tokens)
+    if " " not in working:
+        tokens = _strip_trailing_release_tags(
+            [tok for tok in working.split(".") if tok]
+        )
     else:
-        raw_tokens = [tok for tok in working.split() if tok]
-        # Strip trailing dotted-tag clusters like "1080p.BluRay.H.264" attached after a space.
-        while raw_tokens:
-            last = raw_tokens[-1]
-            if "." in last:
-                sub = [t for t in last.split(".") if t]
-                if sub and _all_tokens_are_release_tags(sub):
-                    raw_tokens.pop()
-                    continue
-            break
-        raw_tokens = _strip_trailing_release_tags(raw_tokens)
-        candidate = " ".join(raw_tokens)
+        tokens = working.split()
+        while tokens and _is_dotted_release_tag_cluster(tokens[-1]):
+            tokens.pop()
+        tokens = _strip_trailing_release_tags(tokens)
 
-    # Trim stray surrounding separators after tag/year removal.
-    candidate = re.sub(r"\s+", " ", candidate).strip(" -_.")
+    candidate = re.sub(r"\s+", " ", " ".join(tokens)).strip(" -_.")
     if not candidate:
         return None
-    if len(candidate) > MAX_TITLE_CHARS:
-        candidate = candidate[:MAX_TITLE_CHARS].rstrip()
-    return candidate or None
+    return candidate[:MAX_TITLE_CHARS].rstrip() or None
 
 
 def normalize_match_title(title: str) -> str:
@@ -311,19 +327,9 @@ def normalize_match_title(title: str) -> str:
     return folded
 
 
-def parse_movie_filename(
-    filename: str,
-    *,
-    current_year: int | None = None,
-) -> ParsedFilename:
-    """Parse movie title and rightmost plausible explicit year (1888..current_year+1)."""
-    ref_year = _default_current_year() if current_year is None else current_year
-    max_year = ref_year + 1
-
-    stem = unicodedata.normalize("NFC", _strip_known_extension(filename))
-    if not stem or any(_is_unsafe_char(ch) for ch in stem):
-        return ParsedFilename(title=None, year=None, normalized_match_title=None)
-
+def _find_rightmost_plausible_year(
+    stem: str, *, max_year: int
+) -> tuple[re.Match[str] | None, int | None]:
     best_match: re.Match[str] | None = None
     best_year: int | None = None
     for match in _EXPLICIT_YEAR_RE.finditer(stem):
@@ -338,13 +344,49 @@ def parse_movie_filename(
         if MIN_MOVIE_YEAR <= year_val <= max_year:
             best_match = match
             best_year = year_val
+    return best_match, best_year
 
-    raw_title = stem[: best_match.start()] if best_match is not None else stem
-    title = _clean_title_segment(raw_title)
+
+def parse_movie_filename(
+    filename: str,
+    *,
+    current_year: int | None = None,
+) -> ParsedFilename:
+    """Parse movie title and rightmost plausible explicit year (1888..current_year+1)."""
+    ref_year = _default_current_year() if current_year is None else current_year
+    stem = unicodedata.normalize("NFC", _strip_known_extension(filename))
+    if not stem or any(_is_unsafe_char(ch) for ch in stem):
+        return ParsedFilename(title=None, year=None, normalized_match_title=None)
+
+    best_match, best_year = _find_rightmost_plausible_year(stem, max_year=ref_year + 1)
+
+    has_unrecognized_trailing = False
+    if best_match is None:
+        title = _clean_title_segment(stem)
+    else:
+        pre_title = _clean_title_segment(stem[: best_match.start()])
+        if pre_title is None:
+            return ParsedFilename(
+                title=None, year=best_year, normalized_match_title=None
+            )
+        post_year = stem[best_match.end() :]
+        if _is_allowlisted_post_year_tail(post_year):
+            title = pre_title
+        else:
+            post_title = _clean_title_segment(post_year) or post_year.strip()
+            combined = f"{pre_title} {post_title}" if post_title else pre_title
+            title = combined[:MAX_TITLE_CHARS].rstrip() or pre_title
+            has_unrecognized_trailing = True
+
     norm = normalize_match_title(title) if title is not None else None
     if not norm:
         return ParsedFilename(title=None, year=best_year, normalized_match_title=None)
-    return ParsedFilename(title=title, year=best_year, normalized_match_title=norm)
+    return ParsedFilename(
+        title=title,
+        year=best_year,
+        normalized_match_title=norm,
+        has_unrecognized_trailing=has_unrecognized_trailing,
+    )
 
 
 def decide_jellyfin_match(
@@ -358,6 +400,8 @@ def decide_jellyfin_match(
         return MatchOutcome(matched=False, review_reason="year_missing")
     if not search_result.ok:
         return MatchOutcome(matched=False, review_reason="metadata_unavailable")
+    if parsed.has_unrecognized_trailing:
+        return MatchOutcome(matched=False, review_reason="no_match")
 
     exact_matches = [
         item

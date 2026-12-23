@@ -54,7 +54,8 @@ CANARY_API_KEY = "canary-search-token-8888"
         ("1984 (1984).mkv", "1984", 1984),
         ("Orbit 2049 (2017).mkv", "Orbit 2049", 2017),
         ("Signal 1995 (2001).mkv", "Signal 1995", 2001),
-        ("Signal (2001) [2099].mkv", "Signal", 2001),
+        ("Signal (2001) [2099].mkv", "Signal [2099]", 2001),
+        ("Signal (2001) [1080p].mkv", "Signal", 2001),
         ("Signal.1999.2005.1080p.mkv", "Signal 1999", 2005),
         # No year -> year=None (review).
         ("1917.mkv", "1917", None),
@@ -449,3 +450,198 @@ def test_jellyfin_search_movies_loopback_protocol_and_outages(monkeypatch):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_jellyfin_search_parses_full_bounded_response_past_50_items(monkeypatch):
+    mode: dict = {"body": b"[]"}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(mode["body"])
+
+        def log_message(self, *_args):
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+
+    try:
+        cfg = load_config(
+            {
+                ENV_JELLYFIN_API_ORIGIN: f"http://127.0.0.1:{port}",
+                ENV_JELLYFIN_API_KEY: CANARY_API_KEY,
+            }
+        )
+        client = JellyfinClient(timeout=1.0)
+        parsed = parse_movie_filename("Amber Horizon (2001).mkv", current_year=2026)
+
+        # 51 entries with exact matches at indices 0 and 50 must not falsely prove uniqueness.
+        entries_ambiguous = [
+            {
+                "Name": "Amber Horizon",
+                "ProductionYear": 2001,
+                "ProviderIds": {"Tmdb": "100"},
+            },
+            *[
+                {
+                    "Name": f"Unrelated Entry {idx}",
+                    "ProductionYear": 2001,
+                    "ProviderIds": {"Tmdb": str(1000 + idx)},
+                }
+                for idx in range(1, 50)
+            ],
+            {
+                "Name": "Amber Horizon",
+                "ProductionYear": 2001,
+                "ProviderIds": {"Tmdb": "200"},
+            },
+        ]
+        mode["body"] = json.dumps(entries_ambiguous).encode("utf-8")
+        res_amb = client.search_movies(cfg, title="Amber Horizon", year=2001)
+        assert res_amb.ok is True
+        assert len(res_amb.items) == 51
+        outcome_amb = decide_jellyfin_match(parsed, res_amb)
+        assert outcome_amb.matched is False
+        assert outcome_amb.review_reason == "ambiguous_match"
+
+        # 51 entries with the sole exact match at index 50 must still be found.
+        entries_tail_unique = [
+            *[
+                {
+                    "Name": f"Unrelated Entry {idx}",
+                    "ProductionYear": 2001,
+                    "ProviderIds": {"Tmdb": str(2000 + idx)},
+                }
+                for idx in range(50)
+            ],
+            {
+                "Name": "Amber Horizon",
+                "ProductionYear": 2001,
+                "ProviderIds": {"Tmdb": "300"},
+            },
+        ]
+        mode["body"] = json.dumps(entries_tail_unique).encode("utf-8")
+        res_unique = client.search_movies(cfg, title="Amber Horizon", year=2001)
+        assert res_unique.ok is True
+        assert len(res_unique.items) == 51
+        outcome_unique = decide_jellyfin_match(parsed, res_unique)
+        assert outcome_unique.matched is True
+        assert outcome_unique.match is not None
+        assert outcome_unique.match.provider_id == "300"
+
+        # Responses exceeding the 512 KiB byte bound fail the whole search to review.
+        oversized_entries = [
+            {"Name": f"Oversized Filler Title {idx:05d}", "ProductionYear": 2001}
+            for idx in range(12000)
+        ]
+        mode["body"] = json.dumps(oversized_entries).encode("utf-8")
+        assert len(mode["body"]) > 512 * 1024
+        res_large = client.search_movies(cfg, title="Amber Horizon", year=2001)
+        assert res_large == JellyfinSearchResult(
+            ok=False, reason="jellyfin_response_too_large"
+        )
+        outcome_large = decide_jellyfin_match(parsed, res_large)
+        assert outcome_large.matched is False
+        assert outcome_large.review_reason == "metadata_unavailable"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+@pytest.mark.parametrize(
+    ("filename", "base_title", "year", "expect_diff_norm"),
+    [
+        ("Amber Horizon (1982) Final Cut.mkv", "Amber Horizon", 1982, True),
+        ("Glass Harbor (1979) fan edit.mkv", "Glass Harbor", 1979, True),
+        ("Silent Lantern (2001) Director's Cut.mkv", "Silent Lantern", 2001, True),
+        (
+            "Copper Meridian (2005) Unrelated Trailing Text.mkv",
+            "Copper Meridian",
+            2005,
+            True,
+        ),
+        ("Velvet Compass (2010) [Fan Edit].mkv", "Velvet Compass", 2010, True),
+        (
+            "Northward Signal (2012) Final Cut 1080p BluRay.mkv",
+            "Northward Signal",
+            2012,
+            True,
+        ),
+        (
+            "Amber.Horizon.2001.Special.Edition.1080p.mkv",
+            "Amber Horizon",
+            2001,
+            True,
+        ),
+        ("Amber Horizon (2001) 1080p-RELEASEGRP.mkv", "Amber Horizon", 2001, True),
+        ("Amber Horizon (2001) !!!.mkv", "Amber Horizon", 2001, False),
+    ],
+)
+def test_post_year_non_allowlisted_trailing_text_prevents_auto_match(
+    filename: str, base_title: str, year: int, expect_diff_norm: bool
+):
+    parsed = parse_movie_filename(filename, current_year=2026)
+    search_result = JellyfinSearchResult(
+        ok=True,
+        items=(
+            JellyfinMovieMatch(
+                title=base_title, year=year, provider_kind="tmdb", provider_id="77"
+            ),
+        ),
+    )
+    outcome = decide_jellyfin_match(parsed, search_result)
+    assert outcome.matched is False
+    assert outcome.review_reason == "no_match"
+    if expect_diff_norm:
+        assert parsed.normalized_match_title != normalize_match_title(base_title)
+
+
+@pytest.mark.parametrize(
+    ("filename", "expected_title", "expected_year"),
+    [
+        ("Amber Horizon (2001) 1080p BluRay.mkv", "Amber Horizon", 2001),
+        ("Amber Horizon (2001) [1080p] [BluRay].mkv", "Amber Horizon", 2001),
+        ("Amber Horizon (2001) (1080p WEB-DL).mkv", "Amber Horizon", 2001),
+        ("Amber.Horizon.2001.1080p.BluRay.x264.mkv", "Amber Horizon", 2001),
+        ("Amber Horizon (2001) - 1080p - Remastered.mkv", "Amber Horizon", 2001),
+        ("Amber Horizon (2001) Extended.mkv", "Amber Horizon", 2001),
+        (
+            "Amber.Horizon.2001.2160p.UHD.BluRay.HEVC.10bit.HDR10.DTS.HD.MA.5.1.mkv",
+            "Amber Horizon",
+            2001,
+        ),
+    ],
+)
+def test_post_year_allowlisted_release_tags_still_auto_match(
+    filename: str, expected_title: str, expected_year: int
+):
+    parsed = parse_movie_filename(filename, current_year=2026)
+    assert parsed.title == expected_title
+    assert parsed.year == expected_year
+    outcome = decide_jellyfin_match(
+        parsed,
+        JellyfinSearchResult(
+            ok=True,
+            items=(
+                JellyfinMovieMatch(
+                    title=expected_title,
+                    year=expected_year,
+                    provider_kind="tmdb",
+                    provider_id="88",
+                ),
+            ),
+        ),
+    )
+    assert outcome.matched is True
+    assert outcome.review_reason is None
