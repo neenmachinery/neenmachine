@@ -245,8 +245,24 @@ export function isPostMedia(value: unknown): value is TimelinePostMedia {
     isPlainObject(value)
     && isHex32(value.artifact_id)
     && isBoundedString(value.alt, 1, MAX_ALT_LEN)
+    && value.alt.trim().length > 0
     && value.raw_url === expectedArtifactRawUrl(value.artifact_id)
   )
+}
+
+function hasUniqueMediaIds(media: readonly TimelinePostMedia[]): boolean {
+  const seen = new Set<string>()
+  for (const item of media) {
+    if (seen.has(item.artifact_id)) return false
+    seen.add(item.artifact_id)
+  }
+  return true
+}
+
+export function profileInitial(profile: Pick<TimelineProfileSummary, 'display_name' | 'handle'>): string {
+  const source = profile.display_name.trim() || profile.handle.trim()
+  const first = Array.from(source)[0]
+  return first ? first.toUpperCase() : '?'
 }
 
 export function isReplySummary(value: unknown): value is TimelineReplySummary {
@@ -271,6 +287,7 @@ export function isPost(value: unknown): value is TimelinePost {
     && Array.isArray(value.media)
     && value.media.length <= MAX_MEDIA
     && value.media.every(isPostMedia)
+    && hasUniqueMediaIds(value.media)
     && (value.reply_to === null || isReplySummary(value.reply_to))
     && isTimestamp(value.created_at)
   )

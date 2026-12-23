@@ -81,18 +81,22 @@ def _load_cli_module():
 @pytest.fixture
 def fake(tmp_path):
     replies: deque[tuple[int | None, bytes | dict | None, dict[str, str]]] = deque()
-    requests: list[tuple[str, str, str | None, str | None, dict | None]] = []
+    requests: list[tuple[str, str, str | None, str | None, dict | bytes | None]] = []
 
     class Handler(BaseHTTPRequestHandler):
         def handle_request(self):
             raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            parsed = json.loads(raw) if raw else None
+            content_type = self.headers.get("Content-Type")
+            if raw and (content_type or "").startswith("application/json"):
+                parsed: dict | bytes | None = json.loads(raw)
+            else:
+                parsed = raw if raw else None
             requests.append(
                 (
                     self.command,
                     self.path,
                     self.headers.get("X-Neenmachine-Author"),
-                    self.headers.get("Content-Type"),
+                    content_type,
                     parsed,
                 )
             )
@@ -793,3 +797,523 @@ def test_end_to_end_cli_against_scratch_timeline_service(tmp_path):
     assert "slice 2 canary post body" not in log_text
     assert "release tracker updated" not in log_text
     assert "example.invalid" not in log_text
+
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRfake-png-payload"
+JPEG_BYTES = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01fake-jpeg-payload"
+WEBP_BYTES = b"RIFF\x18\x00\x00\x00WEBPVP8 \x0c\x00\x00\x00fake-webp"
+
+
+def _parse_multipart_file_part(content_type: str | None, raw: bytes):
+    from python_multipart import MultipartParser
+    from python_multipart.multipart import parse_options_header
+
+    assert content_type is not None
+    media_type, options = parse_options_header(content_type.encode("ascii"))
+    assert media_type == b"multipart/form-data"
+    boundary = options[b"boundary"]
+    headers: dict[bytes, bytes] = {}
+    field = bytearray()
+    value = bytearray()
+    parts: list[tuple[dict[bytes, bytes], bytes]] = []
+    part_data = bytearray()
+    finished = False
+
+    def on_header_end():
+        headers[bytes(field).lower()] = bytes(value)
+        field.clear()
+        value.clear()
+
+    def on_part_end():
+        parts.append((dict(headers), bytes(part_data)))
+        headers.clear()
+        part_data.clear()
+
+    def on_end():
+        nonlocal finished
+        finished = True
+
+    parser = MultipartParser(
+        boundary,
+        {
+            "on_header_field": lambda d, s, e: field.extend(d[s:e]),
+            "on_header_value": lambda d, s, e: value.extend(d[s:e]),
+            "on_header_end": on_header_end,
+            "on_part_data": lambda d, s, e: part_data.extend(d[s:e]),
+            "on_part_end": on_part_end,
+            "on_end": on_end,
+        },
+    )
+    parser.write(raw)
+    assert finished
+    assert len(parts) == 1
+    part_headers, data = parts[0]
+    disp, params = parse_options_header(part_headers[b"content-disposition"])
+    assert disp == b"form-data"
+    assert params[b"name"] == b"file"
+    return (
+        params[b"filename"].decode("ascii"),
+        part_headers[b"content-type"].decode("ascii"),
+        data,
+    )
+
+
+def test_cli_media_argument_pairing_and_file_validation(fake):
+    _origin, requests, _reply, run, tmp_path = fake
+    png = tmp_path / "good.png"
+    png.write_bytes(PNG_BYTES)
+
+    # Pairing mismatches, >4 images, invalid alt, and mutually exclusive avatar flags fail locally.
+    for args, expected_code in [
+        (
+            ["post", "--profile", "alpha", "--text", "hi", "--image", str(png)],
+            "invalid_media",
+        ),
+        (
+            ["post", "--profile", "alpha", "--text", "hi", "--alt", "orphan"],
+            "invalid_media",
+        ),
+        (
+            [
+                "post",
+                "--profile",
+                "alpha",
+                "--text",
+                "hi",
+                "--image",
+                str(png),
+                "--image",
+                str(png),
+                "--alt",
+                "only one",
+            ],
+            "invalid_media",
+        ),
+        (
+            [
+                "post",
+                "--profile",
+                "alpha",
+                "--text",
+                "hi",
+                "--image",
+                str(png),
+                "--alt",
+                "one",
+                "--alt",
+                "two",
+            ],
+            "invalid_media",
+        ),
+        (
+            [
+                "post",
+                "--profile",
+                "alpha",
+                "--text",
+                "hi",
+                *(
+                    x
+                    for i in range(5)
+                    for x in ("--image", str(png), "--alt", f"img {i}")
+                ),
+            ],
+            "invalid_media",
+        ),
+        (
+            [
+                "post",
+                "--profile",
+                "alpha",
+                "--text",
+                "hi",
+                "--image",
+                str(png),
+                "--alt",
+                "   ",
+            ],
+            "invalid_media",
+        ),
+        (
+            [
+                "post",
+                "--profile",
+                "alpha",
+                "--text",
+                "hi",
+                "--image",
+                str(png),
+                "--alt",
+                "a" * 501,
+            ],
+            "invalid_media",
+        ),
+        (
+            [
+                "post",
+                "--profile",
+                "alpha",
+                "--text",
+                "hi",
+                "--image",
+                str(png),
+                "--alt",
+                "bad\x1b[31malt",
+            ],
+            "invalid_media",
+        ),
+        (
+            [
+                "profile",
+                "put",
+                "alpha",
+                "--display-name",
+                "Alpha",
+                "--avatar",
+                str(png),
+                "--avatar-artifact",
+                AVATAR_ID,
+            ],
+            "usage",
+        ),
+    ]:
+        proc = run(*args)
+        assert proc.returncode == 2, f"expected exit 2 for {args}: {proc.stdout}"
+        assert json.loads(proc.stdout)["code"] == expected_code
+
+    # Symlink, directory, empty file, oversize file, and bad magic all fail locally before any upload.
+    link = tmp_path / "link.png"
+    link.symlink_to(png)
+    subdir = tmp_path / "adir"
+    subdir.mkdir()
+    empty = tmp_path / "empty.png"
+    empty.write_bytes(b"")
+    oversize = tmp_path / "oversize.png"
+    with oversize.open("wb") as stream:
+        stream.write(PNG_BYTES)
+        stream.truncate(20 * 1024 * 1024 + 1)
+    html_fake = tmp_path / "fake.png"
+    html_fake.write_bytes(b"<!doctype html><script>alert(1)</script>")
+    gif_fake = tmp_path / "anim.gif"
+    gif_fake.write_bytes(b"GIF89a\x01\x00\x01\x00")
+    heic_fake = tmp_path / "photo.heic"
+    heic_fake.write_bytes(b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00")
+
+    for bad_path in (
+        tmp_path / "missing.png",
+        link,
+        subdir,
+        empty,
+        oversize,
+        html_fake,
+        gif_fake,
+        heic_fake,
+    ):
+        proc = run(
+            "post",
+            "--profile",
+            "alpha",
+            "--text",
+            "hi",
+            "--image",
+            str(png),
+            "--alt",
+            "first valid",
+            "--image",
+            str(bad_path),
+            "--alt",
+            "second invalid",
+        )
+        assert proc.returncode == 2, f"expected exit 2 for {bad_path}: {proc.stdout}"
+        assert json.loads(proc.stdout)["code"] == "invalid_image"
+
+    # Profile --avatar also rejects symlinks and bad magic before any upload.
+    bad_avatar = run(
+        "profile",
+        "put",
+        "alpha",
+        "--display-name",
+        "Alpha",
+        "--avatar",
+        str(link),
+    )
+    assert bad_avatar.returncode == 2
+    assert json.loads(bad_avatar.stdout)["code"] == "invalid_image"
+    assert requests == []
+
+
+def test_cli_multipart_upload_shape_artifact_validation_and_leftover_ids(fake):
+    origin, requests, reply, run, tmp_path = fake
+    jpg = tmp_path / 'tricky "name".html'
+    jpg.write_bytes(JPEG_BYTES)
+    png = tmp_path / "chart.png"
+    png.write_bytes(PNG_BYTES)
+    webp = tmp_path / "diagram.webp"
+    webp.write_bytes(WEBP_BYTES)
+
+    id1, id2, id3 = "1" * 32, "2" * 32, "3" * 32
+    post_with_media = {
+        **POST_BODY,
+        "media": [
+            {
+                "artifact_id": id1,
+                "alt": "first shot",
+                "raw_url": f"/artifacts/api/files/{id1}/raw",
+            },
+            {
+                "artifact_id": id2,
+                "alt": "second shot",
+                "raw_url": f"/artifacts/api/files/{id2}/raw",
+            },
+            {
+                "artifact_id": id3,
+                "alt": "third shot",
+                "raw_url": f"/artifacts/api/files/{id3}/raw",
+            },
+        ],
+    }
+
+    # 1. Three-image upload (JPEG/PNG/WebP) with sanitized filenames and exact multipart wire format.
+    reply(
+        {"id": id1, "kind": "image", "raw_url": f"/artifacts/api/files/{id1}/raw"},
+        status=201,
+    )
+    reply(
+        {"id": id2, "kind": "image", "raw_url": f"/artifacts/api/files/{id2}/raw"},
+        status=201,
+    )
+    reply({"id": id3, "kind": "image"}, status=201)
+    reply(post_with_media, status=201)
+
+    posted = run(
+        "post",
+        "--profile",
+        "alpha",
+        "--text",
+        "three prepared images",
+        "--image",
+        str(jpg),
+        "--alt",
+        "first shot",
+        "--image",
+        str(png),
+        "--alt",
+        "second shot",
+        "--image",
+        str(webp),
+        "--alt",
+        "third shot",
+        flags=["--server", origin, "--as", "bot"],
+    )
+    assert posted.returncode == 0, posted.stdout + posted.stderr
+    assert f"[image {id1}] first shot" in posted.stdout
+    assert f"[image {id3}] third shot" in posted.stdout
+
+    assert len(requests) == 4
+    upload_specs = [
+        ("tricky_name.jpg", "image/jpeg", JPEG_BYTES),
+        ("chart.png", "image/png", PNG_BYTES),
+        ("diagram.webp", "image/webp", WEBP_BYTES),
+    ]
+    for idx, (exp_name, exp_mime, exp_bytes) in enumerate(upload_specs):
+        method, path, author, content_type, raw_body = requests[idx]
+        assert (method, path, author) == ("POST", "/artifacts/api/files", "bot")
+        assert isinstance(raw_body, bytes)
+        assert _parse_multipart_file_part(content_type, raw_body) == (
+            exp_name,
+            exp_mime,
+            exp_bytes,
+        )
+
+    assert requests[3] == (
+        "POST",
+        "/timeline/api/posts",
+        "bot",
+        "application/json",
+        {
+            "profile": "alpha",
+            "body": "three prepared images",
+            "media": [
+                {"artifact_id": id1, "alt": "first shot"},
+                {"artifact_id": id2, "alt": "second shot"},
+                {"artifact_id": id3, "alt": "third shot"},
+            ],
+        },
+    )
+
+    # 2. profile put --avatar uploads multipart then sends avatar_artifact_id (no author when unset).
+    requests.clear()
+    reply(
+        {
+            "id": AVATAR_ID,
+            "kind": "image",
+            "raw_url": f"/artifacts/api/files/{AVATAR_ID}/raw",
+        },
+        status=201,
+    )
+    reply(PROFILE_BODY, status=201)
+    prof = run(
+        "profile",
+        "put",
+        "alpha",
+        "--display-name",
+        "Alpha Bot",
+        "--avatar",
+        str(png),
+        flags=["--server", origin, "--json"],
+    )
+    assert prof.returncode == 0, prof.stdout + prof.stderr
+    assert requests[0][0:3] == ("POST", "/artifacts/api/files", None)
+    assert requests[1] == (
+        "PUT",
+        "/timeline/api/profiles/alpha",
+        None,
+        "application/json",
+        {"display_name": "Alpha Bot", "avatar_artifact_id": AVATAR_ID},
+    )
+
+    # 3. Invalid returned artifact responses are rejected (exit 6) without calling timeline.
+    for bad_artifact in [
+        {"id": "A" * 32, "kind": "image"},
+        {"id": "short", "kind": "image"},
+        {"id": id1, "kind": "html"},
+        {"id": id1, "kind": "other"},
+        {"id": id1, "kind": "image", "raw_url": f"/artifacts/api/files/{id2}/raw"},
+    ]:
+        requests.clear()
+        reply(bad_artifact, status=201)
+        proc = run(
+            "post",
+            "--profile",
+            "alpha",
+            "--text",
+            "bad upload",
+            "--image",
+            str(png),
+            "--alt",
+            "desc",
+        )
+        assert proc.returncode == 6
+        assert json.loads(proc.stdout)["code"] == "invalid_artifact_response"
+        assert len(requests) == 1
+
+    # 4. Final post failure after uploading 2 images reports both leftover IDs and deletes nothing.
+    requests.clear()
+    reply({"id": id1, "kind": "image"}, status=201)
+    reply({"id": id2, "kind": "image"}, status=201)
+    reply({"code": "profile_not_found", "detail": "profile was not found."}, status=404)
+    failed_json = run(
+        "post",
+        "--profile",
+        "missing",
+        "--text",
+        "will fail",
+        "--image",
+        str(png),
+        "--alt",
+        "one",
+        "--image",
+        str(webp),
+        "--alt",
+        "two",
+    )
+    assert failed_json.returncode == 3
+    err = json.loads(failed_json.stdout)
+    assert err["uploaded_artifact_ids"] == [id1, id2]
+    assert id1 in err["detail"] and id2 in err["detail"]
+    assert all(req[0] != "DELETE" for req in requests)
+
+    # Same in human mode: leftover IDs appear on stderr.
+    reply({"id": id1, "kind": "image"}, status=201)
+    reply({"code": "invalid_request", "detail": "body: too long"}, status=422)
+    failed_human = run(
+        "post",
+        "--profile",
+        "alpha",
+        "--text",
+        "too long",
+        "--image",
+        str(png),
+        "--alt",
+        "one",
+        flags=["--server", origin],
+    )
+    assert failed_human.returncode == 1
+    assert id1 in failed_human.stderr
+
+    # 5. Failure on profile put --avatar (409 stale_update) reports uploaded avatar id + current.
+    reply({"id": id3, "kind": "image"}, status=201)
+    reply(
+        {"code": "stale_update", "detail": "stale version", "current": PROFILE_BODY},
+        status=409,
+    )
+    avatar_conflict = run(
+        "profile",
+        "put",
+        "alpha",
+        "--display-name",
+        "Alpha",
+        "--avatar",
+        str(png),
+    )
+    assert avatar_conflict.returncode == 4
+    conflict_err = json.loads(avatar_conflict.stdout)
+    assert conflict_err["uploaded_artifact_ids"] == [id3]
+    assert conflict_err["current"] == PROFILE_BODY
+
+    # 6. Redirect on artifact upload is rejected without following and reports any earlier uploaded id.
+    reply({"id": id1, "kind": "image"}, status=201)
+    reply(b"redirect", status=302, Location="http://127.0.0.1:1/elsewhere")
+    redir = run(
+        "post",
+        "--profile",
+        "alpha",
+        "--text",
+        "redirect mid-upload",
+        "--image",
+        str(png),
+        "--alt",
+        "one",
+        "--image",
+        str(webp),
+        "--alt",
+        "two",
+    )
+    assert redir.returncode == 6
+    redir_err = json.loads(redir.stdout)
+    assert redir_err["code"] == "redirect_rejected"
+    assert redir_err["uploaded_artifact_ids"] == [id1]
+
+    # 7. Malformed response media shape from timeline is rejected (exit 6).
+    for bad_media in [
+        [
+            {
+                "artifact_id": id1,
+                "alt": "ok",
+                "raw_url": f"/artifacts/api/files/{id2}/raw",
+            }
+        ],
+        [
+            {
+                "artifact_id": id1,
+                "alt": "   ",
+                "raw_url": f"/artifacts/api/files/{id1}/raw",
+            }
+        ],
+        [
+            {
+                "artifact_id": id1,
+                "alt": "a",
+                "raw_url": f"/artifacts/api/files/{id1}/raw",
+            },
+            {
+                "artifact_id": id1,
+                "alt": "b",
+                "raw_url": f"/artifacts/api/files/{id1}/raw",
+            },
+        ],
+    ]:
+        reply({"posts": [{**POST_BODY, "media": bad_media}], "next_cursor": None})
+        bad_list = run("list")
+        assert bad_list.returncode == 6
+        assert json.loads(bad_list.stdout)["code"] == "invalid_response"

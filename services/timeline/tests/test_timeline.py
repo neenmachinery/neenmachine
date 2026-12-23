@@ -1072,7 +1072,6 @@ def test_post_create_validation_boundaries_links_replies_and_outbox_counts():
                 "links": ["https://example.invalid/" + "a" * 2048],
             },
             {"profile": "alpha", "body": "ok", "reply_to": "not-hex"},
-            {"profile": "alpha", "body": "ok", "media": []},
             {"profile": "alpha", "body": "ok", "secret_canary_field": "val"},
         ]
         for payload in invalid_payloads:
@@ -1999,3 +1998,190 @@ def test_post_links_enforce_shared_lexical_url_contract_table():
         assert surrogate.status_code == 422
         assert surrogate.headers["cache-control"] == "no-store"
         assert surrogate.json()["code"] == "invalid_request"
+
+
+def test_post_media_validation_ordering_atomicity_and_log_nondisclosure():
+    media_ids = [_hex32(101), _hex32(102), _hex32(103), _hex32(104), _hex32(105)]
+    alt_canary = "SECRET_ALT_CANARY_DO_NOT_LOG"
+    emoji_alt_500 = "\U0001f680" * 500
+    with TestClient(app, raise_server_exceptions=False) as client:
+        assert (
+            client.put(
+                "/timeline/api/profiles/alpha",
+                json={"display_name": "Alpha", "avatar_artifact_id": _hex32(200)},
+            ).status_code
+            == 201
+        )
+
+        # Explicit empty media list is accepted.
+        empty_media = client.post(
+            "/timeline/api/posts",
+            json={"profile": "alpha", "body": "no images", "media": []},
+        )
+        assert empty_media.status_code == 201
+        assert empty_media.json()["media"] == []
+
+        # Up to 4 ordered media items with required normalized alt text and computed raw_url.
+        created = client.post(
+            "/timeline/api/posts",
+            json={
+                "profile": "alpha",
+                "body": "four attached charts",
+                "media": [
+                    {
+                        "artifact_id": media_ids[0],
+                        "alt": f"  {alt_canary}\r\nline 2\tcol  ",
+                    },
+                    {"artifact_id": media_ids[1], "alt": "x"},
+                    {"artifact_id": media_ids[2], "alt": emoji_alt_500},
+                    {"artifact_id": media_ids[3], "alt": "fourth chart"},
+                ],
+            },
+        )
+        assert created.status_code == 201
+        post_data = created.json()
+        expected_media = [
+            {
+                "artifact_id": media_ids[0],
+                "alt": f"{alt_canary}\nline 2\tcol",
+                "raw_url": f"/artifacts/api/files/{media_ids[0]}/raw",
+            },
+            {
+                "artifact_id": media_ids[1],
+                "alt": "x",
+                "raw_url": f"/artifacts/api/files/{media_ids[1]}/raw",
+            },
+            {
+                "artifact_id": media_ids[2],
+                "alt": emoji_alt_500,
+                "raw_url": f"/artifacts/api/files/{media_ids[2]}/raw",
+            },
+            {
+                "artifact_id": media_ids[3],
+                "alt": "fourth chart",
+                "raw_url": f"/artifacts/api/files/{media_ids[3]}/raw",
+            },
+        ]
+        assert post_data["media"] == expected_media
+        assert post_data["profile"]["avatar_artifact_id"] == _hex32(200)
+        assert (
+            post_data["profile"]["avatar_url"]
+            == f"/artifacts/api/files/{_hex32(200)}/raw"
+        )
+
+        # Feed and permalink preserve exact media ordering and raw_url shape.
+        listed = client.get("/timeline/api/posts?limit=1").json()
+        assert listed["posts"][0]["media"] == expected_media
+        detail = client.get(f"/timeline/api/posts/{post_data['id']}").json()
+        assert detail["post"]["media"] == expected_media
+
+        # Reject invalid media counts, duplicates, missing/invalid alt, bad artifact ids, extra keys.
+        invalid_media_payloads = [
+            {
+                "profile": "alpha",
+                "body": "too many",
+                "media": [
+                    {"artifact_id": mid, "alt": f"img {idx}"}
+                    for idx, mid in enumerate(media_ids)
+                ],
+            },
+            {
+                "profile": "alpha",
+                "body": "dup",
+                "media": [
+                    {"artifact_id": media_ids[0], "alt": "first"},
+                    {"artifact_id": media_ids[0], "alt": "duplicate"},
+                ],
+            },
+            {
+                "profile": "alpha",
+                "body": "missing alt",
+                "media": [{"artifact_id": media_ids[0]}],
+            },
+            {
+                "profile": "alpha",
+                "body": "empty alt",
+                "media": [{"artifact_id": media_ids[0], "alt": ""}],
+            },
+            {
+                "profile": "alpha",
+                "body": "blank alt",
+                "media": [{"artifact_id": media_ids[0], "alt": "   \n\t  "}],
+            },
+            {
+                "profile": "alpha",
+                "body": "long alt",
+                "media": [{"artifact_id": media_ids[0], "alt": "a" * 501}],
+            },
+            {
+                "profile": "alpha",
+                "body": "control alt",
+                "media": [{"artifact_id": media_ids[0], "alt": "bad\x1b[31malt"}],
+            },
+            {
+                "profile": "alpha",
+                "body": "bidi alt",
+                "media": [{"artifact_id": media_ids[0], "alt": "bad\u202ealt"}],
+            },
+            {
+                "profile": "alpha",
+                "body": "upper id",
+                "media": [{"artifact_id": "A" * 32, "alt": "ok"}],
+            },
+            {
+                "profile": "alpha",
+                "body": "short id",
+                "media": [{"artifact_id": "abc", "alt": "ok"}],
+            },
+            {
+                "profile": "alpha",
+                "body": "extra key",
+                "media": [
+                    {
+                        "artifact_id": media_ids[0],
+                        "alt": "ok",
+                        "raw_url": f"/artifacts/api/files/{media_ids[0]}/raw",
+                    }
+                ],
+            },
+        ]
+        for payload in invalid_media_payloads:
+            bad = client.post("/timeline/api/posts", json=payload)
+            assert bad.status_code == 422, f"expected 422 for {payload}"
+            assert bad.json()["code"] == "invalid_request"
+            assert bad.headers["cache-control"] == "no-store"
+
+        # Atomic rollback when post_media insert fails mid-write.
+        with closing(connect("timeline")) as db:
+            db.execute(
+                "CREATE TRIGGER fail_second_media BEFORE INSERT ON post_media "
+                "WHEN NEW.position = 1 BEGIN SELECT RAISE(ABORT, 'injected media failure'); END"
+            )
+            db.commit()
+
+        failed = client.post(
+            "/timeline/api/posts",
+            json={
+                "profile": "alpha",
+                "body": "rollback media write",
+                "media": [
+                    {"artifact_id": media_ids[0], "alt": "one"},
+                    {"artifact_id": media_ids[1], "alt": "two"},
+                ],
+            },
+        )
+        assert failed.status_code == 500
+        assert failed.headers["cache-control"] == "no-store"
+
+    with closing(connect("timeline")) as db:
+        assert db.execute("SELECT count(1) FROM posts").fetchone()[0] == 2
+        assert db.execute("SELECT count(1) FROM post_media").fetchone()[0] == 4
+        events = db.execute("SELECT metadata_json FROM activity_events").fetchall()
+        assert len(events) == 2
+        for row in events:
+            assert alt_canary not in row["metadata_json"]
+            assert media_ids[0] not in row["metadata_json"]
+
+    log_text = (log_dir() / "timeline.log").read_text(encoding="utf-8")
+    assert alt_canary not in log_text
+    assert emoji_alt_500 not in log_text

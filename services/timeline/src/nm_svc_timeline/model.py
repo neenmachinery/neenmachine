@@ -419,6 +419,12 @@ BodyStr = Annotated[
         lambda value: _normalize_multiline(value, min_len=1, max_len=MAX_BODY_LEN)
     ),
 ]
+AltStr = Annotated[
+    str,
+    AfterValidator(
+        lambda value: _normalize_multiline(value, min_len=1, max_len=MAX_ALT_LEN)
+    ),
+]
 VersionInt = Annotated[int, Field(ge=1, le=MAX_INTEGER)]
 
 
@@ -429,18 +435,28 @@ class ProfileUpsertRequest(StrictModel):
     expected_version: VersionInt | None = None
 
 
+class PostMediaInput(StrictModel):
+    artifact_id: Hex32Str
+    alt: AltStr
+
+
 class PostCreateRequest(StrictModel):
     profile: HandleStr
     body: BodyStr
     links: Annotated[list[LinkUrlStr], Field(max_length=MAX_LINKS)] = Field(
         default_factory=list
     )
+    media: Annotated[list[PostMediaInput], Field(max_length=MAX_MEDIA)] = Field(
+        default_factory=list
+    )
     reply_to: Hex32Str | None = None
 
     @model_validator(mode="after")
-    def check_unique_links(self) -> PostCreateRequest:
+    def check_unique_items(self) -> PostCreateRequest:
         if len(set(self.links)) != len(self.links):
             raise ValueError("links must be unique")
+        if len({item.artifact_id for item in self.media}) != len(self.media):
+            raise ValueError("media artifact_id values must be unique")
         return self
 
 

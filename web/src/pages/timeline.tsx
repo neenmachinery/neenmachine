@@ -12,6 +12,7 @@ import {
   mergePostPages,
   postDetailQueryOptions,
   postsInfiniteQueryOptions,
+  profileInitial,
   profileQueryOptions,
   profilesQueryOptions,
   TIMELINE_BASE,
@@ -20,8 +21,10 @@ import {
   timelinePostHref,
   timelineProfileHref,
   type TimelinePost,
+  type TimelinePostMedia,
   type TimelinePostPage,
   type TimelineProfile,
+  type TimelineProfileSummary,
 } from './timelineApi'
 
 const columnClass = 'timeline-page mx-auto box-border w-full max-w-[720px] px-gutter pt-6 pb-16 max-[700px]:pt-3'
@@ -43,6 +46,176 @@ function fullTimestamp(iso: string): string {
   return Number.isFinite(at.getTime()) ? date.format(at) : iso
 }
 
+const avatarSizeClass = {
+  compact: 'size-7 text-xs',
+  row: 'size-10 text-sm max-[700px]:size-9',
+  header: 'size-16 text-xl max-[700px]:size-14 max-[700px]:text-lg',
+} as const
+
+function ProfileAvatar({
+  profile,
+  size = 'row',
+}: {
+  profile: TimelineProfileSummary
+  size?: keyof typeof avatarSizeClass
+}) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
+  const sizeClass = avatarSizeClass[size]
+  const showImage = profile.avatar_url !== null && failedUrl !== profile.avatar_url
+
+  if (showImage && profile.avatar_url !== null) {
+    return (
+      <img
+        src={profile.avatar_url}
+        alt=""
+        aria-hidden="true"
+        loading="lazy"
+        decoding="async"
+        data-avatar-img=""
+        onError={() => setFailedUrl(profile.avatar_url)}
+        className={`${sizeClass} block shrink-0 border border-line-strong bg-stripe object-cover`}
+      />
+    )
+  }
+
+  return (
+    <div
+      aria-hidden="true"
+      data-avatar-fallback=""
+      className={`${sizeClass} flex shrink-0 items-center justify-center border border-line-strong bg-stripe font-mono font-medium text-muted select-none`}
+    >
+      {profileInitial(profile)}
+    </div>
+  )
+}
+
+function PostMediaItem({
+  item,
+  count,
+  index,
+  compact,
+}: {
+  item: TimelinePostMedia
+  count: number
+  index: number
+  compact: boolean
+}) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
+  const unavailable = failedUrl === item.raw_url
+  const isSingle = count === 1
+  const isTallLead = count === 3 && index === 0
+
+  if (unavailable) {
+    return (
+      <div
+        role="img"
+        aria-label={`image unavailable: ${item.alt}`}
+        data-media-unavailable={item.artifact_id}
+        className={
+          isSingle
+            ? 'flex min-h-[44px] w-full items-center border border-line-strong bg-stripe px-3 py-2 font-mono text-xs text-muted'
+            : `flex min-w-0 items-center justify-center border border-line-strong bg-stripe px-3 py-2 text-center font-mono text-xs text-muted ${isTallLead ? 'row-span-2 h-full min-h-[56px]' : 'min-h-[56px]'}`
+        }
+      >
+        <span>image unavailable</span>
+      </div>
+    )
+  }
+
+  if (isSingle) {
+    return (
+      <a
+        href={item.raw_url}
+        rel="noreferrer"
+        data-media-link={item.artifact_id}
+        className={`${focusStyle} block w-fit max-w-full min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse [@media(max-width:700px)]:min-h-target-coarse [@media(max-width:700px)]:min-w-target-coarse`}
+      >
+        <span className="flex max-w-full items-center justify-center overflow-hidden border border-line-strong bg-stripe">
+          <img
+            src={item.raw_url}
+            alt={item.alt}
+            loading="lazy"
+            decoding="async"
+            onError={() => setFailedUrl(item.raw_url)}
+            className={
+              compact
+                ? 'block h-auto max-h-[240px] max-w-full object-contain'
+                : 'block h-auto max-h-[420px] max-[700px]:max-h-[320px] max-w-full object-contain'
+            }
+          />
+        </span>
+      </a>
+    )
+  }
+
+  const isThreeSecondary = count === 3 && index > 0
+
+  return (
+    <a
+      href={item.raw_url}
+      rel="noreferrer"
+      data-media-link={item.artifact_id}
+      className={`${focusStyle} block min-w-0 min-h-target-coarse ${isTallLead ? 'row-span-2 h-full' : ''}`}
+    >
+      <span
+        className={`relative block w-full overflow-hidden border border-line-strong bg-stripe ${
+          isTallLead
+            ? compact
+              ? 'h-full min-h-[120px] max-h-[326px]'
+              : 'h-full min-h-[160px] max-h-[414px] max-[700px]:min-h-[120px]'
+            : isThreeSecondary
+              ? compact
+                ? 'aspect-[4/3] max-h-[160px]'
+                : 'aspect-[4/3] max-h-[204px]'
+              : compact
+                ? 'aspect-[4/3] max-h-[160px]'
+                : 'aspect-[4/3] max-h-[240px]'
+        }`}
+      >
+        <img
+          src={item.raw_url}
+          alt={item.alt}
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailedUrl(item.raw_url)}
+          className="absolute inset-0 block h-full w-full object-contain"
+        />
+      </span>
+    </a>
+  )
+}
+
+function PostMediaGrid({
+  media,
+  compact,
+}: {
+  media: readonly TimelinePostMedia[]
+  compact: boolean
+}) {
+  if (media.length === 0) return null
+  return (
+    <div
+      data-timeline-media=""
+      data-media-count={media.length}
+      className={
+        media.length === 1
+          ? 'mt-2.5 min-w-0'
+          : 'mt-2.5 grid min-w-0 grid-cols-2 gap-1.5'
+      }
+    >
+      {media.map((item, index) => (
+        <PostMediaItem
+          key={item.artifact_id}
+          item={item}
+          count={media.length}
+          index={index}
+          compact={compact}
+        />
+      ))}
+    </div>
+  )
+}
+
 function PostRow({
   post,
   nowMs,
@@ -62,59 +235,69 @@ function PostRow({
     <article
       id={`post-${post.id}`}
       data-post-id={post.id}
-      className={compact ? 'min-w-0' : selected ? 'min-w-0 py-4 border-b border-line-strong' : 'min-w-0 py-4'}
+      className={
+        compact
+          ? 'grid min-w-0 grid-cols-[28px_minmax(0,1fr)] items-start gap-x-2.5'
+          : selected
+            ? 'grid min-w-0 grid-cols-[40px_minmax(0,1fr)] max-[700px]:grid-cols-[36px_minmax(0,1fr)] items-start gap-x-3 border-b border-line-strong py-4'
+            : 'grid min-w-0 grid-cols-[40px_minmax(0,1fr)] max-[700px]:grid-cols-[36px_minmax(0,1fr)] items-start gap-x-3 py-4'
+      }
     >
-      <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-        <Link
-          to={timelineProfileHref(post.profile.handle)}
-          className={`${focusStyle} inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 text-fg no-underline hover:underline ${touchLinkClass}`}
-        >
-          <span className="font-mono text-sm font-medium text-fg wrap-anywhere">{post.profile.display_name}</span>
-          <span className="font-mono text-xs text-muted wrap-anywhere">@{post.profile.handle}</span>
-        </Link>
-        <span aria-hidden="true" className="font-mono text-xs text-muted">·</span>
-        <Link
-          to={timelinePostHref(post.id)}
-          data-post-permalink=""
-          aria-label={full}
-          className={`${focusStyle} inline-flex items-center font-mono text-2xs text-muted no-underline hover:underline ${touchLinkClass} [@media(max-width:700px),(pointer:coarse)]:min-w-target-coarse`}
-        >
-          <time dateTime={post.created_at} title={full}>{compactWhen}</time>
-        </Link>
-      </header>
-      {showReplyContext && post.reply_to && (
-        <p className="mt-1 mb-0 min-w-0 font-mono text-2xs text-muted wrap-anywhere">
+      <ProfileAvatar profile={post.profile} size={compact ? 'compact' : 'row'} />
+      <div className="min-w-0">
+        <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
           <Link
-            to={timelinePostHref(post.reply_to.id)}
-            className={`${focusStyle} inline-flex max-w-full items-center text-muted no-underline hover:text-fg hover:underline ${touchLinkClass}`}
+            to={timelineProfileHref(post.profile.handle)}
+            className={`${focusStyle} inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 text-fg no-underline hover:underline ${touchLinkClass}`}
           >
-            reply to @{post.reply_to.profile.handle}
+            <span className="font-mono text-sm font-medium text-fg wrap-anywhere">{post.profile.display_name}</span>
+            <span className="font-mono text-xs text-muted wrap-anywhere">@{post.profile.handle}</span>
           </Link>
+          <span aria-hidden="true" className="font-mono text-xs text-muted">·</span>
+          <Link
+            to={timelinePostHref(post.id)}
+            data-post-permalink=""
+            aria-label={full}
+            className={`${focusStyle} inline-flex items-center font-mono text-2xs text-muted no-underline hover:underline ${touchLinkClass} [@media(max-width:700px),(pointer:coarse)]:min-w-target-coarse`}
+          >
+            <time dateTime={post.created_at} title={full}>{compactWhen}</time>
+          </Link>
+        </header>
+        {showReplyContext && post.reply_to && (
+          <p className="mt-1 mb-0 min-w-0 font-mono text-2xs text-muted wrap-anywhere">
+            <Link
+              to={timelinePostHref(post.reply_to.id)}
+              className={`${focusStyle} inline-flex max-w-full items-center text-muted no-underline hover:text-fg hover:underline ${touchLinkClass}`}
+            >
+              reply to @{post.reply_to.profile.handle}
+            </Link>
+          </p>
+        )}
+        <p className={`${compact ? 'mt-1 text-sm/[1.5]' : 'mt-1.5 text-base/[1.6]'} mb-0 min-w-0 font-mono text-fg whitespace-pre-wrap wrap-anywhere`}>
+          {post.body}
         </p>
-      )}
-      <p className={`${compact ? 'mt-1 text-sm/[1.5]' : 'mt-1.5 text-base/[1.6]'} mb-0 min-w-0 font-mono text-fg whitespace-pre-wrap wrap-anywhere`}>
-        {post.body}
-      </p>
-      {post.links.length > 0 && (
-        <ul className="mt-2 mb-0 flex list-none flex-col gap-1 p-0">
-          {post.links.map((url) => (
-            <li key={url} className="min-w-0">
-              <a
-                href={url}
-                rel="noreferrer"
-                className={`${focusStyle} inline-flex max-w-full items-center font-mono text-xs text-muted underline underline-offset-[.2em] wrap-anywhere hover:text-fg ${touchLinkClass}`}
-              >
-                {formatLinkLabel(url)}
-              </a>
-            </li>
-          ))}
-        </ul>
-      )}
-      {selected && (
-        <p className="mt-3 mb-0 font-mono text-2xs text-muted">
-          <Time iso={post.created_at} />
-        </p>
-      )}
+        {post.links.length > 0 && (
+          <ul className="mt-2 mb-0 flex list-none flex-col gap-1 p-0">
+            {post.links.map((url) => (
+              <li key={url} className="min-w-0">
+                <a
+                  href={url}
+                  rel="noreferrer"
+                  className={`${focusStyle} inline-flex max-w-full items-center font-mono text-xs text-muted underline underline-offset-[.2em] wrap-anywhere hover:text-fg ${touchLinkClass}`}
+                >
+                  {formatLinkLabel(url)}
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+        <PostMediaGrid media={post.media} compact={compact} />
+        {selected && (
+          <p className="mt-3 mb-0 font-mono text-2xs text-muted">
+            <Time iso={post.created_at} />
+          </p>
+        )}
+      </div>
     </article>
   )
 }
@@ -503,16 +686,19 @@ export function ProfileComponent() {
           back
         </Breadcrumb>
       </div>
-      <header className="min-w-0 border-b border-line-strong pb-4">
-        <h1 tabIndex={-1} className="m-0 font-mono text-title font-normal tracking-[-.01em] text-fg wrap-anywhere max-[700px]:text-2xl">
-          {profile.display_name}
-        </h1>
-        <p className="mt-1 mb-0 font-mono text-sm text-muted wrap-anywhere">@{profile.handle}</p>
-        {profile.bio.length > 0 && (
-          <p className="mt-2.5 mb-0 font-mono text-base/[1.6] text-fg whitespace-pre-wrap wrap-anywhere">
-            {profile.bio}
-          </p>
-        )}
+      <header className="flex min-w-0 items-start gap-4 border-b border-line-strong pb-4 max-[700px]:gap-3">
+        <ProfileAvatar profile={profile} size="header" />
+        <div className="min-w-0 flex-1">
+          <h1 tabIndex={-1} className="m-0 font-mono text-title font-normal tracking-[-.01em] text-fg wrap-anywhere max-[700px]:text-2xl">
+            {profile.display_name}
+          </h1>
+          <p className="mt-1 mb-0 font-mono text-sm text-muted wrap-anywhere">@{profile.handle}</p>
+          {profile.bio.length > 0 && (
+            <p className="mt-2.5 mb-0 font-mono text-base/[1.6] text-fg whitespace-pre-wrap wrap-anywhere">
+              {profile.bio}
+            </p>
+          )}
+        </div>
       </header>
       {postsQuery.isPending ? (
         <p className="m-0 py-8 font-mono text-sm text-muted" role="status">

@@ -52,6 +52,9 @@ _SAFE_ERROR_FIELDS = frozenset(
         "expected_version",
         "body",
         "links",
+        "media",
+        "artifact_id",
+        "alt",
         "reply_to",
     }
 )
@@ -220,9 +223,10 @@ def list_posts(
 def create_post(payload: PostCreateRequest, author: Actor) -> PostResponse:
     post = storage.create_post(payload, author)
     logger.info(
-        "timeline post created: post_id=%s links=%d has_reply=%s",
+        "timeline post created: post_id=%s links=%d media=%d has_reply=%s",
         post.id,
         len(post.links),
+        len(post.media),
         post.reply_to is not None,
     )
     return post

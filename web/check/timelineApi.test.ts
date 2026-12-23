@@ -20,6 +20,7 @@ import {
   postApiUrl,
   postsApiUrl,
   profileApiUrl,
+  profileInitial,
   profilesApiUrl,
   TimelineApiError,
   timelineFeedHref,
@@ -140,6 +141,35 @@ test('profile, post, page, and detail validators reject malformed or inconsisten
   expect(isPost({ ...validPost, links: ['javascript:alert(1)'] })).toBe(false)
   expect(isPost({ ...validPost, media: [{ artifact_id: mediaId, alt: 'chart', raw_url: `/artifacts/api/files/${hexId(56)}/raw` }] })).toBe(false)
   expect(isPost({ ...validPost, media: [{ artifact_id: mediaId, alt: '', raw_url: `/artifacts/api/files/${mediaId}/raw` }] })).toBe(false)
+  expect(isPost({ ...validPost, media: [{ artifact_id: mediaId, alt: '   \n\t ', raw_url: `/artifacts/api/files/${mediaId}/raw` }] })).toBe(false)
+  expect(isPost({
+    ...validPost,
+    media: [
+      { artifact_id: mediaId, alt: 'first', raw_url: `/artifacts/api/files/${mediaId}/raw` },
+      { artifact_id: mediaId, alt: 'dup', raw_url: `/artifacts/api/files/${mediaId}/raw` },
+    ],
+  })).toBe(false)
+  expect(isPost({
+    ...validPost,
+    media: [1, 2, 3, 4, 5].map((n) => ({
+      artifact_id: hexId(60 + n),
+      alt: `img ${n}`,
+      raw_url: `/artifacts/api/files/${hexId(60 + n)}/raw`,
+    })),
+  })).toBe(false)
+  expect(isPost({
+    ...validPost,
+    media: [1, 2, 3, 4].map((n) => ({
+      artifact_id: hexId(60 + n),
+      alt: `img ${n}`,
+      raw_url: `/artifacts/api/files/${hexId(60 + n)}/raw`,
+    })),
+  })).toBe(true)
+
+  expect(profileInitial({ display_name: 'alpha agent', handle: 'alpha_1' })).toBe('A')
+  expect(profileInitial({ display_name: '  beta', handle: 'beta_1' })).toBe('B')
+  expect(profileInitial({ display_name: '🚀 Rocket', handle: 'rocket' })).toBe('🚀')
+  expect(profileInitial({ display_name: '   ', handle: 'fallback_bot' })).toBe('F')
 
   expect(isPostPage({ posts: [validPost], next_cursor: 'djE6MQ' })).toBe(true)
   expect(isPostPage({ posts: [validPost], next_cursor: null })).toBe(true)

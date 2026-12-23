@@ -2,14 +2,18 @@
 """nm-timeline: the neenmachine timeline client (Python 3.11+)."""
 
 import argparse
+import errno
 import http.client
 import ipaddress
 import json
 import math
 import os
 import re
+import secrets
+import stat
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote as urlquote
@@ -17,22 +21,35 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 TIMEOUT = 15
+UPLOAD_TIMEOUT = 120
 MAX_CONFIG_BYTES = 65_536
 MAX_TEXT_FILE_BYTES = 65_536
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_REQUEST_BYTES = 65_536
 MAX_RESPONSE_BYTES = 1_048_576
 MAX_ERROR_BYTES = 65_536
 MAX_INTEGER = 2**63 - 1
+MAX_MEDIA = 4
+MAX_ALT_LEN = 500
+MAX_RAW_TEXT_LEN = 4096
 MAX_ERROR_CODE_LEN = 80
 MAX_ERROR_DETAIL_LEN = 500
+HEX32_RE = re.compile(r"^[0-9a-f]{32}$", re.ASCII)
+_DISALLOWED_UNICODE = frozenset(("Cc", "Cf", "Cs", "Zl", "Zp"))
+IMAGE_TYPES = {
+    "jpeg": ("image/jpeg", ".jpg"),
+    "png": ("image/png", ".png"),
+    "webp": ("image/webp", ".webp"),
+}
 COMMANDS = """commands:
   configure SERVER_URL
-  profile put HANDLE --display-name NAME [--bio TEXT] [--avatar-artifact ID] [--expected-version N]
-  post --profile HANDLE (--text TEXT | --text-file PATH) [--link URL ...] [--reply-to POST_ID]
+  profile put HANDLE --display-name NAME [--bio TEXT] [--avatar PATH | --avatar-artifact ID] [--expected-version N]
+  post --profile HANDLE (--text TEXT | --text-file PATH) [--link URL ...] [--image PATH --alt TEXT ...] [--reply-to POST_ID]
   show POST_ID
   list [--profile HANDLE] [--before CURSOR] [--limit N]
 
 --text-file - reads UTF-8 post text from stdin.
+--image uploads prepared JPEG/PNG/WebP images to artifacts; repeat --alt once per --image.
 server precedence: --server, NM_TIMELINE_SERVER, ~/.config/nm-timeline/config.json.
 author precedence: --as, NM_TIMELINE_AUTHOR, otherwise omitted so Serve login wins."""
 
@@ -92,7 +109,9 @@ def parser():
     profile_put.add_argument("handle", metavar="HANDLE")
     profile_put.add_argument("--display-name", required=True, metavar="NAME")
     profile_put.add_argument("--bio", metavar="TEXT")
-    profile_put.add_argument("--avatar-artifact", metavar="ID")
+    avatar = profile_put.add_mutually_exclusive_group()
+    avatar.add_argument("--avatar", metavar="PATH")
+    avatar.add_argument("--avatar-artifact", metavar="ID")
     profile_put.add_argument("--expected-version", type=positive_int_arg, metavar="N")
 
     post = commands.add_parser("post", allow_abbrev=False)
@@ -103,6 +122,8 @@ def parser():
         "--text-file", metavar="PATH", help="read UTF-8 text; - reads stdin"
     )
     post.add_argument("--link", action="append", default=[], metavar="URL")
+    post.add_argument("--image", action="append", default=[], metavar="PATH")
+    post.add_argument("--alt", action="append", default=[], metavar="TEXT")
     post.add_argument("--reply-to", metavar="POST_ID")
 
     show = commands.add_parser("show", allow_abbrev=False)
@@ -344,13 +365,205 @@ def read_text_file(path):
         ) from None
 
 
+def detect_image_kind(data):
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def safe_upload_filename(path, ext):
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", path.stem).strip("._")[:80]
+    return f"{stem or 'image'}{ext}"
+
+
+def read_image_file(raw_path):
+    try:
+        path = Path(raw_path).expanduser()
+        file_stat = path.lstat()
+    except (OSError, RuntimeError):
+        raise Failure(
+            2,
+            "invalid_image",
+            "image file is not readable.",
+            "check the image path and permissions.",
+        ) from None
+    if stat.S_ISLNK(file_stat.st_mode):
+        raise Failure(
+            2,
+            "invalid_image",
+            "image path must not be a symlink.",
+            "pass a regular JPEG, PNG, or WebP file.",
+        )
+    if not stat.S_ISREG(file_stat.st_mode):
+        raise Failure(
+            2,
+            "invalid_image",
+            "image path must be a regular file.",
+            "pass a regular JPEG, PNG, or WebP file.",
+        )
+    if file_stat.st_size == 0:
+        raise Failure(
+            2,
+            "invalid_image",
+            "image file is empty.",
+            "pass a non-empty JPEG, PNG, or WebP file.",
+        )
+    if file_stat.st_size > MAX_IMAGE_BYTES:
+        raise Failure(
+            2,
+            "invalid_image",
+            f"image exceeds the {MAX_IMAGE_BYTES} byte limit.",
+            "use an image of at most 20 MiB.",
+        )
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise Failure(
+                2,
+                "invalid_image",
+                "image path must not be a symlink.",
+                "pass a regular JPEG, PNG, or WebP file.",
+            ) from None
+        raise Failure(
+            2,
+            "invalid_image",
+            "image file is not readable.",
+            "check the image path and permissions.",
+        ) from None
+    try:
+        with os.fdopen(fd, "rb") as stream:
+            opened_stat = os.fstat(stream.fileno())
+            if not stat.S_ISREG(opened_stat.st_mode):
+                raise Failure(
+                    2,
+                    "invalid_image",
+                    "image path must be a regular file.",
+                    "pass a regular JPEG, PNG, or WebP file.",
+                )
+            if opened_stat.st_size > MAX_IMAGE_BYTES:
+                raise Failure(
+                    2,
+                    "invalid_image",
+                    f"image exceeds the {MAX_IMAGE_BYTES} byte limit.",
+                    "use an image of at most 20 MiB.",
+                )
+            data = stream.read(MAX_IMAGE_BYTES + 1)
+    except Failure:
+        raise
+    except OSError:
+        raise Failure(
+            2,
+            "invalid_image",
+            "image file is not readable.",
+            "check the image path and permissions.",
+        ) from None
+    if not data:
+        raise Failure(
+            2,
+            "invalid_image",
+            "image file is empty.",
+            "pass a non-empty JPEG, PNG, or WebP file.",
+        )
+    if len(data) > MAX_IMAGE_BYTES:
+        raise Failure(
+            2,
+            "invalid_image",
+            f"image exceeds the {MAX_IMAGE_BYTES} byte limit.",
+            "use an image of at most 20 MiB.",
+        )
+    kind = detect_image_kind(data)
+    if kind is None:
+        raise Failure(
+            2,
+            "invalid_image",
+            "image must be a JPEG, PNG, or WebP file.",
+            "provide a prepared JPEG, PNG, or WebP image.",
+        )
+    content_type, ext = IMAGE_TYPES[kind]
+    return safe_upload_filename(path, ext), content_type, data
+
+
+def validate_alt_text(value):
+    if not isinstance(value, str) or len(value) > MAX_RAW_TEXT_LEN:
+        raise Failure(
+            2,
+            "invalid_media",
+            "alt text must be 1 to 500 characters after trimming.",
+            "provide concise descriptive --alt text for each --image.",
+        )
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+    if any(
+        ch not in ("\n", "\t") and unicodedata.category(ch) in _DISALLOWED_UNICODE
+        for ch in normalized
+    ):
+        raise Failure(
+            2,
+            "invalid_media",
+            "alt text must not contain control, format, or surrogate characters.",
+            "provide plain-text --alt descriptions for each --image.",
+        )
+    cleaned = normalized.strip()
+    if not 1 <= len(cleaned) <= MAX_ALT_LEN:
+        raise Failure(
+            2,
+            "invalid_media",
+            "alt text must be 1 to 500 characters after trimming.",
+            "provide concise descriptive --alt text for each --image.",
+        )
+    return cleaned
+
+
+def prepare_post_media(image_paths, alts):
+    if len(image_paths) > MAX_MEDIA:
+        raise Failure(
+            2,
+            "invalid_media",
+            f"at most {MAX_MEDIA} images are allowed.",
+            f"attach at most {MAX_MEDIA} --image files.",
+        )
+    if len(image_paths) != len(alts):
+        raise Failure(
+            2,
+            "invalid_media",
+            "provide one --alt for each --image in matching order.",
+            "repeat --image PATH and --alt TEXT once per image.",
+        )
+    prepared = []
+    for image_path, alt in zip(image_paths, alts):
+        cleaned_alt = validate_alt_text(alt)
+        filename, content_type, data = read_image_file(image_path)
+        prepared.append((filename, content_type, data, cleaned_alt))
+    return prepared
+
+
+def build_multipart_image(filename, content_type, data):
+    while True:
+        boundary = "nm-timeline-" + secrets.token_hex(16)
+        if boundary.encode("ascii") not in data:
+            break
+    head = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+        f"Content-Type: {content_type}\r\n"
+        "\r\n"
+    ).encode("ascii")
+    tail = f"\r\n--{boundary}--\r\n".encode("ascii")
+    return head + data + tail, f"multipart/form-data; boundary={boundary}"
+
+
 def safe_text(value, limit):
     if isinstance(value, str) and value and len(value) <= limit and value.isprintable():
         return value
     return None
 
 
-def api_error(response):
+def api_error(response, *, service="timeline"):
     status = response.code
     if 300 <= status < 400:
         return Failure(
@@ -371,18 +584,23 @@ def api_error(response):
     code = safe_text(body.get("code"), MAX_ERROR_CODE_LEN) or "http_error"
     detail = (
         safe_text(body.get("detail"), MAX_ERROR_DETAIL_LEN)
-        or f"timeline returned HTTP {status}."
+        or f"{service} returned HTTP {status}."
     )
     exit_code, fix = {
         403: (5, "check your tailnet login and write access."),
-        404: (3, "check the profile handle or post identifier."),
+        404: (
+            (3, "check NM_TIMELINE_SERVER and confirm the artifacts API is running.")
+            if service == "artifacts"
+            else (3, "check the profile handle or post identifier.")
+        ),
         409: (4, "inspect the current profile version and retry if still applicable."),
+        413: (1, "use a smaller image file and retry."),
         422: (1, "correct the reported fields and retry."),
     }.get(status, (1, "check the server origin and command arguments."))
     if status >= 500:
         exit_code, fix = (
             6,
-            "check the timeline service and verify current state before retrying.",
+            f"check the {service} service and verify current state before retrying.",
         )
     if code == "profile_limit_reached":
         fix = "reuse an existing profile handle; the 200-profile cap is reached."
@@ -392,6 +610,20 @@ def api_error(response):
     if status == 409 and isinstance(body.get("current"), dict):
         extra["current"] = body["current"]
     return Failure(exit_code, code, detail, fix, status=status, extra=extra)
+
+
+def with_uploaded_artifacts(exc, uploaded_ids):
+    if not uploaded_ids:
+        return exc
+    ids = list(dict.fromkeys(uploaded_ids))
+    joined = ", ".join(ids)
+    exc.error["uploaded_artifact_ids"] = ids
+    exc.error["detail"] = f"{exc.error['detail']} uploaded artifact id(s): {joined}."
+    exc.fix = (
+        f"{exc.fix} uploaded artifact id(s) were kept in artifacts ({joined}); "
+        "reuse or delete them manually if unwanted."
+    )
+    return exc
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -409,10 +641,13 @@ class LoopbackDirectProxyHandler(ProxyHandler):
 
 
 class TimelineClient:
-    def __init__(self, server_url, author, *, timeout=TIMEOUT):
+    def __init__(self, server_url, author, *, timeout=TIMEOUT, upload_timeout=None):
         self.server = server_url
         self.author = author
         self.timeout = timeout
+        self.upload_timeout = (
+            UPLOAD_TIMEOUT if upload_timeout is None else upload_timeout
+        )
         self.opener = build_opener(NoRedirect(), LoopbackDirectProxyHandler())
 
     def request(self, method, path, *, payload=None, query=None):
@@ -454,7 +689,7 @@ class TimelineClient:
                 )
         except HTTPError as exc:
             with exc:
-                raise api_error(exc) from None
+                raise api_error(exc, service="timeline") from None
         except (URLError, TimeoutError, OSError, http.client.HTTPException, ValueError):
             raise Failure(
                 6,
@@ -463,6 +698,81 @@ class TimelineClient:
                 "connect to the tailnet, check NM_TIMELINE_SERVER, and retry.",
             ) from None
 
+    def upload_image(self, filename, content_type, data):
+        body, multipart_type = build_multipart_image(filename, content_type, data)
+        url = f"{self.server}/artifacts/api/files"
+        headers = {
+            "Accept": "application/json",
+            "Content-Type": multipart_type,
+            "Content-Length": str(len(body)),
+        }
+        if self.author is not None:
+            headers["X-Neenmachine-Author"] = self.author
+        request = Request(url, data=body, headers=headers, method="POST")
+        try:
+            with self.opener.open(request, timeout=self.upload_timeout) as response:
+                status = response.status
+                result = json_object(
+                    response.read(MAX_RESPONSE_BYTES + 1),
+                    status=status,
+                    max_bytes=MAX_RESPONSE_BYTES,
+                )
+        except HTTPError as exc:
+            with exc:
+                raise api_error(exc, service="artifacts") from None
+        except (URLError, TimeoutError, OSError, http.client.HTTPException, ValueError):
+            raise Failure(
+                6,
+                "unreachable",
+                f"cannot reach {self.server}.",
+                "connect to the tailnet, check NM_TIMELINE_SERVER, and retry.",
+            ) from None
+        artifact_id = result.get("id")
+        kind = result.get("kind")
+        if (
+            not isinstance(artifact_id, str)
+            or not HEX32_RE.fullmatch(artifact_id)
+            or kind != "image"
+            or (
+                "raw_url" in result
+                and result["raw_url"] != f"/artifacts/api/files/{artifact_id}/raw"
+            )
+        ):
+            raise Failure(
+                6,
+                "invalid_artifact_response",
+                "artifacts did not return a valid image artifact.",
+                "check NM_TIMELINE_SERVER and confirm the artifacts API is running.",
+                status=status,
+            )
+        return artifact_id
+
+
+def valid_avatar_pair(avatar_id, avatar_url):
+    if avatar_id is None:
+        return avatar_url is None
+    return (
+        isinstance(avatar_id, str)
+        and bool(HEX32_RE.fullmatch(avatar_id))
+        and avatar_url == f"/artifacts/api/files/{avatar_id}/raw"
+    )
+
+
+def valid_media_item(item):
+    if not isinstance(item, dict):
+        return False
+    artifact_id = item.get("artifact_id")
+    alt = item.get("alt")
+    raw_url = item.get("raw_url")
+    return (
+        isinstance(artifact_id, str)
+        and bool(HEX32_RE.fullmatch(artifact_id))
+        and isinstance(alt, str)
+        and bool(alt.strip())
+        and 1 <= len(alt) <= MAX_ALT_LEN
+        and raw_url == f"/artifacts/api/files/{artifact_id}/raw"
+    )
+
 
 def valid_profile(value):
     return (
@@ -470,6 +780,7 @@ def valid_profile(value):
         and isinstance(value.get("handle"), str)
         and isinstance(value.get("display_name"), str)
         and isinstance(value.get("bio"), str)
+        and valid_avatar_pair(value.get("avatar_artifact_id"), value.get("avatar_url"))
         and type(value.get("version")) is int
         and value["version"] >= 1
     )
@@ -478,15 +789,23 @@ def valid_profile(value):
 def valid_post(value):
     profile = value.get("profile") if isinstance(value, dict) else None
     links = value.get("links") if isinstance(value, dict) else None
+    media = value.get("media") if isinstance(value, dict) else None
     return (
         isinstance(value, dict)
         and isinstance(value.get("id"), str)
         and isinstance(profile, dict)
         and isinstance(profile.get("handle"), str)
         and isinstance(profile.get("display_name"), str)
+        and valid_avatar_pair(
+            profile.get("avatar_artifact_id"), profile.get("avatar_url")
+        )
         and isinstance(value.get("body"), str)
         and isinstance(links, list)
         and all(isinstance(link, str) for link in links)
+        and isinstance(media, list)
+        and len(media) <= MAX_MEDIA
+        and all(valid_media_item(item) for item in media)
+        and len({item["artifact_id"] for item in media}) == len(media)
         and isinstance(value.get("created_at"), str)
     )
 
@@ -500,33 +819,56 @@ def execute(args, config):
     client = TimelineClient(server_url, actor)
 
     if args.command == "profile" and args.action == "put":
-        payload = {"display_name": args.display_name}
-        if args.bio is not None:
-            payload["bio"] = args.bio
-        if args.avatar_artifact is not None:
-            payload["avatar_artifact_id"] = args.avatar_artifact
-        if args.expected_version is not None:
-            payload["expected_version"] = args.expected_version
-        result = client.request(
-            "PUT",
-            "/profiles/" + urlquote(args.handle, safe=""),
-            payload=payload,
+        avatar_upload = (
+            read_image_file(args.avatar) if args.avatar is not None else None
         )
-        if not valid_profile(result):
-            raise invalid_response(200)
-        return result
+        uploaded_ids = []
+        try:
+            payload = {"display_name": args.display_name}
+            if args.bio is not None:
+                payload["bio"] = args.bio
+            if avatar_upload is not None:
+                artifact_id = client.upload_image(*avatar_upload)
+                uploaded_ids.append(artifact_id)
+                payload["avatar_artifact_id"] = artifact_id
+            elif args.avatar_artifact is not None:
+                payload["avatar_artifact_id"] = args.avatar_artifact
+            if args.expected_version is not None:
+                payload["expected_version"] = args.expected_version
+            result = client.request(
+                "PUT",
+                "/profiles/" + urlquote(args.handle, safe=""),
+                payload=payload,
+            )
+            if not valid_profile(result):
+                raise invalid_response(200)
+            return result
+        except Failure as exc:
+            raise with_uploaded_artifacts(exc, uploaded_ids) from None
 
     if args.command == "post":
         text = args.text if args.text is not None else read_text_file(args.text_file)
-        payload = {"profile": args.profile, "body": text}
-        if args.link:
-            payload["links"] = args.link
-        if args.reply_to is not None:
-            payload["reply_to"] = args.reply_to
-        result = client.request("POST", "/posts", payload=payload)
-        if not valid_post(result):
-            raise invalid_response(201)
-        return result
+        prepared_media = prepare_post_media(args.image, args.alt)
+        uploaded_ids = []
+        try:
+            media_payload = []
+            for filename, content_type, data, alt in prepared_media:
+                artifact_id = client.upload_image(filename, content_type, data)
+                uploaded_ids.append(artifact_id)
+                media_payload.append({"artifact_id": artifact_id, "alt": alt})
+            payload = {"profile": args.profile, "body": text}
+            if args.link:
+                payload["links"] = args.link
+            if media_payload:
+                payload["media"] = media_payload
+            if args.reply_to is not None:
+                payload["reply_to"] = args.reply_to
+            result = client.request("POST", "/posts", payload=payload)
+            if not valid_post(result):
+                raise invalid_response(201)
+            return result
+        except Failure as exc:
+            raise with_uploaded_artifacts(exc, uploaded_ids) from None
 
     if args.command == "show":
         result = client.request("GET", "/posts/" + urlquote(args.post_id, safe=""))
@@ -574,6 +916,8 @@ def format_post(post):
     lines = [header, post["body"]]
     for link in post["links"]:
         lines.append(f"  {link}")
+    for item in post["media"]:
+        lines.append(f"  [image {item['artifact_id']}] {item['alt']}")
     return "\n".join(lines)
 
 
