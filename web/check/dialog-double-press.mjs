@@ -25,6 +25,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { settledExit, settledOpen } from './settled-overlay.mjs'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
@@ -254,7 +255,7 @@ const webRoot = fileURLToPath(new URL('..', import.meta.url))
 if (runGeometryEvidence) {
   assert.ok(geometryEvidenceDir && geometryRevision, 'set both PAGES_GEOMETRY_EVIDENCE and PAGES_GEOMETRY_REVISION')
   assert.match(geometryRevision, /^[a-f0-9]{40}$/, 'PAGES_GEOMETRY_REVISION must be a full 40-char lowercase SHA')
-  const git = (...args) => execFileSync('git', args, { cwd: webRoot, encoding: 'utf8' }).trim()
+  const git = (...args) => execFileSync('git', args, { cwd: webRoot, encoding: 'utf8', timeout: 5000 }).trim()
   assert.equal(git('status', '--porcelain'), '', 'geometry evidence requires a clean checkout')
   assert.equal(git('rev-parse', 'HEAD'), geometryRevision, 'checkout HEAD differs from PAGES_GEOMETRY_REVISION')
   if (existsSync(geometryEvidenceDir)) {
@@ -274,67 +275,159 @@ const selectedWidths = process.env.WIDTHS && !runGeometryEvidence
 const publishTimingRuns = new Set([advancePress, backdropPress, latePress, pressAfterWindow])
 const activeRows = runGeometryEvidence ? rows.filter(row => publishTimingRuns.has(row.run)) : rows
 
-const server = await preview({ root: webRoot, preview: { host: '127.0.0.1', port: Number(process.env.DIALOG_DOUBLE_PRESS_PORT ?? 0), strictPort: true } })
+const actionMs = 5000
+const caseMs = 30_000 // includes the worst-case 8 attempts at the 500–501 ms boundary
+const shutdown = new AbortController()
+const onSignal = signal => shutdown.abort(new Error(`interrupted by ${signal}`))
+process.once('SIGINT', onSignal)
+process.once('SIGTERM', onSignal)
+
+// Playwright's default timeout does not cover all protocol calls or the Promise returned by evaluate.
+async function bounded(work, label, ms = actionMs) {
+  let timer
+  try {
+    return await Promise.race([work, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms)
+    })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function withBrowser(engine, run) {
+  shutdown.signal.throwIfAborted()
+  // Own a killable process even if the Playwright connection stops answering.
+  const browserServer = await engine.launchServer({ host: '127.0.0.1', timeout: 15_000, handleSIGINT: false, handleSIGTERM: false })
+  try {
+    const browser = await engine.connect(browserServer.wsEndpoint(), { timeout: actionMs })
+    return await run(browser)
+  } finally {
+    try {
+      await bounded(browserServer.close(), `${engine.name()} browser shutdown`)
+    } catch (error) {
+      await bounded(browserServer.kill(), `${engine.name()} browser kill`)
+      throw error
+    }
+  }
+}
+
+// A case deadline covers protocol methods that take no timeout (mouse, keyboard, evaluate, routing).
+// A route deadline fails the owning case; closing the context cancels outstanding browser requests.
+async function withCase(browser, options, label, handleApi, run) {
+  shutdown.signal.throwIfAborted()
+  const context = await bounded(browser.newContext({ ...options, serviceWorkers: 'block' }), `${label} context creation`)
+  context.setDefaultTimeout(actionMs)
+  context.setDefaultNavigationTimeout(actionMs)
+  const stop = new AbortController()
+  const signal = AbortSignal.any([stop.signal, shutdown.signal])
+  try {
+    const interrupted = new Promise((_, reject) => {
+      if (signal.aborted) reject(signal.reason)
+      else signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+    const work = async () => {
+      // No external DNS or navigation requests: the reader uses this synthetic frame.
+      await context.route('**/*', async route => {
+        if (signal.aborted) return // context is closing
+        const request = route.request()
+        const url = new URL(request.url())
+        try {
+          const response = url.origin === base
+            ? url.pathname.includes('/api/') ? handleApi(route, signal) : route.continue()
+            : url.origin === 'https://pages.invalid'
+              ? route.fulfill({ body: '<title>fixture page</title>', contentType: 'text/html' }) : route.abort()
+          await bounded(response, `${request.method()} ${url.pathname}`)
+        } catch (error) {
+          stop.abort(error)
+        }
+      })
+      signal.throwIfAborted()
+      return run(await context.newPage())
+    }
+    return await bounded(Promise.race([interrupted, work()]), label, caseMs)
+  } finally {
+    stop.abort()
+    await bounded(context.close(), `${label} context shutdown`)
+  }
+}
+
+async function runBoth(run) {
+  // Await both finally blocks even if one engine fails; neither may outlive the preview.
+  const outcomes = await Promise.allSettled(selectedEngines.map(run))
+  const errors = outcomes.filter(outcome => outcome.status === 'rejected').map(outcome => outcome.reason)
+  if (errors.length) throw new AggregateError(errors, 'browser matrix failed')
+  return outcomes.map(outcome => outcome.value)
+}
+
+const server = await bounded(preview({ root: webRoot, configFile: false,
+  preview: { host: '127.0.0.1', port: Number(process.env.DIALOG_DOUBLE_PRESS_PORT ?? 0), strictPort: true },
+}), 'Vite preview startup')
 const base = `http://127.0.0.1:${server.httpServer.address().port}`
 const results = []
 const geometryFailures = []
 try {
-  const runEngineRows = async engine => {
+  const runEngineRows = engine => withBrowser(engine, async browser => {
     const engineResults = []
-    const browser = await engine.launch()
-    try {
-      for (const width of selectedWidths) {
-        const touch = width < 700
-        console.log(`dialog-double-press: ${engine.name()} ${width}${touch ? ' touch' : ''}...`)
-        for (const row of activeRows) {
-          if ((row.phone && !touch) || (row.desktop && touch)) continue
-          const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch, isMobile: touch && engine === chromium, serviceWorkers: 'block' })
-          context.setDefaultTimeout(5000)
-          const writes = []
-          // `unverified`: the relay reads that check the write fail.
-          let failReads = 0
-          await context.route('**/api/**', async route => {
-            const request = route.request()
-            const url = new URL(request.url())
-            if (request.method() === 'GET' && failReads && url.pathname.startsWith('/relay/')) {
-              failReads--
-              return route.fulfill({ status: 500, json: { detail: 'down' } })
-            }
-            // A failed first write changed nothing: the lists stay as they were.
-            if (request.method() === 'GET') return route.fulfill({ json: read(row, url, writes.length > (row.fail ? 1 : 0)) ?? { services: [] } })
-            // The reader marks a page opened; that is not the dialog's write.
-            if (request.postData() === '{"opened":true}') return route.fulfill({ json: published })
-            writes.push(`${request.method()} ${url.pathname}`)
-            // Its check reads the four relay lists.
-            if (row.unverified) failReads = 4
-            if (row.fail && writes.length === 1) return route.fulfill({ status: row.fail, json: { detail: 'refused' } })
-            if (row.hold) await new Promise(resolve => setTimeout(resolve, row.hold))
-            const write = `${request.method()} ${url.pathname}`
-            if (write === row.write) return route.fulfill({ json: row.reply })
-            return write in (row.replies ?? {}) ? route.fulfill({ json: row.replies[write] }) : route.abort()
-          })
-          const page = await context.newPage()
-          page.writes = writes
-          const actual = await row.run(page, row, touch).catch(error => `error: ${error.message.split('\n')[0]}`)
-          if (actual !== 'ok') console.log(`  FAIL ${engine.name()} ${width} ${row.dialog} | ${row.rule}: ${actual}`)
-          engineResults.push({ case: `${engine.name()} ${width}${touch ? ' touch' : ''}`, dialog: row.dialog, rule: row.rule, actual, ok: actual === 'ok' })
-          await context.close()
+    for (const width of selectedWidths) {
+      const touch = width < 700
+      console.log(`dialog-double-press: ${engine.name()} ${width}${touch ? ' touch' : ''}...`)
+      for (const row of activeRows) {
+        if ((row.phone && !touch) || (row.desktop && touch)) continue
+        const label = `${engine.name()} ${width} ${row.dialog} | ${row.rule}`
+        const writes = []
+        // `unverified`: the relay reads that check the write fail.
+        let failReads = 0
+        const handleApi = async (route, signal) => {
+          const request = route.request()
+          const url = new URL(request.url())
+          if (request.method() === 'GET' && failReads && url.pathname.startsWith('/relay/')) {
+            failReads--
+            return route.fulfill({ status: 500, json: { detail: 'down' } })
+          }
+          // A failed first write changed nothing: the lists stay as they were.
+          if (request.method() === 'GET') return route.fulfill({ json: read(row, url, writes.length > (row.fail ? 1 : 0)) ?? { services: [] } })
+          // The reader marks a page opened; that is not the dialog's write.
+          if (request.postData() === '{"opened":true}') return route.fulfill({ json: published })
+          const write = `${request.method()} ${url.pathname}`
+          writes.push(write)
+          // Its check reads the four relay lists.
+          if (row.unverified) failReads = 4
+          if (row.fail && writes.length === 1) return route.fulfill({ status: row.fail, json: { detail: 'refused' } })
+          if (row.hold) await delay(row.hold, undefined, { signal })
+          if (write === row.write) return route.fulfill({ json: row.reply })
+          return write in (row.replies ?? {}) ? route.fulfill({ json: row.replies[write] }) : route.abort()
         }
+        const actual = await withCase(browser, { viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch,
+          isMobile: touch && engine === chromium }, label, handleApi, async page => {
+          page.writes = writes
+          return row.run(page, row, touch)
+        }).catch(error => {
+          shutdown.signal.throwIfAborted()
+          return `error: ${error.message.split('\n')[0]}`
+        })
+        if (actual !== 'ok') console.log(`  FAIL ${label}: ${actual}`)
+        engineResults.push({ case: `${engine.name()} ${width}${touch ? ' touch' : ''}`, dialog: row.dialog, rule: row.rule, actual, ok: actual === 'ok' })
       }
-    } finally {
-      await browser.close()
     }
     return engineResults
-  }
+  })
+  // Keep the normal sweep serial; the revision-only gate runs its much smaller timing subset.
   if (runGeometryEvidence) {
-    for (const list of await Promise.all(selectedEngines.map(runEngineRows))) results.push(...list)
+    for (const list of await runBoth(runEngineRows)) results.push(...list)
     await collectGeometryEvidence(geometryEvidenceDir, geometryRevision, geometryFailures)
   } else {
     for (const engine of selectedEngines) results.push(...await runEngineRows(engine))
   }
 } finally {
+  try {
+    const closing = server.close()
+    server.httpServer.closeAllConnections()
+    await bounded(closing, 'Vite preview shutdown')
+  } finally {
+    process.removeListener('SIGINT', onSignal)
+    process.removeListener('SIGTERM', onSignal)
+  }
   console.table(results)
-  await server.close()
 }
 assert.deepEqual(results.filter(({ ok }) => !ok), [], 'a double press keeps the dialog open and writes once; a single backdrop press closes it')
 assert.deepEqual(geometryFailures, [], `publication geometry matrix failures:\n${geometryFailures.join('\n')}`)
@@ -348,6 +441,13 @@ function dialogOf(page, row) {
   return page.getByRole('dialog', { name: row.dialog, exact: true })
 }
 
+async function waitForDialogAnimations(dialog) {
+  const node = await dialog.elementHandle()
+  await dialog.page().waitForFunction(node => node.isConnected && !node.hasAttribute('data-starting-style') &&
+    node.getAnimations().every(animation => !animation.pending && animation.playState !== 'running'), node,
+  { timeout: 2000 })
+}
+
 async function opened(page, row) {
   await page.goto(base + row.path)
   await row.opener(page).click()
@@ -355,7 +455,7 @@ async function opened(page, row) {
   await dialog.waitFor()
   await row.ready(dialog)
   // Measure buttons only after the enter transition, or a press lands where the button was.
-  await dialog.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
+  await waitForDialogAnimations(dialog)
   return dialog
 }
 
@@ -379,7 +479,7 @@ async function press(page, touch, x, y, count) {
 async function openerPress(page, row, touch) {
   await page.goto(base + row.path)
   const opener = row.opener(page)
-  await page.waitForLoadState('networkidle')
+  await opener.waitFor()
   const box = await boxOf(page, opener)
   const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
   await press(page, touch, x, y, 2)
@@ -422,6 +522,7 @@ async function latePress(first, row, touch) {
     if (!await dialog.isVisible()) found.push(`${delay} ms: dialog closed`)
     else if (!await dialog.getByRole('heading', { name: row.advanced, exact: true }).isVisible()) found.push(`${delay} ms: step 2 not visible`)
     page.writes.length = 0
+    if (page !== first) await page.close()
   }
   return found.length ? found.join('; ') : 'ok'
 }
@@ -448,7 +549,7 @@ async function primaryOpen(page, row) {
   await row.open(page)
   const dialog = page.getByRole('dialog', { name: row.dialog, exact: true })
   await dialog.waitFor()
-  await dialog.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
+  await waitForDialogAnimations(dialog)
   await row.ready?.(dialog)
   // Past the window of any earlier press, so only the presses under test count.
   await page.waitForTimeout(doublePress + 100)
@@ -503,7 +604,7 @@ async function reopenPress(page, row, touch) {
   await settledExit(page, popup)
   await row.open(page)
   await dialog.waitFor()
-  await dialog.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
+  await waitForDialogAnimations(dialog)
   await page.waitForTimeout(doublePress + 100)
   box = await boxOf(page, primary)
   const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
@@ -561,7 +662,8 @@ async function heldEnter(page, row) {
 async function pressAfterWindow(first, row, touch) {
   const gaps = []
   let aim = doublePress
-  for (let attempt = 0, page = first; attempt < 8; attempt++, page = await first.context().newPage()) {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const page = attempt ? await first.context().newPage() : first
     page.writes = first.writes
     page.writes.length = 0
     const dialog = await opened(page, publish)
@@ -573,12 +675,13 @@ async function pressAfterWindow(first, row, touch) {
     const advance = await boxOf(page, dialog.getByRole('button', { name: 'continue', exact: true }))
     await press(page, touch, advance.x + advance.width / 2, advance.y + advance.height / 2, 1)
     // After step 2 has settled, then a busy wait in the page up to the aimed time.
-    await page.waitForFunction(() => window.downs.length && performance.now() >= window.downs[0] + 300, null, { polling: 'raf' })
+    await page.waitForFunction(() => window.downs.length && performance.now() >= window.downs[0] + 300, null, { polling: 'raf', timeout: 1000 })
     const target = await boxOf(page, dialog.getByRole('button', { name: row.primary, exact: true }))
-    await page.evaluate(until => { while (performance.now() < window.downs[0] + until); }, aim)
+    await page.evaluate(until => { while (performance.now() < window.downs[0] + until); }, Math.min(600, Math.max(350, aim)))
     await press(page, touch, target.x + target.width / 2, target.y + target.height / 2, 1)
     await page.waitForTimeout(800)
     const gap = await page.evaluate(() => window.downs[1] - window.downs[0])
+    if (page !== first) await page.close()
     gaps.push(gap.toFixed(1))
     const writes = writesAre(page, row, 1)
     if (gap >= doublePress && gap <= doublePress + 1) return writes === 'ok' ? 'ok' : `gap ${gap.toFixed(1)} ms: ${writes}`
@@ -626,6 +729,7 @@ async function toggleTwice(first, row, touch) {
     await page.waitForTimeout(800)
     if (page.writes.length !== 2) found.push(`${gap} ms: ${page.writes.join(', ') || 'none'}`)
     page.writes.length = 0
+    if (page !== first) await page.close()
   }
   return found.length ? `writes: ${found.join('; ')}` : 'ok'
 }
@@ -656,7 +760,7 @@ async function backdropPress(page, row, touch) {
 }
 
 async function measureDialog(dialog) {
-  await dialog.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
+  await waitForDialogAnimations(dialog)
   return dialog.evaluate(node => {
     const r = node.getBoundingClientRect()
     const doc = document.documentElement
@@ -707,52 +811,42 @@ async function collectGeometryEvidence(evidenceDir, revision, failures) {
   const playwrightVersion = JSON.parse(readFileSync(join(webRoot, 'node_modules/playwright/package.json'), 'utf8')).version
   const engines = {}
   const records = []
-  const runEngine = async engine => {
+  const runEngine = engine => withBrowser(engine, async browser => {
     const engineRecords = []
     const engineFailures = []
-    const browser = await engine.launch()
     engines[engine.name()] = browser.version()
-    try {
-      for (const profile of geometryProfiles) {
-        console.log(`geometry: ${engine.name()} ${profile.name} (${profile.viewport.width}x${profile.viewport.height})...`)
-        for (const theme of ['light', 'dark']) {
-          for (const source of geometrySources) {
-            const label = `${engine.name()}/${profile.name}/${theme}/${source.name}`
-            const context = await browser.newContext({
-              viewport: profile.viewport,
-              deviceScaleFactor: profile.deviceScaleFactor,
-              colorScheme: theme,
-              hasTouch: profile.touch,
-              isMobile: profile.touch && engine === chromium,
-              serviceWorkers: 'block',
-            })
-            context.setDefaultTimeout(5000)
-            const writes = []
-            await context.route('**/api/**', route => {
-              const request = route.request()
-              const url = new URL(request.url())
-              if (request.method() !== 'GET') {
-                writes.push(`${request.method()} ${url.pathname}`)
-                return route.abort()
-              }
-              if (url.pathname === '/artifacts/api/files' && url.searchParams.get('folder') === geometryFolder.id) {
-                return route.fulfill({ json: { folders: [], items: [geometryFolderIndex], path: [geometryFolder], total: 1 } })
-              }
-              if (url.pathname === '/artifacts/api/files') {
-                return route.fulfill({ json: { folders: [geometryFolder], items: [geometryArtifact], path: [], total: 1 } })
-              }
-              if (url.pathname === `/artifacts/api/files/${geometryArtifact.id}/raw`) {
-                return route.fulfill({ body: '<title>Fixture</title><p>fixture</p>', contentType: 'text/html' })
-              }
-              return route.fulfill({ json: fixtures[url.pathname] ?? { services: [] } })
-            })
-            try {
-              const page = await context.newPage()
+    for (const profile of geometryProfiles) {
+      console.log(`geometry: ${engine.name()} ${profile.name} (${profile.viewport.width}x${profile.viewport.height})...`)
+      for (const theme of ['light', 'dark']) {
+        for (const source of geometrySources) {
+          const label = `${engine.name()}/${profile.name}/${theme}/${source.name}`
+          const writes = []
+          const handleApi = route => {
+            const request = route.request()
+            const url = new URL(request.url())
+            if (request.method() !== 'GET') {
+              writes.push(`${request.method()} ${url.pathname}`)
+              return route.abort()
+            }
+            if (url.pathname === '/artifacts/api/files' && url.searchParams.get('folder') === geometryFolder.id) {
+              return route.fulfill({ json: { folders: [], items: [geometryFolderIndex], path: [geometryFolder], total: 1 } })
+            }
+            if (url.pathname === '/artifacts/api/files') {
+              return route.fulfill({ json: { folders: [geometryFolder], items: [geometryArtifact], path: [], total: 1 } })
+            }
+            if (url.pathname === `/artifacts/api/files/${geometryArtifact.id}/raw`) {
+              return route.fulfill({ body: '<title>Fixture</title><p>fixture</p>', contentType: 'text/html' })
+            }
+            return route.fulfill({ json: fixtures[url.pathname] ?? { services: [] } })
+          }
+          try {
+            await withCase(browser, { viewport: profile.viewport, deviceScaleFactor: profile.deviceScaleFactor,
+              colorScheme: theme, hasTouch: profile.touch, isMobile: profile.touch && engine === chromium }, label, handleApi, async page => {
               await page.goto(base + '/pages')
               await button('publish page')(page).click()
               const dialog = page.getByRole('dialog', { name: 'publish page', exact: true })
               await dialog.waitFor()
-              await dialog.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
+              await waitForDialogAnimations(dialog)
               await source.setup(dialog, page)
               const continueBtn = dialog.getByRole('button', { name: 'continue', exact: true })
               assert.equal(await continueBtn.isEnabled(), true, `${label}: continue must be enabled`)
@@ -831,24 +925,23 @@ async function collectGeometryEvidence(evidenceDir, revision, failures) {
                 engineFailures.push(`${label}: desktop step delta exceeded 1px ${JSON.stringify(stepDelta)}`)
               }
               if (writes.length) engineFailures.push(`${label}: unexpected writes ${writes.join(', ')}`)
-            } catch (error) {
-              engineFailures.push(`${label}: ${error.message.split('\n')[0]}`)
-            } finally {
-              await context.close()
-            }
+            })
+          } catch (error) {
+            shutdown.signal.throwIfAborted()
+            engineFailures.push(`${label}: ${error.message.split('\n')[0]}`)
           }
         }
       }
-    } finally {
-      await browser.close()
     }
     return { engineRecords, engineFailures }
-  }
-  const perEngine = await Promise.all([chromium, webkit].map(runEngine))
+  })
+  const perEngine = await runBoth(runEngine)
   for (const { engineRecords, engineFailures } of perEngine) {
     records.push(...engineRecords)
     failures.push(...engineFailures)
   }
+  const expectedRecords = selectedEngines.length * geometryProfiles.length * 2 * geometrySources.length * 2
+  if (records.length !== expectedRecords) failures.push(`expected ${expectedRecords} geometry rows, got ${records.length}`)
   const manifest = {
     revision,
     script: 'web/check/dialog-double-press.mjs',
