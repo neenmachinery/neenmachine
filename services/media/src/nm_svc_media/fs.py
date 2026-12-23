@@ -206,7 +206,7 @@ class PosixMediaFilesystem:
             self.sync_dir(staging_root_fd)
             return
 
-        if sub_name != "ready":
+        if sub_name not in ("ready", "source"):
             raise ValidationError(
                 "invalid_staging_subdir",
                 "Refusing to remove an unrecognized staging subdirectory.",

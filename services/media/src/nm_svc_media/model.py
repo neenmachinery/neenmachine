@@ -8,7 +8,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr
 
 CANDIDATE_STATES: tuple[str, ...] = (
     "observing",
@@ -513,3 +513,33 @@ class StatusResponse(BaseModel):
     jellyfin: JellyfinStatusResponse
     candidate_counts: dict[str, int]
     delivery: DeliveryStatusResponse
+
+
+class ManualImportRequest(BaseModel):
+    """Bounded CAS payload for queueing a placed review candidate for import."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: StrictInt
+    title: StrictStr
+    year: StrictInt
+
+
+class ManualImportResponse(BaseModel):
+    """HTTP 202 response confirming a review candidate was queued (never moved)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["queued"] = "queued"
+    id: str
+    state: Literal["queued"]
+    location: Literal["review"]
+    version: int
+    parsed_title: str | None
+    parsed_year: int | None
+    proposed_title: str
+    proposed_year: int
+    review_reason: str | None
+    target_relpath: str
+    plan_phase: Literal["planned"]
+    updated_at: str
