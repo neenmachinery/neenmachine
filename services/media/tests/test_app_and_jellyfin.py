@@ -42,6 +42,10 @@ def test_media_manifest_contract():
     assert media.host == "127.0.0.1"
     assert media.public is False
     assert media.secrets == ("JELLYFIN_API_KEY",)
+    assert len(media.schedule) == 1
+    assert media.schedule[0].name == "reconcile"
+    assert media.schedule[0].cron == "* * * * *"
+    assert media.schedule[0].target == "nm_svc_media.reconciler:reconcile_scheduled"
 
 
 def test_blocked_by_default_health_status_and_no_scaffold_hello(tmp_path: Path):

@@ -230,6 +230,96 @@ class CandidateRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class ImportPlanRecord:
+    """Durable C2 import plan committed by C1 or manual queue."""
+
+    candidate_id: str
+    staging_relpath: str
+    target_relpath: str
+    normalized_title: str
+    year: int
+    provider_kind: str | None
+    provider_id: str | None
+    phase: str
+    created_at: str
+
+    @property
+    def target_dir_relpath(self) -> str:
+        return posixpath.dirname(self.target_relpath)
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewPlacementPlan:
+    """Complete immutable C1 review-placement plan awaiting C2 filesystem placement."""
+
+    candidate_id: str
+    review_reason: str
+    staging_relpath: str
+    review_relpath: str
+    members: tuple[CandidateFileRecord, ...]
+
+
+def import_staging_relpath(candidate_id: str) -> str:
+    clean = validate_hex32_id(candidate_id)
+    return f".staging/{clean}"
+
+
+def review_staging_relpath(candidate_id: str) -> str:
+    clean = validate_hex32_id(candidate_id)
+    return f".staging/{clean}.review"
+
+
+def review_target_relpath(candidate_id: str) -> str:
+    clean = validate_hex32_id(candidate_id)
+    return f"review/{clean}"
+
+
+def extract_review_placement_plan(candidate: CandidateRecord) -> ReviewPlacementPlan:
+    """Validate and construct the derived C2 review-placement plan from a candidate."""
+    if candidate.state != "staging" or candidate.location != "incoming":
+        raise ValidationError(
+            "invalid_review_plan",
+            "Review placement plan requires state=staging and location=incoming.",
+        )
+    if candidate.review_reason not in REVIEW_REASONS:
+        raise ValidationError(
+            "invalid_review_plan",
+            "Review placement plan requires a valid review_reason.",
+        )
+    if not candidate.files:
+        raise ValidationError(
+            "invalid_review_plan",
+            "Review placement plan requires at least one planned member.",
+        )
+    seen_dest: set[str] = set()
+    for member in candidate.files:
+        if (
+            member.source_relpath is None
+            or member.dest_basename is None
+            or member.sha256 is None
+            or member.capture_phase != "source"
+        ):
+            raise ValidationError(
+                "invalid_review_plan",
+                "Every review plan member must fix source_relpath, dest_basename, sha256, and source phase.",
+            )
+        dest_key = member.dest_basename.casefold()
+        if dest_key in seen_dest:
+            raise ValidationError(
+                "invalid_review_plan",
+                "Review plan members must have distinct destination basenames.",
+            )
+        seen_dest.add(dest_key)
+    return ReviewPlacementPlan(
+        candidate_id=candidate.id,
+        review_reason=candidate.review_reason,
+        staging_relpath=review_staging_relpath(candidate.id),
+        review_relpath=review_target_relpath(candidate.id),
+        members=candidate.files,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class StorageStatusSummary:
     candidate_counts: dict[str, int]
     pending_deliveries: int
