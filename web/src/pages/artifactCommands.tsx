@@ -59,7 +59,7 @@ export async function copyText(text: string, failed = 'cannot copy here. select 
 }
 
 export function CopyButton({ text, label = 'copy', className = 'ghost copy px-1.5 text-(length:--text-2xs) pointer-coarse:px-3 pointer-coarse:text-(length:--text-base)', id }: { text: string; label?: string; className?: string; id?: string }) {
-  return <Button id={id} className={className} onClick={() => void copyText(text)}>{label}</Button>
+  return <Button id={id} className={className} onClick={event => { event.currentTarget.focus({ preventScroll: true }); void copyText(text) }}>{label}</Button>
 }
 
 // Upload and download recipes use the same terminal surface and keep the literal copy text.

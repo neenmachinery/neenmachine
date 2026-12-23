@@ -322,8 +322,12 @@ async function localScenario(browser, settings, tag) {
     await hidden(enroll)
     await visible(heading(main, 'enroll new-laptop'))
     await visible(main.getByText(/^shown once\. expires at/))
-    await button(main, 'copy token').click()
+    const copyToken = button(main, 'copy token')
+    await (phone ? copyToken.tap() : copyToken.click())
     await visible(page.getByText('copied.', { exact: true }))
+    assert.equal(await copyToken.evaluate(node => document.activeElement === node), true, 'copy token keeps focus on feedback')
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.equal(await copyToken.evaluate(node => document.activeElement === node), true, 'copy token keeps focus after clipboard settles')
     assert.equal(await page.evaluate(value => window.fixtureClipboard === value, secret), true, 'clipboard receives token only on copy')
     assert.deepEqual(await page.evaluate(async value => [location.href, JSON.stringify(history.state), JSON.stringify(localStorage), JSON.stringify(sessionStorage),
       ...(await Promise.all((await caches.keys()).map(async name => (await (await caches.open(name)).keys()).map(req => req.url)))).flat(),

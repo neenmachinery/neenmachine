@@ -53,7 +53,9 @@ export function Component() {
   const [slow, setSlow] = useState(false)
   // `reload page` mounts a new frame: the page loads again from the start.
   const [reloads, setReloads] = useState(0)
-  const page = query.data?.find(page => page.id === id) ?? held
+  const listedPage = query.data?.find(page => page.id === id)
+  const page = listedPage ?? held
+  const published = !!listedPage
   useAgentContextRef('page', page?.id === id ? id : null, page?.title)
   const pageState = usePageState()
   const { asked, preview, shown, failed, toCurrent } = usePreview(id, page)
@@ -122,7 +124,7 @@ export function Component() {
 
   const close = () => {
     setDialog(undefined)
-    if (query.data?.some(page => page.id === id)) setHeld(undefined)
+    if (listedPage) setHeld(undefined)
   }
   // A menu item gives focus to the menu button first, so a dialog it opens returns focus there.
   const open = (action: 'history' | 'replace' | 'revoke') => () => { more.current?.focus(); setHeld(page); setDialog({ action, page }) }
@@ -137,12 +139,12 @@ export function Component() {
       label={series && <span className="wrap-anywhere font-mono text-2xs text-muted tabular-nums" title={series.title}>part {series.at + 1} of {series.parts.length} · {series.title}</span>}>
       {series && <SeriesNav {...series} reader={reader} navRef={steps} onStep={(step, to) => { stepped.current = { step, to }; recordStep(reader, to) }} />}
       {/* A sandboxed iframe can fire load for a blank or blocked document. Keep a way out even after load. */}
-      <a data-primitive="" data-ui="button" className={`${buttonStyle} button flex-none min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-[700px]:min-h-target-coarse max-[700px]:px-2`} href={page.url} target="_blank" rel="noopener noreferrer"><span className="max-[700px]:grid max-[700px]:text-start"><span className="text-muted">page blank?</span>{' '}<span>open live page</span></span></a>
+      {published && <a data-primitive="" data-ui="button" className={`${buttonStyle} button flex-none min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-[700px]:min-h-target-coarse max-[700px]:px-2`} href={page.url} target="_blank" rel="noopener noreferrer"><span className="max-[700px]:grid max-[700px]:text-start"><span className="text-muted">page blank?</span>{' '}<span>open live page</span></span></a>}
       <NotesButton id={page.id} open={notesOpen} beside={beside} buttonRef={notesButton} onToggle={() => setNotesOpen(!notesOpen)} />
       <PageActions page={page} online={online} series={series} more={more} open={open} onReload={reload} />
     </ReaderBar>
     {slow && <Note tone="warn" className="my-0 max-w-none mx-3" label="page is taking longer to load">
-      <div className="flex flex-wrap items-center gap-2"><p className="m-0">you can retry the reader or open the live page above.</p>
+      <div className="flex flex-wrap items-center gap-2">{published && <p className="m-0">you can retry the reader or open the live page above.</p>}
         <Button tabIndex={0} onClick={() => { if (more.current) focusLanding(more.current); reload() }}>retry reader</Button></div>
     </Note>}
     {preview !== undefined && <PreviewStrip page={page} preview={preview} shown={shown} failed={failed} online={online} onLeave={leavePreview} />}
