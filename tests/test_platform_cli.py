@@ -530,6 +530,11 @@ def test_only_the_deploy_checkout_changes_live_state(
         "run_command",
         lambda action, _data: live.append(("documents-key", action)) or 0,
     )
+    monkeypatch.setattr(
+        cli.media_init,
+        "run_command",
+        lambda *, verify_only=False: live.append(("media-init", verify_only)) or 0,
+    )
     extra = {
         "agent-login": ["codex"],
         "agent-relay-enroll": ["--machine", "neenmachine-agent"],

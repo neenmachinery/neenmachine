@@ -26,7 +26,7 @@ from nm_core.logging import private_log_dir
 from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
 
-from . import agent_status, agent_zeta, documents_key, mcp_env
+from . import agent_status, agent_zeta, documents_key, mcp_env, media_init
 from .doctor import doctor
 from .ports import admin_port, gateway_port, listener_ports
 from .render import (
@@ -286,6 +286,14 @@ def parser() -> argparse.ArgumentParser:
             "(deploy-only)"
         ),
     )
+    commands.add_parser(
+        "media-init",
+        help="verify or initialize the mounted media root and fixed layout directories (deploy-only)",
+    ).add_argument(
+        "--verify-only",
+        action="store_true",
+        help="verify mounted volume identity and fixed layout without mutating anything",
+    )
     commands.add_parser("status")
     commands.add_parser("backup", help="back up service databases to NM_BACKUP_DIR")
     commands.add_parser(
@@ -344,6 +352,9 @@ def run(args: argparse.Namespace) -> int | None:
         return documents_key.run_command(
             args.documents_key_action, local_path(data_dir(), home)
         )
+
+    if args.command == "media-init":
+        return media_init.run_command(verify_only=args.verify_only)
 
     if args.command == "agent-login":
         return agent_zeta.login(

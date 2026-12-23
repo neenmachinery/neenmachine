@@ -1,0 +1,6 @@
+name = "media"
+route = "/media"
+port = 8109
+host = "127.0.0.1"
+public = false
+secrets = ["JELLYFIN_API_KEY"]
