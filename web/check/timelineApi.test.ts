@@ -199,6 +199,114 @@ test('server-mirrored string bounds count Unicode code points rather than UTF-16
   expect(isSafeHttpUrl(overUrl)).toBe(false)
 })
 
+test('link URL validator enforces the shared lexical wire contract table', () => {
+  const urlPrefix = 'https://example.invalid/'
+  const accepted: ReadonlyArray<readonly [string, string]> = [
+    ['bare_origin', 'https://example.invalid'],
+    ['root_path', 'https://example.invalid/'],
+    ['normal_path', 'https://example.invalid/pull/123'],
+    ['port_and_query', 'http://example.invalid:8080/run/2?tab=log'],
+    ['fragment', 'https://example.invalid/doc#sec'],
+    ['query_and_fragment_no_slash', 'https://example.invalid?a=1#top'],
+    ['at_in_path', 'https://example.invalid/@handle/status'],
+    ['at_in_query', 'https://example.invalid/contact?email=user@example.invalid'],
+    ['uppercase_scheme_and_host', 'HTTP://EXAMPLE.INVALID/path'],
+    ['single_label_host', 'http://localhost:8080/healthz'],
+    ['fqdn_trailing_dot', 'http://example.invalid./a'],
+    ['max_port_hyphen_label', 'https://sub-1.example.invalid:65535/p'],
+    ['ipv4_with_port_query_fragment', 'http://127.0.0.1:8080/status?ok=1#top'],
+    ['ipv4_zeroes', 'http://0.0.0.0/a'],
+    ['ipv6_loopback', 'http://[::1]/a'],
+    ['ipv6_loopback_with_port', 'https://[::1]:8080/a'],
+    ['ipv6_compressed', 'https://[2001:db8::1]/path?x=1#y'],
+    ['ipv6_full', 'http://[2001:0db8:85a3:0000:0000:8a2e:0370:7334]/a'],
+    ['ipv6_ipv4_mapped', 'http://[::ffff:127.0.0.1]/a'],
+    ['punycode_host', 'https://xn--bcher-kva.example/path'],
+    ['brackets_and_braces_in_rest', 'https://example.invalid/filter[a]=1&b={c}'],
+    ['unicode_in_path_and_query', 'https://example.invalid/docs/caf\u00e9?q=\u{1f680}'],
+    ['exact_2048_code_points_non_bmp', `${urlPrefix}${'\u{1f680}'.repeat(2048 - urlPrefix.length)}`],
+  ]
+
+  const rejected: ReadonlyArray<readonly [string, string]> = [
+    ['empty', ''],
+    ['javascript_scheme', 'javascript:alert(1)'],
+    ['data_scheme', 'data:text/html,hi'],
+    ['file_scheme', 'file:///etc/passwd'],
+    ['ftp_scheme', 'ftp://example.invalid/file'],
+    ['relative_path', '/relative/path'],
+    ['scheme_relative', '//example.invalid/a'],
+    ['missing_double_slash', 'http:example.invalid/a'],
+    ['missing_host', 'https://'],
+    ['empty_host_before_path', 'https:///path'],
+    ['empty_host_before_query', 'https://?q=1'],
+    ['empty_host_before_fragment', 'https://#frag'],
+    ['user_and_password', 'https://user:pass@example.invalid/a'],
+    ['user_only', 'https://user@example.invalid/a'],
+    ['empty_userinfo', 'https://@example.invalid/a'],
+    ['ipvfuture_literal', 'http://[v1.fe]/a'],
+    ['port_over_65535', 'http://example.com:65536/a'],
+    ['port_zero', 'http://example.com:0/a'],
+    ['empty_port', 'http://example.com:/a'],
+    ['leading_zero_port', 'http://example.com:080/a'],
+    ['multiple_colons', 'http://example.com:80:80/a'],
+    ['non_numeric_port', 'http://example.com:abc/a'],
+    ['empty_host_with_port', 'http://:80/a'],
+    ['non_ipv6_in_brackets', 'http://[foo]/a'],
+    ['ipv6_zone_id', 'http://[::1%25eth0]/a'],
+    ['empty_brackets', 'http://[]/a'],
+    ['unclosed_bracket', 'http://[::1/a'],
+    ['unopened_bracket', 'http://::1]/a'],
+    ['trailing_text_after_bracket', 'http://[::1]extra/a'],
+    ['double_ipv6_compression', 'http://[1::2::3]/a'],
+    ['zero_length_ipv6_compression', 'http://[1:2:3:4:5:6:7::8]/a'],
+    ['too_many_ipv6_groups', 'http://[1:2:3:4:5:6:7:8:9]/a'],
+    ['ipv4_inside_brackets', 'http://[127.0.0.1]/a'],
+    ['ipv4_before_compression', 'http://[127.0.0.1::]/a'],
+    ['ipv6_bad_ipv4_tail', 'http://[::ffff:256.0.0.1]/a'],
+    ['ipv4_octet_over_255', 'http://256.256.256.256/a'],
+    ['ipv4_shorthand', 'http://127.1/a'],
+    ['ipv4_hex_shorthand', 'http://0x7f.1/a'],
+    ['ipv4_leading_zero_octet', 'http://127.0.0.01/a'],
+    ['numeric_final_label', 'http://foo.123/a'],
+    ['empty_hostname_label', 'http://example..com/a'],
+    ['leading_dot_hostname', 'http://.example.com/a'],
+    ['leading_hyphen_label', 'http://-example.com/a'],
+    ['trailing_hyphen_label', 'http://example-.com/a'],
+    ['forbidden_host_char', 'http://ex<a>mple.com/a'],
+    ['non_ascii_host', 'http://b\u00fccher.example/a'],
+    ['label_over_63_chars', `http://${'a'.repeat(64)}.example/a`],
+    ['hostname_over_253_chars', `http://${`${'a'.repeat(50)}.`.repeat(5)}com/a`],
+    ['backslash_in_path', 'https://example.invalid/a\\b'],
+    ['space_in_path', 'https://example.invalid/with space'],
+    ['newline_in_path', 'https://example.invalid/\nline'],
+    ['tab_in_path', 'https://example.invalid/\tcol'],
+    ['nbsp_in_path', 'https://example.invalid/\u00a0nbsp'],
+    ['bidi_override', 'https://example.invalid/\u202ebidi'],
+    ['zero_width_space', 'https://example.invalid/\u200bzwsp'],
+    ['line_separator', 'https://example.invalid/\u2028sep'],
+    ['nul_control', 'https://example.invalid/\u0000nul'],
+    ['lone_surrogate', 'https://example.invalid/\ud800'],
+    ['over_2048_ascii', `${urlPrefix}${'a'.repeat(2049 - urlPrefix.length)}`],
+    ['over_2048_code_points_non_bmp', `${urlPrefix}${'\u{1f680}'.repeat(2049 - urlPrefix.length)}`],
+  ]
+
+  for (const [label, url] of accepted) {
+    expect(isSafeHttpUrl(url), `expected accept for ${label}: ${url}`).toBe(true)
+    expect(
+      isPostPage({ posts: [makePost(1, { links: [url] })], next_cursor: null }),
+      `expected valid post page for ${label}`,
+    ).toBe(true)
+  }
+
+  for (const [label, url] of rejected) {
+    expect(isSafeHttpUrl(url), `expected reject for ${label}: ${url}`).toBe(false)
+    expect(
+      isPostPage({ posts: [makePost(1, { links: [url] })], next_cursor: null }),
+      `expected invalid post page for ${label}`,
+    ).toBe(false)
+  }
+})
+
 test('URL constructors build canonical API and app fallback URLs', () => {
   expect(profilesApiUrl()).toBe('/timeline/api/profiles')
   expect(profileApiUrl('alpha_1')).toBe('/timeline/api/profiles/alpha_1')

@@ -1226,3 +1226,144 @@ def test_write_and_error_logs_never_contain_user_content_or_logins():
     assert "timeline post created" in log_text
     for canary in canaries:
         assert canary not in log_text
+
+
+_LINK_URL_PREFIX = "https://example.invalid/"
+_ACCEPTED_LINK_URLS: tuple[tuple[str, str], ...] = (
+    ("bare_origin", "https://example.invalid"),
+    ("root_path", "https://example.invalid/"),
+    ("normal_path", "https://example.invalid/pull/123"),
+    ("port_and_query", "http://example.invalid:8080/run/2?tab=log"),
+    ("fragment", "https://example.invalid/doc#sec"),
+    ("query_and_fragment_no_slash", "https://example.invalid?a=1#top"),
+    ("at_in_path", "https://example.invalid/@handle/status"),
+    ("at_in_query", "https://example.invalid/contact?email=user@example.invalid"),
+    ("uppercase_scheme_and_host", "HTTP://EXAMPLE.INVALID/path"),
+    ("single_label_host", "http://localhost:8080/healthz"),
+    ("fqdn_trailing_dot", "http://example.invalid./a"),
+    ("max_port_hyphen_label", "https://sub-1.example.invalid:65535/p"),
+    ("ipv4_with_port_query_fragment", "http://127.0.0.1:8080/status?ok=1#top"),
+    ("ipv4_zeroes", "http://0.0.0.0/a"),
+    ("ipv6_loopback", "http://[::1]/a"),
+    ("ipv6_loopback_with_port", "https://[::1]:8080/a"),
+    ("ipv6_compressed", "https://[2001:db8::1]/path?x=1#y"),
+    ("ipv6_full", "http://[2001:0db8:85a3:0000:0000:8a2e:0370:7334]/a"),
+    ("ipv6_ipv4_mapped", "http://[::ffff:127.0.0.1]/a"),
+    ("punycode_host", "https://xn--bcher-kva.example/path"),
+    ("brackets_and_braces_in_rest", "https://example.invalid/filter[a]=1&b={c}"),
+    (
+        "unicode_in_path_and_query",
+        "https://example.invalid/docs/caf\u00e9?q=\U0001f680",
+    ),
+    (
+        "exact_2048_code_points_non_bmp",
+        f"{_LINK_URL_PREFIX}{'\U0001f680' * (2048 - len(_LINK_URL_PREFIX))}",
+    ),
+)
+
+_REJECTED_LINK_URLS: tuple[tuple[str, str], ...] = (
+    ("empty", ""),
+    ("javascript_scheme", "javascript:alert(1)"),
+    ("data_scheme", "data:text/html,hi"),
+    ("file_scheme", "file:///etc/passwd"),
+    ("ftp_scheme", "ftp://example.invalid/file"),
+    ("relative_path", "/relative/path"),
+    ("scheme_relative", "//example.invalid/a"),
+    ("missing_double_slash", "http:example.invalid/a"),
+    ("missing_host", "https://"),
+    ("empty_host_before_path", "https:///path"),
+    ("empty_host_before_query", "https://?q=1"),
+    ("empty_host_before_fragment", "https://#frag"),
+    ("user_and_password", "https://user:pass@example.invalid/a"),
+    ("user_only", "https://user@example.invalid/a"),
+    ("empty_userinfo", "https://@example.invalid/a"),
+    ("ipvfuture_literal", "http://[v1.fe]/a"),
+    ("port_over_65535", "http://example.com:65536/a"),
+    ("port_zero", "http://example.com:0/a"),
+    ("empty_port", "http://example.com:/a"),
+    ("leading_zero_port", "http://example.com:080/a"),
+    ("multiple_colons", "http://example.com:80:80/a"),
+    ("non_numeric_port", "http://example.com:abc/a"),
+    ("empty_host_with_port", "http://:80/a"),
+    ("non_ipv6_in_brackets", "http://[foo]/a"),
+    ("ipv6_zone_id", "http://[::1%25eth0]/a"),
+    ("empty_brackets", "http://[]/a"),
+    ("unclosed_bracket", "http://[::1/a"),
+    ("unopened_bracket", "http://::1]/a"),
+    ("trailing_text_after_bracket", "http://[::1]extra/a"),
+    ("double_ipv6_compression", "http://[1::2::3]/a"),
+    ("zero_length_ipv6_compression", "http://[1:2:3:4:5:6:7::8]/a"),
+    ("too_many_ipv6_groups", "http://[1:2:3:4:5:6:7:8:9]/a"),
+    ("ipv4_inside_brackets", "http://[127.0.0.1]/a"),
+    ("ipv4_before_compression", "http://[127.0.0.1::]/a"),
+    ("ipv6_bad_ipv4_tail", "http://[::ffff:256.0.0.1]/a"),
+    ("ipv4_octet_over_255", "http://256.256.256.256/a"),
+    ("ipv4_shorthand", "http://127.1/a"),
+    ("ipv4_hex_shorthand", "http://0x7f.1/a"),
+    ("ipv4_leading_zero_octet", "http://127.0.0.01/a"),
+    ("numeric_final_label", "http://foo.123/a"),
+    ("empty_hostname_label", "http://example..com/a"),
+    ("leading_dot_hostname", "http://.example.com/a"),
+    ("leading_hyphen_label", "http://-example.com/a"),
+    ("trailing_hyphen_label", "http://example-.com/a"),
+    ("forbidden_host_char", "http://ex<a>mple.com/a"),
+    ("non_ascii_host", "http://b\u00fccher.example/a"),
+    ("label_over_63_chars", f"http://{'a' * 64}.example/a"),
+    ("hostname_over_253_chars", f"http://{('a' * 50 + '.') * 5}com/a"),
+    ("backslash_in_path", "https://example.invalid/a\\b"),
+    ("space_in_path", "https://example.invalid/with space"),
+    ("newline_in_path", "https://example.invalid/\nline"),
+    ("tab_in_path", "https://example.invalid/\tcol"),
+    ("nbsp_in_path", "https://example.invalid/\u00a0nbsp"),
+    ("bidi_override", "https://example.invalid/\u202ebidi"),
+    ("zero_width_space", "https://example.invalid/\u200bzwsp"),
+    ("line_separator", "https://example.invalid/\u2028sep"),
+    ("nul_control", "https://example.invalid/\x00nul"),
+    ("over_2048_ascii", f"{_LINK_URL_PREFIX}{'a' * (2049 - len(_LINK_URL_PREFIX))}"),
+    (
+        "over_2048_code_points_non_bmp",
+        f"{_LINK_URL_PREFIX}{'\U0001f680' * (2049 - len(_LINK_URL_PREFIX))}",
+    ),
+)
+
+
+def test_post_links_enforce_shared_lexical_url_contract_table():
+    with TestClient(app) as client:
+        assert (
+            client.put(
+                "/timeline/api/profiles/alpha",
+                json={"display_name": "Alpha"},
+            ).status_code
+            == 201
+        )
+
+        for label, url in _ACCEPTED_LINK_URLS:
+            created = client.post(
+                "/timeline/api/posts",
+                json={"profile": "alpha", "body": f"ok {label}", "links": [url]},
+            )
+            assert created.status_code == 201, f"expected 201 for {label}: {url!r}"
+            post = created.json()
+            assert post["links"] == [url], f"round-trip mismatch for {label}"
+            fetched = client.get(f"/timeline/api/posts/{post['id']}")
+            assert fetched.status_code == 200, f"expected 200 read for {label}"
+            assert fetched.json()["post"]["links"] == [url]
+
+        for label, url in _REJECTED_LINK_URLS:
+            rejected = client.post(
+                "/timeline/api/posts",
+                json={"profile": "alpha", "body": f"bad {label}", "links": [url]},
+            )
+            assert rejected.status_code == 422, f"expected 422 for {label}: {url!r}"
+            assert rejected.headers["cache-control"] == "no-store"
+            assert rejected.json()["code"] == "invalid_request"
+
+        # Unpaired UTF-16 surrogate in JSON link string is also rejected cleanly.
+        surrogate = client.post(
+            "/timeline/api/posts",
+            content=b'{"profile":"alpha","body":"bad surrogate","links":["https://example.invalid/\\uD800"]}',
+            headers={"Content-Type": "application/json"},
+        )
+        assert surrogate.status_code == 422
+        assert surrogate.headers["cache-control"] == "no-store"
+        assert surrogate.json()["code"] == "invalid_request"

@@ -19,8 +19,13 @@ const HANDLE_RE = /^[a-z0-9_]{1,30}$/
 const HEX32_RE = /^[0-9a-f]{32}$/
 const CURSOR_RE = /^[A-Za-z0-9_-]{1,64}$/
 const ISO_STAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
-const DISALLOWED_URL_CHAR_RE = /[\s\p{Cc}\p{Cf}]/u
-const USERINFO_PREFIX_RE = /^https?:\/\/[^/?#]*@/i
+const DISALLOWED_URL_CHAR_RE = /[\\\p{Cc}\p{Cf}\p{Cs}\p{Z}]/u
+const HTTP_URL_PREFIX_RE = /^[Hh][Tt][Tt][Pp][Ss]?:\/\/([^/?#]+)/
+const PORT_RE = /^[1-9][0-9]{0,4}$/
+const IPV4_OCTET_RE = /^(?:0|[1-9][0-9]{0,2})$/
+const IPV6_HEX_RE = /^[0-9A-Fa-f]{1,4}$/
+const HOST_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
+const NUMERIC_LABEL_RE = /^(?:[0-9]+|0[xX][0-9A-Fa-f]*)$/
 
 export type TimelineProfileSummary = {
   handle: string
@@ -137,20 +142,66 @@ export function expectedArtifactRawUrl(artifactId: string): string {
   return `/artifacts/api/files/${artifactId}/raw`
 }
 
+function isValidPort(value: string): boolean {
+  return PORT_RE.test(value) && Number(value) <= 65535
+}
+
+function isValidIpv4(value: string): boolean {
+  const parts = value.split('.')
+  return parts.length === 4 && parts.every((part) => IPV4_OCTET_RE.test(part) && Number(part) <= 255)
+}
+
+function isValidIpv6(value: string): boolean {
+  if (value.length === 0) return false
+  const halves = value.split('::')
+  if (halves.length > 2) return false
+  const compressed = halves.length === 2
+  const left = halves[0] ? halves[0].split(':') : []
+  const right = compressed && halves[1] ? halves[1].split(':') : []
+  let tail = compressed ? right : left
+  let groups = 0
+  if (tail.length > 0 && tail[tail.length - 1].includes('.')) {
+    if (!isValidIpv4(tail[tail.length - 1])) return false
+    tail = tail.slice(0, -1)
+    groups += 2
+  }
+  const hexGroups = compressed ? [...left, ...tail] : tail
+  if (!hexGroups.every((part) => IPV6_HEX_RE.test(part))) return false
+  groups += hexGroups.length
+  return compressed ? groups < 8 : groups === 8
+}
+
+function isValidHostname(value: string): boolean {
+  const host = value.endsWith('.') ? value.slice(0, -1) : value
+  if (host.length < 1 || host.length > 253) return false
+  const labels = host.split('.')
+  if (!labels.every((label) => HOST_LABEL_RE.test(label))) return false
+  return !NUMERIC_LABEL_RE.test(labels[labels.length - 1])
+}
+
+// Validate an absolute http(s) URL using the shared lexical wire contract
+// (mirrored identically in services/timeline/src/nm_svc_timeline/model.py).
 export function isSafeHttpUrl(value: unknown): value is string {
   if (!isBoundedString(value, 1, MAX_URL_LEN)) return false
-  if (DISALLOWED_URL_CHAR_RE.test(value) || USERINFO_PREFIX_RE.test(value)) return false
-  try {
-    const parsed = new URL(value)
-    return (
-      (parsed.protocol === 'http:' || parsed.protocol === 'https:')
-      && parsed.hostname.length > 0
-      && parsed.username === ''
-      && parsed.password === ''
-    )
-  } catch {
-    return false
+  if (DISALLOWED_URL_CHAR_RE.test(value)) return false
+  const match = HTTP_URL_PREFIX_RE.exec(value)
+  if (match === null) return false
+  const authority = match[1]
+  if (authority.includes('@')) return false
+  if (authority.startsWith('[')) {
+    const close = authority.indexOf(']')
+    if (close === -1) return false
+    const host = authority.slice(1, close)
+    const suffix = authority.slice(close + 1)
+    if (suffix && (!suffix.startsWith(':') || !isValidPort(suffix.slice(1)))) return false
+    return isValidIpv6(host)
   }
+  if (authority.includes('[') || authority.includes(']')) return false
+  const parts = authority.split(':')
+  if (parts.length > 2) return false
+  const host = parts[0]
+  if (parts.length === 2 && !isValidPort(parts[1])) return false
+  return isValidIpv4(host) || isValidHostname(host)
 }
 
 function isAvatarPair(artifactId: unknown, avatarUrl: unknown): boolean {

@@ -6,7 +6,6 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
 
 from pydantic import (
     AfterValidator,
@@ -42,6 +41,15 @@ UTC_STAMP_RE = re.compile(
 _CURSOR_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$", re.ASCII)
 _CURSOR_RAW_RE = re.compile(r"^v1:([1-9][0-9]{0,18})$", re.ASCII)
 _DISALLOWED_UNICODE = frozenset(("Cc", "Cf", "Cs", "Zl", "Zp"))
+_DISALLOWED_URL_UNICODE = _DISALLOWED_UNICODE | frozenset(("Zs",))
+_HTTP_URL_PREFIX_RE = re.compile(r"^[Hh][Tt][Tt][Pp][Ss]?://([^/?#]+)", re.ASCII)
+_PORT_RE = re.compile(r"^[1-9][0-9]{0,4}$", re.ASCII)
+_IPV4_OCTET_RE = re.compile(r"^(?:0|[1-9][0-9]{0,2})$", re.ASCII)
+_IPV6_HEX_RE = re.compile(r"^[0-9A-Fa-f]{1,4}$", re.ASCII)
+_HOST_LABEL_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$", re.ASCII
+)
+_NUMERIC_LABEL_RE = re.compile(r"^(?:[0-9]+|0[xX][0-9A-Fa-f]*)$", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -155,32 +163,93 @@ def _normalize_multiline(value: str, *, min_len: int, max_len: int) -> str:
     return cleaned
 
 
+def _is_valid_port(value: str) -> bool:
+    return bool(_PORT_RE.fullmatch(value)) and int(value) <= 65535
+
+
+def _is_valid_ipv4(value: str) -> bool:
+    parts = value.split(".")
+    return len(parts) == 4 and all(
+        _IPV4_OCTET_RE.fullmatch(part) and int(part) <= 255 for part in parts
+    )
+
+
+def _is_valid_ipv6(value: str) -> bool:
+    if not value:
+        return False
+    halves = value.split("::")
+    if len(halves) > 2:
+        return False
+    compressed = len(halves) == 2
+    left = halves[0].split(":") if halves[0] else []
+    right = halves[1].split(":") if compressed and halves[1] else []
+    tail = right if compressed else left
+    groups = 0
+    if tail and "." in tail[-1]:
+        if not _is_valid_ipv4(tail[-1]):
+            return False
+        tail = tail[:-1]
+        groups += 2
+    hex_groups = left + tail if compressed else tail
+    if not all(_IPV6_HEX_RE.fullmatch(part) for part in hex_groups):
+        return False
+    groups += len(hex_groups)
+    return groups < 8 if compressed else groups == 8
+
+
+def _is_valid_hostname(value: str) -> bool:
+    host = value.removesuffix(".")
+    if not 1 <= len(host) <= 253:
+        return False
+    labels = host.split(".")
+    if not all(_HOST_LABEL_RE.fullmatch(label) for label in labels):
+        return False
+    return not _NUMERIC_LABEL_RE.fullmatch(labels[-1])
+
+
+def is_safe_http_url(value: object) -> bool:
+    """Validate an absolute http(s) URL using the shared lexical wire contract.
+
+    Mirrored identically in web/src/pages/timelineApi.ts (isSafeHttpUrl) so server
+    and web cannot drift across language-native URL parsers.
+    """
+    if not isinstance(value, str) or not 1 <= len(value) <= MAX_URL_LEN:
+        return False
+    if "\\" in value or any(
+        unicodedata.category(ch) in _DISALLOWED_URL_UNICODE for ch in value
+    ):
+        return False
+    match = _HTTP_URL_PREFIX_RE.match(value)
+    if match is None:
+        return False
+    authority = match.group(1)
+    if "@" in authority:
+        return False
+    if authority.startswith("["):
+        close = authority.find("]")
+        if close == -1:
+            return False
+        host = authority[1:close]
+        suffix = authority[close + 1 :]
+        if suffix and (not suffix.startswith(":") or not _is_valid_port(suffix[1:])):
+            return False
+        return _is_valid_ipv6(host)
+    if "[" in authority or "]" in authority:
+        return False
+    parts = authority.split(":")
+    if len(parts) > 2:
+        return False
+    host = parts[0]
+    if len(parts) == 2 and not _is_valid_port(parts[1]):
+        return False
+    return _is_valid_ipv4(host) or _is_valid_hostname(host)
+
+
 def _validate_link_url(value: str) -> str:
-    if (
-        not 1 <= len(value) <= MAX_URL_LEN
-        or "\\" in value
-        or any(
-            ch.isspace() or unicodedata.category(ch) in _DISALLOWED_UNICODE
-            for ch in value
-        )
-    ):
+    if not is_safe_http_url(value):
         raise ValueError(
-            "must be a valid absolute http(s) URL without whitespace or control characters"
+            "must be a valid absolute http(s) URL without credentials, whitespace, or control characters"
         )
-    try:
-        parts = urlsplit(value)
-        port = parts.port
-    except ValueError as exc:
-        raise ValueError("must be a valid absolute http(s) URL") from exc
-    if (
-        parts.scheme not in {"http", "https"}
-        or not parts.hostname
-        or "@" in parts.netloc
-        or parts.username is not None
-        or parts.password is not None
-        or (port is not None and not 1 <= port <= 65535)
-    ):
-        raise ValueError("must be an absolute http(s) URL without credentials")
     return value
 
 
