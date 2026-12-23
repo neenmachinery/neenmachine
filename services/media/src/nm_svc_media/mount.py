@@ -546,6 +546,34 @@ class MountGuard:
             return None, None, "unsupported_platform"
         return self._config.root, self._config.volume_uuid, None
 
+    def _resolve_diskutil_info(
+        self, target: PurePosixPath, expected_dev: int
+    ) -> dict[str, Any] | None:
+        """Resolve diskutil metadata from `target` or its same-device ancestors.
+
+        Expects `target` to have been lstat-verified on `expected_dev`. Probes
+        `target` then ancestors only while each ancestor remains a non-symlink
+        directory on `expected_dev`, stopping on the first non-None diskutil
+        result. Bounded by path depth; `_validate_diskutil_volume` owns all
+        UUID, mount containment, boot-volume, flag, and device validation.
+        """
+        for candidate in (target, *target.parents):
+            if candidate != target:
+                try:
+                    st = os.lstat(str(candidate))
+                except OSError:
+                    return None
+                if (
+                    stat.S_ISLNK(st.st_mode)
+                    or not stat.S_ISDIR(st.st_mode)
+                    or st.st_dev != expected_dev
+                ):
+                    return None
+            info = self._disk_info_reader(str(candidate))
+            if info is not None:
+                return info
+        return None
+
     def open_verified(self) -> tuple[MountCheckResult, VerifiedMount | None]:
         """Verify config, mounted volume identity, root, and all four child directories.
 
@@ -561,7 +589,7 @@ class MountGuard:
             return MountCheckResult(ok=False, reason=chain_err), None
 
         boot_facts = self._boot_facts_reader()
-        info = self._disk_info_reader(str(root))
+        info = self._resolve_diskutil_info(root, root_stat.st_dev)
         mount_stat, _mount_point, vol_err = _validate_diskutil_volume(
             info,
             expected_uuid=expected_uuid,
@@ -636,9 +664,9 @@ class MountGuard:
             return None, root_err
 
         boot_facts = self._boot_facts_reader()
-        probe_target = str(root) if root_stat is not None else str(parent)
+        probe_target = root if root_stat is not None else parent
         probe_stat = root_stat if root_stat is not None else parent_stat
-        info = self._disk_info_reader(probe_target)
+        info = self._resolve_diskutil_info(probe_target, probe_stat.st_dev)
         mount_stat, mount_point, vol_err = _validate_diskutil_volume(
             info,
             expected_uuid=expected_uuid,
