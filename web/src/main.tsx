@@ -2,12 +2,12 @@ import './app.css'
 import { focusManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { createBrowserRouter, type DataStrategyFunction, isRouteErrorResponse, Link, matchPath, Outlet, useLocation, useNavigation, useRouteError } from 'react-router'
+import { createBrowserRouter, type DataStrategyFunction, isRouteErrorResponse, Link, matchPath, Outlet, useLocation, useRouteError } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
 import { AppShell, Caps } from './AppShell'
 import { dashboardQuery } from './pages/dashboardQuery'
 import { lazyRoute } from './intentPrefetch'
-import { attachRouter } from './urlParams'
+import { attachRouter, useNavigationIntent } from './urlParams'
 import { type Shape, SkeletonPage } from './Skeleton'
 import { shortcuts } from './shortcuts'
 import { buttonStyle, PageState, Note, watchInputKind } from './ui'
@@ -108,7 +108,9 @@ attachRouter(router)
 
 function Layout() {
   const { pathname } = useLocation()
-  const next = useNavigation().location
+  const intent = useNavigationIntent()
+  // Keep the pending target until RouterProvider's transition commits the matching Outlet.
+  const next = intent.pending || intent.destination.pathname !== pathname ? intent.destination : undefined
   const home = pathname === '/'
   const target = next && next.pathname !== pathname ? routes.find(({ path }) => matchPath(path, next.pathname)) : undefined
   // A fast or cached hop keeps the current page until the next one is ready; a slow one shows its skeleton after a beat.

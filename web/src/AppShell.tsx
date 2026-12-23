@@ -5,9 +5,9 @@ import { useQuery } from '@tanstack/react-query'
 import { Dialog, openDialog } from './Dialog'
 import { createPortal } from 'react-dom'
 import { Fragment, type MouseEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { NavLink, useLocation, useMatch, useNavigate, useNavigation, useNavigationType } from 'react-router'
+import { Link, matchPath, useLocation, useMatch, useNavigate, useNavigationType } from 'react-router'
 import { type intentPrefetch, useIntent } from './intentPrefetch'
-import { useUrlParams } from './urlParams'
+import { type NavigationIntent, useNavigationIntent, useUrlParams } from './urlParams'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Notices } from './notice'
 import { store, stored } from './storage'
@@ -130,11 +130,25 @@ function ShellIcon({ path }: { path: string }) {
   </svg>
 }
 
-function NavItem({ path, name, observe, onClick }: NavPage & { onClick?: (event: MouseEvent<HTMLAnchorElement>) => void }) {
-  return <NavLink {...useIntent(observe)} to={path} data-primitive="" data-ui="list-row" end={path === '/'} viewTransition onClick={onClick}
+export const navMatches = (path: string, pathname: string) => Boolean(matchPath({ path, end: path === '/' }, pathname))
+
+export type MenuOpenToken = { token: number; pathname: string }
+
+export function shouldCloseSiteMenu(
+  opened: MenuOpenToken | null,
+  intent: Pick<NavigationIntent, 'token' | 'destination'>,
+  desktop: boolean,
+): boolean {
+  if (desktop) return true
+  if (!opened) return false
+  return intent.token !== opened.token && intent.destination.pathname !== opened.pathname
+}
+
+function NavItem({ path, name, observe, active, onClick }: NavPage & { active: boolean; onClick?: (event: MouseEvent<HTMLAnchorElement>) => void }) {
+  return <Link {...useIntent(observe)} to={path} data-primitive="" data-ui="list-row" aria-current={active ? 'page' : undefined} viewTransition onClick={onClick}
     className={`${focusStyle} flex min-h-[42px] min-w-target-pointer touch-manipulation items-center gap-[11px] px-3 font-mono text-xs text-muted no-underline aria-[current=page]:bg-selected aria-[current=page]:font-medium aria-[current=page]:text-fg forced-colors:aria-[current=page]:underline [@media(hover:hover)_and_(pointer:fine)]:hover:not-aria-[current=page]:bg-hover [@media(max-width:700px)]:min-h-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`}>
     <ShellIcon path={navPaths[path]} />{name}
-  </NavLink>
+  </Link>
 }
 
 export function AppShell({ pages, revision, children }: { pages: NavPage[]; revision?: string; children: ReactNode }) {
@@ -143,7 +157,13 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const [sidebarMin] = useState(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-min')))
   const desktop = useDesktop()
   const sidebar = useRef<HTMLElement>(null)
+  const intent = useNavigationIntent()
   const { pathname, key } = useLocation()
+  const menuOpened = useRef<MenuOpenToken | null>(null)
+  const setMenuOpen = (next: boolean) => {
+    menuOpened.current = next ? { token: intent.token, pathname: intent.destination.pathname } : null
+    setOpen(next)
+  }
   const onAgentPage = pathname === '/agent'
   const [dock, setDock] = useState(false)
   const dockPanel = useAgentPanel()
@@ -166,7 +186,6 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   }
   useLayoutEffect(() => { if (dockVisible && dockPanel) document.querySelector<HTMLElement>('#agent-dock textarea')?.focus() }, [dockVisible, dockPanel])
   const navigation = useNavigationType()
-  const nextPath = useNavigation().location?.pathname
   const content = useRef<HTMLDivElement>(null)
   const previousPath = useRef<string>(null)
   // The palette's input takes focus as it mounts, before Base UI records the opener, so the shell keeps it.
@@ -233,8 +252,14 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     document.addEventListener('keydown', acted, true)
     return stop
   }, [key, navigation, pathname])
-  // A route change or a resize across phone width closes the phone menu, so narrowing again does not reopen it.
-  useEffect(() => setOpen(false), [pathname, nextPath, desktop])
+  // Close the phone menu on desktop resize or a route navigation started after opening,
+  // ignoring settlement of a navigation that was already pending when the menu opened.
+  useEffect(() => {
+    if (open && shouldCloseSiteMenu(menuOpened.current, intent, desktop)) {
+      menuOpened.current = null
+      setOpen(false)
+    }
+  }, [open, intent, desktop])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -309,12 +334,12 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
           </Tooltip>
           {!desktop && (previewDockSlot ? createPortal(agentTrigger, previewDockSlot) : agentTrigger)}
           <IconButton className="menu-button [@media(max-width:700px)]:size-target-coarse! shrink-0 text-fg! [@media(min-width:701px)]:hidden" aria-haspopup="dialog" aria-expanded={open} aria-label="open menu"
-            onClick={(event) => openDialog(event, () => setOpen(true))}>
+            onClick={(event) => openDialog(event, () => setMenuOpen(true))}>
             <ShellIcon path="M4 6h16M4 12h16M4 18h16" />
           </IconButton>
         </div>
         <nav id="site-nav" className="-mx-(--focus-space) mt-[26px] grid overflow-y-auto p-(--focus-space) [@media(max-width:700px)]:hidden" aria-label="main">
-          {pages.map((page) => <NavItem key={page.path} {...page} />)}
+          {pages.map((page) => <NavItem key={page.path} {...page} active={navMatches(page.path, intent.destination.pathname)} />)}
         </nav>
         <div className="relative mt-auto flex flex-wrap items-center gap-[8px] [@media(max-width:700px)]:hidden">
           <Shortcuts />
@@ -327,7 +352,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       <div className="content has-[>.skeleton-page.route-pending]:[&>:not(.route-pending)]:hidden! min-h-0 min-w-0 [&:not(:has(.board-editor,.board-loading))]:overflow-auto scroll-pt-2 scroll-pb-(--focus-space)" ref={content}><PreviewDockSlot.Provider value={desktop || onAgentPage ? null : setPreviewDockSlot}>{children}</PreviewDockSlot.Provider></div>
       {dockVisible && <AgentDock panel={dockPanel} close={() => setDock(false)} returnFocus={returnDockFocus} />}
       <Palette open={palette} pages={pages} onOpenChange={setPalette} returnFocus={paletteReturn} />
-      <SiteMenu open={open && !desktop} pages={pages} onOpenChange={setOpen} returnFocus={opener => opener?.getClientRects().length ? opener : searchTrigger.current ?? false} />
+      <SiteMenu open={open && !desktop} pages={pages} destination={intent.destination.pathname} onOpenChange={setMenuOpen} returnFocus={opener => opener?.getClientRects().length ? opener : searchTrigger.current ?? false} />
     </div>
     {/* Outside the grid: Sonner's section is in flow and would add a row. */}
     {/* Bottom right, clear of the sidebar's `?` button. */}
@@ -426,12 +451,12 @@ export function paletteOptions(pages: NavPage[], text: string, { published = [],
 // The phone nav: a modal sheet, so the page behind is dimmed and out of reach, and escape or close returns focus to
 // the menu button. A link closes the sheet first and then navigates (as the palette does), so the new page's heading
 // takes focus, not the menu button.
-function SiteMenu({ open, pages, onOpenChange, returnFocus }: { open: boolean; pages: NavPage[]; onOpenChange: (open: boolean) => void; returnFocus: (opener: HTMLElement | null) => HTMLElement | false }) {
+function SiteMenu({ open, pages, destination, onOpenChange, returnFocus }: { open: boolean; pages: NavPage[]; destination: string; onOpenChange: (open: boolean) => void; returnFocus: (opener: HTMLElement | null) => HTMLElement | false }) {
   const navigate = useNavigate()
   return <Dialog open={open} onOpenChange={onOpenChange} finalFocus={returnFocus} title="main" className="site-menu [&>.dialog-title]:absolute [&>.dialog-title]:size-px [&>.dialog-title]:overflow-hidden [&>.dialog-title]:[clip-path:inset(50%)] [&>.dialog-close]:text-[length:inherit]" closeLabel="close menu">
     {(cancel, complete) => <>
       <nav className="mb-[8px] grid gap-px" aria-label="main">
-        {pages.map((page) => <NavItem key={page.path} {...page} onClick={(event) => {
+        {pages.map((page) => <NavItem key={page.path} {...page} active={navMatches(page.path, destination)} onClick={(event) => {
           if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
           event.preventDefault()
           complete(() => navigate(page.path, { viewTransition: true }))
