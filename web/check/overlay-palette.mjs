@@ -99,6 +99,7 @@ const overlays = [
     return 'ok'
   } },
   { kind: 'Menu', rule: 'palette', path: '/tasks', opener: (page) => page.locator('[data-task-view-trigger]'), overlay: (page) => page.getByRole('menu', { name: 'ticket views' }) },
+  { kind: 'Menu (page actions)', rule: 'palette', path: '/pages/overlay', opener: button('page actions'), overlay: (page) => page.getByRole('menu', { name: 'page actions' }) },
   { kind: 'Select', rule: 'palette', path: '/activity', opener: (page) => page.getByRole('combobox', { name: 'source all sources', exact: true }), overlay: (page) => page.locator('.choice-popup [role=listbox]'), desktop: true },
   { kind: 'Combobox (Select over 100 options)', rule: 'palette', path: '/activity', opener: (page) => page.getByRole('combobox', { name: 'kind', exact: true }), overlay: (page) => page.locator('.choice-popup [role=listbox]'), desktop: true },
   { kind: 'FilterDisclosure popover', rule: 'palette', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.getByRole('dialog', { name: 'filter tickets' }), desktop: true, check: checkFilter },

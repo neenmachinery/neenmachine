@@ -26,15 +26,14 @@ const fieldStyle = classes(transparent, 'border-0', focusStyle, target,
   'px-[10px] font-mono text-base [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch text-fg placeholder:text-muted')
 const inputStyle = classes(fieldStyle, 'h-target-pointer pointer-coarse:h-target-coarse py-0')
 
-// `busy`: the button is working (loading, refreshing, retrying). It stays focusable and ignores presses, because a
-// `disabled` button drops keyboard focus to the page. Use `disabled` only for an action that is not available.
+// `busy`: the button is working (loading, refreshing, retrying). It stays focusable, sets `aria-disabled` and
+// `aria-busy`, and ignores presses, because a `disabled` button drops keyboard focus to the page. Use `disabled` only
+// for an action that is not available.
 // `failed`: the button's last write failed (`data-failed`). Give it with `busy` on a guarded write button (onePress.ts):
 // when busy ends failed, the next press is a retry and acts at once.
-// `compact`: the plain `.button` control height (28px on a desktop), for a row of plain `.button` siblings; without it,
-// the primitive's pointer target height.
-export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean; failed?: boolean; compact?: boolean }>(function Button({ className, type = 'button', busy, failed, compact, onClick, ...props }, ref) {
-  return <button {...props} ref={ref} type={type} className={classes('button', buttonStyle, compact ? 'h-control' : classes(target, 'h-target-pointer pointer-coarse:h-target-coarse'), className)} data-primitive="" data-ui={compact ? undefined : 'button'} data-failed={failed || undefined}
-    aria-disabled={busy || props['aria-disabled']} onClick={busy ? (event) => event.preventDefault() : onClick} />
+export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean; failed?: boolean }>(function Button({ className, type = 'button', busy, failed, onClick, ...props }, ref) {
+  return <button {...props} ref={ref} type={type} className={classes('button', buttonStyle, target, 'h-target-pointer pointer-coarse:h-target-coarse', className)} data-primitive="" data-ui="button" data-failed={failed || undefined}
+    aria-disabled={busy || props['aria-disabled']} aria-busy={busy || props['aria-busy']} onClick={busy ? (event) => event.preventDefault() : onClick} />
 })
 
 export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { failed?: boolean }>(function IconButton({ className, type = 'button', failed, ...props }, ref) {

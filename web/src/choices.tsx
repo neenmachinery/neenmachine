@@ -6,7 +6,7 @@ import { Radio as BaseRadio } from '@base-ui/react/radio'
 import { RadioGroup as BaseRadioGroup } from '@base-ui/react/radio-group'
 import { Select as BaseSelect } from '@base-ui/react/select'
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip'
-import { Children, type ComponentProps, isValidElement, type KeyboardEvent, lazy, type ReactElement, type ReactNode, type RefObject, Suspense, useEffect, useId, useRef } from 'react'
+import { Children, type ComponentProps, Fragment, isValidElement, type KeyboardEvent, lazy, type ReactElement, type ReactNode, type RefObject, Suspense, useEffect, useId, useRef } from 'react'
 import type { VirtuosoHandle } from 'react-virtuoso'
 import { focusInModal } from './Dialog'
 
@@ -30,11 +30,14 @@ const flat = 'box-border rounded-control bg-transparent touch-manipulation'
 const hover = '[@media(hover:hover)_and_(pointer:fine)]:not-data-[disabled]:hover:underline not-data-[disabled]:active:underline'
 const optionStyle = `choice-option ${flat} ${focus} ${target} ${disabled} ${hover} flex items-center gap-[7px] px-2 py-[6px] cursor-default select-none data-[highlighted]:not-data-[disabled]:text-fg data-[highlighted]:not-data-[disabled]:underline data-[selected]:not-data-[disabled]:text-fg data-[action]:mt-1 data-[action]:font-medium`
 const indicatorStyle = 'choice-check flex w-[14px] shrink-0 text-fg invisible [[data-selected]>&]:visible [[data-highlighted]>&]:visible [.palette_&]:hidden'
-const menuItemStyle = `${optionStyle} choice-menu-item w-full justify-between text-inherit [font:inherit] no-underline [&.danger]:text-danger disabled:opacity-35 aria-disabled:opacity-35 forced-colors:aria-disabled:opacity-100`
+const menuItemStyle = `${optionStyle} choice-menu-item w-full justify-between text-inherit [font:inherit] no-underline data-[popup-open]:not-data-[disabled]:text-fg data-[popup-open]:not-data-[disabled]:underline [&.danger]:text-danger disabled:opacity-35 aria-disabled:opacity-35 forced-colors:aria-disabled:opacity-100`
+const menuSeparatorStyle = 'choice-menu-separator m-1 border-0 border-t border-line-soft'
 const positionerStyle = 'choice-positioner z-(--layer-popup) outline-none'
 const popupStyle = 'choice-popup box-border min-w-[min(var(--anchor-width,12rem),calc(100vw-16px))] max-w-[min(28rem,calc(100vw-16px))] data-[fit]:max-w-[min(20rem,calc(100vw-16px))] max-h-[min(22.5rem,var(--available-height))] overflow-auto has-[>.choice-list]:max-h-none has-[>.choice-list]:overflow-hidden border-0 rounded-control bg-canvas text-fg [box-shadow:var(--shadow-pop)] outline-none'
-// The local cover hides the scroll cue once the last option is in view.
-const scrollCue = '[background:linear-gradient(var(--color-canvas),var(--color-canvas))_bottom/100%_16px_no-repeat_local,linear-gradient(transparent,color-mix(in_srgb,var(--color-fg)_14%,transparent))_bottom/100%_16px_no-repeat_scroll,var(--color-canvas)]'
+// The local cover hides the scroll cue once the last option is in view; inset the scroll cue horizontally by 1px per
+// edge and overdraw the local cover so fractional widths/positions cannot clip the local layer short of the cue layer.
+const scrollCue = '[background:linear-gradient(var(--color-canvas),var(--color-canvas))_-1px_bottom/calc(100%_+_2px)_16px_no-repeat_local,linear-gradient(transparent,color-mix(in_srgb,var(--color-fg)_14%,transparent))_center_bottom/calc(100%_-_2px)_16px_no-repeat_scroll,var(--color-canvas)]'
+const menuPopupStyle = `${popupStyle} choice-menu ${scrollCue} max-h-(--available-height) p-1 overscroll-contain`
 const listStyle = `choice-list max-h-[min(22.5rem,var(--available-height))] overflow-y-auto overscroll-contain p-1 [.choice-popup>&]:box-border [.choice-popup>&]:max-h-[min(calc(7.5*var(--spacing-target-pointer)+8px),var(--available-height))] pointer-coarse:[.choice-popup>&]:max-h-[min(calc(7.5*var(--spacing-target-coarse)+8px),var(--available-height))] ${scrollCue} [.palette_&]:max-h-[min(22rem,50dvh)] pointer-coarse:[.palette_&]:max-h-[min(26rem,60dvh)]`
 const boxStyle = `choice-box ${flat} ${focus} ${disabled} ${hover} grid size-target-pointer pointer-coarse:size-target-coarse shrink-0 place-items-center p-0 text-fg`
 const markerStyle = 'inline-block w-[3ch] shrink-0 whitespace-pre font-mono text-xs font-medium forced-colors:forced-color-adjust-none forced-colors:text-[CanvasText] forced-colors:[[data-disabled]>&]:text-[GrayText]'
@@ -268,32 +271,95 @@ function swallowTap() {
   const timer = setTimeout(done, 1000)
 }
 
-function MenuFrame({ label, trigger, note, finalFocus, children }: { label: string; trigger: ReactElement; note?: ReactNode; finalFocus?: BaseMenu.Popup.Props['finalFocus']; children: ReactNode }) {
+function MenuPopup({ label, note, finalFocus, children }: { label: string; note?: ReactNode; finalFocus?: BaseMenu.Popup.Props['finalFocus']; children: ReactNode }) {
   const noteId = useId()
+  return <BaseMenu.Positioner data-primitive="" className={positionerStyle} sideOffset={4} align="start">
+    <BaseMenu.Popup data-primitive="" finalFocus={finalFocus} className={menuPopupStyle} aria-label={label} aria-describedby={note ? noteId : undefined}>
+      {children}
+      {note && <p id={noteId} className="choice-menu-note m-[4px_0_0] px-2 pt-[6px] pb-1 text-muted text-2xs/[15px] wrap-anywhere">{note}</p>}
+    </BaseMenu.Popup>
+  </BaseMenu.Positioner>
+}
+
+function MenuFrame({ label, trigger, note, finalFocus, onOpenChangeComplete, children }: {
+  label: string; trigger: ReactElement; note?: ReactNode
+  finalFocus?: BaseMenu.Popup.Props['finalFocus']; onOpenChangeComplete?: BaseMenu.Root.Props['onOpenChangeComplete']; children: ReactNode
+}) {
   const closable = useClosable()
-  return <BaseMenu.Root {...closable}>
+  return <BaseMenu.Root {...closable} highlightItemOnHover={false} onOpenChangeComplete={onOpenChangeComplete}>
     <BaseMenu.Trigger render={trigger} />
     <BaseMenu.Portal>
       <DismissLayer of={BaseMenu.Backdrop} />
-      <BaseMenu.Positioner data-primitive="" className={positionerStyle} sideOffset={4} align="start">
-        <BaseMenu.Popup data-primitive="" finalFocus={finalFocus} className={`${popupStyle} choice-menu ${scrollCue} max-h-(--available-height) p-1 overscroll-contain`} aria-label={label} aria-describedby={note ? noteId : undefined}>
-          {children}
-          {note && <p id={noteId} className="choice-menu-note m-[4px_0_0] px-2 pt-[6px] pb-1 text-muted text-2xs/[15px] wrap-anywhere">{note}</p>}
-        </BaseMenu.Popup>
-      </BaseMenu.Positioner>
+      <MenuPopup label={label} note={note} finalFocus={finalFocus}>{children}</MenuPopup>
     </BaseMenu.Portal>
   </BaseMenu.Root>
 }
 
-// Each child (a button, or a link) is one item. `note` is quiet text under the items (metadata), not an item; it
-// describes the menu, so screen readers read it too.
-export function Menu({ label, trigger, note, finalFocus, children }: { label: string; trigger: ReactElement; note?: ReactNode; finalFocus?: BaseMenu.Popup.Props['finalFocus']; children: ReactNode }) {
-  return <MenuFrame label={label} trigger={trigger} note={note} finalFocus={finalFocus}>
-    {Children.map(children, (child) => isValidElement<{ disabled?: boolean }>(child) && (child.type === 'a'
-      ? <BaseMenu.LinkItem data-primitive="" className={menuItemStyle} render={child} />
-      : <BaseMenu.Item data-primitive="" className={menuItemStyle} render={child} nativeButton disabled={child.props.disabled} />))}
+type MenuItemProps = Omit<BaseMenu.Item.Props, 'className'> & { className?: string }
+function MenuItem({ className, ...props }: MenuItemProps) {
+  return <BaseMenu.Item data-primitive="" {...props} className={className ? `${menuItemStyle} ${className}` : menuItemStyle} />
+}
+
+function MenuSeparator({ className }: { className?: string }) {
+  return <BaseMenu.Separator data-primitive="" className={className ? `${menuSeparatorStyle} ${className}` : menuSeparatorStyle} />
+}
+
+type MenuSubmenuProps = {
+  label: string
+  trigger: ReactNode
+  note?: ReactNode
+  disabled?: boolean
+  openOnHover?: boolean
+  children: ReactNode
+}
+
+function MenuSubmenu({ label, trigger, note, disabled = false, openOnHover = false, children }: MenuSubmenuProps) {
+  return <BaseMenu.SubmenuRoot highlightItemOnHover={false}>
+    <BaseMenu.SubmenuTrigger data-primitive="" className={menuItemStyle} openOnHover={openOnHover} disabled={disabled}>
+      <span className="choice-value min-w-0 truncate">{trigger}</span>
+      <span className="choice-caret flex shrink-0 text-muted" aria-hidden="true">›</span>
+    </BaseMenu.SubmenuTrigger>
+    <BaseMenu.Portal>
+      <MenuPopup label={label} note={note}>{renderMenuChildren(children)}</MenuPopup>
+    </BaseMenu.Portal>
+  </BaseMenu.SubmenuRoot>
+}
+
+function renderMenuChildren(children: ReactNode): ReactNode {
+  return Children.map(children, (child) => {
+    if (!isValidElement<{ disabled?: boolean; children?: ReactNode }>(child)) return child
+    if (child.type === Fragment) return renderMenuChildren(child.props.children)
+    if (child.type === MenuItem || child.type === MenuSeparator || child.type === MenuSubmenu) return child
+    if (child.type === 'a') return <BaseMenu.LinkItem data-primitive="" className={menuItemStyle} render={child} />
+    if (child.type === 'button' || typeof child.type === 'function' || (typeof child.type === 'object' && child.type !== null)) {
+      return <BaseMenu.Item data-primitive="" className={menuItemStyle} render={child} nativeButton disabled={child.props.disabled} />
+    }
+    return child
+  })
+}
+
+type MenuProps = {
+  label: string
+  trigger: ReactElement
+  note?: ReactNode
+  finalFocus?: BaseMenu.Popup.Props['finalFocus']
+  onOpenChangeComplete?: BaseMenu.Root.Props['onOpenChangeComplete']
+  children: ReactNode
+}
+
+// Each child (a button, a link, or Menu.Item / Menu.Separator / Menu.Submenu) composes inside one shared popup and
+// keyboard/pointer owner. `note` is quiet text under the items (metadata), not an item; screen readers read it too.
+function MenuRoot({ label, trigger, note, finalFocus, onOpenChangeComplete, children }: MenuProps) {
+  return <MenuFrame label={label} trigger={trigger} note={note} finalFocus={finalFocus} onOpenChangeComplete={onOpenChangeComplete}>
+    {renderMenuChildren(children)}
   </MenuFrame>
 }
+
+export const Menu = Object.assign(MenuRoot, {
+  Item: MenuItem,
+  Separator: MenuSeparator,
+  Submenu: MenuSubmenu,
+})
 
 // The values after one option is checked or unchecked, in option order.
 const toggled = (options: ChoiceOption[], values: string[], changed: string, checked: boolean) =>
@@ -390,6 +456,12 @@ export function RadioGroup({ label, value, options, onValueChange, disabled = fa
     </label>)}</BaseRadioGroup></fieldset>
 }
 
+// One shared timing owner for a related tooltip family (such as the shell rail): first hover waits 300ms,
+// while moving to an adjacent trigger within 400ms hands off immediately with Base UI's instant phase.
+export function TooltipGroup({ children }: { children: ReactNode }) {
+  return <BaseTooltip.Provider delay={300} timeout={400}>{children}</BaseTooltip.Provider>
+}
+
 export function Tooltip({ content, shortcut, placement = 'top', disabled = false, children }: {
   content: ReactNode
   shortcut?: ReactNode
@@ -399,7 +471,7 @@ export function Tooltip({ content, shortcut, placement = 'top', disabled = false
 }) {
   return (
     <BaseTooltip.Root>
-      <BaseTooltip.Trigger render={children} delay={300} disabled={disabled} />
+      <BaseTooltip.Trigger render={children} disabled={disabled} />
       <BaseTooltip.Portal>
         <BaseTooltip.Positioner className={`${positionerStyle} tooltip-positioner pointer-coarse:hidden`} side={placement} sideOffset={7}>
           <BaseTooltip.Popup data-primitive="" className={`choice-tooltip flex gap-2 px-[7px] py-1 border-0 rounded-control bg-canvas text-fg [box-shadow:var(--shadow-pop)] text-(length:--text-2xs) whitespace-nowrap origin-(--transform-origin) [transition:transform_140ms_ease-out,opacity_120ms_ease-out] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 data-[starting-style]:[transform:scale(.97)] data-[ending-style]:[transform:scale(.97)] data-[instant]:[transition:none] motion-reduce:[transition:opacity_80ms_ease-out] motion-reduce:data-[starting-style]:transform-none motion-reduce:data-[ending-style]:transform-none`} role="tooltip"><span>{content}</span>{shortcut && <span className="choice-tooltip-shortcut text-muted">{shortcut}</span>}</BaseTooltip.Popup>

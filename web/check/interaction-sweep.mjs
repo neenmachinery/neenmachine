@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import { assertRouteWidths } from './route-width-fixtures.mjs'
 
 import { settledExit } from './settled-overlay.mjs'
@@ -69,6 +71,10 @@ const fixtures = [
       '/artifacts/api/files': { folders: [], path: [], items: [artifact], total: 1 },
       '/artifacts/api/limits': { max_bytes: 2_000_000 },
     },
+  },
+  {
+    label: 'documents', path: '/documents', sentinel: (page) => page.getByRole('heading', { name: 'Documents', exact: true }),
+    responses: {},
   },
   {
     label: 'health', path: '/health', sentinel: (page) => page.getByRole('article', { name: 'fixture desktop' }),
@@ -303,7 +309,7 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
 }
 
 async function assertNav(nav, path) {
-  const routes = ['/', '/activity', '/agent', '/artifacts', '/board', '/health', '/pages', '/relay', '/tasks']
+  const routes = ['/', '/activity', '/agent', '/artifacts', '/board', '/documents', '/health', '/pages', '/relay', '/tasks']
   const current = path === '/' ? '/' : routes.slice(1).find(route => path === route || path.startsWith(`${route}/`))
   assert.deepEqual(await nav.locator('a').evaluateAll(links => links.map(link => [link.getAttribute('href'), link.querySelectorAll('svg[aria-hidden=true] path[d]').length,
     link.getAttribute('aria-current')])),
@@ -672,6 +678,212 @@ async function replayPaletteOverPopup(browser) {
   }
 }
 
+// Keep the refreshed text search pending after a successful POST, not the POST itself.
+async function replaySlowPublication(browser) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' })
+  const search = Promise.withResolvers()
+  try {
+    const created = { ...publishedPage, id: 'ux-page-new', title: 'New page' }
+    const fixture = fixtures.find(({ label }) => label === 'pages')
+    await installFixture(page, { ...fixture, responses: { ...fixture.responses, '/artifacts/api/limits': { max_bytes: 2_000_000 } } })
+    let posts = 0
+    await page.route('**/artifacts/api/pages', async route => {
+      if (route.request().method() !== 'POST') return route.fulfill({ json: posts ? [created, publishedPage] : [publishedPage] })
+      posts++
+      await route.fulfill({ status: 201, json: created })
+    })
+    await page.route('**/artifacts/api/pages?q=*', async route => {
+      if (posts) await search.promise
+      await route.fulfill({ json: [{ ...(posts ? created : publishedPage), match: { at: null, snippet: [{ text: 'zqkeep', hit: true }] } }] })
+    })
+    await page.route(`**/artifacts/api/pages/${created.id}`, route => route.fulfill({ json: created }))
+    await page.goto(new URL('/pages?q=zqkeep', base).href)
+    await page.locator('.pages-text a[data-id]').waitFor()
+    await button(page, 'publish page').click()
+    const dialog = modal(page, 'publish page')
+    await dialog.locator('input[type=file]').setInputFiles({ name: 'new.html', mimeType: 'text/html', buffer: Buffer.from('<p>zqkeep</p>') })
+    await button(dialog, 'continue').click()
+    const submit = dialog.locator('[type=submit]')
+    await page.waitForTimeout(doublePress)
+    await submit.focus()
+    const refreshed = page.waitForRequest('**/artifacts/api/pages?q=*', { timeout: 5_000 })
+    await page.keyboard.press('Enter')
+    await refreshed
+    // Past the exit animation, while the refresh is still held, the modal must show the confirmed result.
+    await page.waitForTimeout(250)
+    assert.ok(await dialog.isVisible(), '4b: publish dialog closed while the refreshed search was pending')
+    await dialog.getByRole('status').filter({ hasText: 'page published. checking search…' }).waitFor({ timeout: 1_000 })
+    await focused(submit)
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Enter')
+    await focused(submit)
+    await page.mouse.click(8, 8)
+    assert.ok(await dialog.isVisible(), '4b: pending reconciliation must keep the publish dialog open')
+    search.resolve()
+    await page.waitForURL('**/pages/ux-page-new')
+    assert.equal(posts, 1)
+    await button(page, 'back to pages').click()
+    await page.waitForURL('**/pages?q=zqkeep')
+  } finally {
+    search.resolve()
+    await page.close()
+  }
+}
+
+function inspectHistoryDialog(dialog) {
+  return dialog.evaluate((el) => {
+    const box = (node) => {
+      if (!node) return null
+      const r = node.getBoundingClientRect()
+      return { left: +r.left.toFixed(2), right: +r.right.toFixed(2), width: +r.width.toFixed(2) }
+    }
+    const readRestore = (btn) => {
+      const style = getComputedStyle(btn), rect = btn.getBoundingClientRect()
+      const leaf = (text) => [...btn.querySelectorAll('span')].find((n) => n.children.length === 0 && n.textContent === text)
+      const dot = [...btn.querySelectorAll('span, svg')].find((n) => {
+        if (n.textContent !== '') return false
+        const r = n.getBoundingClientRect(), st = getComputedStyle(n)
+        return r.width >= 10 && r.height >= 10 && st.visibility === 'visible' && parseFloat(st.opacity) > 0
+      })
+      return {
+        innerText: btn.innerText.trim(), tabIndex: btn.tabIndex, disabled: btn.disabled,
+        ariaDisabled: btn.getAttribute('aria-disabled'), ariaBusy: btn.getAttribute('aria-busy'),
+        opacity: style.opacity, backgroundColor: style.backgroundColor, borderColor: style.borderColor, cursor: style.cursor,
+        x: +rect.x.toFixed(2), width: +rect.width.toFixed(2), height: +rect.height.toFixed(2),
+        focused: document.activeElement === btn, animations: btn.getAnimations({ subtree: true }).length,
+        restoreBox: box(leaf('restore')), restoringBox: box(leaf('restoring…')),
+        indicator: dot ? { animationName: getComputedStyle(dot).animationName, animations: dot.getAnimations().length } : null,
+      }
+    }
+    const row = (li) => {
+      const buttons = [...li.querySelectorAll('button')]
+      const restore = buttons.find((n) => /restore|restoring/.test(n.textContent ?? ''))
+      const remove = buttons.find((n) => (n.getAttribute('aria-label') ?? '').startsWith('delete version'))
+      return { restore: readRestore(restore), removeX: +remove.getBoundingClientRect().x.toFixed(2) }
+    }
+    const rows = [...el.querySelectorAll('ol > li')]
+    return { docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, dialogOverflow: el.scrollWidth - el.clientWidth, v2: row(rows[1]), v1: row(rows[2]) }
+  })
+}
+
+function assertHistoryRestoreState(rest, busy, reduced, label) {
+  const r = rest.v1.restore, b = busy.v1.restore, sib = busy.v2.restore, rm = reduced.v1.restore
+  const checks = [
+    [Math.min(r.restoreBox.right, r.restoringBox.right) > Math.max(r.restoreBox.left, r.restoringBox.left),
+      `rest/busy labels laid side-by-side instead of stacked (${r.restoreBox.left}..${r.restoreBox.right} vs ${r.restoringBox.left}..${r.restoringBox.right})`],
+    [r.width < r.restoreBox.width + r.restoringBox.width + 20, `stacked button width (${r.width}px) reserves side-by-side labels`],
+    [b.ariaBusy === 'true', `missing aria-busy="true" (got ${b.ariaBusy})`],
+    [parseFloat(b.opacity) === 1, `active restoring opacity dimmed to ${b.opacity}`],
+    [parseFloat(sib.opacity) < parseFloat(b.opacity), `active opacity (${b.opacity}) not distinct from disabled sibling (${sib.opacity})`],
+    [b.cursor === 'progress', `active cursor is ${b.cursor}, expected progress`],
+    [sib.cursor === 'default', `disabled sibling cursor is ${sib.cursor}, expected default`],
+    [b.backgroundColor !== sib.backgroundColor, 'active surface matches disabled sibling'],
+    [b.borderColor !== sib.borderColor, 'active border matches disabled sibling'],
+    [Boolean(b.indicator), 'missing visible busy progress indicator'],
+    [!b.indicator || (b.indicator.animationName !== 'none' && b.indicator.animations > 0), 'busy progress indicator is not animating under motion-safe'],
+    [Boolean(rm.indicator), 'busy progress indicator disappeared under prefers-reduced-motion: reduce'],
+    [!rm.indicator || rm.indicator.animationName === 'none', `busy progress indicator still animates (${rm.indicator?.animationName}) under prefers-reduced-motion: reduce`],
+    [parseFloat(rm.opacity) === 1, `reduced-motion opacity dimmed to ${rm.opacity}`],
+    [Math.abs(b.width - r.width) <= 0.5, `width shifted ${r.width} -> ${b.width}`],
+    [Math.abs(b.height - r.height) <= 0.5, `height shifted ${r.height} -> ${b.height}`],
+    [Math.abs(b.x - r.x) <= 0.5, `x shifted ${r.x} -> ${b.x}`],
+    [Math.abs(busy.v1.removeX - rest.v1.removeX) <= 0.5, `sibling delete shifted ${rest.v1.removeX} -> ${busy.v1.removeX}`],
+    [Math.abs(rm.width - r.width) <= 0.5, `reduced-motion width shifted ${r.width} -> ${rm.width}`],
+  ]
+  assert.deepEqual(checks.filter(([ok]) => !ok).map(([, message]) => message), [], `${label}: busy state and stacked footprint regressions`)
+}
+
+// NM-208: an active history restore stays visibly busy (full contrast, reduced-motion-safe progress indicator, distinct
+// from disabled sibling rows) and stacks rest/busy labels in one grid cell so the button width and siblings never shift.
+async function replayHistoryRestore(browser, browserName) {
+  const pageV3 = { ...publishedPage, version: 3 }
+  const versions = [3, 2, 1].map((version) => ({
+    version, current: version === 3, title: pageV3.title, note: `version ${version}`, created_at: now, published_by: 'sweep', file_count: 1, size: 128, restored_from: null,
+  }))
+  const restorePath = `/artifacts/api/pages/${pageV3.id}/versions/1/restore`
+  const jsonRoutes = { 'GET /artifacts/api/pages': [pageV3], [`PATCH /artifacts/api/pages/${pageV3.id}`]: pageV3, [`GET /artifacts/api/pages/${pageV3.id}/versions`]: versions }
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', serviceWorkers: 'block' })
+  const label = `NM-208 ${browserName} desktop history restore`
+  const gate = Promise.withResolvers()
+  try {
+    const page = await context.newPage()
+    let restoreCalls = 0
+    await installFixture(page, fixtures.find(({ label }) => label === 'pages'))
+    await page.route('**/artifacts/api/pages**', async (route) => {
+      const request = route.request(), pathname = new URL(request.url()).pathname
+      if (request.method() === 'POST' && pathname === restorePath) {
+        restoreCalls++
+        await gate.promise
+        return route.fulfill({ json: { ...pageV3, version: 4, updated_at: now } })
+      }
+      const body = jsonRoutes[`${request.method()} ${pathname}`]
+      return body ? route.fulfill({ json: body }) : route.fallback()
+    })
+
+    await page.goto(new URL(`/pages/${pageV3.id}`, base).href)
+    const actions = button(page, 'page actions')
+    await actions.waitFor()
+    const openHistory = async () => { await actions.click(); await page.getByRole('menuitem', { name: 'history…', exact: true }).click() }
+
+    await openHistory()
+    const dialog = modal(page, `history of ${pageV3.title}`)
+    await dialog.waitFor()
+    await dialog.locator('ol > li').nth(2).waitFor()
+    await dialog.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
+
+    const rest = await inspectHistoryDialog(dialog)
+    assert.deepEqual([rest.docOverflow, rest.dialogOverflow], [0, 0], `${label}: horizontal overflow at rest`)
+    assert.equal(rest.v1.restore.innerText, 'restore', `${label}: rest button label`)
+    assert.equal(rest.v1.restore.tabIndex, 0, `${label}: restore button must keep tabIndex 0`)
+    assert.ok(rest.v1.restore.width + .01 >= 40 && rest.v1.restore.height + .01 >= 40, `${label}: rest restore target below 40px`)
+    assert.equal(rest.v1.restore.animations, 0, `${label}: rest restore button must not run idle animations`)
+    assert.ok(rest.v1.restore.restoreBox && rest.v1.restore.restoringBox, `${label}: both rest and busy label spans must exist`)
+
+    const v1Row = dialog.locator('ol > li').nth(2)
+    await button(v1Row, 'restore').focus()
+    await Promise.all([
+      page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === restorePath, { timeout: 10_000 }),
+      page.keyboard.press('Enter'),
+    ])
+    const v1Busy = button(v1Row, 'restoring…')
+    await v1Busy.and(page.locator('[aria-disabled="true"]')).waitFor()
+
+    const busy = await inspectHistoryDialog(dialog)
+    assert.deepEqual([busy.docOverflow, busy.dialogOverflow], [0, 0], `${label}: horizontal overflow while busy`)
+    assert.equal(busy.v1.restore.innerText, 'restoring…', `${label}: busy label`)
+    assert.deepEqual([busy.v1.restore.disabled, busy.v1.restore.ariaDisabled, busy.v1.restore.focused, busy.v2.restore.disabled],
+      [false, 'true', true, true], `${label}: busy focus retention, aria-disabled, or disabled sibling mismatch`)
+
+    // Second press while busy must not start a duplicate restore, and Escape must not dismiss a busy dialog.
+    await v1Busy.click({ force: true })
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(100)
+    assert.equal(restoreCalls, 1, `${label}: busy press must not send a second restore`)
+    assert.equal(await dialog.getAttribute('aria-busy'), 'true', `${label}: Escape must not close a busy history dialog`)
+
+    // Reduced motion keeps the visible indicator and full contrast while disabling spinning movement.
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const reduced = await inspectHistoryDialog(dialog)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    assertHistoryRestoreState(rest, busy, reduced, label)
+
+    const popup = await dialog.elementHandle()
+    gate.resolve()
+    await settledExit(page, popup)
+    assert.equal(restoreCalls, 1, `${label}: restore must run once`)
+    await focused(actions)
+
+    // Idle history dialog still dismisses on Escape and restores focus to page actions.
+    await openHistory()
+    await dialog.waitFor()
+    await closeWithEscape(page, dialog)
+    await focused(actions)
+  } finally {
+    gate.resolve()
+    await context.close()
+  }
+}
+
 // A successful retry with no results removes the whole text region, including its retry button.
 async function replayEmptySearchRetry(browser) {
   const page = await browser.newPage({ serviceWorkers: 'block' })
@@ -761,17 +973,746 @@ async function assertMobileTopBar(browser, browserName, pointer) {
   }
 }
 
+const heldRouteTimeoutMs = 10_000
+
+function withTimeout(promise, ms, message) {
+  let timer
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
+
+// Owns one intercepted Playwright route and drains its handler before context teardown.
+async function holdRoute(page, { url, match = () => true, respond, label = 'held route', timeout = heldRouteTimeoutMs }) {
+  const started = Promise.withResolvers()
+  const released = Promise.withResolvers()
+  const completed = Promise.withResolvers()
+  const stopped = Promise.withResolvers()
+  let activeRoute = null
+  let responded = false
+  let closed = false
+  let respondFailure = null
+  let cleanupPromise = null
+
+  const handler = async (route) => {
+    if (closed || activeRoute || !match(route.request())) {
+      await route.fallback().catch(() => {})
+      return
+    }
+    activeRoute = route
+    started.resolve(route.request())
+    try {
+      await released.promise
+      if (closed) return
+      await Promise.race([respond(route), stopped.promise])
+      responded = !closed
+    } catch (error) {
+      if (!closed) respondFailure = { error }
+    } finally {
+      completed.resolve()
+    }
+  }
+
+  await page.route(url, handler)
+
+  const cleanup = () => {
+    if (cleanupPromise) return cleanupPromise
+    closed = true
+    cleanupPromise = (async () => {
+      const abort = activeRoute && !responded ? activeRoute.abort() : null
+      const unroute = page.unroute(url, handler)
+      await withTimeout(Promise.allSettled([abort, unroute]), timeout, `${label}: abort/unroute timed out after ${timeout}ms`).catch(() => {})
+      // Abort may not settle an in-flight fulfill. End the handler's wait even then.
+      stopped.resolve()
+      released.resolve()
+      if (activeRoute) {
+        await withTimeout(completed.promise, timeout, `${label}: held route cleanup timed out after ${timeout}ms`)
+      }
+    })()
+    return cleanupPromise
+  }
+
+  return {
+    async waitForStart() {
+      try {
+        return await withTimeout(started.promise, timeout, `${label}: held request did not start within ${timeout}ms`)
+      } catch (error) {
+        await cleanup()
+        throw error
+      }
+    },
+    async release() {
+      if (closed) return cleanupPromise
+      released.resolve()
+      try {
+        if (activeRoute) {
+          await withTimeout(completed.promise, timeout, `${label}: held request did not complete within ${timeout}ms`)
+        }
+      } finally {
+        await cleanup()
+      }
+      if (respondFailure) throw respondFailure.error
+    },
+    cleanup,
+  }
+}
+
+async function replayArtifactFollowups(browser, browserName) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', serviceWorkers: 'block' })
+  let page = null
+  try {
+    await context.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }))
+    page = await context.newPage()
+    const parent = { id: 'parent', name: 'parent', parent_id: null, created_at: now }
+    const nested = { id: 'nested', name: 'nested', parent_id: 'parent', created_at: now }
+    const folderList = [parent, nested]
+    const makeFile = (id) => ({
+      ...artifact, id, name: `${id}.txt`, folder_id: 'nested',
+      raw_url: `/artifacts/api/files/${id}/raw`, download_url: `/artifacts/api/files/${id}/raw?download=1`,
+    })
+    const items = [makeFile('sample'), makeFile('other'), makeFile('third'), makeFile('fourth')]
+    const deleted = new Set()
+    let deleteStatus = 200
+    let trashStatus = 200
+    await page.route('**/api/**', async (route) => {
+      const url = new URL(route.request().url())
+      if (route.request().method() === 'DELETE' && url.pathname.startsWith('/artifacts/api/files/')) {
+        return route.fulfill({ status: deleteStatus, json: { detail: 'Service unavailable' } })
+      }
+      if (url.pathname === '/artifacts/api/files') {
+        const id = url.searchParams.get('folder') || null
+        const depth = folderList.findIndex((entry) => entry.id === id) + 1
+        const listed = id === 'nested' ? items.filter((entry) => !deleted.has(entry.id)) : []
+        return route.fulfill({ json: { path: folderList.slice(0, depth), folders: folderList.filter((entry) => entry.parent_id === id), items: listed, total: listed.length } })
+      }
+      if (url.pathname.startsWith('/artifacts/api/files/') && url.pathname.endsWith('/raw')) {
+        const id = url.pathname.split('/')[4]
+        if (deleted.has(id)) return route.fulfill({ status: 404, json: { detail: 'File not found' } })
+        return route.fulfill({ body: 'hello\n', contentType: 'text/plain' })
+      }
+      if (url.pathname.startsWith('/artifacts/api/files/')) {
+        const id = url.pathname.split('/').pop()
+        const found = !deleted.has(id) && items.find((entry) => entry.id === id)
+        return found ? route.fulfill({ json: found }) : route.fulfill({ status: 404, json: { detail: 'File not found' } })
+      }
+      if (url.pathname === '/artifacts/api/trash') {
+        return route.fulfill({ status: trashStatus, json: trashStatus === 200 ? { items: [], total: 0 } : { detail: 'Service unavailable' } })
+      }
+      return route.fulfill({ json: { services: [], max_bytes: 2_000_000 } })
+    })
+
+    // 1. Space on a ringed row then Back restores focus to the column with the same row ringed.
+    await page.goto(new URL('/artifacts?folder=nested&id=other', base).href)
+    const column = page.getByRole('listbox', { name: 'nested', exact: true })
+    const ringFile = async (name) => {
+      await column.getByRole('option', { name }).click()
+      await column.getByRole('option', { name, selected: true }).waitFor()
+      await page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' }).press('Escape')
+      await page.waitForURL((url) => url.search === '?folder=nested')
+      await focused(column)
+    }
+    await column.getByRole('option', { name: /other\.txt/, selected: true }).waitFor()
+    await page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' }).press('Escape')
+    await page.waitForURL((url) => url.search === '?folder=nested')
+    await focused(column)
+    await page.keyboard.press('Space')
+    await page.waitForURL((url) => url.pathname === '/artifacts/other')
+    // 4a. Full preview h1 holds only the file name, with breadcrumbs in nav outside h1.
+    const h1 = page.getByRole('heading', { level: 1 })
+    assert.equal(await h1.count(), 1, `${browserName} artifact detail: expected one h1`)
+    assert.equal((await h1.innerText()).trim(), 'other.txt', `${browserName} artifact detail: h1 must name only the file`)
+    assert.equal(await page.getByRole('navigation', { name: 'path', exact: true }).locator('h1').count(), 0)
+    await page.goBack()
+    await page.waitForURL((url) => url.pathname === '/artifacts' && url.search === '?folder=nested')
+    await focused(column)
+    const restored = await column.evaluate((node) => {
+      const ringed = node.querySelector('.finder-row.focused')
+      return {
+        active: node.getAttribute('aria-activedescendant'),
+        ringedId: ringed?.id ?? null,
+        ringedName: ringed?.querySelector('.finder-name')?.textContent ?? null,
+      }
+    })
+    assert.equal(restored.ringedName, 'other.txt', `${browserName} Back from Space preview must restore the ringed row`)
+    assert.equal(restored.active, restored.ringedId, `${browserName} Back from Space preview must point aria-activedescendant at the ringed row`)
+
+    // 1b-1c. In-flight Space revalidation GETs (200 and 404) canceled by newer selection or ring within the same folder.
+    const cancelCases = [
+      {
+        label: `${browserName} canceled 200 Space revalidation`,
+        id: 'other',
+        respond: (route) => route.fulfill({ json: items.find((entry) => entry.id === 'other') }),
+        cancel: async () => {
+          await page.keyboard.press('ArrowDown')
+          await page.waitForURL((url) => url.search === '?folder=nested&id=third')
+          await column.getByRole('option', { name: /third\.txt/, selected: true }).waitFor()
+        },
+        expectedSearch: '?folder=nested&id=third',
+        verifyState: async () => {
+          assert.equal(await column.getByRole('option', { name: /third\.txt/, selected: true }).count(), 1, `${browserName} canceled 200 Space revalidation must leave third.txt selected`)
+          assert.equal(await column.locator('.finder-row.focused').count(), 0, `${browserName} canceled 200 Space revalidation must not leave a stale ring`)
+        },
+      },
+      {
+        label: `${browserName} canceled 404 Space revalidation`,
+        id: 'fourth',
+        setup: async () => {
+          await ringFile(/fourth\.txt/)
+          deleted.add('fourth')
+        },
+        respond: (route) => route.fulfill({ status: 404, json: { detail: 'File not found' } }),
+        cancel: () => ringFile(/third\.txt/),
+        expectedSearch: '?folder=nested',
+        verifyState: async () => {
+          assert.equal(await column.locator('.finder-row.focused .finder-name').textContent(), 'third.txt', `${browserName} canceled 404 Space revalidation must keep the newer ring`)
+          assert.equal(await column.locator('[aria-selected="true"]').count(), 0, `${browserName} canceled 404 Space revalidation must keep selection cleared`)
+        },
+      },
+    ]
+
+    for (const spec of cancelCases) {
+      await spec.setup?.()
+      const held = await holdRoute(page, {
+        url: (u) => u.pathname === `/artifacts/api/files/${spec.id}`,
+        match: (request) => request.method() === 'GET',
+        respond: spec.respond,
+        label: spec.label,
+      })
+      try {
+        await page.keyboard.press('Space')
+        await held.waitForStart()
+        await spec.cancel()
+        await held.release()
+      } finally {
+        await held.cleanup()
+      }
+      await page.waitForTimeout(150)
+      assert.equal(new URL(page.url()).pathname, '/artifacts', `${spec.label} must not navigate to the old preview`)
+      assert.equal(new URL(page.url()).search, spec.expectedSearch, `${spec.label} must keep the newer location`)
+      await spec.verifyState()
+      assert.equal(await page.locator('[data-sonner-toast]').filter({ hasText: new RegExp(`${spec.id}\\.txt was deleted`) }).count(), 0, `${spec.label} must not report the old file`)
+    }
+
+    // 2a. Remotely deleted ringed file disappears and drops its ring on window focus.
+    deleted.add('third')
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await column.getByRole('option', { name: /third\.txt/ }).waitFor({ state: 'detached' })
+    assert.equal(await column.locator('.finder-row.focused').count(), 0, `${browserName} remote delete on focus must clear the ring`)
+
+    // 2b. Space on a stale ringed row whose file was remotely deleted stays in Finder and refreshes the list instead of opening a 404 page.
+    await ringFile(/other\.txt/)
+    deleted.add('other')
+    await page.keyboard.press('Space')
+    await column.getByRole('option', { name: /other\.txt/ }).waitFor({ state: 'detached' })
+    assert.equal(new URL(page.url()).pathname, '/artifacts', `${browserName} Space on remotely deleted row must not open a 404 full page`)
+    assert.equal(await column.locator('.finder-row.focused').count(), 0, `${browserName} Space on remotely deleted row must clear the ring`)
+
+    // 3. HTTP 503 on trash move and trash load reports service failure instead of "did not answer".
+    deleteStatus = 503
+    trashStatus = 503
+    await column.getByRole('option', { name: /sample\.txt/ }).click()
+    await column.getByRole('option', { name: /sample\.txt/, selected: true }).waitFor()
+    await column.focus()
+    await page.keyboard.press('Meta+Backspace')
+    const toast = page.locator('[data-sonner-toast]').filter({ hasText: /not confirmed/ })
+    await toast.waitFor()
+    const toastText = await toast.innerText()
+    assert.match(toastText, /failed \(503\)/i, `${browserName} 503 trash move wording: ${toastText}`)
+    assert.doesNotMatch(toastText, /did not answer/i, `${browserName} 503 trash move must not claim service did not answer: ${toastText}`)
+
+    await page.goto(new URL('/artifacts?view=trash', base).href)
+    const alert = page.getByRole('alert')
+    await alert.waitFor()
+    const alertText = await alert.innerText()
+    assert.match(alertText, /failed \(503\)/i, `${browserName} 503 trash load wording: ${alertText}`)
+    assert.doesNotMatch(alertText, /did not answer/i, `${browserName} 503 trash load must not claim service did not answer: ${alertText}`)
+  } finally {
+    await page?.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
+    await context.close()
+  }
+}
+
+const boardSanitizedSaveCopy = 'the board could not save your changes. your draft is kept. try again.'
+
+function createBoardRecoveryFixture() {
+  const purgeAt = new Date(Date.now() + 30 * 86_400_000).toISOString()
+  const actor = { kind: 'human', name: 'sweep', login: null }
+  const makeBoard = (id, title, revision) => ({
+    id, title, revision, updated_at: now, cursor: 10, elements: [], tombstones: [],
+  })
+  const boards = new Map([
+    ['board-a', makeBoard('board-a', 'board alpha', 1)],
+    ['board-b', makeBoard('board-b', 'board beta', 2)],
+  ])
+  const trashed = new Map([
+    ['board-trashed', { id: 'board-trashed', title: 'trashed board', deleted_at: now, purge_at: purgeAt }],
+  ])
+  const loads = {
+    'board-a': { scene: 0, presence: 0 },
+    'board-b': { scene: 0, presence: 0 },
+  }
+  const restoreAttempts = new Map()
+  const applyBodies = []
+  let failNextApply = false
+  let presenceSeq = 0
+  let opSeq = 0
+  const unexpectedRequests = []
+  const summaryOf = (b) => ({ id: b.id, title: b.title, revision: b.revision, updated_at: b.updated_at })
+  const sceneOf = (b) => ({ ...summaryOf(b), cursor: b.cursor, elements: b.elements, tombstones: b.tombstones, presence: [] })
+
+  return {
+    actor, boards, trashed, loads, restoreAttempts, applyBodies, unexpectedRequests,
+    setFailNextApply(value) { failNextApply = value },
+    async install(page) {
+      // Keep SSE watch streams open in-browser while routing every other board API call through strict page.route().
+      await page.addInitScript((initialSnapshots) => {
+        const realFetch = window.fetch.bind(window)
+        const encoders = new TextEncoder()
+        const streams = new Map()
+        const snapshots = new Map(Object.entries(initialSnapshots))
+        window.__boardWatch = {
+          push(boardId, frame) {
+            const set = streams.get(boardId)
+            if (!set) return
+            for (const controller of [...set]) {
+              try { controller.enqueue(encoders.encode(frame)) } catch { set.delete(controller) }
+            }
+          },
+          setSnapshot(boardId, snapshot) {
+            snapshots.set(boardId, snapshot)
+          },
+        }
+        window.fetch = (input, init) => {
+          const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+          const method = (init?.method ?? (typeof input === 'object' && 'method' in input ? input.method : 'GET') ?? 'GET').toUpperCase()
+          const url = new URL(rawUrl, location.href)
+          const match = method === 'GET' ? /^\/board\/api\/boards\/(board-a|board-b)\/watch$/.exec(url.pathname) : null
+          if (!match) return realFetch(input, init)
+          const boardId = match[1]
+          const signal = init?.signal
+          const snap = snapshots.get(boardId)
+          const stream = new ReadableStream({
+            start(controller) {
+              if (!streams.has(boardId)) streams.set(boardId, new Set())
+              streams.get(boardId).add(controller)
+              controller.enqueue(encoders.encode(`event: snapshot\ndata: ${JSON.stringify({ cursor: snap.cursor, title: snap.title, presence: [] })}\n\n`))
+              const close = () => {
+                streams.get(boardId)?.delete(controller)
+                try { controller.close() } catch { /* already closed */ }
+              }
+              if (signal?.aborted) close()
+              else signal?.addEventListener('abort', close, { once: true })
+            },
+          })
+          return Promise.resolve(new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }))
+        }
+      }, { 'board-a': { cursor: 10, title: 'board alpha' }, 'board-b': { cursor: 10, title: 'board beta' } })
+
+      await page.route('**/*', async (route) => {
+        const request = route.request()
+        const url = new URL(request.url())
+        if (url.origin !== new URL(base).origin) return route.continue()
+        const method = request.method()
+        const { pathname } = url
+        if (!pathname.includes('/api/')) return route.continue()
+
+        if (method === 'GET' && pathname === '/board/api/trash') {
+          const items = [...trashed.values()]
+          return route.fulfill({ json: { items, total: items.length, offset: 0 } })
+        }
+        const restoreMatch = method === 'POST' ? /^\/board\/api\/trash\/([^/]+)\/restore$/.exec(pathname) : null
+        if (restoreMatch) {
+          const id = decodeURIComponent(restoreMatch[1])
+          if (id === 'board-trashed') {
+            const attempt = (restoreAttempts.get(id) ?? 0) + 1
+            restoreAttempts.set(id, attempt)
+            if (attempt === 1) return route.fulfill({ status: 503, json: { detail: 'service temporarily unavailable' } })
+            const row = trashed.get(id)
+            trashed.delete(id)
+            const restored = { id, title: row?.title ?? 'trashed board', revision: 1, updated_at: now }
+            return route.fulfill({ json: restored })
+          }
+          if (id === 'board-a' && trashed.has('board-a')) {
+            trashed.delete('board-a')
+            return route.fulfill({ json: summaryOf(boards.get('board-a')) })
+          }
+          unexpectedRequests.push(`${method} ${pathname}`)
+          return route.abort()
+        }
+        if (method === 'GET' && pathname === '/board/api/boards') {
+          const items = [...boards.values()].filter((b) => !trashed.has(b.id)).map(summaryOf)
+          return route.fulfill({ json: { items, total: items.length, limit: 50, offset: 0 } })
+        }
+        const deleteMatch = method === 'DELETE' ? /^\/board\/api\/boards\/(board-a|board-b)$/.exec(pathname) : null
+        if (deleteMatch) {
+          const id = deleteMatch[1]
+          const b = boards.get(id)
+          const row = { id, title: b.title, deleted_at: now, purge_at: purgeAt }
+          trashed.set(id, row)
+          return route.fulfill({ json: row })
+        }
+        const sceneMatch = method === 'GET' ? /^\/board\/api\/boards\/(board-a|board-b)\/scene$/.exec(pathname) : null
+        if (sceneMatch) {
+          const id = sceneMatch[1]
+          if (trashed.has(id)) return route.fulfill({ status: 410, json: { code: 'board_trashed', detail: 'board is in trash' } })
+          loads[id].scene++
+          return route.fulfill({ json: sceneOf(boards.get(id)) })
+        }
+        const presenceCreate = method === 'POST' ? /^\/board\/api\/boards\/(board-a|board-b)\/presence$/.exec(pathname) : null
+        if (presenceCreate) {
+          const id = presenceCreate[1]
+          if (trashed.has(id)) return route.fulfill({ status: 410, json: { code: 'board_trashed', detail: 'board is in trash' } })
+          loads[id].presence++
+          const pid = `p-${++presenceSeq}`
+          const b = boards.get(id)
+          return route.fulfill({ json: { cursor: b.cursor, presence_id: pid, presence: { presence_id: pid, actor, connected: true, status: 'editing', focus: [], target: null } } })
+        }
+        const presenceItem = /^\/board\/api\/boards\/(board-a|board-b)\/presence\/([^/]+)$/.exec(pathname)
+        if (presenceItem && method === 'PATCH') {
+          const pid = decodeURIComponent(presenceItem[2])
+          return route.fulfill({ json: { presence_id: pid, actor, connected: true, status: 'editing', focus: [], target: null } })
+        }
+        if (presenceItem && method === 'DELETE') {
+          return route.fulfill({ json: {} })
+        }
+        const applyMatch = method === 'POST' ? /^\/board\/api\/boards\/(board-a|board-b)\/apply$/.exec(pathname) : null
+        if (applyMatch) {
+          const id = applyMatch[1]
+          const body = request.postDataJSON()
+          applyBodies.push(body)
+          if (failNextApply) {
+            failNextApply = false
+            return route.abort('failed')
+          }
+          const b = boards.get(id)
+          b.revision += 1
+          b.cursor += 10
+          const operationId = `op-${++opSeq}`
+          const deltaElements = {}
+          const elementRevisions = {}
+          const createdIds = []
+          for (const op of body.operations ?? []) {
+            if (op.op === 'add') {
+              b.elements.push({ element: op.element, revision: 1 })
+              deltaElements[op.element.id] = op.element
+              elementRevisions[op.element.id] = 1
+              createdIds.push(op.element.id)
+            } else if (op.op === 'update' || op.op === 'restore') {
+              const nextRev = op.if_revision + 1
+              const existing = b.elements.find((row) => row.element.id === op.id)
+              if (existing) { existing.element = op.element; existing.revision = nextRev }
+              else b.elements.push({ element: op.element, revision: nextRev })
+              deltaElements[op.id] = op.element
+              elementRevisions[op.id] = nextRev
+            } else if (op.op === 'delete') {
+              b.elements = b.elements.filter((row) => row.element.id !== op.id)
+              deltaElements[op.id] = null
+              elementRevisions[op.id] = op.if_revision + 1
+            }
+          }
+          const deltaFrame = `id: ${b.cursor}\nevent: delta\ndata: ${JSON.stringify({
+            board_revision: b.revision, operation_id: operationId, actor, summary: 'edit board', occurred_at: now,
+            elements: deltaElements, element_revisions: elementRevisions, created_ids: createdIds, moves: [],
+          })}\n\n`
+          await route.fulfill({ json: { operation_id: operationId, board_revision: b.revision, cursor: b.cursor, element_revisions: elementRevisions, created_ids: createdIds } })
+          await page.evaluate(({ boardId, cursor, title, frame }) => {
+            window.__boardWatch?.setSnapshot(boardId, { cursor, title })
+            window.__boardWatch?.push(boardId, frame)
+          }, { boardId: id, cursor: b.cursor, title: b.title, frame: deltaFrame })
+          return
+        }
+
+        unexpectedRequests.push(`${method} ${pathname}`)
+        return route.abort()
+      })
+    },
+  }
+}
+
+async function assertBoardUnclipped(page, label, selectors) {
+  const result = await page.evaluate((targets) => {
+    const docOverflow = document.documentElement.scrollWidth - document.documentElement.clientWidth
+    const problems = []
+    for (const { name, selector } of targets) {
+      const nodes = [...document.querySelectorAll(selector)].filter((el) => {
+        const style = getComputedStyle(el)
+        return style.display !== 'none' && style.visibility !== 'hidden' && el.getClientRects().length > 0
+      })
+      if (!nodes.length) { problems.push(`${name}: not visible`); continue }
+      for (const el of nodes) {
+        const rect = el.getBoundingClientRect()
+        if (rect.left < -0.5 || rect.right > window.innerWidth + 0.5 || rect.top < -0.5 || rect.bottom > window.innerHeight + 0.5) {
+          problems.push(`${name}: clipped outside viewport (${rect.left.toFixed(1)},${rect.top.toFixed(1)}..${rect.right.toFixed(1)},${rect.bottom.toFixed(1)} in ${window.innerWidth}×${window.innerHeight})`)
+        }
+        if (el.scrollWidth > el.clientWidth + 1) {
+          problems.push(`${name}: horizontal scroll clip (${el.scrollWidth} > ${el.clientWidth})`)
+        }
+      }
+    }
+    return { docOverflow, problems }
+  }, selectors)
+  assert.equal(result.docOverflow, 0, `${label}: horizontal document overflow (${result.docOverflow}px)`)
+  assert.deepEqual(result.problems, [], `${label}: clipped elements`)
+}
+
+async function drawBoardRectangle(page) {
+  const canvas = page.locator('.excalidraw canvas.interactive').first()
+  await canvas.waitFor({ state: 'visible' })
+  const box = await canvas.boundingBox()
+  assert.ok(box && box.width > 100 && box.height > 100, 'board canvas must have a drawable box')
+  const left = box.x + box.width * 0.4
+  const top = box.y + box.height * 0.4
+  await page.mouse.click(left - 20, top - 20)
+  await page.keyboard.press('2')
+  await page.mouse.move(left, top)
+  await page.mouse.down()
+  await page.mouse.move(left + 72, top + 52, { steps: 10 })
+  await page.mouse.up()
+}
+
+// NM-221 + NM-131: board-local recovery consistency replay (Chromium behavior + desktop/mobile overflow; WebKit purge focus).
+async function replayBoardRecovery(browser, browserName) {
+  const shotDir = process.env.SWEEP_BOARD_SCREENSHOT_DIR
+  if (shotDir) await mkdir(shotDir, { recursive: true })
+  const maybeShot = async (page, filename) => {
+    if (shotDir) await page.screenshot({ path: join(shotDir, filename) })
+  }
+
+  if (browserName === 'webkit') {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', serviceWorkers: 'block' })
+    const fixture = createBoardRecoveryFixture()
+    let page = null
+    try {
+      page = await context.newPage()
+      await fixture.install(page)
+      await page.goto(new URL('/board/trash', base).href)
+      const opener = button(page, 'delete trashed board permanently')
+      await opener.waitFor({ state: 'visible' })
+      await opener.click()
+      const dialog = modal(page, 'delete trashed board permanently?')
+      await dialog.waitFor({ state: 'visible' })
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve())))
+      const activeInDialog = await page.evaluate(() => {
+        const active = document.activeElement
+        const popup = document.querySelector('.dialog[data-open]')
+        return {
+          inDialog: Boolean(popup && active && popup.contains(active)),
+          tag: active?.tagName ?? null,
+          text: active?.textContent?.trim() ?? null,
+        }
+      })
+      assert.deepEqual(activeInDialog, { inDialog: true, tag: 'BUTTON', text: 'cancel' },
+        `NM-131 webkit purge dialog: focus after 1 rAF must be Cancel inside dialog (got ${JSON.stringify(activeInDialog)})`)
+      await closeWithEscape(page, dialog)
+      await focused(opener)
+      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'delete trashed board permanently',
+        'NM-131 webkit purge dialog: Escape must return focus to the exact row opener')
+      assert.deepEqual(fixture.unexpectedRequests, [], 'NM-131 webkit purge dialog: unexpected board API requests')
+    } finally {
+      await page?.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
+      await context.close()
+    }
+    return
+  }
+
+  // Chromium desktop (1440x900): behaviors 1, 2, 3 + desktop no-overflow checks + desktop screenshot.
+  {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', serviceWorkers: 'block' })
+    const fixture = createBoardRecoveryFixture()
+    let page = null
+    try {
+      page = await context.newPage()
+      await fixture.install(page)
+
+      // 1. Restore failure replaced immediately by success retry (same board id), and never reappears past failure duration.
+      await page.goto(new URL('/board/trash', base).href)
+      const restoreBtn = button(page, 'restore trashed board')
+      await restoreBtn.waitFor({ state: 'visible' })
+      await restoreBtn.click()
+      const failToast = page.locator('[data-sonner-toast]').filter({ hasText: /could not restore trashed board/ })
+      await failToast.waitFor({ state: 'visible' })
+      const failedAt = Date.now()
+      await page.waitForTimeout(doublePress + 50)
+      await restoreBtn.click()
+      const okToast = page.locator('[data-sonner-toast]').filter({ hasText: /restored trashed board\./ })
+      await okToast.waitFor({ state: 'visible' })
+      assert.ok(Date.now() - failedAt < 5000, 'restore retry must complete well before the 6s failure notice expires')
+      assert.equal(await page.locator('[data-sonner-toast]').filter({ hasText: /could not restore/ }).count(), 0,
+        'NM-221 chromium restore retry: stale failure notice remained after retry succeeded')
+      assert.equal(await okToast.count(), 1, 'NM-221 chromium restore retry: expected exactly one restored notice')
+      await assertBoardUnclipped(page, 'NM-221 chromium desktop restore notice', [
+        { name: 'restore notice', selector: '[data-sonner-toast]' },
+        { name: 'restore notice open action', selector: '[data-sonner-toast] button' },
+      ])
+      const waitPastFailure = Math.max(0, 6200 - (Date.now() - failedAt))
+      if (waitPastFailure > 0) await page.waitForTimeout(waitPastFailure)
+      assert.equal(await page.locator('[data-sonner-toast]').filter({ hasText: /could not restore/ }).count(), 0,
+        'NM-221 chromium restore retry: failure notice reappeared past old failure duration')
+
+      // 2a. Mount A, trash it, navigate through /board list to B while A's Undo remains live, then invoke A's Undo.
+      await page.goto(new URL('/board/board-a', base).href)
+      await page.locator('.board-connection.live').waitFor({ state: 'visible' })
+      assert.equal(fixture.loads['board-a'].scene, 1)
+      assert.equal(fixture.loads['board-a'].presence, 1)
+
+      await button(page, 'move to trash').click()
+      await page.waitForURL('**/board')
+      const undoToast = page.locator('[data-sonner-toast]').filter({ hasText: /moved board alpha to trash\./ })
+      await undoToast.waitFor({ state: 'visible' })
+      await page.getByRole('link', { name: /board beta/ }).click()
+      await page.waitForURL('**/board/board-b')
+      await page.locator('.board-connection.live').waitFor({ state: 'visible' })
+      assert.equal(fixture.loads['board-b'].scene, 1)
+      assert.equal(fixture.loads['board-b'].presence, 1)
+
+      await undoToast.getByRole('button', { name: 'undo', exact: true }).click()
+      await page.waitForURL('**/board/board-a')
+      await page.getByRole('heading', { name: 'board alpha', exact: true }).waitFor({ state: 'visible' })
+      await page.locator('.board-connection.live').waitFor({ state: 'visible' })
+      await undoToast.waitFor({ state: 'detached' })
+      assert.equal(fixture.loads['board-b'].scene, 1, 'NM-221 chromium undo A (list hop): B scene load count changed')
+      assert.equal(fixture.loads['board-b'].presence, 1, 'NM-221 chromium undo A (list hop): B presence load count changed')
+      assert.equal(fixture.loads['board-a'].scene, 2, 'NM-221 chromium undo A (list hop): A must get exactly one fresh scene load')
+      assert.equal(fixture.loads['board-a'].presence, 2, 'NM-221 chromium undo A (list hop): A must get exactly one fresh presence session')
+
+      // 2b. Same-route A -> B (Component stays mounted on /board/:id): A's Undo must not remount mounted B before navigating to A.
+      const heldBoards = await holdRoute(page, {
+        url: (u) => u.pathname === '/board/api/boards',
+        match: (req) => req.method() === 'GET',
+        respond: (route) => route.fulfill({ json: { items: [{ id: 'board-b', title: 'board beta', revision: 2, updated_at: now }], total: 1, limit: 50, offset: 0 } }),
+        label: 'board list hold for same-route undo',
+      })
+      try {
+        await button(page, 'move to trash').click()
+        await heldBoards.waitForStart()
+        await undoToast.waitFor({ state: 'visible' })
+        await page.goBack()
+        await page.waitForURL('**/board/board-b')
+        await page.getByRole('heading', { name: 'board beta', exact: true }).waitFor({ state: 'visible' })
+        await page.locator('.board-connection.live').waitFor({ state: 'visible' })
+      } finally {
+        await heldBoards.cleanup()
+      }
+      const bSceneBeforeUndo = fixture.loads['board-b'].scene
+      const bPresenceBeforeUndo = fixture.loads['board-b'].presence
+      const aSceneBeforeUndo = fixture.loads['board-a'].scene
+      const aPresenceBeforeUndo = fixture.loads['board-a'].presence
+      await undoToast.getByRole('button', { name: 'undo', exact: true }).click()
+      await page.waitForURL('**/board/board-a')
+      await page.getByRole('heading', { name: 'board alpha', exact: true }).waitFor({ state: 'visible' })
+      await page.locator('.board-connection.live').waitFor({ state: 'visible' })
+      assert.equal(fixture.loads['board-b'].scene, bSceneBeforeUndo, 'NM-221 chromium undo A (same-route): A undo remounted mounted B')
+      assert.equal(fixture.loads['board-b'].presence, bPresenceBeforeUndo, 'NM-221 chromium undo A (same-route): A undo recreated B presence')
+      assert.equal(fixture.loads['board-a'].scene, aSceneBeforeUndo + 1, 'NM-221 chromium undo A (same-route): A must get exactly one fresh scene load')
+      assert.equal(fixture.loads['board-a'].presence, aPresenceBeforeUndo + 1, 'NM-221 chromium undo A (same-route): A must get exactly one fresh presence session')
+
+      // 3. Sanitized save failure strip: force one transport failure on /apply, assert exact copy + Retry + no overflow, then retry cleanly.
+      fixture.setFailNextApply(true)
+      await drawBoardRectangle(page)
+      const saveAlert = page.locator('main.board-editor [role="alert"]').first()
+      await saveAlert.waitFor({ state: 'visible' })
+      const alertText = (await saveAlert.innerText()).trim()
+      assert.equal(alertText, boardSanitizedSaveCopy, `NM-221 chromium save failure: unexpected copy "${alertText}"`)
+      assert.doesNotMatch(alertText, /Failed to fetch/i, 'NM-221 chromium save failure: leaked browser transport copy')
+      const retryBtn = button(page, 'retry')
+      await retryBtn.waitFor({ state: 'visible' })
+      await assertBoardUnclipped(page, 'NM-221 chromium desktop save-retry strip', [
+        { name: 'save failure alert', selector: 'main.board-editor [role="alert"]' },
+        { name: 'save retry button', selector: 'main.board-editor section:has([role="alert"]) button' },
+      ])
+      await maybeShot(page, 'desktop-save-failure.png')
+
+      await retryBtn.click()
+      await saveAlert.waitFor({ state: 'hidden' })
+      await page.locator('.board-title').getByText('revision 2', { exact: true }).waitFor({ state: 'visible' })
+      assert.equal(fixture.applyBodies.length, 2, 'NM-221 chromium save retry: expected initial failed apply plus one retry')
+      assert.deepEqual(fixture.applyBodies[1], fixture.applyBodies[0], 'NM-221 chromium save retry: retry must submit the exact same draft')
+      assert.deepEqual(fixture.unexpectedRequests, [], 'NM-221 chromium desktop: unexpected board API requests')
+    } finally {
+      await page?.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
+      await context.close()
+    }
+  }
+
+  // Chromium mobile (390x844): no-overflow / unclipped checks for purge dialog, restore result notice, and save-retry strip + screenshots.
+  {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'light', hasTouch: true, isMobile: true, serviceWorkers: 'block' })
+    const fixture = createBoardRecoveryFixture()
+    let page = null
+    try {
+      page = await context.newPage()
+      await fixture.install(page)
+      await page.goto(new URL('/board/trash', base).href)
+      const purgeOpener = button(page, 'delete trashed board permanently')
+      await purgeOpener.waitFor({ state: 'visible' })
+      await purgeOpener.tap()
+      const dialog = modal(page, 'delete trashed board permanently?')
+      await dialog.waitFor({ state: 'visible' })
+      await dialog.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
+      await assertBoardUnclipped(page, 'NM-131 chromium mobile purge dialog', [
+        { name: 'purge dialog', selector: '.dialog[data-open]' },
+        { name: 'purge dialog title', selector: '.dialog[data-open] .dialog-title' },
+        { name: 'purge dialog actions', selector: '.dialog[data-open] .dialog-actions button' },
+      ])
+      await maybeShot(page, 'mobile-purge-dialog.png')
+      await closeWithEscape(page, dialog)
+
+      const restoreBtn = button(page, 'restore trashed board')
+      await restoreBtn.tap()
+      await page.locator('[data-sonner-toast]').filter({ hasText: /could not restore trashed board/ }).waitFor({ state: 'visible' })
+      await page.waitForTimeout(doublePress + 50)
+      await restoreBtn.tap()
+      const okToast = page.locator('[data-sonner-toast]').filter({ hasText: /restored trashed board\./ })
+      await okToast.waitFor({ state: 'visible' })
+      assert.equal(await page.locator('[data-sonner-toast]').filter({ hasText: /could not restore/ }).count(), 0,
+        'NM-221 chromium mobile restore retry: stale failure notice remained')
+      await assertBoardUnclipped(page, 'NM-221 chromium mobile restore notice', [
+        { name: 'mobile restore notice', selector: '[data-sonner-toast]' },
+        { name: 'mobile restore open button', selector: '[data-sonner-toast] button' },
+      ])
+      await maybeShot(page, 'mobile-restore-result.png')
+
+      await page.goto(new URL('/board/board-a', base).href)
+      await page.locator('.board-connection.live').waitFor({ state: 'visible' })
+      fixture.setFailNextApply(true)
+      await drawBoardRectangle(page)
+      const saveAlert = page.locator('main.board-editor [role="alert"]').first()
+      await saveAlert.waitFor({ state: 'visible' })
+      assert.equal((await saveAlert.innerText()).trim(), boardSanitizedSaveCopy)
+      await assertBoardUnclipped(page, 'NM-221 chromium mobile save-retry strip', [
+        { name: 'mobile save failure alert', selector: 'main.board-editor [role="alert"]' },
+        { name: 'mobile save retry button', selector: 'main.board-editor section:has([role="alert"]) button' },
+      ])
+      assert.deepEqual(fixture.unexpectedRequests, [], 'NM-221 chromium mobile: unexpected board API requests')
+    } finally {
+      await page?.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
+      await context.close()
+    }
+  }
+}
+
 for (const [browserName, browserType] of browsers) {
   const browser = await browserType.launch()
   try {
+    if (process.env.SWEEP_BOARD_ONLY === '1') {
+      await replayBoardRecovery(browser, browserName)
+      continue
+    }
     await assertRouteWidths(browser, browserName, base)
     if (process.env.SWEEP_WIDTH_ONLY === '1') continue
 
     for (const pointer of ['fine', 'coarse']) await assertMobileTopBar(browser, browserName, pointer)
+    await replayBoardRecovery(browser, browserName)
+    await replaySlowPublication(browser)
+    await replayHistoryRestore(browser, browserName)
     await replayEmptySearchRetry(browser)
     await replayPopupTab(browser, browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
     await replayPaletteOverPopup(browser)
     await replaySameValue(browser)
+    await replayArtifactFollowups(browser, browserName)
     for (const matrix of matrices.slice(0, 2)) await replayDismissPress(browser, browserName, matrix)
     for (const matrix of matrices) for (const colorScheme of themes) for (const fixture of fixtures) {
       const context = await browser.newContext({ viewport: matrix.viewport, colorScheme, hasTouch: matrix.coarse, isMobile: matrix.coarse, serviceWorkers: 'block' })
@@ -819,7 +1760,9 @@ for (const [browserName, browserType] of browsers) {
   }
 }
 
-if (process.env.SWEEP_WIDTH_ONLY !== '1') {
+if (process.env.SWEEP_BOARD_ONLY === '1') {
+  console.log(`PASS board recovery replay (${browsers.map(([name]) => name).join(', ')})`)
+} else if (process.env.SWEEP_WIDTH_ONLY !== '1') {
 const smallestWidth = Math.min(...inventory.map(({ width }) => width))
 const smallestHeight = Math.min(...inventory.map(({ height }) => height))
 const tightestBrand = brands.reduce((least, brand) => brand.slack < least.slack ? brand : least)

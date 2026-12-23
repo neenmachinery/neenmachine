@@ -9,9 +9,10 @@ import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { Button, buttonStyle, type ChoiceOption, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select, metaStyle, Facts as ContentFacts, ReadingHeading, readingStyle, StatusBadge } from '../ui'
+import { Button, buttonStyle, type ChoiceOption, Glyph as FileGlyph, Icon, PageHeader, Popover, SearchField, Select, metaStyle, Facts as ContentFacts, ReadingHeading, readingStyle, StatusBadge } from '../ui'
 import { kindOfName } from './artifactsApi'
 import { kindLabel as label } from '../activityKinds'
+import { assertPageBoardContext, boardKindTone, hasPageBoardHeading, PageBoardDetail, pageBoardSubject, type PageBoardContext } from './activityPageBoardDetail'
 import { isArcRef, isComment, priorities as ticketPriorities, statuses, type Comment, type Status, type Ticket } from './tasksApi'
 import { statusName } from './tasksFilters'
 import { TicketComment, TicketDescription, TicketIdentity } from './ticketContext'
@@ -58,6 +59,8 @@ const glyphs: Record<string, [Shape, string]> = {
   artifact_uploaded: ['file', 'text-muted'],
   ticket_created: ['circle', 'text-positive'], ticket_status_changed: ['half', 'text-warning'],
   ticket_commented: ['comment', 'text-muted'], project_deleted: ['failed', 'text-danger'],
+  page_published: ['file', 'text-positive'], page_updated: ['file', 'text-muted'],
+  page_restored: ['file', 'text-positive'], page_noted: ['comment', 'text-muted'],
 }
 const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
 const shapes: Record<Shape, ReactNode> = {
@@ -84,6 +87,8 @@ function Glyph({ source, kind, title }: { source: string; kind: string; title?: 
   if (!isSourceName(source)) return <svg className="shrink-0 text-muted" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">{shapes.dot}</svg>
   // An uploaded file shows its type, with the artifacts list's glyphs.
   if (kind === 'artifact_uploaded' && title) return <FileGlyph name={kindOfName(displayTitle({ kind, title }))} />
+  const boardTone = source === 'neenmachine' ? boardKindTone(kind) : undefined
+  if (boardTone) return <span className={`inline-flex shrink-0 ${boardTone}`} aria-hidden="true"><Icon name="board" /></span>
   const [shape, tone] = source === 'linear' && kind === 'issue_closed' ? ['done', 'text-indigo'] as const : glyphs[kind] ?? ['dot', 'text-muted']
   return <svg className={`shrink-0 ${tone}`} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">{shapes[shape]}</svg>
 }
@@ -160,6 +165,23 @@ export function timeline(state: TimelineState, action: TimelineAction): Timeline
     case 'failed': return action.query !== state.query ? state : { ...state, pending: null, failed: true, shown: current && state.shown }
     case 'refreshed': return action.query !== state.query || !current ? state : { ...state, shown: { query: state.query, page: mergeNewest(action.page, current) } }
   }
+}
+
+export function timelineProgress(state: TimelineState) {
+  const page = state.shown?.query === state.query ? state.shown.page : undefined
+  const firstPagePending = state.pending !== null && state.pending.before === undefined
+  const queryReplacing = state.shown !== undefined && state.shown.query !== state.query && firstPagePending && !state.failed
+  return {
+    page,
+    firstPagePending,
+    queryReplacing,
+    delayedQueryKey: queryReplacing ? state.query : null,
+    showInitialFooter: !state.shown && !!state.pending && !state.failed,
+  }
+}
+
+export function isListedForCurrentQuery(state: Pick<TimelineState, 'query' | 'shown'>, item: unknown) {
+  return state.shown?.query === state.query && item !== undefined
 }
 
 async function loadSources(signal: AbortSignal) {
@@ -325,6 +347,7 @@ function isGitHubParent(value: any, event: Activity | null): value is GitHubPare
 
 type Detail =
   | TicketContext
+  | PageBoardContext
   | GitHubParent & { type: 'github_parent' }
   | GitHubParent & {
     type: 'github_pr'; head: Text; base: Text; created_at: Text; merged_at: Text; closed_at: Text
@@ -370,6 +393,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
         (body.detail === null || typeof body.detail?.type === 'string'))) throw new Error('unexpected response')
       if ((body.detail?.type === 'neenmachine_ticket' && !isTicketContext(body.detail, body.event)) ||
         (response.ok && body.event?.source === 'neenmachine' && ticketKinds.has(body.event.kind) && body.detail?.type !== 'neenmachine_ticket')) throw new Error('unexpected ticket context')
+      assertPageBoardContext(body.detail, body.event, response.ok)
       if (['github_parent', 'github_pr'].includes(body.detail?.type) && !isGitHubParent(body.detail, body.event)) throw new Error('unexpected GitHub context')
       if (controller.signal.aborted) return
       if (response.ok && !body.error) details.set(id, body)
@@ -387,6 +411,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   useAgentContextRef('activity', event?.id, event?.title)
   const artifact = event?.kind === 'artifact_uploaded'
   const ticketEvent = event?.source === 'neenmachine' && ticketKinds.has(event.kind)
+  const pageBoard = pageBoardSubject(event)
   const parent = typeof reply === 'object' && reply.detail?.type === 'neenmachine_ticket' ? reply.detail : null
   const openTicket = ticketEvent && ticketHref(event?.url) ? <p><Link data-primitive="" data-ui="button" className={`${buttonStyle} button pointer-coarse:min-h-target-coarse min-h-target-pointer min-w-target-pointer pointer-coarse:min-w-target-coarse`} to={event.url}>open ticket</Link></p> : null
   // Fetch the preview code while the detail loads.
@@ -408,7 +433,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     ? <p><Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={event.url}>open in artifacts</Link></p> : null
   return <Surface busy={reply === 'loading' || retrying}>
     {kindLine}
-    {parent || artifact ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>}
+    {parent || artifact || hasPageBoardHeading(reply) ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>}
     {gitDetail && event?.title !== title && event?.title !== gitDetail.context.title && <p className="mt-1 mb-0 text-muted">{event?.title}</p>}
     {!event && reply !== 'loading' && <p className="text-muted">this event is not in the loaded list.</p>}
     {event && <p className={`${metaStyle} mt-1.5 mb-0 mx-0 font-mono text-2xs`}>
@@ -422,10 +447,11 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     {!parent && openTicket}
     {!fileId && openArtifact}
     {gitDetail && <p className={`${metaStyle} mt-1 mb-0 mx-0 font-mono text-2xs`}><span>current {gitName}</span><span>{gitDetail.state}</span><span>{gitDetail.author ?? 'unknown author'}</span></p>}
-    {!ticketEvent && event && href && <p className="mt-3 mb-0"><a className={`inline-flex min-h-target-pointer items-center font-mono text-xs text-fg underline decoration-line-strong underline-offset-[.2em] hover:decoration-current${gitObject ? ' pointer-coarse:min-h-target-coarse' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
+    {!ticketEvent && !pageBoard && event && href && <p className="mt-3 mb-0"><a className={`inline-flex min-h-target-pointer items-center font-mono text-xs text-fg underline decoration-line-strong underline-offset-[.2em] hover:decoration-current${gitObject ? ' pointer-coarse:min-h-target-coarse' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
       {gitObject ? `open ${gitName} on GitHub` : event.source === 'github' || event.source === 'linear' ? `open on ${event.source}` : 'open'}<span aria-hidden="true"> ↗</span>
     </a></p>}
-    {reply === 'loading' ? <p className="text-muted" role="status">{ticketEvent ? 'loading ticket context…' : 'loading details…'}</p>
+    {pageBoard && <PageBoardDetail subject={pageBoard} reply={reply} retry={retry} />}
+    {!pageBoard && (reply === 'loading' ? <p className="text-muted" role="status">{!item ? 'finding event…' : ticketEvent ? 'loading ticket context…' : 'loading details…'}</p>
       : typeof reply === 'object' && reply.status === 413 ? <p role="alert">content is too large to display safely.</p>
       : ticketEvent && (reply === 'failed' || reply.error) ?
         (typeof reply === 'object' && reply.status === 404 && reply.event
@@ -447,7 +473,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       : reply.detail ? <DetailView detail={reply.detail} markdown={{
         repo: event?.source === 'github' ? event.scope ?? undefined : undefined, event: id, itemUrl: href ?? undefined,
       }} />
-      : <p className="text-muted">no details for this event.</p>}
+      : <p className="text-muted">no details for this event.</p>)}
   </Surface>
 }
 
@@ -708,9 +734,25 @@ function moreState(page: EventPage | undefined, pending: boolean, failed: boolea
   return page?.next ? 'idle' : 'done'
 }
 
+// Show a delayed cue only after the exact non-null key has remained current for `delayMs`.
+// Any key change or null hides immediately and cancels the prior timer.
+function useDelayedKey(key: string | null, delayMs = 150) {
+  const [visibleKey, setVisibleKey] = useState<string | null>(null)
+  useEffect(() => {
+    if (key === null) {
+      setVisibleKey(null)
+      return
+    }
+    setVisibleKey(current => current === key ? current : null)
+    const timer = window.setTimeout(() => setVisibleKey(key), delayMs)
+    return () => window.clearTimeout(timer)
+  }, [key, delayMs])
+  return key !== null && visibleKey === key
+}
+
 // `tick` changes once a minute while the page is visible: the newest rows are fetched again and put
 // in front of the loaded ones, so selection and scroll stay.
-function Timeline({ query, initial, tick, onClear }: { query: string; initial?: EventPage; tick: number; onClear?: () => void }) {
+function useTimeline(query: string, initial: EventPage | undefined, tick: number) {
   const [state, dispatch] = useReducer(timeline, null, () => ({ query, shown: initial && { query, page: initial }, pending: initial ? null : {}, failed: false }))
   const refreshed = useRef(tick)
   if (state.query !== query) {
@@ -718,8 +760,8 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
     refreshed.current = tick
     dispatch({ type: 'query', query })
   }
-  const { pending, failed, shown } = state
-  const page = shown?.query === state.query ? shown.page : undefined
+  const { pending } = state
+  const { page, delayedQueryKey, showInitialFooter } = timelineProgress(state)
 
   useEffect(() => {
     if (tick === refreshed.current || !page || pending) return
@@ -742,6 +784,17 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
     return () => controller.abort()
   }, [state.query, pending])
 
+  return { state, dispatch, page, delayedQueryKey, showInitialFooter }
+}
+
+function Timeline({ state, dispatch, page, showInitialFooter, onClear }: {
+  state: TimelineState
+  dispatch: (action: TimelineAction) => void
+  page?: EventPage
+  showInitialFooter: boolean
+  onClear?: () => void
+}) {
+  const { query, pending, failed, shown } = state
   const loadMore = () => dispatch({ type: 'load', before: page?.next ?? undefined })
 
   // Same rows for a selection move, so the list does not redo its rows and day groups.
@@ -757,9 +810,9 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
     if (!before) return
     seek.current.pages++
     dispatch({ type: 'load', before })
-  }, [selected, page, pending, failed])
+  }, [selected, page, pending, failed, dispatch])
   const footer = <>
-    {!page && pending && !failed && <p className="list-note m-0 px-gutter py-3 text-muted" role="status">loading activity…</p>}
+    {showInitialFooter && <p className="list-note m-0 px-gutter py-3 text-muted" role="status">loading activity…</p>}
     <ListMore label="show older" loading={page ? 'loading older activity…' : 'loading activity…'} onLoad={loadMore} more={moreState(page, !!pending, failed)} />
   </>
   return <>
@@ -782,7 +835,7 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
         <time className="cell wrap-anywhere text-end text-(length:--text-2xs) text-muted time [@container(max-width:300px)]:hidden w-[4.75rem]" dateTime={event.occurred_at}>{clock.format(new Date(event.occurred_at))}</time>
       </>}
       href={event => itemHref(event.url)}
-      panel={(id, event) => <EventPanel key={id} id={id} item={event && { ...event, id: Number(id) }} />}
+      panel={(id, event) => <EventPanel key={id} id={id} item={isListedForCurrentQuery(state, event) && event ? { ...event, id: Number(id) } : undefined} />}
     >{footer}</ListDetail>}
   </>
 }
@@ -820,6 +873,9 @@ export function Component() {
   }, [tick])
 
   const filterBar = useRef<HTMLDivElement>(null)
+  const timelineState = useTimeline(filter, filter === initialQuery ? initial : undefined, tick)
+  const showUpdatingCue = useDelayedKey(timelineState.delayedQueryKey)
+  const hasFilterClear = !!(source || kind !== keyActivity)
 
   // The source menu carries each source's poll status, so it stays reachable on a phone.
   const sourceOptions: ChoiceOption[] = [{ value: '', label: 'all sources' }, ...sources.map(row =>
@@ -844,22 +900,35 @@ export function Component() {
     } />
     <div ref={filterBar} className="relative mt-2 [@media(max-width:700px)]:mt-1 mb-2 flex shrink-0 flex-nowrap items-center gap-1.5 bg-toolbar px-3 py-1 max-[700px]:[&_:is(button,input)]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse max-[700px]:[&_input]:text-input-touch
       [&>.search-field]:ml-auto [&>.search-field]:min-w-0 [&_.choice-trigger-label]:sr-only [&_.choice-value]:flex-1 [&_.choice-value]:text-start
-      [@media(max-width:700px)]:grid [@media(max-width:700px)]:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] [@media(max-width:700px)]:items-stretch
-      [@media(max-width:700px)]:has-[>.button]:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_fit-content(25%)]
+      [@media(max-width:700px)]:grid [@media(max-width:700px)]:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_auto] [@media(max-width:700px)]:items-stretch
       [@media(max-width:700px)]:[&>.search-field]:order-first [@media(max-width:700px)]:[&>.search-field]:col-span-full [@media(max-width:700px)]:[&>.search-field]:ml-0" role="search" aria-label="activity">
       <Select label="source" value={source} options={sourceOptions} active={!!source} fit onValueChange={next => {
         const nextKind = !next && kind === operational ? keyActivity : kindUnder(next, kind)
         setFilter({ source: next, kind: nextKind === keyActivity ? null : nextKind })
       }} />
       <Select label="kind" value={kind} options={kindOptions} active={kind !== keyActivity} onValueChange={next => setFilter({ kind: next === keyActivity ? null : next })} />
-      {(source || kind !== keyActivity) && <Button className="ghost h-auto min-w-control min-h-control px-[6px] py-0 font-normal wrap-anywhere" compact onClick={e => {
-        // The button goes away: focus moves to the first filter, not the page.
-        e.currentTarget.parentElement?.querySelector('button')?.focus()
-        setFilter({ source: null, kind: null })
-      }}>clear</Button>}
+      <div className="filter-actions inline-flex shrink-0 items-center justify-end gap-1.5 max-[700px]:min-w-[16px]">
+        {hasFilterClear && <Button className="ghost h-auto min-w-control min-h-control px-[6px] py-0 font-normal wrap-anywhere" onClick={() => {
+          // The button goes away: focus moves to the first filter, not the page.
+          filterBar.current?.querySelector('button')?.focus()
+          setFilter({ source: null, kind: null })
+        }}>clear</Button>}
+        {showUpdatingCue && timelineState.delayedQueryKey !== null && <span
+          key={timelineState.delayedQueryKey}
+          role="status"
+          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono text-2xs text-muted"
+        >
+          <span
+            aria-hidden="true"
+            className="box-border size-[12px] flex-none rounded-full border border-fg/25 border-t-fg forced-colors:border-transparent forced-colors:border-t-[CanvasText] forced-colors:border-r-[CanvasText] motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-r-fg"
+          />
+          <span className="max-[700px]:hidden" aria-hidden="true">updating…</span>
+          <span className="sr-only">updating activity…</span>
+        </span>}
+      </div>
       <SearchField value={search} onChange={setSearch} label="search titles" placeholder="search titles" />
     </div>
-    <Timeline query={filter} tick={tick} initial={filter === initialQuery ? initial : undefined}
+    <Timeline state={timelineState.state} dispatch={timelineState.dispatch} page={timelineState.page} showInitialFooter={timelineState.showInitialFooter}
       onClear={source || kind !== keyActivity || q ? () => {
         // The button goes away with the empty state: focus moves to the first filter, not the page.
         filterBar.current?.querySelector('button')?.focus()

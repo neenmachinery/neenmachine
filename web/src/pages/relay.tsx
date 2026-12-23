@@ -1,6 +1,6 @@
 import { Component as ReactComponent, memo, type RefObject, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
-import { Dialog, openDialog } from '../Dialog'
+import { Dialog, modalSelector, openDialog } from '../Dialog'
 import { useUnknownResult } from '../formWrite'
 import { ListDetail, ListMore, ListRows } from '../ListDetail'
 import { SkeletonBody } from '../Skeleton'
@@ -11,10 +11,11 @@ import { CopyButton, shellQuote } from './artifactCommands'
 import { slugPattern, type Collection, type Join, type Machine, type Token } from './relayApi'
 import type { Bubble, Conversation } from './relayConversations'
 import { relayUnavailable, useRelay } from './relayQuery'
-import { setUrlParams, useUrlParams } from '../urlParams'
+import { selectRow, setUrlParams, useUrlParams } from '../urlParams'
 
 const views = ['conversations', 'joins', 'machines'] as const
-const groupHeading = (name: string, rows: readonly unknown[]) => <h2 className="group-label sticky top-0 z-[2] m-0 flex min-h-11 items-center gap-2 bg-toolbar px-gutter font-mono text-sm font-semibold capitalize">{name} <span className="text-2xs/[15px] font-normal text-muted">{rows.length} shown</span></h2>
+const groupHeading = (fallback: string) => (name: string, rows: readonly unknown[]) =>
+  <h2 tabIndex={-1} className="group-label sticky top-0 z-[2] m-0 flex min-h-11 items-center gap-2 bg-toolbar px-gutter font-mono text-sm font-semibold capitalize focus-visible:-outline-offset-2">{name || fallback} <span className="text-2xs/[15px] font-normal text-muted">{rows.length} shown</span></h2>
 type Relay = ReturnType<typeof useRelay>
 type Credential = { name: 'machines' | 'enrollment-tokens'; id: string; label: string }
 const listHref = () => null
@@ -23,32 +24,51 @@ const ChatTime = ({ iso }: { iso: string }) => <time dateTime={iso} title={new D
 
 
 function JoinPanel({ join }: { join?: Join }) {
-  if (!join) return <p className="text-muted">this join is not in the loaded list.</p>
+  if (!join) return <div className="wrap-anywhere">
+    <h2 tabIndex={-1}>join unavailable</h2>
+    <p className="text-muted">this join is not in the loaded list. an absent join is not reachable now and does not queue work for later.</p>
+  </div>
+  const active = join.state === 'active'
   return <article className="event-detail wrap-anywhere">
-    <h2><code>{join.address}</code></h2>
-    <StatusBadge tone={join.state === 'active' ? 'good' : 'neutral'}>{join.state === 'active' ? 'active join' : 'stale join'}</StatusBadge>
+    <h2 tabIndex={-1}><code>{join.address}</code></h2>
+    <StatusBadge tone={active ? 'good' : 'neutral'}>{active ? 'active join · reachable now' : 'stale join · not reachable'}</StatusBadge>
+    <Note tone={active ? 'tip' : 'neutral'} className="my-3! max-w-none! text-xs!">
+      {active
+        ? 'live lease: this node is reachable now. if it goes offline or its lease expires, relay fails fast instead of queueing work for later.'
+        : 'stale lease: this node is offline or revoked. relay does not queue work for stale or absent joins.'}
+    </Note>
     <Facts rows={[
-      ['state', join.state], ['lease', <>{join.state === 'active' ? 'ends ' : 'ended '}<Time iso={join.lease_expires_at} /></>],
+      ['state', join.state],
+      ['reachability', active ? 'reachable now' : 'offline · not queued'],
+      ['lease', <>{active ? 'ends ' : 'ended '}<Time iso={join.lease_expires_at} /></>],
       ['session', <code>{join.session_id}</code>], ['machine id', <code>{join.machine_id}</code>],
     ]} />
+    <p className="mt-2 mb-0 font-mono text-2xs text-muted">use the session id to inspect full execution transcripts on this node; relay records transport presence and 24-hour delivery state only.</p>
   </article>
 }
 
 const MessageBubble = memo(function MessageBubble({ bubble }: { bubble: Bubble }) {
   const { message: m, sender, side } = bubble
+  const acknowledged = m.delivery_state === 'acknowledged'
   return <li className={`chat-bubble box-border max-w-[min(88%,68ch)] min-w-[min(100%,12rem)] px-4 py-3 wrap-anywhere text-wrap ${side === 'right' ? 'self-end bg-selected' : 'self-start bg-stripe'}`} data-message={m.id}>
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 font-mono text-2xs"><strong className="font-normal text-muted">{sender}</strong><ChatTime iso={m.created_at} /></div>
           <p className="mt-1.5 mb-0 whitespace-pre-wrap font-mono text-md font-normal text-fg">{m.title}</p>
           {m.body && <p className={`mt-1.5 mb-0 whitespace-pre-wrap ${readingStyle}`}>{m.body}</p>}
+          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
+            <StatusBadge tone={acknowledged ? 'good' : 'warn'}>{m.delivery_state}</StatusBadge>
+            <span>{m.kind.replaceAll('_', ' ')}</span>
+            {m.in_reply_to && <span>reply</span>}
+          </div>
           <details className="group mt-1">
-            <summary className="w-fit list-none content-center cursor-pointer font-mono text-2xs text-muted [&::-webkit-details-marker]:hidden before:me-[6px] before:inline-block before:content-['›'] group-open:before:rotate-90">details</summary>
+            <summary className="w-fit list-none content-center cursor-pointer font-mono text-2xs text-muted [&::-webkit-details-marker]:hidden before:me-[6px] before:inline-block before:content-['›'] group-open:before:rotate-90">transport &amp; audit</summary>
             <Facts className="mt-[6px]! mb-0!" rows={[
-              ['kind', m.kind], ['state', <StatusBadge>{m.delivery_state}</StatusBadge>], ['acknowledged', m.acknowledged_at && <Time iso={m.acknowledged_at} />],
-              ['sent', <Time iso={m.created_at} />], ['expires', <Time iso={m.expires_at} />],
+              ['delivery', <StatusBadge tone={acknowledged ? 'good' : 'warn'}>{m.delivery_state}</StatusBadge>], ['acknowledged', m.acknowledged_at && <Time iso={m.acknowledged_at} />],
+              ['kind', <code>{m.kind}</code>], ['message id', <code>{m.id}</code>], ['in reply to', m.in_reply_to && <code>{m.in_reply_to}</code>],
+              ['sent', <Time iso={m.created_at} />], ['retained until', <Time iso={m.expires_at} />],
               ['from', <code>{m.from}</code>], ['to', <code>{m.to}</code>],
               ['sender session', <code>{m.from_session_id}</code>], ['recipient session', <code>{m.to_session_id}</code>],
-              ['reply to', m.in_reply_to && <code>{m.in_reply_to}</code>], ['id', <code>{m.id}</code>],
             ]} />
+            <p className="mt-2 mb-0 font-mono text-2xs text-muted">transport record only (retained 24h). inspect the sender or recipient session transcript on its machine for full execution details and command output.</p>
           </details>
   </li>
 })
@@ -78,7 +98,11 @@ function Thread({ pair, relay }: { pair: Conversation; relay: Relay }) {
   }, [canLoad, relay.data?.messages, relay.older])
 
   return <>
-    <h2 className="chat-heading m-0 flex-none wrap-anywhere bg-toolbar px-gutter py-3 font-mono text-xl font-normal" tabIndex={-1}>{pair.label}</h2><DetailStatus relay={relay} />
+    <div className="flex-none border-b border-line-soft bg-toolbar px-gutter pt-3 pb-2.5">
+      <h2 className="chat-heading m-0! wrap-anywhere font-mono text-xl font-normal" tabIndex={-1}>{pair.label}</h2>
+      <p className="mt-1 mb-0 font-mono text-2xs text-muted wrap-anywhere">24-hour transport record · expand transport &amp; audit on any message for delivery state, correlation ids, and local session ids (full execution transcripts stay on each node).</p>
+    </div>
+    <DetailStatus relay={relay} />
     <ChatHistory box={scroll} latest={pair.latest.id}>
       <div ref={top} className="min-h-px flex-none"><ListRows value={() => scroll.current ? [scroll.current] : []}>
         {/* Older messages load as the start scrolls into view; only a failed load shows, as a retry. */}
@@ -116,7 +140,7 @@ class ChatHistory extends ReactComponent<{ box: RefObject<HTMLDivElement | null>
 }
 
 const pairTitle = (pair: Conversation) => <><span className="min-w-0 wrap-anywhere font-mono text-md">{pair.label}</span><span className="wrap-anywhere text-xs font-normal text-muted">{pair.latest.title}</span></>
-const pairMeta = (pair: Conversation) => <span className="grid gap-[2px] text-right font-mono text-2xs text-muted"><span>{pair.latest.kind.replaceAll('_', ' ')}</span><ChatTime iso={pair.latest.created_at} /></span>
+const pairMeta = (pair: Conversation) => <span className="grid gap-[2px] text-right font-mono text-2xs text-muted"><span>{pair.latest.kind.replaceAll('_', ' ')}</span><span className={pair.latest.delivery_state === 'acknowledged' ? 'text-positive' : 'text-orange'}>{pair.latest.delivery_state}</span><ChatTime iso={pair.latest.created_at} /></span>
 const noConversations = 'no conversations yet. add a machine to enroll it, then join and send a message from an agent.'
 
 function Conversations({ relay }: { relay: Relay }) {
@@ -134,11 +158,12 @@ function Conversations({ relay }: { relay: Relay }) {
     [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:[grid-area:1/2] [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:w-full
     [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:shadow-none [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:[border-left:1px_solid_var(--color-line-soft)]
     [@media(max-width:700px)]:[&_.panel-bar]:static [@media(max-width:700px)]:[&_.panel-bar]:h-auto [@media(max-width:700px)]:[&_.panel-bar]:min-h-target-coarse`}>
-    <ListDetail items={data.threads.pairs} group={() => "Conversations"} renderGroupHeader={groupHeading} href={listHref} backLabel="back to conversations" title={pairTitle} meta={pairMeta}
+    <ListDetail items={data.threads.pairs} group={() => "Conversations"} renderGroupHeader={groupHeading('Conversations')} href={listHref} backLabel="back to conversations" title={pairTitle} meta={pairMeta}
+      toolbar={<Note className="mx-0! mt-0! mb-2! max-w-none! text-xs!">bounded 24-hour transport record (delivery state and correlation ids). full execution transcripts and command output stay on each node, not in relay.</Note>}
       panel={(_, pair) => <ListRows value={() => document.querySelectorAll<HTMLElement>('.relay-chats :is(.chat-heading, .chat-missing h2)')}>
         {pair ? <Thread key={pair.id} pair={pair} relay={relay} /> : <div className="chat-missing wrap-anywhere px-gutter pt-[8px] pb-[12px]">
           <h2 tabIndex={-1}>conversation unavailable</h2><DetailStatus relay={relay} />
-          <p className="text-muted">{data.messages ? 'this conversation is not in the loaded messages.' : 'this conversation has no retained messages.'}</p>
+          <p className="text-muted">{data.messages ? 'this conversation is not in the loaded messages.' : 'this conversation has no retained messages (relay retains transport history for 24 hours).'}</p>
         </div>}
         {/* After the search, focus lands on the panel's heading: the conversation it found, else still unavailable. */}
         <ListMore more={pair ? 'done' : olderMore(relay, 'messages', !!data.messages)} label="search older messages" onLoad={() => relay.older('messages')} />
@@ -153,57 +178,107 @@ function Conversations({ relay }: { relay: Relay }) {
 
 function Joins({ relay }: { relay: Relay }) {
   const { joins } = relay.data!
-  return <ListDetail items={joins.items} group={() => "Joins"} renderGroupHeader={groupHeading} href={listHref} backLabel="back to joins"
+  return <ListDetail items={joins.items} group={() => "Joins"} renderGroupHeader={groupHeading('Joins')} href={listHref} backLabel="back to joins"
+    toolbar={<Note className="mx-0! mt-0! mb-2! max-w-none! text-xs!">an active join holds a live lease and is reachable now. stale or absent joins do not queue work for later.</Note>}
     title={j => <span className="min-w-0 wrap-anywhere font-mono text-md">{j.address}</span>}
-    meta={j => <StatusBadge tone={j.state === 'active' ? 'good' : 'neutral'}>{j.state}</StatusBadge>}
+    meta={j => <span className="shrink-0"><StatusBadge tone={j.state === 'active' ? 'good' : 'neutral'}>{j.state === 'active' ? 'active · live' : 'stale · offline'}</StatusBadge></span>}
     panel={(_, join) => <><DetailStatus relay={relay} /><JoinPanel join={join} /></>}>
     {!joins.items.length && <div className="empty-state max-w-[36rem] px-gutter py-8">
-      <p className="m-0 text-fg">no joins yet. an agent appears here after it runs <code>zeta relay join</code>.</p>
-      <p className="mt-2 mb-0 font-mono text-2xs text-muted">active leases stay listed here while agents are connected.</p>
+      <p className="m-0 text-fg">no joins yet. a node appears here after it runs <code>zeta relay join</code>.</p>
+      <p className="mt-2 mb-0 font-mono text-2xs text-muted">live leases stay listed here while connected; offline nodes never queue work.</p>
     </div>}
     <ListMore more={olderMore(relay, 'joins', !!joins.next_cursor)} label="load older joins" onLoad={() => relay.older('joins')} />
   </ListDetail>
 }
 
 type MachineRow = ({ machine: Machine } | { token: Token }) & { id: string; group: string }
+function machineRows(data: NonNullable<Relay['data']>): MachineRow[] {
+  const { machines, 'enrollment-tokens': tokens } = data
+  const rows = (revoked: boolean): MachineRow[] => machines.items.filter(machine => !!machine.revoked_at === revoked).map(machine => ({
+    id: `m-${machine.id}`, machine, group: revoked ? 'revoked machines' : 'active machines',
+  }))
+  return [...rows(false), ...tokens.items.map(token => ({ id: `t-${token.id}`, token, group: 'pending enrollments' })), ...rows(true)]
+}
+
+function nextRowAfterRemoval(beforeIds: readonly string[], removedId: string, afterIds: readonly string[]): string | null {
+  const remaining = new Set(afterIds)
+  const at = beforeIds.indexOf(removedId)
+  if (at >= 0) {
+    const after = beforeIds.slice(at + 1).find(id => remaining.has(id))
+    if (after) return after
+    const before = beforeIds.slice(0, at).reverse().find(id => remaining.has(id))
+    if (before) return before
+  }
+  return afterIds[0] ?? null
+}
+
 function Machines({ relay, onRevoke }: { relay: Relay; onRevoke: (credential: Credential) => void }) {
-  const { machines, 'enrollment-tokens': tokens } = relay.data!
-  const items = useMemo(() => {
-    const rows = (revoked: boolean) => machines.items.filter(machine => !!machine.revoked_at === revoked).map(machine => ({
-      id: `m-${machine.id}`, machine, group: revoked ? 'revoked machines' : 'active machines',
-    }))
-    return [...rows(false), ...tokens.items.map(token => ({ id: `t-${token.id}`, token, group: 'pending enrollments' })), ...rows(true)]
-  }, [machines.items, tokens.items])
+  const { machines, joins, 'enrollment-tokens': tokens } = relay.data!
+  const items = useMemo(() => machineRows(relay.data!), [machines.items, tokens.items])
   const revoke = (credential: Credential) => <Button className="danger" disabled={!relay.canWrite} aria-haspopup="dialog"
     onClick={event => openDialog(event, () => onRevoke(credential))}>revoke {credential.name === 'machines' ? 'machine' : 'token'}…</Button>
-  return <ListDetail<MachineRow> items={items} href={listHref} backLabel="back to machines" group={row => row.group} renderGroupHeader={groupHeading}
+  return <ListDetail<MachineRow> items={items} href={listHref} backLabel="back to machines" group={row => row.group} renderGroupHeader={groupHeading('machines')}
+    toolbar={<Note className="mx-0! mt-0! mb-2! max-w-none! text-xs!">each enrolled machine holds one revocable credential. revoking a machine is the immediate kill switch: it ends the credential and makes all of its joins stale at once.</Note>}
     title={row => <span className="min-w-0 wrap-anywhere font-mono text-md">{'machine' in row ? row.machine.slug : 'enrollment token'}</span>}
     meta={row => <span className="text-right text-(length:--text-2xs) text-muted">{'machine' in row ? row.machine.revoked_at ? 'revoked' : 'active' : <>expires <ChatTime iso={row.token.expires_at} /></>}</span>}
     panel={(_, row) => {
       if (!row) return <><h2 tabIndex={-1}>access record unavailable</h2><p>the record is not loaded, or the token was used, revoked, or expired.</p></>
       if ('token' in row) return <article className="event-detail wrap-anywhere">
         <h2 tabIndex={-1}>pending enrollment</h2><DetailStatus relay={relay} /><Facts rows={[[ 'expires', <Time iso={row.token.expires_at} />], ['id', <code>{row.token.id}</code>]]} />
-        <p className="text-muted">the token value is only shown when it is created.</p>
+        <p className="text-muted">one-time, 5-minute enrollment token. the token value is only shown when it is created; revoke it if unused or no longer needed.</p>
         {revoke({ name: 'enrollment-tokens', id: row.token.id, label: 'enrollment token' })}
       </article>
       const { machine } = row
+      const liveJoins = machine.revoked_at ? [] : joins.items.filter(join => join.machine_id === machine.id && join.state === 'active')
+      const liveSummary = machine.revoked_at ? null
+        : liveJoins.length ? `${liveJoins.length}${joins.next_cursor ? '+' : ''} active · reachable now`
+          : joins.next_cursor ? 'none in loaded joins' : 'none · not reachable (not queued)'
       return <article className="event-detail wrap-anywhere">
         <h2 tabIndex={-1}>{machine.slug}</h2><DetailStatus relay={relay} />
-        <Facts rows={[[ 'enrolled', <Time iso={machine.created_at} />], ['revoked', machine.revoked_at && <Time iso={machine.revoked_at} />], ['id', <code>{machine.id}</code>]]} />
-        {machine.revoked_at ? <p>this machine is revoked. enroll it again to give it a new credential.</p>
-          : revoke({ name: 'machines', id: machine.id, label: machine.slug })}
+        <StatusBadge tone={machine.revoked_at ? 'neutral' : liveJoins.length ? 'good' : 'neutral'}>
+          {machine.revoked_at ? 'revoked credential' : liveJoins.length ? 'active · reachable now' : 'active credential'}
+        </StatusBadge>
+        <Facts rows={[[ 'enrolled', <Time iso={machine.created_at} />], ['revoked', machine.revoked_at && <Time iso={machine.revoked_at} />], ['live joins', liveSummary], ['id', <code>{machine.id}</code>]]} />
+        {machine.revoked_at ? <p>this machine is revoked. its joins are stale and cannot receive work; enroll it again to issue a new credential.</p>
+          : <>
+            <Note tone="warn" className="my-3! max-w-none! text-xs!">kill switch: revoking this machine ends its credential immediately and makes all of its joins stale so no further relay work can reach it.</Note>
+            {revoke({ name: 'machines', id: machine.id, label: machine.slug })}
+          </>}
       </article>
     }}>
     {!items.length && <div className="empty-state max-w-[36rem] px-gutter py-8">
       <p className="m-0 text-fg">no machines enrolled yet. use add machine to create a one-time enrollment token.</p>
-      <p className="mt-2 mb-0 font-mono text-2xs text-muted">each enrolled machine receives its own revocable credential.</p>
+      <p className="mt-2 mb-0 font-mono text-2xs text-muted">use a short slug for each machine, not a private hostname.</p>
     </div>}
     <ListMore more={olderMore(relay, 'machines', !!machines.next_cursor)} label="load older machines" onLoad={() => relay.older('machines')} />
     <ListMore more={olderMore(relay, 'enrollment-tokens', !!tokens.next_cursor)} label="load older tokens" onLoad={() => relay.older('enrollment-tokens')} />
   </ListDetail>
 }
 
-function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll' | Credential; close: () => void }) {
+const noop = () => {}
+
+function planTokenRevoke(
+  action: Credential,
+  data: Relay['data'],
+  onTokenRevoked: (removedId: string, beforeIds: string[]) => void,
+  revokedToken: RefObject<boolean>,
+): () => void {
+  if (action.name !== 'enrollment-tokens') return noop
+  const removedId = `t-${action.id}`
+  const beforeIds = data ? machineRows(data).map(row => row.id) : []
+  return () => {
+    revokedToken.current = true
+    onTokenRevoked(removedId, beforeIds)
+  }
+}
+
+function AccessDialog({ relay, action, close, onTokenRevoked, landTokenRevokeFocus }: {
+  relay: Relay
+  action: 'enroll' | Credential
+  close: () => void
+  onTokenRevoked: (removedId: string, beforeIds: string[]) => void
+  landTokenRevokeFocus: () => void
+}) {
   const [error, setError] = useState<Error>()
   const { blocked, errorRef } = useUnknownResult<HTMLParagraphElement>(error)
   const lifetime = useRef<AbortController>(null)
@@ -213,12 +288,17 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
     return () => controller.abort()
   }, [])
   const enrollment = action === 'enroll'
-  // A revoke removes its opener from the panel; focus then lands on the panel's heading, above the result. It is focused
-  // here, as the shell does: Base UI would move focus from the panel to its first control.
+  // A machine revoke removes its opener from the panel; focus then lands on the panel's heading, above the result.
+  // A token revoke removes the row itself: clear selection and land on the next row, previous row, or list heading.
   // A created token: TokenResult focuses its heading as it mounts, once the dialog has closed.
   const created = useRef(false)
+  const revokedToken = useRef(false)
   const finalFocus = (opener: HTMLElement | null) => {
     if (created.current) return false as const
+    if (revokedToken.current) {
+      queueMicrotask(landTokenRevokeFocus)
+      return false as const
+    }
     if (opener) return opener
     queueMicrotask(() => {
       const heading = document.querySelector<HTMLElement>('.relay .detail-panel h2')
@@ -230,20 +310,26 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
     [--relay-target:var(--spacing-target-pointer)] [@media(max-width:700px)]:[--relay-target:var(--spacing-target-coarse)] pointer-coarse:[--relay-target:var(--spacing-target-coarse)]
     [@media(max-width:700px)]:[&_.input]:text-input-touch pointer-coarse:[&_.input]:text-input-touch`} finalFocus={finalFocus}
     title={enrollment ? 'add machine' : `revoke ${action.label}?`} intent={enrollment ? 'default' : 'danger'}
-    description={enrollment ? 'create a one-time token. run the enrollment command on the new machine.' : action.name === 'machines'
-      ? 'this ends the machine credential and makes its joins stale. this cannot be undone.' : 'this token will no longer enroll a machine.'}>
+    description={enrollment ? 'create a one-time, 5-minute token. run the enrollment command on the target machine using a short slug, not a private hostname.' : action.name === 'machines'
+      ? 'immediate kill switch: this ends the machine credential and makes all of its joins stale right away so it cannot receive relay work. this cannot be undone.' : 'this unused token will no longer enroll a machine.'}>
     {(cancel, complete) => <form className="grid gap-[8px]" onSubmit={async event => {
       event.preventDefault()
       setError(undefined)
       const signal = lifetime.current!.signal
       try {
+        let landSuccess = noop
         if (enrollment) {
           const slug = String(new FormData(event.currentTarget).get('slug')).trim()
           if (!slugPattern.test(slug) || slug.length > 32) { setError(new Error('use 1–32 lowercase letters or digits with single hyphens between groups.')); return }
           await relay.enroll(slug, signal)
           created.current = true
-        } else await relay.revoke(action.name, action.id)
-        if (!signal.aborted) complete()
+        } else {
+          landSuccess = planTokenRevoke(action, relay.data, onTokenRevoked, revokedToken)
+          await relay.revoke(action.name, action.id)
+        }
+        if (signal.aborted) return
+        landSuccess()
+        complete()
       } catch (error) {
         if (!signal.aborted) setError(error instanceof Error ? error : new Error('relay request failed.'))
       }
@@ -266,7 +352,7 @@ function TokenResult({ relay, done }: { relay: Relay; done: () => void }) {
   const command = `zeta relay enroll --server ${shellQuote(location.origin)} --machine ${slug} --token ${token.token}`
   return <section className="flex-none bg-stripe px-gutter py-[12px]" aria-labelledby="token-title">
     <h2 className="m-[0_0_4px]" id="token-title" ref={heading} tabIndex={-1}>enroll {slug}</h2>
-    <Note tone="warn" className="my-2! text-xs!">shown once. expires at <Time iso={token.expires_at} />.</Note>
+    <Note tone="warn" className="my-2! text-xs!">shown once. expires at <Time iso={token.expires_at} />. run the enrollment command on the target machine, then join to make it reachable; revoking the machine stops it immediately.</Note>
     <code className={`${codeSurface} relay-token mb-[8px] block select-all px-[10px] py-[8px]`}>{token.token}</code>
     <div className="actions flex flex-wrap items-center gap-1.5"><CopyButton text={token.token} label="copy token" className="primary" />
       <CopyButton text={command} label="copy enrollment command" /><Button className="ghost" onClick={done}>done</Button></div>
@@ -278,12 +364,45 @@ export function Component() {
   const params = useUrlParams()
   const view = views.find(name => params.get('view') === name) ?? 'conversations'
   const relay = useRelay(location.key)
-  const [dialog, setDialog] = useState<{ action: 'enroll' | Credential; scope: string }>()
+  const dialogId = useRef(0)
+  const [dialog, setDialog] = useState<{ id: number; action: 'enroll' | Credential; scope: string; closing?: boolean }>()
+  const tokenRevokeFocus = useRef<{ removedId: string; beforeIds: string[] } | null>(null)
   const addMachine = useRef<HTMLButtonElement>(null)
-  const open = (action: 'enroll' | Credential) => setDialog({ action, scope: location.key })
+  const open = (action: 'enroll' | Credential) => {
+    tokenRevokeFocus.current = null
+    setDialog({ id: ++dialogId.current, action, scope: location.key })
+  }
   const unavailable = !relay.online || relay.failed
-  const currentDialog = dialog?.scope === location.key && relay.data !== null ? dialog.action : undefined
+  const currentDialog = dialog && (dialog.closing || dialog.scope === location.key) && relay.data !== null ? dialog : undefined
+  const selected = params.get('id')
+  const landTokenRevokeFocus = () => {
+    const pending = tokenRevokeFocus.current
+    if (!pending || view !== 'machines') return
+    if (document.querySelector('.relay .list-detail.open') || document.querySelector(modalSelector)) return
+    const rows = [...document.querySelectorAll<HTMLElement>('.relay .list-column .rows [data-id]')]
+    if (rows.some(row => row.dataset.id === pending.removedId)) return
+    tokenRevokeFocus.current = null
+    const nextId = nextRowAfterRemoval(pending.beforeIds, pending.removedId, rows.map(row => row.dataset.id!))
+    const target = nextId
+      ? rows.find(row => row.dataset.id === nextId) ?? null
+      : document.querySelector<HTMLElement>('.relay .list-column h2.group-label')
+    if (target) {
+      target.scrollIntoView({ block: 'nearest' })
+      focusLanding(target)
+    }
+  }
+  useEffect(() => {
+    if (view !== 'machines' || (selected && selected !== tokenRevokeFocus.current?.removedId)) tokenRevokeFocus.current = null
+    else landTokenRevokeFocus()
+  }, [view, selected, relay.data, currentDialog])
+  const onTokenRevoked = (removedId: string, beforeIds: string[]) => {
+    tokenRevokeFocus.current = { removedId, beforeIds }
+    setDialog(current => current ? { ...current, closing: true } : current)
+    if (params.get('id') === removedId) void setUrlParams(selectRow(params, null))
+  }
   const retry = <Button disabled={!relay.online} busy={relay.fetching} onClick={relay.retry}>refresh relay</Button>
+  const activeJoins = relay.data ? relay.data.joins.items.filter(join => join.state === 'active').length : 0
+  const activeMachines = relay.data ? relay.data.machines.items.filter(machine => !machine.revoked_at).length : 0
   const viewContent = relay.data ? view === 'conversations' ? <Conversations relay={relay} /> : view === 'joins' ? <Joins relay={relay} /> : <Machines relay={relay} onRevoke={open} /> : null
   return <main className={`relay flex h-full w-full max-w-data mx-auto box-border flex-col px-12 pt-6 max-[900px]:px-5 max-[700px]:pt-3 [--relay-target:var(--spacing-target-pointer)] [@media(max-width:700px)]:[--relay-target:var(--spacing-target-coarse)] pointer-coarse:[--relay-target:var(--spacing-target-coarse)]
     [&_.list-detail]:min-h-0 [&_.list-detail]:flex-1
@@ -295,17 +414,23 @@ export function Component() {
     [&_:is(.button,.row>a,.chat-bubble_summary)]:min-h-(--relay-target) [&_:is(.button,.row>a,.chat-bubble_summary)]:min-w-(--relay-target)
     [@media(max-width:700px)]:[&_.list-detail.open>.list-column]:invisible [@media(max-width:700px)]:[&:has(.list-detail.open)>:not(.list-detail,.relay-chats)]:invisible`}>
     <title>relay · neenmachine</title>
-    <PageHeader title="Relay" description="Review joins and messages." action={relay.data !== null && <Button ref={addMachine} className="primary" disabled={!relay.canWrite}
+    <PageHeader title="Relay" description="Live node reachability, 24-hour transport history, and machine access." action={relay.data !== null && <Button ref={addMachine} className="primary" disabled={!relay.canWrite}
       aria-haspopup="dialog" onClick={event => openDialog(event, () => open('enroll'))}>add machine</Button>} />
     {relay.data === null ? <Note tone="danger" role="alert"><p>not authorized. open relay through the tailnet address with the relay admin’s login.</p>{retry}</Note> : <>
-      <nav className="mt-2 mb-2 flex min-h-[50px] shrink-0 flex-wrap items-center gap-1 bg-toolbar px-3 py-1 [@media(max-width:700px)]:mt-1 [&_.button]:px-2" aria-label="relay views">
-        {views.map(name => <Button key={name} className="ghost aria-pressed:bg-selected" aria-pressed={name === view} onClick={() => {
-          // A view opens with no row: its rows are not the last view's.
-          if (name !== view) void setUrlParams({ view: name === 'conversations' ? null : name, id: null, tab: null }, { push: true })
-        }}>{name}</Button>)}
-      </nav>
+      <div className="mt-2 mb-2 flex min-h-[50px] shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-3 py-1 [@media(max-width:700px)]:mt-1">
+        <nav className="flex flex-wrap items-center gap-1 [&_.button]:px-2" aria-label="relay views">
+          {views.map(name => <Button key={name} className="ghost aria-pressed:bg-selected" aria-pressed={name === view} onClick={() => {
+            // A view opens with no row: its rows are not the last view's.
+            if (name !== view) void setUrlParams({ view: name === 'conversations' ? null : name, id: null, tab: null }, { push: true })
+          }}>{name}</Button>)}
+        </nav>
+        {relay.data && <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-1 font-mono text-2xs text-muted tabular-nums">
+          <StatusBadge tone={activeJoins ? 'good' : 'neutral'}>{activeJoins}{relay.data.joins.next_cursor ? '+' : ''} live {activeJoins === 1 ? 'join' : 'joins'}</StatusBadge>
+          <span>{activeMachines}{relay.data.machines.next_cursor ? '+' : ''} active {activeMachines === 1 ? 'machine' : 'machines'}</span>
+        </div>}
+      </div>
       {unavailable && <Note tone="warn" className="relay-feedback my-1! shrink-0 text-xs!" role="status"><div className="flex flex-wrap items-center gap-x-3 gap-y-1"><span>{relayUnavailable}{relay.data && ' showing saved results.'}</span>{retry}</div></Note>}
-      {relay.shown && currentDialog !== 'enroll' && <TokenResult relay={relay} done={() => {
+      {relay.shown && currentDialog?.action !== 'enroll' && <TokenResult relay={relay} done={() => {
         // The notice leaves with its done button: focus returns to the token's opener.
         if (addMachine.current) focusLanding(addMachine.current)
         relay.clear()
@@ -313,6 +438,7 @@ export function Component() {
       {relay.dismissal && <p role="status" className="list-note m-0 px-gutter py-3">{relay.dismissal}</p>}
       {viewContent ?? (relay.pending && relay.online ? <SkeletonBody shape={view === 'conversations' ? 'chat' : 'list-detail'} search={params.toString()} status={`loading ${view}…`} /> : null)}
     </>}
-    {currentDialog && <AccessDialog key={location.key} relay={relay} action={currentDialog} close={() => setDialog(undefined)} />}
+    {currentDialog && <AccessDialog key={currentDialog.id} relay={relay} action={currentDialog.action} close={() => setDialog(undefined)}
+      onTokenRevoked={onTokenRevoked} landTokenRevokeFocus={landTokenRevokeFocus} />}
   </main>
 }

@@ -5,12 +5,13 @@ import { useQuery } from '@tanstack/react-query'
 import { Dialog, openDialog } from './Dialog'
 import { createPortal } from 'react-dom'
 import { Fragment, type MouseEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { NavLink, useLocation, useMatch, useNavigate, useNavigation, useNavigationType } from 'react-router'
+import { Link, matchPath, useLocation, useMatch, useNavigate, useNavigationType } from 'react-router'
 import { type intentPrefetch, useIntent } from './intentPrefetch'
-import { useUrlParams } from './urlParams'
+import { type NavigationIntent, useNavigationIntent, useUrlParams } from './urlParams'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Notices } from './notice'
 import { store, stored } from './storage'
+import { TooltipGroup } from './choices'
 import { closePopups, Combobox, composing, type ChoiceOption, expandedTrigger, focusLanding, Glyph, handledKey, holdsFocus, Icon, IconButton, focusStyle, ignoreHotkey, LinkButton, popupsOpen, Popover, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
 
 // Where focus lands on a page: the first focusable element in the part the page marks `data-landing` once it is
@@ -81,7 +82,7 @@ export function ResizeHandle({ name, label, edge, min, max, column }: {
   }
 
   return (
-    <div className={`absolute inset-y-0 ${edge === 'left' ? '-left-[4px]' : '-right-[4px]'} z-[6] w-[8px] cursor-col-resize touch-none focus-visible:focus-indicator after:absolute after:inset-y-0 after:inset-x-[3px] after:rounded-control after:bg-fg after:opacity-0 after:transition-[opacity] after:duration-[120ms] after:[transition-timing-function:ease] [@media(hover:hover)]:hover:after:opacity-100 [@media(hover:hover)]:hover:after:delay-[150ms] active:after:opacity-100 active:after:delay-0 [@media(max-width:700px)]:hidden ${name === 'panel' ? 'resize-handle [.list-detail>&]:relative [.list-detail>&]:inset-auto [.list-detail>&]:[grid-area:1/1/2/-1] [.list-detail>&]:justify-self-end [.list-detail>&]:self-stretch [.list-detail>&]:z-[4] [.list-detail>&]:mr-[calc(var(--panel-w)-4px)]' : ''}`} role="separator" aria-orientation="vertical" aria-label={label} tabIndex={0}
+    <div className={`absolute inset-y-0 ${edge === 'left' ? '-left-[4px] after:inset-x-[3px]' : 'right-0 after:right-0 after:w-[2px]'} z-[6] w-[8px] cursor-col-resize touch-none focus-visible:focus-indicator after:absolute after:inset-y-0 after:rounded-control after:bg-fg after:opacity-0 after:transition-[opacity] after:duration-[120ms] after:[transition-timing-function:ease] [@media(hover:hover)]:hover:after:opacity-100 [@media(hover:hover)]:hover:after:delay-[150ms] active:after:opacity-100 active:after:delay-0 [@media(max-width:700px)]:hidden ${name === 'panel' ? 'resize-handle [.list-detail>&]:relative [.list-detail>&]:inset-auto [.list-detail>&]:[grid-area:1/1/2/-1] [.list-detail>&]:justify-self-end [.list-detail>&]:self-stretch [.list-detail>&]:z-[4] [.list-detail>&]:mr-[calc(var(--panel-w)-4px)]' : ''}`} role="separator" aria-orientation="vertical" aria-label={label} tabIndex={0}
       aria-valuenow={width ? clamp(width) : fallback} aria-valuemin={min} aria-valuemax={Math.round(max()) || undefined}
       title="drag to resize, double-click to reset"
       onPointerDown={(event) => {
@@ -116,6 +117,7 @@ const navPaths: Record<string, string> = {
   '/agent': 'M6 6h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM12 3v3m-4 6h1m6 0h1m-7 4h6',
   '/artifacts': 'm12 3 9 5v8l-9 5-9-5V8zm0 9v9m9-13-9 4-9-4',
   '/board': 'M3 4h18v16H3zM9 4v16m6-16v16',
+  '/documents': 'M4 5h6l2 2h8v12H4zm5 8h6v4H9zm1.5 0v-1.5a1.5 1.5 0 0 1 3 0V13',
   '/health': 'M4 18V6h16v12zM8 22h8m-4-4v4M7 14l3-4 3 4 4-5',
   '/pages': 'M6 3h9l4 4v14H6zm8 0v5h5M9 12h7m-7 4h7',
   '/relay': 'm3 7 18-3-6 17-4-8-8-6zm8 6 10-9',
@@ -128,11 +130,25 @@ function ShellIcon({ path }: { path: string }) {
   </svg>
 }
 
-function NavItem({ path, name, observe, onClick }: NavPage & { onClick?: (event: MouseEvent<HTMLAnchorElement>) => void }) {
-  return <NavLink {...useIntent(observe)} to={path} data-primitive="" data-ui="list-row" end={path === '/'} viewTransition onClick={onClick}
+export const navMatches = (path: string, pathname: string) => Boolean(matchPath({ path, end: path === '/' }, pathname))
+
+export type MenuOpenToken = { token: number; pathname: string }
+
+export function shouldCloseSiteMenu(
+  opened: MenuOpenToken | null,
+  intent: Pick<NavigationIntent, 'token' | 'destination'>,
+  desktop: boolean,
+): boolean {
+  if (desktop) return true
+  if (!opened) return false
+  return intent.token !== opened.token && intent.destination.pathname !== opened.pathname
+}
+
+function NavItem({ path, name, observe, active, onClick }: NavPage & { active: boolean; onClick?: (event: MouseEvent<HTMLAnchorElement>) => void }) {
+  return <Link {...useIntent(observe)} to={path} data-primitive="" data-ui="list-row" aria-current={active ? 'page' : undefined} viewTransition onClick={onClick}
     className={`${focusStyle} flex min-h-[42px] min-w-target-pointer touch-manipulation items-center gap-[11px] px-3 font-mono text-xs text-muted no-underline aria-[current=page]:bg-selected aria-[current=page]:font-medium aria-[current=page]:text-fg forced-colors:aria-[current=page]:underline [@media(hover:hover)_and_(pointer:fine)]:hover:not-aria-[current=page]:bg-hover [@media(max-width:700px)]:min-h-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`}>
     <ShellIcon path={navPaths[path]} />{name}
-  </NavLink>
+  </Link>
 }
 
 export function AppShell({ pages, revision, children }: { pages: NavPage[]; revision?: string; children: ReactNode }) {
@@ -141,7 +157,13 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const [sidebarMin] = useState(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-min')))
   const desktop = useDesktop()
   const sidebar = useRef<HTMLElement>(null)
+  const intent = useNavigationIntent()
   const { pathname, key } = useLocation()
+  const menuOpened = useRef<MenuOpenToken | null>(null)
+  const setMenuOpen = (next: boolean) => {
+    menuOpened.current = next ? { token: intent.token, pathname: intent.destination.pathname } : null
+    setOpen(next)
+  }
   const onAgentPage = pathname === '/agent'
   const [dock, setDock] = useState(false)
   const dockPanel = useAgentPanel()
@@ -164,7 +186,6 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   }
   useLayoutEffect(() => { if (dockVisible && dockPanel) document.querySelector<HTMLElement>('#agent-dock textarea')?.focus() }, [dockVisible, dockPanel])
   const navigation = useNavigationType()
-  const nextPath = useNavigation().location?.pathname
   const content = useRef<HTMLDivElement>(null)
   const previousPath = useRef<string>(null)
   // The palette's input takes focus as it mounts, before Base UI records the opener, so the shell keeps it.
@@ -231,8 +252,14 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     document.addEventListener('keydown', acted, true)
     return stop
   }, [key, navigation, pathname])
-  // A route change or a resize across phone width closes the phone menu, so narrowing again does not reopen it.
-  useEffect(() => setOpen(false), [pathname, nextPath, desktop])
+  // Close the phone menu on desktop resize or a route navigation started after opening,
+  // ignoring settlement of a navigation that was already pending when the menu opened.
+  useEffect(() => {
+    if (open && shouldCloseSiteMenu(menuOpened.current, intent, desktop)) {
+      menuOpened.current = null
+      setOpen(false)
+    }
+  }, [open, intent, desktop])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -286,12 +313,13 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       [@media(max-width:700px)]:grid-cols-[minmax(0,1fr)]
       [@media(max-width:700px)]:[&:not(:has(>_.content_>_main.page-reader))]:grid-rows-[auto_minmax(0,1fr)]
       [@media(max-width:700px)]:has-[>_.content_>_main:is(.page-reader)]:grid-rows-[minmax(0,1fr)]`} onMouseOver={fullTextTip}>
-      <aside ref={sidebar} className="sidebar relative min-h-0 flex-col bg-rail
+      <aside ref={sidebar} className="sidebar relative min-h-0 min-w-0 flex-col bg-rail
         [@media(width>700px)]:flex [@media(width>700px)]:px-[18px] [@media(width>700px)]:py-[25px]
         [@media(max-width:700px)]:[.app:not(:has(>_.content_>_main:is(.page-reader)))>&]:flex
         [@media(max-width:700px)]:[.app:has(>_.content_>_main:is(.page-reader))>&]:hidden
         [@media(max-width:700px)]:[.app:has(.artifacts-browser[data-detail],.relay_.list-detail.open)>&]:invisible
         [@media(max-width:700px)]:z-(--layer-top-bar) [@media(max-width:700px)]:pt-[env(safe-area-inset-top)]">
+        <TooltipGroup>
         <div className="sidebar-top flex min-h-target-pointer shrink-0 items-center [@media(width>700px)]:mr-[-8px] [@media(width>700px)]:pl-2 [@media(max-width:700px)]:h-[60px] [@media(max-width:700px)]:pr-[max(10px,env(safe-area-inset-right))] [@media(max-width:700px)]:pl-[max(20px,env(safe-area-inset-left))]">
           <LinkButton {...brandIntent} to="/" aria-label="neenmachine" end aria-current={false} className="brand flex shrink-0 items-center gap-[11px] px-0! font-mono text-base/[19px] font-medium tracking-[-.035em] no-underline [@media(max-width:700px)]:min-h-target-coarse" viewTransition>
             <span className="grid size-[30px] shrink-0 place-items-center bg-fg text-canvas"><ShellIcon path="M5 17V7l7 7V7m7 0v10" /></span>
@@ -306,12 +334,12 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
           </Tooltip>
           {!desktop && (previewDockSlot ? createPortal(agentTrigger, previewDockSlot) : agentTrigger)}
           <IconButton className="menu-button [@media(max-width:700px)]:size-target-coarse! shrink-0 text-fg! [@media(min-width:701px)]:hidden" aria-haspopup="dialog" aria-expanded={open} aria-label="open menu"
-            onClick={(event) => openDialog(event, () => setOpen(true))}>
+            onClick={(event) => openDialog(event, () => setMenuOpen(true))}>
             <ShellIcon path="M4 6h16M4 12h16M4 18h16" />
           </IconButton>
         </div>
         <nav id="site-nav" className="-mx-(--focus-space) mt-[26px] grid overflow-y-auto p-(--focus-space) [@media(max-width:700px)]:hidden" aria-label="main">
-          {pages.map((page) => <NavItem key={page.path} {...page} />)}
+          {pages.map((page) => <NavItem key={page.path} {...page} active={navMatches(page.path, intent.destination.pathname)} />)}
         </nav>
         <div className="relative mt-auto flex flex-wrap items-center gap-[8px] [@media(max-width:700px)]:hidden">
           <Shortcuts />
@@ -319,11 +347,12 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
           {revision && <small className="revision w-full px-3 wrap-anywhere font-mono text-2xs text-muted tabular-nums [&>code]:text-[length:1em]" title="deployed git revision">deployed <code>{revision}</code></small>}
         </div>
         <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={sidebarMin} max={() => 360} column={() => sidebar.current} />
+        </TooltipGroup>
       </aside>
       <div className="content has-[>.skeleton-page.route-pending]:[&>:not(.route-pending)]:hidden! min-h-0 min-w-0 [&:not(:has(.board-editor,.board-loading))]:overflow-auto scroll-pt-2 scroll-pb-(--focus-space)" ref={content}><PreviewDockSlot.Provider value={desktop || onAgentPage ? null : setPreviewDockSlot}>{children}</PreviewDockSlot.Provider></div>
       {dockVisible && <AgentDock panel={dockPanel} close={() => setDock(false)} returnFocus={returnDockFocus} />}
       <Palette open={palette} pages={pages} onOpenChange={setPalette} returnFocus={paletteReturn} />
-      <SiteMenu open={open && !desktop} pages={pages} onOpenChange={setOpen} returnFocus={opener => opener?.getClientRects().length ? opener : searchTrigger.current ?? false} />
+      <SiteMenu open={open && !desktop} pages={pages} destination={intent.destination.pathname} onOpenChange={setMenuOpen} returnFocus={opener => opener?.getClientRects().length ? opener : searchTrigger.current ?? false} />
     </div>
     {/* Outside the grid: Sonner's section is in flow and would add a row. */}
     {/* Bottom right, clear of the sidebar's `?` button. */}
@@ -422,12 +451,12 @@ export function paletteOptions(pages: NavPage[], text: string, { published = [],
 // The phone nav: a modal sheet, so the page behind is dimmed and out of reach, and escape or close returns focus to
 // the menu button. A link closes the sheet first and then navigates (as the palette does), so the new page's heading
 // takes focus, not the menu button.
-function SiteMenu({ open, pages, onOpenChange, returnFocus }: { open: boolean; pages: NavPage[]; onOpenChange: (open: boolean) => void; returnFocus: (opener: HTMLElement | null) => HTMLElement | false }) {
+function SiteMenu({ open, pages, destination, onOpenChange, returnFocus }: { open: boolean; pages: NavPage[]; destination: string; onOpenChange: (open: boolean) => void; returnFocus: (opener: HTMLElement | null) => HTMLElement | false }) {
   const navigate = useNavigate()
   return <Dialog open={open} onOpenChange={onOpenChange} finalFocus={returnFocus} title="main" className="site-menu [&>.dialog-title]:absolute [&>.dialog-title]:size-px [&>.dialog-title]:overflow-hidden [&>.dialog-title]:[clip-path:inset(50%)] [&>.dialog-close]:text-[length:inherit]" closeLabel="close menu">
     {(cancel, complete) => <>
       <nav className="mb-[8px] grid gap-px" aria-label="main">
-        {pages.map((page) => <NavItem key={page.path} {...page} onClick={(event) => {
+        {pages.map((page) => <NavItem key={page.path} {...page} active={navMatches(page.path, destination)} onClick={(event) => {
           if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
           event.preventDefault()
           complete(() => navigate(page.path, { viewTransition: true }))

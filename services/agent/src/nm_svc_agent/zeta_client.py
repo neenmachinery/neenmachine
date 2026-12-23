@@ -26,8 +26,26 @@ from nm_core.agent import (
 from nm_core.config import data_dir
 from nm_core.db import DatabaseBusy
 
-from . import accounts, audit, context, media, message_tool, tapback, watch_tools
-from ._main_replay import completed_turns, tool_identity, tool_status
+from . import (
+    accounts,
+    audit,
+    context,
+    improvement_tools,
+    improvements,
+    media,
+    message_tool,
+    personal_tools,
+    tapback,
+    watch_tools,
+)
+from ._main_replay import (
+    completed_turns,
+    cursor_group_end,
+    plan_stop,
+    tool_identity,
+    tool_status,
+    valid_approval_request_id,
+)
 from .conversations import key, now
 from .main_thread import (
     ReplyRefused,
@@ -476,7 +494,7 @@ def _track_history_identities(rows, seen):
     # The exact approval-history projection uses the enclosing message
     # id for each request row; request_id disambiguates those shadows.
     identities = [
-        (row["id"], row.get("request_id"))
+        (row["id"], valid_approval_request_id(row))
         if row.get("event") == "approval_request"
         else (row["id"], None)
         for row in rows
@@ -518,7 +536,12 @@ def _replay_status(joined, old_stream):
 
 def _replay_foreground(active, owner, idle):
     """True when the open tail is the active delivery's running turn."""
-    return active is not None and not idle and owner.delivery_id == active.delivery_id
+    return (
+        active is not None
+        and not idle
+        and owner.kind == "delivery"
+        and owner.delivery_id == active.delivery_id
+    )
 
 
 class PublicationFailed(RuntimeError):
@@ -540,20 +563,28 @@ class MainThreadRunner:
     outbound deliveries. A failed publication interrupts this wake.
 
     The optional `hold` takes the queued events in dispatch order and returns
-    how many seconds to wait before claiming the next one (0 to go now) and
-    whether that head was held: a held head is claimed with the texts of its chat
-    queued behind it, as one turn (MainThread.claim_next). The runner rechecks
-    at that time or at the next local wake; it never holds an event that is
-    already dispatching or running.
+    how many seconds to wait before claiming the next one (0 to go now). The
+    runner rechecks at that time or at the next local wake; it never holds an
+    event that is already dispatching or running. `MainThread.claim_next`
+    unconditionally joins consecutive same-chat iMessage texts at claim.
     """
 
     def __init__(
-        self, thread, path, *, tools=None, revision=None, publish=None, hold=None
+        self,
+        thread,
+        path,
+        *,
+        tools=None,
+        revision=None,
+        publish=None,
+        hold=None,
+        memory=None,
     ):
         self.thread = thread
         self._hold = hold
         self._hold_timer = None
         self.path = path
+        self._memory = memory
         self._client = None
         self.last_reconnect_at = None
         self.tools = tools
@@ -570,6 +601,11 @@ class MainThreadRunner:
         self._abort_proof = None
         self._aborts_sent = set()
         self._conditional_abort = False
+        self._last_replay = None
+        self._steer_proven = False
+        self._composite_turn_id = None
+        self._need_replay = False
+        self._uncertain_stop = False
         self._idle_write = asyncio.Lock()
         self._live_turn = None
         # (delivery id, turn id) of the last proven foreground delivery turn.
@@ -582,6 +618,14 @@ class MainThreadRunner:
         self._retired_restricted = False
         # (session_id, started_at) of an in-flight compaction_start on the root.
         self._compaction_start = None
+
+    @property
+    def memory(self):
+        if self._memory is None:
+            from .memory import Memory
+
+            self._memory = Memory(self.path, self)
+        return self._memory
 
     def connection_status(self):
         client = self._client
@@ -598,6 +642,12 @@ class MainThreadRunner:
         result = await self.thread.cancel(
             event_id, channel=channel, external_thread=external_thread, expect=expect
         )
+        self.wake.set()
+        return result
+
+    async def stop_chat(self, external_thread):
+        """Atomically stop an iMessage chat, including hidden steering sources."""
+        result = await self.thread.stop_chat(external_thread)
         self.wake.set()
         return result
 
@@ -638,12 +688,20 @@ class MainThreadRunner:
         finally:
             self._client = None
             self.attached.clear()
+            if self._hold_timer is not None:
+                self._hold_timer.cancel()
+                self._hold_timer = None
             if self._getter:
                 self._getter.cancel()
                 self._getter = None
             self._abort_proof = None
             self._aborts_sent.clear()
             self._conditional_abort = False
+            self._last_replay = None
+            self._steer_proven = False
+            self._composite_turn_id = None
+            self._need_replay = False
+            self._uncertain_stop = False
             self._compaction_start = None
             if self.tools:
                 self.tools.end_main()
@@ -702,11 +760,28 @@ class MainThreadRunner:
 
         await self.thread._db(row("dispatched", validated.summary), write=True)
         if isinstance(validated, message_tool.Message):
-            effect = partial(self._message, validated)
+            effect = partial(self._message, validated, active)
         elif isinstance(validated, tapback.React):
             effect = partial(self._reply_react, validated, active)
         elif isinstance(validated, watch_tools.WatchWrite):
             effect = partial(asyncio.to_thread, validated.run)
+        elif isinstance(validated, personal_tools.PersonalWrite):
+            channel = (
+                active.channel
+                if active and active.channel in ("web", "imessage")
+                else "operator"
+            )
+            event_id = active.id if active else None
+            effect = partial(
+                asyncio.to_thread,
+                validated.run,
+                source_channel=channel,
+                source_event_id=event_id,
+            )
+        elif isinstance(validated, improvement_tools.ImprovementWrite):
+            effect = partial(asyncio.to_thread, validated.run, active)
+        elif isinstance(validated, improvement_tools.ImprovementAsyncWrite):
+            effect = partial(validated.run, active, self.memory, audit_id=id)
         else:
             effect = partial(
                 asyncio.to_thread, self.tools.registry.execute_write, validated
@@ -721,7 +796,7 @@ class MainThreadRunner:
             ),
         )
 
-    async def _message(self, validated):
+    async def _message(self, validated, active=None):
         """message: commit one outbox row (and its files) for the operator now.
 
         Refused, writing nothing, while the iMessage channel is off, for a
@@ -735,11 +810,20 @@ class MainThreadRunner:
         try:
             if params.reply_to is not None:
                 await self.thread.check_reply_to(params.reply_to)
+            event_id = active.id if active else None
+            if params.attachments:
+                await self.thread.check_message_attachments(
+                    params.text,
+                    attachment_count=len(params.attachments),
+                    event_id=event_id,
+                )
             files = []
             for item in params.attachments:
                 files.append(await asyncio.to_thread(media.store, item))
-            id = await self.thread.add_message(params.text, params.reply_to, files)
-        except ReplyRefused as exc:
+            id = await self.thread.add_message(
+                params.text, params.reply_to, files, event_id=event_id
+            )
+        except (ReplyRefused, improvements.ImprovementError) as exc:
             return {"error": exc.code}
         except media.Refused as exc:
             if exc.code == "outcome_unknown":
@@ -786,10 +870,18 @@ class MainThreadRunner:
         while True:
             self._discard_previous_frames(client)
             active, outcome = await self._reconcile_delivery(client)
+            await self._reconcile_steers_before_replay(client, active)
             old_stream = stream
-            stream, idle = await self._replay(client, session, old_stream)
+            stream, idle, chain_open, reconcile_again = await self._replay(
+                client, session, old_stream
+            )
+            if reconcile_again:
+                continue
             if not idle:
                 await self._wait_for_turn(client, session, stream, old_stream, active)
+                continue
+            if chain_open:
+                await self._wait_for_continuation(client, session, stream, old_stream)
                 continue
             async with self._idle_write:
                 if restricted and await self._rebind(session):
@@ -937,7 +1029,12 @@ class MainThreadRunner:
             # wake has no owner: zeta ends it with error subscription_limit and
             # keeps its notifications pending until the reset (ZETA-534).
             turn = data.get("turn_id") if isinstance(data, dict) else None
-            owned = isinstance(data, dict) and data.get("cause") is None
+            owned = isinstance(data, dict) and (
+                data.get("cause") is None
+                or (
+                    self._composite_turn_id is not None and data.get("cause") == "steer"
+                )
+            )
             self._live_turn = turn if owned and isinstance(turn, str) else None
         elif event in ("agent_end", "error", "turn_aborted"):
             self._live_turn = None
@@ -1114,6 +1211,99 @@ class MainThreadRunner:
         return active, outcome
 
     @staticmethod
+    async def _steer_delivery_status(client, delivery_id) -> tuple[str, str | None]:
+        result = await client.call("delivery_status", delivery_id=delivery_id)
+        if result.get("delivery_id") != delivery_id:
+            raise ThreadInvariant("unsupported steer delivery status")
+        status = result.get("status")
+        if status == "evicted":
+            outcome = result.get("outcome")
+            if outcome == "queued":
+                return "queued", None
+            if outcome == "delivered":
+                return "delivered", None
+            if outcome == "dropped":
+                return "dropped", "evicted_dropped"
+            raise ThreadInvariant("unsupported steer delivery status")
+        if status == "queued":
+            return "queued", None
+        if status == "delivered":
+            return "delivered", None
+        if status == "dropped":
+            reason = (
+                result.get("reason")
+                if isinstance(result.get("reason"), str)
+                else "dropped"
+            )
+            return "dropped", reason
+        if status == "unknown":
+            return "unknown", "unknown"
+        raise ThreadInvariant("unsupported steer delivery status")
+
+    async def _reconcile_one_steer(self, client, steer) -> str:
+        status, reason = await self._steer_delivery_status(client, steer.delivery_id)
+        if status == "queued":
+            if steer.state == "reserved":
+                await self.thread.mark_steer_queued(steer.event_id)
+        elif status == "delivered":
+            await self.thread.settle_steer_delivered(steer.event_id)
+        elif status in ("dropped", "unknown"):
+            await self.thread.settle_steer_dropped(
+                steer.event_id, status=status, reason=reason
+            )
+        return status
+
+    async def _reconcile_steers_before_replay(self, client, active):
+        if active is None:
+            return
+        steers = await self.thread.steers_for_head(active.id)
+        for steer in steers:
+            if steer.state in ("reserved", "queued"):
+                await self._reconcile_one_steer(client, steer)
+        sp = await self.thread.stop_plan(active.id)
+        if sp and sp.requested_by and sp.awaiting_fallback_ids:
+            for event_id in sp.awaiting_fallback_ids:
+                await self.thread.cancel_stopped_steer(event_id, status="dropped")
+
+    async def _reconcile_stop_steers(self, client, active, decision) -> bool:
+        """Reconcile nonterminal and awaiting-fallback steers under a stopped head.
+
+        Follows Design Section 5 strictly:
+        1. Settle history-proven delivered steers into `joined`.
+        2. Cancel already-dropped awaiting-fallback steers immediately.
+        3. For any `reserved` steer, check `delivery_status` first.
+        4. If any steer is `queued`, call no-param `clear_steering` BEFORE
+           foreground abort, then check per-ID `delivery_status` for every
+           remaining nonterminal steer (never infer from `cleared` count).
+        Returns True when replay must be refreshed before aborting or finalizing.
+        """
+        need_replay = False
+        for event_id in decision.settle_delivered_ids:
+            await self.thread.settle_steer_delivered(event_id)
+            need_replay = True
+        for event_id in decision.cancel_awaiting_fallback_ids:
+            await self.thread.cancel_stopped_steer(event_id, status="dropped")
+            need_replay = True
+        steers = await self.thread.steers_for_head(active.id)
+        for steer in steers:
+            if steer.state == "reserved":
+                status = await self._reconcile_one_steer(client, steer)
+                if status != "queued":
+                    need_replay = True
+        steers = await self.thread.steers_for_head(active.id)
+        queued = [s for s in steers if s.state == "queued"]
+        if queued:
+            result = await client.call("clear_steering")
+            cleared = result.get("cleared")
+            if type(cleared) is not int or cleared < 0:
+                raise Unavailable("invalid clear_steering reply")
+            for steer in queued:
+                status = await self._reconcile_one_steer(client, steer)
+                if status in ("delivered", "queued"):
+                    need_replay = True
+        return need_replay
+
+    @staticmethod
     async def _join(client, session):
         """Join history; retry a refused join on this connection first.
 
@@ -1137,18 +1327,77 @@ class MainThreadRunner:
         try:
             joined = await self._join(client, session)
             stream, idle, frames = _replay_status(joined, old_stream)
-            rows = await self._history(client, session, joined)
+            cursor = (await self.thread.checkpoint())["cursor"]
+            rows = await self._history(client, session, joined, cursor=cursor)
         except Rejected as exc:
             if _history_gap(exc):
                 raise Unavailable(
                     "active history unavailable", "history_state_unavailable"
                 ) from None
             raise
-        cursor = (await self.thread.checkpoint())["cursor"]
         active = await self.thread.active()
-        completed, next_cursor, owner = completed_turns(
-            rows, cursor, active and active.delivery_id, idle
+        steers = await self.thread.steers_for_head(active.id) if active else ()
+        replay = completed_turns(
+            rows, cursor, active and active.delivery_id, idle, steers
         )
+        if active and steers:
+            by_delivery = {s.delivery_id: s for s in steers}
+            changed = False
+            for delivery_id in replay.delivered_steers:
+                steer = by_delivery.get(delivery_id)
+                if steer and steer.state in ("reserved", "queued"):
+                    await self.thread.settle_steer_delivered(steer.event_id)
+                    changed = True
+            for delivery_id in replay.dropped_steers:
+                steer = by_delivery.get(delivery_id)
+                if steer and steer.state in ("reserved", "queued"):
+                    await self.thread.settle_steer_dropped(
+                        steer.event_id, status="dropped", reason="history_dropped"
+                    )
+                    changed = True
+            if changed:
+                steers = await self.thread.steers_for_head(active.id)
+                replay = completed_turns(rows, cursor, active.delivery_id, idle, steers)
+        sp = await self.thread.stop_plan(active.id) if active else None
+        if active and sp and sp.requested_by:
+            decision = plan_stop(
+                head_delivery_id=active.delivery_id,
+                steers=sp.steers,
+                replay=replay,
+                idle=idle,
+                awaiting_fallback_ids=set(sp.awaiting_fallback_ids),
+                aborts_sent=self._aborts_sent,
+            )
+            if decision.cancel_awaiting_fallback_ids:
+                for event_id in decision.cancel_awaiting_fallback_ids:
+                    await self.thread.cancel_stopped_steer(event_id, status="dropped")
+                sp = await self.thread.stop_plan(active.id)
+                steers = sp.steers
+                replay = completed_turns(rows, cursor, active.delivery_id, idle, steers)
+                decision = plan_stop(
+                    head_delivery_id=active.delivery_id,
+                    steers=sp.steers,
+                    replay=replay,
+                    idle=idle,
+                    awaiting_fallback_ids=set(sp.awaiting_fallback_ids),
+                    aborts_sent=self._aborts_sent,
+                )
+            if idle and not decision.ready_to_finalize:
+                await self._reconcile_stop_steers(client, active, decision)
+                after = await self.thread.steers_for_head(active.id)
+                if any(s.state == "queued" for s in after):
+                    raise Unavailable("steering remains queued after clear")
+                return stream, idle, True, True
+        self._last_replay = replay
+        owner = replay.tail_owner
+        foreground = _replay_foreground(active, owner, idle)
+        self._steer_proven = bool(foreground and active.state == "running")
+        self._composite_turn_id = (
+            owner.turn_id
+            if not idle and owner.kind == "delivery" and owner.continuation
+            else None
+        )
+        self._uncertain_stop = False
         await self.thread.budget_events(
             [
                 _window_event(row["data"], session)
@@ -1156,39 +1405,56 @@ class MainThreadRunner:
                 if row.get("event") == WINDOW_CHANGED
             ]
         )
-        self._track_foreground(
-            None, active, replay=_replay_foreground(active, owner, idle)
-        )
+        self._track_foreground(None, active, replay=foreground)
         # The open tail's committed thinking: the live reasoning ids go on from it.
-        turn = {"wake": owner.turn_id, "delivery": self._live_turn}.get(owner.kind)
+        turn_id = (
+            owner.turn_id
+            if owner.kind == "wake" or (owner.kind == "delivery" and owner.continuation)
+            else self._live_turn
+            if owner.kind == "delivery"
+            else None
+        )
         self.reasoning.join(
-            None if idle else turn,
+            None if idle else turn_id,
             sum(isinstance(step, Reasoning) for step in owner.steps),
         )
         await self._deny_approvals(client, session, active, frames)
         turns = []
-        for turn, _ in completed:
+        pop_limits = []
+        for comp in replay.turns:
+            turn = comp.turn
             if turn.terminal == "interrupted" and (
                 self._delivery_turn and self._delivery_turn[0] == turn.delivery_id
             ):
                 # Its live reasoning ids used the served turn id: so do its rows.
                 turn = replace(turn, id=self._delivery_turn[1])
+            limit_ids = (turn.id, *comp.successor_turn_ids)
             if (
                 active
                 and turn.delivery_id == active.delivery_id
                 and turn.terminal in ("error", "user_stop")
             ):
                 # A held limit ends as user_stop: _abort_if_proven stopped it.
-                turn = replace(turn, usage_limit=self._usage_limits.get(turn.id))
+                limit = next(
+                    (
+                        self._usage_limits[tid]
+                        for tid in limit_ids
+                        if tid in self._usage_limits
+                    ),
+                    None,
+                )
+                turn = replace(turn, usage_limit=limit)
             turns.append(turn)
-        await self.thread.project(session, cursor, turns, next_cursor)
+            pop_limits.extend(limit_ids)
+        await self.thread.project(session, cursor, turns, replay.next_cursor)
+        for tid in pop_limits:
+            self._usage_limits.pop(tid, None)
         for turn in turns:
-            self._usage_limits.pop(turn.id, None)
             self.steps.committed(
                 step_id(session, c.call_id) for c in turn.steps if isinstance(c, Call)
             )
         await self._publish_committed()
-        return stream, idle
+        return stream, idle, replay.chain_open, False
 
     async def _deny_approvals(self, client, session, active, frames):
         """There are no approvals: deny any request zeta still raises, audited.
@@ -1238,13 +1504,10 @@ class MainThreadRunner:
         current = await self.thread.active()
         if current and outcome != "unknown":
             raise ThreadInvariant("idle delivery has no durable terminal")
-        join = None
-        if not current:
-            wait, join = await self._held_back()
-            if wait:
-                await self.thread.ready()
-                return False
-        event = current or await self.thread.claim_next(join=join)
+        if not current and await self._held_back():
+            await self.thread.ready()
+            return False
+        event = current or await self.thread.claim_next()
         if event is None:
             await self.thread.ready()
             return False
@@ -1270,24 +1533,23 @@ class MainThreadRunner:
         return True
 
     async def _held_back(self):
-        """(wait, join): wait when `hold` asks to (a timer wakes the controller
-        then), or when the queue it saw was empty: an event enqueued after that
-        read wakes the controller, so `hold` always sees an event before its
-        claim. `join` is the head to claim with its follow-up texts, if held."""
+        """True when `hold` asks to wait (a timer wakes the controller then),
+        or when the queue it saw was empty: an event enqueued after that read
+        wakes the controller, so `hold` always sees an event before its claim."""
         if self._hold is None:
-            return False, None
+            return False
         if self._hold_timer is not None:
             self._hold_timer.cancel()
             self._hold_timer = None
-        queued = (await self.thread.queue())["queue"]
+        queued = await self.thread.dispatch_queue()
         if not queued:
-            return True, None
-        delay, held = self._hold(queued)
+            return True
+        delay = self._hold(queued)
         if delay <= 0:
-            return False, queued[0]["event_id"] if held else None
+            return False
         loop = asyncio.get_running_loop()
         self._hold_timer = loop.call_later(delay, self.wake.set)
-        return True, None
+        return True
 
     async def _switch_retry(self, client, session, event):
         try:
@@ -1332,24 +1594,35 @@ class MainThreadRunner:
         return status
 
     @staticmethod
-    async def _history(client, session, joined):
+    async def _history(client, session, joined, cursor=None):
         pages, seen = [], set()
         page = joined
         validator = joined["history_validator"]
         previous = None
+        pending_cursor = False
         while True:
             rows = page["messages"]
             _track_history_identities(rows, seen)
             pages.append(rows)
             before = page["next_before"]
-            if before is None:
-                break
-            if (
+            if before is not None and (
                 type(before) is not int
                 or before < 0
                 or (previous is not None and before >= previous)
             ):
                 raise ThreadInvariant("invalid paging cursor")
+            if cursor is not None and (
+                pending_cursor or any(row["id"] == cursor for row in rows)
+            ):
+                retained = [row for p in reversed(pages) for row in p]
+                if (
+                    cursor_group_end(retained, cursor, complete=before is None)
+                    is not None
+                ):
+                    return retained
+                pending_cursor = True
+            if before is None:
+                break
             previous = before
             page = await client.call(
                 "session_history",
@@ -1451,6 +1724,13 @@ class MainThreadRunner:
         # Any frame of this stream can start a turn: replay it.
         return False
 
+    async def _wait_for_continuation(self, client, session, stream, old_stream):
+        """Wait while predecessor ended and an unread/unprojected mapped steer
+        holds the logical composite chain open."""
+        frame = await self._next_live(client, session, stream, old_stream, 0)
+        if frame is None:
+            self.wake.clear()
+
     def _track_foreground(self, frame, active, *, replay=False):
         """The one live-frame foreground tracker for a proven abort (D3).
 
@@ -1494,20 +1774,84 @@ class MainThreadRunner:
         """
         return self._live_turn is not None and self._live_turn in self._usage_limits
 
+    async def _steer_if_proven(self, client, session, active):
+        """Reserve and steer consecutive same-chat texts into a proven running
+        iMessage head via pinned zeta `steer` (no host_context)."""
+        if (
+            active is None
+            or active.state != "running"
+            or active.channel != "imessage"
+            or not self._steer_proven
+            or self._abort_proof != "proven"
+            or self._held()
+            or active.delivery_id in self._aborts_sent
+            or await self.thread.abort_requested(active.id)
+        ):
+            return
+        while True:
+            if self._held() or await self.thread.abort_requested(active.id):
+                return
+            # Reconcile any existing queued/reserved steer before reserving a
+            # later text: if zeta dropped or evicted it, returning it to queued
+            # first prevents a newer text from jumping ahead of it.
+            for existing in await self.thread.steers_for_head(active.id):
+                if existing.state in ("reserved", "queued"):
+                    status = await self._reconcile_one_steer(client, existing)
+                    if status in ("dropped", "unknown"):
+                        return
+            steer = await self.thread.reserve_steer(active.id)
+            if steer is None:
+                return
+            text = await self.thread.steer_text(steer.event_id)
+            try:
+                result = await client.call(
+                    "steer",
+                    session_id=session,
+                    delivery_id=steer.delivery_id,
+                    text=text,
+                )
+            except Rejected as exc:
+                if exc.code == -32602:
+                    raise
+                await self._reconcile_one_steer(client, steer)
+                if exc.code == -32005:
+                    self._need_replay = True
+                return
+            accepted = result.get("accepted")
+            if accepted is True:
+                if result.get("delivery_id") not in (None, steer.delivery_id):
+                    raise ThreadInvariant("invalid steer result")
+                await self.thread.mark_steer_queued(steer.event_id)
+                continue
+            if accepted is False and result.get("status") == "dropped":
+                reason = (
+                    result.get("reason")
+                    if isinstance(result.get("reason"), str)
+                    else "dropped"
+                )
+                await self.thread.settle_steer_dropped(
+                    steer.event_id, status="dropped", reason=reason
+                )
+                return
+            status = await self._reconcile_one_steer(client, steer)
+            if status != "queued":
+                return
+
     async def _abort_if_proven(self, client, active):
         """Send one foreground abort per delivery for a requested stop.
 
-        With ABORT_EXPECTED negotiated, the abort names the active delivery
-        after its send ack (state running): zeta checks ownership and cancels
-        in one step, so it never cancels another turn. A `skipped` reply means
-        the delivery's turn is not running; replay decides its terminal, and
-        nothing is retried.
+        With ABORT_EXPECTED negotiated, the abort names the proven foreground
+        delivery (head.delivery_id for the predecessor, or a mapped opening
+        steer.delivery_id for a steering continuation): zeta checks ownership
+        and cancels in one step, so it never cancels another turn. When mapped
+        steers exist under a durable stop, `clear_steering` and per-ID
+        `delivery_status` reconciliation run before foreground abort, and
+        uncertain continuation ownership fails closed without an unconditioned
+        abort.
 
-        Without it, only a proven target is aborted (D3). Residual
-        race: the turn can end and a notification turn start between the proof
-        and zeta handling `abort`; foreground scope then cancels that
-        notification turn, and zeta schedules one follow-up for it. Children,
-        tasks, and the reply route are unchanged. Session scope is never used.
+        Without ABORT_EXPECTED, only a proven predecessor target is aborted
+        (D3). Children, tasks, and the reply route are unchanged. Session scope
+        is never used.
         """
         if (
             active is None
@@ -1516,18 +1860,67 @@ class MainThreadRunner:
                 if self._conditional_abort
                 else self._abort_proof == "proven"
             )
-            or active.delivery_id in self._aborts_sent
             or not (self._held() or await self.thread.abort_requested(active.id))
         ):
             return
+        sp = await self.thread.stop_plan(active.id)
+        if sp and sp.steers and sp.requested_by:
+            if self._last_replay is None:
+                self._need_replay = True
+                return
+            decision = plan_stop(
+                head_delivery_id=active.delivery_id,
+                steers=sp.steers,
+                replay=self._last_replay,
+                idle=False,
+                awaiting_fallback_ids=set(sp.awaiting_fallback_ids),
+                aborts_sent=self._aborts_sent,
+            )
+            if (
+                decision.settle_delivered_ids
+                or decision.cancel_awaiting_fallback_ids
+                or decision.status_check_delivery_ids
+                or decision.need_clear_steering
+            ):
+                need_replay = await self._reconcile_stop_steers(
+                    client, active, decision
+                )
+                if need_replay:
+                    self._need_replay = True
+                    return
+                sp = await self.thread.stop_plan(active.id)
+                decision = plan_stop(
+                    head_delivery_id=active.delivery_id,
+                    steers=sp.steers,
+                    replay=self._last_replay,
+                    idle=False,
+                    awaiting_fallback_ids=set(sp.awaiting_fallback_ids),
+                    aborts_sent=self._aborts_sent,
+                )
+            if decision.running_owner == "uncertain":
+                self._uncertain_stop = True
+                return
+            self._uncertain_stop = False
+            target = decision.abort_delivery_id
+            if target is None:
+                return
+            if decision.running_owner == "continuation" and not self._conditional_abort:
+                self._uncertain_stop = True
+                return
+        else:
+            target = active.delivery_id
+            if self._last_replay is not None:
+                owner = self._last_replay.tail_owner
+                if owner.continuation and owner.owner_delivery_ids:
+                    if not self._conditional_abort:
+                        return
+                    target = owner.owner_delivery_ids[0]
+        if target in self._aborts_sent:
+            return
         # Per delivery: a usage retry keeps the event with a new delivery, and
         # a retry that holds again needs its own abort.
-        self._aborts_sent.add(active.delivery_id)
-        condition = (
-            {"expected_delivery_id": active.delivery_id}
-            if self._conditional_abort
-            else {}
-        )
+        self._aborts_sent.add(target)
+        condition = {"expected_delivery_id": target} if self._conditional_abort else {}
         result = await client.call("abort", scope="foreground", **condition)
         aborted = result.get("aborted")
         if type(aborted) is not bool or (
@@ -1552,6 +1945,10 @@ class MainThreadRunner:
         if (
             frame.get("code_parent_id") is None
             and frame.get("agent_instance_id") is None
+            and not (
+                self._composite_turn_id is not None
+                and frame.get("event") == "turn_start"
+            )
         ):
             for view in self.reasoning.observe(session, frame):
                 await self._publish_view("reasoning", view)
@@ -1622,17 +2019,28 @@ class MainThreadRunner:
     async def _wait_for_turn(self, client, session, stream, old_stream, active):
         seq = 0
         # Frames that arrived after the join go through the tracker before
-        # the first abort, so a queued terminal ends the proof first.
+        # the first abort or steer, so a queued terminal ends the proof first.
         drained = False
+        self._need_replay = False
         while True:
             if not drained and not self._frame_queued(client):
                 drained = True
                 await self._abort_if_proven(client, active)
+                if self._need_replay:
+                    return
+                await self._steer_if_proven(client, session, active)
+                if self._need_replay:
+                    return
             frame = await self._next_live(client, session, stream, old_stream, seq)
             if frame is None:
                 self.wake.clear()
                 if drained:
                     await self._abort_if_proven(client, active)
+                    if self._need_replay:
+                        return
+                    await self._steer_if_proven(client, session, active)
+                    if self._need_replay:
+                        return
                 continue
             seq += 1
             event = frame["event"]
@@ -1643,5 +2051,15 @@ class MainThreadRunner:
             # Replay denies an approval request (_deny_approvals).
             if event in ("agent_end", "error", "turn_aborted", "approval_request"):
                 return
+            if event == "delivery_status" or (
+                self._uncertain_stop and event in ("user_message", "turn_start")
+            ):
+                return
             if (proven or event == "account_limit") and drained:
                 await self._abort_if_proven(client, active)
+                if self._need_replay:
+                    return
+                if proven:
+                    await self._steer_if_proven(client, session, active)
+                    if self._need_replay:
+                        return

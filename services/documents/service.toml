@@ -1,0 +1,13 @@
+name = "documents"
+route = "/documents"
+port = 8101
+
+[[schedule]]
+name = "reminders-scan"
+cron = "0 * * * *"
+target = "nm_svc_documents.reminders:run_scheduled_scan"
+
+[[schedule]]
+name = "trash-purge"
+cron = "15 4 * * *"
+target = "nm_svc_documents.reminders:run_scheduled_trash_purge"

@@ -205,7 +205,9 @@ def test_migration_matrix_preserves_elements_urls_history_and_renders(v1, monkey
             for row in db.execute(
                 "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'"
             )
-        } - set(runs.SCHEMA_OBJECTS) == set(storage.ELEMENT_TABLES)
+        } - set(runs.SCHEMA_OBJECTS) == set(storage.ELEMENT_TABLES) | {
+            "activity_events"
+        }
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
     after = contents(storage.ELEMENT_TABLES)
     migration.migrate()
@@ -335,11 +337,12 @@ def test_unknown_and_mixed_schemas_fail_closed(v1, extra):
         assert migration._schema(db) == schema
 
 
-def test_v1_initializes_only_v1_and_v3_schema_is_noop(v1):
+def test_v1_initializes_only_v1_and_v4_schema_is_noop(v1):
     with closing(storage._connection()) as db:
-        assert migration._schema(db) == migration._known()[0]
+        assert migration._schema(db) == migration._known().v1
     migration.migrate()
     with closing(storage._connection()) as observer:
+        assert migration._schema(observer) == migration._known().v4
         columns = {
             row["name"]: row for row in observer.execute("PRAGMA table_info(boards)")
         }
@@ -418,7 +421,7 @@ def test_preexisting_orphan_history(v1, count, capsys, monkeypatch):
         ), "reject over the aggregate cap before any write"
         assert contents(migration._V1_TABLES) == before
         with closing(storage._connection()) as db:
-            assert migration._schema(db) == migration._known()[0]
+            assert migration._schema(db) == migration._known().v1
         assert capsys.readouterr() == ("", "")
         return
     try:
@@ -433,7 +436,7 @@ def test_preexisting_orphan_history(v1, count, capsys, monkeypatch):
         (board_id, "board created"),
     ]
     with closing(storage._connection()) as db:
-        assert migration._schema(db) == migration._known()[3]
+        assert migration._schema(db) == migration._known().v4
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
     assert migration.migrate() == []
     assert contents(storage.ELEMENT_TABLES) == after
@@ -496,7 +499,7 @@ def test_startup_refuses_invalid_v2(v1, capsys, failure):
     assert capsys.readouterr() == ("", "")
 
 
-def test_startup_logs_v1_cleanup_and_v3_noop_before_serving(v1, monkeypatch, capsys):
+def test_startup_logs_v1_cleanup_and_v4_noop_before_serving(v1, monkeypatch, capsys):
     board_id = old_board()
     seed_orphans(2)
     connect = storage._connection
@@ -516,7 +519,7 @@ def test_startup_logs_v1_cleanup_and_v3_noop_before_serving(v1, monkeypatch, cap
                 assert capsys.readouterr() == ("", "")
                 log = (Path(os.environ["NM_LOG_DIR"]) / "board.log").read_text()
                 assert json.loads(log.splitlines()[-1])["message"] == (
-                    f"board startup ready: orphan_cleanup={count} schema=v3 integrity=ok foreign_keys=ok"
+                    f"board startup ready: orphan_cleanup={count} schema=v4 integrity=ok foreign_keys=ok"
                 )
                 assert observer.execute("PRAGMA foreign_key_check").fetchall() == []
                 assert (
@@ -577,14 +580,14 @@ def test_board_connections_enforce_foreign_keys(v1):
             db.execute("DELETE FROM board_elements WHERE element_id='new'")
 
 
-def test_empty_database_startup_installs_verified_v3(capsys):
+def test_empty_database_startup_installs_verified_v4(capsys):
     with TestClient(app) as client:
         with closing(storage._connection()) as db:
-            assert migration._schema(db) == migration._known()[3]
+            assert migration._schema(db) == migration._known().v4
         assert capsys.readouterr() == ("", "")
         log = (Path(os.environ["NM_LOG_DIR"]) / "board.log").read_text()
         assert json.loads(log.splitlines()[-1])["message"] == (
-            "board startup ready: orphan_cleanup=0 schema=v3 integrity=ok foreign_keys=ok"
+            "board startup ready: orphan_cleanup=0 schema=v4 integrity=ok foreign_keys=ok"
         )
         assert client.get("/board/healthz").status_code == 200
 
@@ -593,7 +596,7 @@ def v2_board():
     """A v2 database (the #244 release before trash) holding one board."""
     with storage._transaction(write=True) as db:
         migration._run(db, storage.ELEMENT_SCHEMA)
-        assert migration._schema(db) == migration._known()[2]
+        assert migration._schema(db) == migration._known().v2
         board_id, now = uuid4().hex, storage._now()
         storage._insert(
             db,
@@ -611,18 +614,100 @@ def v2_board():
     return board_id
 
 
-def test_startup_steps_v2_to_exact_v3_once(capsys):
+def v3_boards():
+    """An exact v3 database (ELEMENT_SCHEMA + TRASH_SCHEMA) with active and trashed rows."""
+    active_id, trashed_id = uuid4().hex, uuid4().hex
+    now = storage._now()
+    op_id = uuid4().hex
+    shape = rectangle("shape-1")
+    with storage._transaction(write=True) as db:
+        migration._run(db, storage.ELEMENT_SCHEMA)
+        migration._run(db, storage.TRASH_SCHEMA)
+        assert migration._schema(db) == migration._known().v3
+        storage._insert(
+            db,
+            "boards",
+            {
+                "id": active_id,
+                "title": "active v3 café",
+                "revision": 1,
+                "created_at": now,
+                "updated_at": now,
+                "created_by": HUMAN.name,
+                "created_login": HUMAN.login,
+                "updated_by": HUMAN.name,
+                "updated_login": HUMAN.login,
+                "deleted_at": None,
+            },
+        )
+        storage._insert(
+            db,
+            "board_elements",
+            {
+                "board_id": active_id,
+                "element_id": shape["id"],
+                "revision": 1,
+                "element_json": storage._json(shape),
+                "tombstone_json": None,
+                "cluster_id": None,
+                "actor_kind": HUMAN.kind,
+                "actor_name": HUMAN.name,
+                "actor_login": HUMAN.login,
+                "updated_at": now,
+            },
+        )
+        storage._insert(
+            db,
+            "board_operations",
+            {
+                "id": op_id,
+                "board_id": active_id,
+                "board_revision": 1,
+                "actor_kind": HUMAN.kind,
+                "actor_name": HUMAN.name,
+                "actor_login": HUMAN.login,
+                "summary": "seed v3 shape",
+                "forward_json": storage._json(
+                    storage.operation_fact({shape["id"]: shape}, [])
+                ),
+                "inverse_json": storage._json(
+                    storage.operation_fact({shape["id"]: None}, [])
+                ),
+                "revisions_json": storage._json({shape["id"]: 1}),
+                "closure_json": storage._json({shape["id"]: 1}),
+                "occurred_at": now,
+            },
+        )
+        storage._insert(
+            db,
+            "boards",
+            {
+                "id": trashed_id,
+                "title": "trashed v3",
+                "revision": 0,
+                "created_at": now,
+                "updated_at": now,
+                "created_by": HUMAN.name,
+                "created_login": HUMAN.login,
+                "updated_by": HUMAN.name,
+                "updated_login": HUMAN.login,
+                "deleted_at": now,
+            },
+        )
+    return active_id, trashed_id
+
+
+def test_startup_steps_v2_to_exact_v4_once(capsys):
     board = v2_board()
     with closing(storage._connection()) as observer:
         with TestClient(app) as client:
             log = (Path(os.environ["NM_LOG_DIR"]) / "board.log").read_text()
             assert json.loads(log.splitlines()[-1])["message"] == (
-                "board startup ready: orphan_cleanup=0 schema=v3 integrity=ok foreign_keys=ok"
+                "board startup ready: orphan_cleanup=0 schema=v4 integrity=ok foreign_keys=ok"
             )
             read = client.get(f"/board/api/boards/{board}/read").json()
             assert (read["id"], read["title"], read["revision"]) == (board, "kept", 0)
-        # The accepted v3 shape is exactly ELEMENT_SCHEMA then TRASH_SCHEMA.
-        assert migration._schema(observer) == migration._known()[3]
+        assert migration._schema(observer) == migration._known().v4
         token = observer.execute("PRAGMA data_version").fetchone()[0]
         with TestClient(app):
             pass
@@ -630,7 +715,138 @@ def test_startup_steps_v2_to_exact_v3_once(capsys):
     assert capsys.readouterr() == ("", "")
 
 
-def test_v3_tolerates_only_nm_core_run_tables(capsys):
+def test_exact_v3_to_v4_adds_only_activity_events_and_preserves_all_rows(capsys):
+    active_id, trashed_id = v3_boards()
+    with closing(storage._connection()) as observer:
+        before_schema = migration._schema(observer)
+        assert before_schema == migration._known().v3
+        before_rows = contents(storage.ELEMENT_TABLES)
+        with TestClient(app) as client:
+            log = (Path(os.environ["NM_LOG_DIR"]) / "board.log").read_text()
+            assert json.loads(log.splitlines()[-1])["message"] == (
+                "board startup ready: orphan_cleanup=0 schema=v4 integrity=ok foreign_keys=ok"
+            )
+            assert client.get(f"/board/api/boards/{active_id}/read").status_code == 200
+            assert client.get(f"/board/api/boards/{trashed_id}/read").status_code == 410
+            assert client.get("/board/api/events").json() == {
+                "events": [],
+                "next_after": 0,
+                "has_more": False,
+            }
+        after_schema = migration._schema(observer)
+        assert after_schema == migration._known().v4
+        assert before_schema < after_schema
+        added = after_schema - before_schema
+        assert len(added) == 1
+        [(kind, name, table, _sql)] = list(added)
+        assert (kind, name, table) == ("table", "activity_events", "activity_events")
+        assert contents(storage.ELEMENT_TABLES) == before_rows
+        assert contents(["activity_events"])["activity_events"] == []
+        # Reopening v4 is a true no-op with PRAGMA data_version unchanged.
+        token = observer.execute("PRAGMA data_version").fetchone()[0]
+        with TestClient(app):
+            pass
+        assert observer.execute("PRAGMA data_version").fetchone()[0] == token
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("failure", ("exception", "schema_mismatch"))
+def test_v3_to_v4_failure_rolls_back_and_leaves_exact_v3(monkeypatch, capsys, failure):
+    v3_boards()
+    with closing(storage._connection()) as observer:
+        before_schema = migration._schema(observer)
+        assert before_schema == migration._known().v3
+        before_rows = contents(storage.ELEMENT_TABLES)
+
+    original = migration._install_v4
+
+    if failure == "exception":
+
+        def fail_v4(db, v4):
+            migration._run(db, storage.ACTIVITY_SCHEMA)
+            raise sqlite3.OperationalError("forced v4 failure after table creation")
+
+        monkeypatch.setattr(migration, "_install_v4", fail_v4)
+        expected_error = (RuntimeError, "board migration failed")
+    else:
+
+        def corrupt_v4(db, v4):
+            db.execute("CREATE INDEX extra_activity_idx ON boards(title)")
+            original(db, v4)
+
+        monkeypatch.setattr(migration, "_install_v4", corrupt_v4)
+        expected_error = (BoardError, "^installed schema did not match v4$")
+
+    with (
+        pytest.raises(expected_error[0], match=expected_error[1]),
+        TestClient(app),
+    ):
+        pytest.fail("lifespan yielded after failed v4 installation")
+
+    with closing(storage._connection()) as observer:
+        assert migration._schema(observer) == before_schema == migration._known().v3
+        assert contents(storage.ELEMENT_TABLES) == before_rows
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize(
+    "shape",
+    (
+        "v3_extra_table",
+        "v4_extra_table",
+        "malformed_outbox_columns",
+        "malformed_outbox_index",
+        "mixed_v2_with_activity",
+    ),
+)
+def test_v3_v4_malformed_and_extra_schemas_fail_closed_without_writes(shape, capsys):
+    if shape == "mixed_v2_with_activity":
+        v2_board()
+        with storage._transaction(write=True) as db:
+            migration._run(db, storage.ACTIVITY_SCHEMA)
+    else:
+        v3_boards()
+        if shape in ("v4_extra_table", "malformed_outbox_index"):
+            migration.migrate()
+        with storage._transaction(write=True) as db:
+            if shape in ("v3_extra_table", "v4_extra_table"):
+                db.execute("CREATE TABLE mystery (id TEXT)")
+            elif shape == "malformed_outbox_columns":
+                db.execute("CREATE TABLE activity_events (id INTEGER PRIMARY KEY)")
+            elif shape == "malformed_outbox_index":
+                db.execute(
+                    "CREATE INDEX activity_events_object ON activity_events(object_id)"
+                )
+
+    with closing(storage._connection()) as observer:
+        before_schema = migration._schema(observer)
+        before_rows = contents(storage.ELEMENT_TABLES)
+        token = observer.execute("PRAGMA data_version").fetchone()[0]
+        with (
+            pytest.raises(BoardError, match="^unrecognized board database schema$"),
+            TestClient(app),
+        ):
+            pytest.fail("lifespan yielded with unrecognized schema")
+        assert observer.execute("PRAGMA data_version").fetchone()[0] == token
+        assert migration._schema(observer) == before_schema
+        assert contents(storage.ELEMENT_TABLES) == before_rows
+    assert capsys.readouterr() == ("", "")
+
+
+def test_pre_nm235_schema_recognition_rejects_exact_v4_rollback_floor():
+    """Executable rollback-floor proof: pre-NM-235 code recognizes only empty/v1/staging/v2/v3."""
+    v3_boards()
+    migration.migrate()
+    known = migration._known()
+    with closing(storage._connection()) as db:
+        live_schema = migration._schema(db)
+    assert live_schema == known.v4
+    pre_nm235_known = (set(), known.v1, known.staging, known.v2, known.v3)
+    assert live_schema not in pre_nm235_known
+    assert live_schema != known.v3
+
+
+def test_v4_tolerates_only_nm_core_run_tables(capsys):
     board = v2_board()
     migration.migrate()
     # The real scheduler receipts nm_core creates in every service database.

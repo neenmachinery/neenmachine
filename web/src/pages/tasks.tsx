@@ -1,6 +1,6 @@
 import { FilterDisclosure } from '../FilterDisclosure'
 import { useQueryClient } from '@tanstack/react-query'
-import { feedRunning, refreshTickets, useTaskChanges } from './tasksQuery'
+import { feedRunning, isGoneChange, preloadTicketList, refreshTickets, useTaskChangeListener, useTaskChanges } from './tasksQuery'
 import { type MouseEvent, type Ref, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { data, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator } from 'react-router'
 import { notice } from '../notice'
@@ -8,8 +8,7 @@ import { Button, type ChoiceOption, PageHeader, Glyph, Note } from '../ui'
 import { selectRow, setUrlParams, type ParamChanges, useUrlParams, useUrlSearch } from '../urlParams'
 import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query, unreachable, type TrashEntry } from './tasksApi'
 import { TaskViewSwitcher, TicketFilters, ticketFilterCount, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, plural } from './tasksFilters'
-import { hasTaskDraft, TaskDraftGuard } from './tasksForms'
-import { SessionDraftScope, useDraftScope } from '../sessionDraft'
+import { hasTaskDraft, TaskDraftGuard, TaskDraftScope, useTaskDraftScope } from './tasksForms'
 import { Projects, Tickets, Docs } from './tasksLists'
 import { TasksTrash } from './tasksTrash'
 import { focusIn, offerUndo } from './tasksTrashQuery'
@@ -52,13 +51,30 @@ async function loadTasks(signal: AbortSignal, filters: ReturnType<typeof readFil
   const path = tickets
     ? ticketListPath(filters)
     : `${projectPath(project)}/docs?${query({ q, limit: String(pageSize) })}`
+  // Start the ticket page as soon as the initial change cursor is established (or at once when a feed
+  // already owns the cursor), in parallel with independent project and arc reads.
+  let cancelled = false
+  let cancelPreload: (() => void) | undefined
+  const startTickets = () => {
+    if (!cancelled && !signal.aborted) cancelPreload = preloadTicketList(path, signal)?.cancel
+  }
+  if (tickets) {
+    if (reading) void reading.then(startTickets)
+    else startTickets()
+  }
   // shortcut: the project pickers load the first 500 projects; page them when there are more.
-  const [projects, rows, arcs] = await Promise.all([
-    get<Page<Project>>('/projects?archived=all&limit=500', isPage(isProject), signal),
-    tickets || !project ? null : orMissing(get<Page<Doc>>(path, isPage(isDoc), signal)),
-    tickets && project ? orMissing(get<Page<Arc>>(`${projectPath(project)}/arcs?limit=${pageSize}`, isPage(isArc), signal)) : null,
-  ])
-  return { filters, trash: false as const, path, cursor: await reading, projects: projects.items, arcs: arcs?.items, list: rows }
+  try {
+    const [projects, rows, arcs] = await Promise.all([
+      get<Page<Project>>('/projects?archived=all&limit=500', isPage(isProject), signal),
+      tickets || !project ? null : orMissing(get<Page<Doc>>(path, isPage(isDoc), signal)),
+      tickets && project ? orMissing(get<Page<Arc>>(`${projectPath(project)}/arcs?limit=${pageSize}`, isPage(isArc), signal)) : null,
+    ])
+    return { filters, trash: false as const, path, cursor: await reading, projects: projects.items, arcs: arcs?.items, list: rows }
+  } catch (error) {
+    cancelled = true
+    cancelPreload?.()
+    throw error
+  }
 }
 
 // Moving the selection (`?id=`) keeps the loaded rows and their "more" pages; other changes reload.
@@ -115,7 +131,7 @@ function TasksUnavailable({ filters }: { filters: ReturnType<typeof readFilters>
 }
 
 function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loader>>, { trash: false }> }) {
-  const drafts = useDraftScope()
+  const drafts = useTaskDraftScope()
   const { filters } = data
   const params = useUrlParams()
   const navigation = useNavigation()
@@ -205,6 +221,23 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
   const tickets = isTicketView(view)
   const listName = view === 'projects' || view === 'docs' ? view : 'tickets'
   const current = data.projects.find(({ key }) => key === project)
+  useTaskChangeListener((event) => {
+    if (view !== 'docs' && view !== 'projects') return
+    if (event.kind === 'reset') { void refreshRoute(); return }
+    if (view === 'docs') {
+      const items = (data.list as Page<Doc> | null)?.items ?? []
+      const relevant = event.changes.some((change) =>
+        (change.entity_type === 'project' && current && change.entity_id === current.id) ||
+        (change.entity_type === 'doc' && (!current || change.project_id === current.id) &&
+          (!isGoneChange(change) || items.some((doc) => doc.id === change.entity_id))))
+      if (relevant) void refreshRoute()
+    } else {
+      const items = (data.list as Page<Project>).items
+      const relevant = event.changes.some((change) =>
+        change.entity_type === 'project' && (!isGoneChange(change) || items.some((item) => item.id === change.entity_id)))
+      if (relevant) void refreshRoute()
+    }
+  })
   const active = data.projects.filter(({ archived }) => !archived)
   // Active projects, and the chosen one when it is archived (a direct link).
   const pickable = current?.archived ? [...active, current] : active
@@ -226,8 +259,8 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
     </FilterDisclosure>
   )
   return (
-    <SessionDraftScope value={drafts.slots}>
-    <main ref={main} className={`${workspaceStyle} [&_.list-detail]:min-h-0 [&_.list-detail]:flex-1 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_.list-column]:overscroll-auto [&_:is(.list-column,.detail-panel)]:box-border [&_:is(.list-column,.detail-panel)]:pb-[calc(var(--spacing-notice-action)+42px+env(safe-area-inset-bottom))] [&_.panel-bar]:justify-start [&_.panel-bar_.button]:min-h-(--spacing-target-coarse) [&_.panel-bar_.button]:min-w-(--spacing-target-coarse)
+    <TaskDraftScope scope={drafts}>
+    <main ref={main} className={`${workspaceStyle} [&_.list-detail]:min-h-0 [&_.list-detail]:flex-1 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_.list-column]:overscroll-auto [&_:is(.list-column,.detail-panel)]:box-border [&_:is(.list-column,.detail-panel)]:pb-[calc(var(--spacing-notice-action)+42px+env(safe-area-inset-bottom))] [&_.panel-bar]:justify-start [@media(min-width:701px)]:[&_.panel-bar]:h-auto [@media(min-width:701px)]:[&_.panel-bar]:min-h-(--spacing-target-coarse) [@media(min-width:701px)]:[&_.panel-bar]:py-1 [&_.panel-bar_.button]:min-h-(--spacing-target-coarse) [&_.panel-bar_.button]:min-w-(--spacing-target-coarse)
       [&_.list-column]:[--group-label-height:50px] [&_.rows>.row]:min-h-[47px] [&_.rows>.row]:grid-cols-[minmax(0,1fr)] [&_.rows>.row:nth-child(odd):not([data-current],[data-picked])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current],[data-picked]):hover]:bg-hover [&_.rows>.row>[data-id]]:min-h-[47px] [&_.rows>.row>[data-id]]:min-w-0 [&_.rows>.row>[data-id]]:px-[16px]`} aria-busy={pending || undefined} onClickCapture={rememberPanelOpener}>
       <title>{`${view}${current ? ` · ${current.key}` : ''} · tasks · neenmachine`}</title>
       <TasksHeader noun={view !== 'docs' || (current && !missing) ? noun : undefined} opener={createOpener}
@@ -249,6 +282,6 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
         onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={deleted} onChanged={() => void revalidate()} />}
     </main>
     <TaskDraftGuard {...drafts} />
-    </SessionDraftScope>
+    </TaskDraftScope>
   )
 }

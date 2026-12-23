@@ -1,5 +1,5 @@
 import { isWriteRefusal, UnknownWrite } from '../api'
-import { focusManager, type InfiniteData, infiniteQueryOptions, mutationOptions, onlineManager, type Query, type QueryFilters, queryOptions, type QueryClient, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { focusManager, type InfiniteData, infiniteQueryOptions, keepPreviousData, mutationOptions, onlineManager, type Query, type QueryFilters, queryOptions, type QueryClient, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { FieldPatches } from '../fieldPatches'
 import { ApiError, type Arc, arcPath, type ChangePage, failure, get, isArc, isChangePage, isProject, isTicket, isTicketPage, type Project, projectPath, request, type Priority, type Status, type TaskChange, type Ticket, type TicketPage, type TicketSummary, ticketPath } from './tasksApi'
@@ -32,6 +32,81 @@ function project<P extends Payload>(client: QueryClient, raw: P, fence: number):
   return { ...raw, value: { ...raw.value, items: raw.value.items.map(apply) } }
 }
 
+type PreloadedList = {
+  path: string
+  fence: number
+  abort: AbortController
+  promise: Promise<TicketPage | null>
+  detachLoader: () => void
+}
+let preloadedList: PreloadedList | null = null
+const inFlightLists = new Map<string, number>()
+
+function trackInFlight(path: string) {
+  inFlightLists.set(path, (inFlightLists.get(path) ?? 0) + 1)
+  return () => {
+    const next = (inFlightLists.get(path) ?? 1) - 1
+    if (next <= 0) inFlightLists.delete(path)
+    else inFlightLists.set(path, next)
+  }
+}
+
+function fetchTicketPage(path: string, signal?: AbortSignal): Promise<TicketPage | null> {
+  return get<TicketPage>(path, isTicketPage, signal).catch((error) => {
+    if (error instanceof ApiError && ['project_not_found', 'arc_not_found'].includes(error.code)) return null
+    throw error
+  })
+}
+
+// Start the first ticket page alongside independent loader reads so ticketListQuery can claim it
+// on commit without a duplicate fetch. Preserves loader abort and query cancellation semantics.
+export function preloadTicketList(path: string, signal: AbortSignal): { cancel: () => void } | null {
+  if (signal.aborted || inFlightLists.has(path)) return null
+  if (preloadedList) {
+    preloadedList.detachLoader()
+    preloadedList.abort.abort()
+    preloadedList = null
+  }
+  const abort = new AbortController()
+  const fence = performance.now()
+  const onLoaderAbort = () => {
+    if (preloadedList === entry) preloadedList = null
+    abort.abort(signal.reason)
+  }
+  signal.addEventListener('abort', onLoaderAbort, { once: true })
+  const detachLoader = () => signal.removeEventListener('abort', onLoaderAbort)
+  const promise = fetchTicketPage(path, abort.signal)
+  void promise.catch(() => {})
+  const entry: PreloadedList = { path, fence, abort, promise, detachLoader }
+  preloadedList = entry
+  return {
+    cancel() {
+      detachLoader()
+      if (preloadedList === entry) {
+        preloadedList = null
+        abort.abort()
+      }
+    },
+  }
+}
+
+function dropPreloadedTicketList(path: string) {
+  if (preloadedList?.path !== path) return
+  preloadedList.detachLoader()
+  preloadedList.abort.abort()
+  preloadedList = null
+}
+
+function buildListRead(client: QueryClient, value: TicketPage | null, fence: number): ListRead {
+  const raw = { kind: 'list', value } as const
+  return {
+    raw,
+    fence,
+    shown: project(client, raw, fence),
+    queueStatus: Object.fromEntries(value?.items.map(({ id, status }) => [id, status]) ?? []),
+  }
+}
+
 // One query per list: a refetch walks its pages again from the first, taking each cursor from the
 // fresh previous page, so a ticket inserted above a page boundary cannot push rows out of the list.
 export function ticketListQuery(client: QueryClient, path: string) {
@@ -40,13 +115,28 @@ export function ticketListQuery(client: QueryClient, path: string) {
     initialPageParam: null as string | null,
     getNextPageParam: (last: ListRead) => last.raw.value?.next_cursor,
     queryFn: async ({ pageParam, signal }): Promise<ListRead> => {
+      if (!pageParam && preloadedList?.path === path) {
+        const hit = preloadedList
+        preloadedList = null
+        hit.detachLoader()
+        const onQueryAbort = () => hit.abort.abort(signal.reason)
+        if (signal.aborted) onQueryAbort()
+        else signal.addEventListener('abort', onQueryAbort, { once: true })
+        const release = trackInFlight(path)
+        try {
+          return buildListRead(client, await hit.promise, hit.fence)
+        } finally {
+          signal.removeEventListener('abort', onQueryAbort)
+          release()
+        }
+      }
       const fence = performance.now()
-      const value = await get<TicketPage>(pageParam ? `${path}&cursor=${pageParam}` : path, isTicketPage, signal).catch((error) => {
-        if (error instanceof ApiError && ['project_not_found', 'arc_not_found'].includes(error.code)) return null
-        throw error
-      })
-      const raw = { kind: 'list', value } as const
-      return { raw, fence, shown: project(client, raw, fence), queueStatus: Object.fromEntries(value?.items.map(({ id, status }) => [id, status]) ?? []) }
+      const release = pageParam ? null : trackInFlight(path)
+      try {
+        return buildListRead(client, await fetchTicketPage(pageParam ? `${path}&cursor=${pageParam}` : path, signal), fence)
+      } finally {
+        release?.()
+      }
     },
     select: (data) => data.pages.map(({ shown: { value }, queueStatus }) => value && ({ ...value,
       items: value.items.map((row): QueueRow => ({ ...row, queueStatus: queueStatus[row.id] ?? row.status })),
@@ -73,13 +163,19 @@ export function ticketQuery(client: QueryClient, key: string) {
 }
 
 export function useTicketPages(path: string) {
-  const list = useInfiniteQuery(ticketListQuery(useQueryClient(), path))
+  const list = useInfiniteQuery({ ...ticketListQuery(useQueryClient(), path), placeholderData: keepPreviousData })
+  useEffect(() => {
+    dropPreloadedTicketList(path)
+  })
   const pages = list.data
   const items = useMemo(() => [...new Map((pages ?? []).flatMap((page) => page?.items ?? []).map((ticket) => [ticket.id, ticket])).values()], [pages])
   return {
     items,
     // From the last settled page, so `show more` stays while the next page loads.
-    hasMore: list.hasNextPage, missing: pages?.[0] === null, loading: list.isPending,
+    hasMore: !list.isPlaceholderData && list.hasNextPage,
+    missing: !list.isPlaceholderData && pages?.[0] === null,
+    loading: list.isPending,
+    stale: list.isPlaceholderData,
     error: list.data === undefined ? list.error : null,
     more: list.isFetchingNextPage ? 'loading' : list.isFetchNextPageError ? failure(list.error) : 'idle',
     loadMore: () => void list.fetchNextPage(),
@@ -89,8 +185,71 @@ export function useTicketPages(path: string) {
 export const refreshTickets = (client: QueryClient) => client.invalidateQueries({ queryKey: root })
 
 type Change = { ticket: Ticket; fields: Partial<Pick<Ticket, 'status' | 'title' | 'body' | 'priority' | 'labels' | 'links'> & { arc_id: string | null }>; signal?: AbortSignal }
+type TicketSlot = { previous: Promise<void>; release: () => void }
+type TicketLane = { active: number; tail: Promise<void>; chain: { base: number; version: number } | null }
 
-// Every ticket write from the detail: each sent field shows at once and rolls back if the write is refused.
+const lanes = new WeakMap<QueryClient, Map<string, TicketLane>>()
+const slots = new WeakMap<Change, TicketSlot[]>()
+
+function laneFor(client: QueryClient, id: string) {
+  let map = lanes.get(client)
+  if (!map) lanes.set(client, (map = new Map()))
+  let lane = map.get(id)
+  if (!lane) map.set(id, (lane = { active: 0, tail: Promise.resolve(), chain: null }))
+  return lane
+}
+
+function enqueue(lane: TicketLane): TicketSlot {
+  lane.active++
+  const previous = lane.tail
+  let release!: () => void
+  lane.tail = new Promise<void>((resolve) => { release = resolve })
+  return { previous, release }
+}
+
+function releaseLane(client: QueryClient, id: string, lane: TicketLane) {
+  if (--lane.active > 0) return
+  const map = lanes.get(client)
+  if (map?.get(id) === lane) map.delete(id)
+}
+
+function waitTurn(previous: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (!signal) return previous
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    void previous.then(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    })
+  })
+}
+
+async function sendTicketPatch(lane: TicketLane, change: Change): Promise<Ticket> {
+  const { ticket, fields, signal } = change
+  // Rebase only within this ticket's own contiguous chain of successful PATCHes;
+  // external 409s clear the chain so genuine stale updates still report conflict.
+  const version = lane.chain && ticket.version >= lane.chain.base && ticket.version < lane.chain.version
+    ? lane.chain.version : ticket.version
+  const timeout = AbortSignal.timeout(15_000)
+  try {
+    const saved = await request<Ticket>('PATCH', ticketPath(ticket.key), (body) => isTicket(body) && body.id === ticket.id,
+      { ...fields, version }, signal ? AbortSignal.any([signal, timeout]) : timeout)
+    if (!saved) throw new Error('the tasks service sent a response this page cannot read.')
+    if (saved.version <= version) return saved
+    const base = lane.chain?.version === version ? lane.chain.base : version
+    lane.chain = { base, version: saved.version }
+    return saved
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) lane.chain = null
+    if (error instanceof ApiError && isWriteRefusal(error.status)) throw error
+    throw new UnknownWrite(error)
+  }
+}
+
+// Every ticket write from the detail: each sent field shows at once, writes for one ticket
+// serialize and rebase onto its newest confirmed version, and refused writes roll back.
 export function ticketChange(client: QueryClient) {
   const ledger = patches(client)
   const match = ({ ticket }: Change) => ({ queryKey: root, predicate: (query: { queryKey: readonly unknown[] }) => {
@@ -104,6 +263,10 @@ export function ticketChange(client: QueryClient) {
   return mutationOptions({
     networkMode: 'always',
     onMutate: async (change: Change) => {
+      // Reserve the ticket's queue slot synchronously so order matches the optimistic overlay order.
+      const lane = laneFor(client, change.ticket.id)
+      const slot = enqueue(lane)
+      slots.set(change, [...(slots.get(change) ?? []), slot])
       const canceled = client.cancelQueries(match(change), { silent: true, revert: true })
       // arc_id is sent as an id but shown as an arc object, so it waits for the server read.
       const { arc_id: _, ...shown } = change.fields
@@ -111,56 +274,66 @@ export function ticketChange(client: QueryClient) {
         [field, { before: change.ticket[field as keyof typeof shown], optimistic }])))
       client.setQueriesData<Cached>(match(change), (data) => remap(data, (read) => ({ ...read, shown: project(client, read.raw, read.fence) })))
       await canceled
-      return { patch }
+      return { patch, lane }
     },
-    mutationFn: async ({ ticket, fields, signal }: Change) => {
-      signal?.throwIfAborted()
-      const timeout = AbortSignal.timeout(15_000)
+    mutationFn: async (change: Change) => {
+      const lane = laneFor(client, change.ticket.id)
+      const queued = slots.get(change)
+      const slot = queued?.shift()
+      if (queued && !queued.length) slots.delete(change)
+      let acquired = false
       try {
-        const saved = await request<Ticket>('PATCH', ticketPath(ticket.key), (body) => isTicket(body) && body.id === ticket.id,
-          { ...fields, version: ticket.version }, signal ? AbortSignal.any([signal, timeout]) : timeout)
-        if (!saved) throw new Error('the tasks service sent a response this page cannot read.')
-        return saved
-      } catch (error) {
-        if (error instanceof ApiError && isWriteRefusal(error.status)) throw error
-        throw new UnknownWrite(error)
+        if (slot) await waitTurn(slot.previous, change.signal)
+        acquired = true
+        change.signal?.throwIfAborted()
+        return await sendTicketPatch(lane, change)
+      } finally {
+        if (slot) {
+          if (acquired) slot.release()
+          else void slot.previous.finally(slot.release)
+        }
       }
     },
-    onSettled: async (_data, error, change, context) => {
+    onSettled: async (data, error, change, context) => {
       if (!context) return
-      const { patch } = context
-      const current = error instanceof ApiError && error.status === 409 && isTicket(error.current) && (error.current as Ticket).id === change.ticket.id
-        ? error.current as Ticket : undefined
-      if (!error || error instanceof UnknownWrite) ledger.confirm(patch)
-      else ledger.reject(patch)
-      const filter = match(change)
-      await client.cancelQueries(filter, { silent: true, revert: true })
-      client.setQueriesData<Cached>(filter, (data) => remap(data, (read) => {
-        const { fence } = read
-        let { raw } = read
-        if (current && raw.value) {
-          if (raw.kind === 'ticket' && current.version >= raw.value.version) raw = { ...raw, value: current }
-          else if (raw.kind === 'list') raw = { ...raw, value: { ...raw.value, items: raw.value.items.map((row) =>
-            row.id === current.id && current.version >= row.version ? { ...row, ...current } : row) } }
+      const { patch, lane } = context
+      try {
+        const current = error instanceof ApiError && error.status === 409 && isTicket(error.current) && (error.current as Ticket).id === change.ticket.id
+          ? error.current as Ticket : undefined
+        const fresh = !error && data ? data : current
+        if (!error || error instanceof UnknownWrite) ledger.confirm(patch)
+        else ledger.reject(patch)
+        const filter = match(change)
+        await client.cancelQueries(filter, { silent: true, revert: true })
+        client.setQueriesData<Cached>(filter, (cached) => remap(cached, (read) => {
+          const { fence } = read
+          let { raw } = read
+          if (fresh && raw.value) {
+            if (raw.kind === 'ticket' && fresh.version >= raw.value.version) raw = { ...raw, value: fresh }
+            else if (raw.kind === 'list') raw = { ...raw, value: { ...raw.value, items: raw.value.items.map((row) =>
+              row.id === fresh.id && fresh.version >= row.version ? { ...row, ...fresh } : row) } }
+          }
+          return { ...read, raw, fence, shown: project(client, raw, fence) }
+        }))
+        if (fresh && !client.getQueryData(ticketQuery(client, fresh.key).queryKey)) {
+          const raw = { kind: 'ticket', value: fresh } as const
+          client.setQueryData(ticketQuery(client, fresh.key).queryKey, { raw, shown: project(client, raw, -Infinity), fence: -Infinity })
         }
-        return { ...read, raw, fence, shown: project(client, raw, fence) }
-      }))
-      if (current && !client.getQueryData(ticketQuery(client, current.key).queryKey)) {
-        const raw = { kind: 'ticket', value: current } as const
-        client.setQueryData(ticketQuery(client, current.key).queryKey, { raw, shown: project(client, raw, -Infinity), fence: -Infinity })
+        const queries = client.getQueryCache().findAll(filter)
+        const started = performance.now()
+        await client.invalidateQueries({ ...filter, refetchType: 'all' })
+        // A route can unsubscribe from an already-running reconciliation. Reissue
+        // canceled reads independently of it; failed reads wait for focus/retry.
+        await client.refetchQueries({ ...filter, predicate: (query) => filter.predicate(query) &&
+          query.state.fetchStatus === 'idle' && query.state.status !== 'error' &&
+          oldest(query.state.data as Cached | undefined) < started }, { cancelRefetch: false })
+        const fence = Math.min(...queries.map((query) => oldest(query.state.data as Cached | undefined)))
+        const authoritative = client.getQueryData(ticketQuery(client, change.ticket.key).queryKey)?.fence ?? -Infinity
+        if (error instanceof UnknownWrite && authoritative >= started) error.refreshed()
+        ledger.overlay(patch.entityKey, {}, Infinity, fence)
+      } finally {
+        releaseLane(client, change.ticket.id, lane)
       }
-      const queries = client.getQueryCache().findAll(filter)
-      const started = performance.now()
-      await client.invalidateQueries({ ...filter, refetchType: 'all' })
-      // A route can unsubscribe from an already-running reconciliation. Reissue
-      // canceled reads independently of it; failed reads wait for focus/retry.
-      await client.refetchQueries({ ...filter, predicate: (query) => filter.predicate(query) &&
-        query.state.fetchStatus === 'idle' && query.state.status !== 'error' &&
-        oldest(query.state.data as Cached | undefined) < started }, { cancelRefetch: false })
-      const fence = Math.min(...queries.map((query) => oldest(query.state.data as Cached | undefined)))
-      const authoritative = client.getQueryData(ticketQuery(client, change.ticket.key).queryKey)?.fence ?? -Infinity
-      if (error instanceof UnknownWrite && authoritative >= started) error.refreshed()
-      ledger.overlay(patch.entityKey, {}, Infinity, fence)
     },
   })
 }
@@ -367,11 +540,38 @@ const remove = (client: QueryClient, id: string) => mapRows(client, (row) => row
 
 // Delete (from a rollback revision, which deletes hard), trash and purge all take the entity out of every list.
 const gone = ({ op }: TaskChange) => op === 'delete' || op === 'trash' || op === 'purge'
+export const isGoneChange = (change: Pick<TaskChange, 'op'>) => gone(change as TaskChange)
+
+export type TaskChangeEvent =
+  | { kind: 'changes'; changes: readonly TaskChange[] }
+  | { kind: 'reset' }
+
+const changeListeners = new WeakMap<QueryClient, Set<(event: TaskChangeEvent) => void>>()
+function emitTaskChanges(client: QueryClient, event: TaskChangeEvent) {
+  const listeners = changeListeners.get(client)
+  if (!listeners) return
+  for (const listener of listeners) listener(event)
+}
+export function subscribeTaskChanges(client: QueryClient, listener: (event: TaskChangeEvent) => void) {
+  let listeners = changeListeners.get(client)
+  if (!listeners) changeListeners.set(client, (listeners = new Set()))
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+    if (!listeners.size) changeListeners.delete(client)
+  }
+}
+export function useTaskChangeListener(listener: (event: TaskChangeEvent) => void) {
+  const client = useQueryClient()
+  const current = useRef(listener)
+  current.current = listener
+  useEffect(() => subscribeTaskChanges(client, (event) => current.current(event)), [client])
+}
 
 type Batch = {
   client: QueryClient; dirty: (key: string) => boolean; signal?: AbortSignal
   // Tickets changed by this batch with their newest version; moved is the subset that changes an active list.
-  changed: Map<string, number>; moved: Map<string, number>
+  changed: Map<string, number>; moved: Map<string, number>; goneArcs: Set<string>
 }
 
 // A project rename shows on its cached rows at once.
@@ -400,14 +600,22 @@ async function holding(route: string, search: string, ids: string[], signal?: Ab
 // joins or leaves the arc is checked against the active lists (an arc=none or arc=ID filter moves it).
 // A rename shows at once; a trashed, purged or deleted arc leaves its tickets unassigned; a restored arc labels
 // the loaded unassigned tickets the server says belong to it.
-async function changeArc({ client, signal, changed }: Batch, change: TaskChange) {
+async function changeArc({ client, signal, changed, goneArcs }: Batch, change: TaskChange) {
   const rows = ticketQueries(client).flatMap(rowsIn)
   const check = (moving: TicketSummary[]) => {
     for (const { id, version } of moving) changed.set(id, Math.max(changed.get(id) ?? 0, version))
   }
   if (gone(change)) {
+    goneArcs.add(change.entity_id)
     check(rows.filter(({ arc }) => arc?.id === change.entity_id))
     mapRows(client, (row) => row.arc?.id === change.entity_id ? { ...row, arc: null } : row)
+    // A list filtered to this trashed arc is now missing: empty it without issuing a 404 read.
+    for (const query of ticketQueries(client).filter(isList)) {
+      const [, search] = String(query.queryKey[2]).split('?')
+      if (new URLSearchParams(search).get('arc') === change.entity_id) {
+        rewrite(client, query, (raw) => raw.kind === 'list' ? { ...raw, value: null } : raw)
+      }
+    }
     // The server cannot name a trashed arc's tickets, so each unassigned list of its project reads its window once:
     // the rows it now holds but has not loaded joined it.
     for (const query of ticketQueries(client).filter((query) => isList(query) && query.isActive())) {
@@ -423,6 +631,10 @@ async function changeArc({ client, signal, changed }: Batch, change: TaskChange)
     return
   }
   if (change.op === 'restore') {
+    await client.invalidateQueries({
+      queryKey: [...root, 'list'],
+      predicate: (query) => new URLSearchParams(String(query.queryKey[2]).split('?')[1]).get('arc') === change.entity_id,
+    })
     const unassigned = rows.filter(({ arc, project }) => !arc && project.id === change.project_id)
     if (!unassigned.length) return
     const fresh = await orGone(get<Arc>(arcPath(change.entity_id), isArc, signal), 'arc_not_found')
@@ -474,11 +686,13 @@ async function changeTicket(batch: Batch, change: TaskChange) {
 
 // Each active list asks the server which changed tickets it holds within its loaded pages. A ticket in that range
 // that the list has not loaded, or a loaded one that left it (another filter, past the last page), changes the list.
-async function countMoves({ client, signal, changed, moved }: Batch) {
+async function countMoves({ client, signal, changed, moved, goneArcs }: Batch) {
   if (!changed.size) return
   const ids = [...changed.keys()]
   for (const query of ticketQueries(client).filter((query) => isList(query) && query.isActive())) {
     const [route, search] = String(query.queryKey[2]).split('?')
+    const arc = new URLSearchParams(search).get('arc')
+    if (arc && goneArcs.has(arc)) continue
     const held = await holding(route, search, ids, signal)
     const next = (query.state.data as InfiniteData<ListRead> | undefined)?.pages.at(-1)?.raw.value?.next_cursor
     const beyond = held.size && next ? await holding(route, search, [...held], signal, next) : new Set<string>()
@@ -494,11 +708,12 @@ const handlers: Partial<Record<TaskChange['entity_type'], (batch: Batch, change:
 // Merge one batch into the ticket caches. Returns the tickets (with their versions) whose change would insert, move or
 // remove a row of the active list: the caller shows those now or buffers them. Everything else applies at once.
 export async function applyTaskChanges(client: QueryClient, changes: TaskChange[], dirty: (key: string) => boolean, signal?: AbortSignal) {
-  const batch: Batch = { client, dirty, signal, changed: new Map(), moved: new Map() }
+  const batch: Batch = { client, dirty, signal, changed: new Map(), moved: new Map(), goneArcs: new Set() }
   const latest = new Map(changes.map((change) => [`${change.entity_type}:${change.entity_id}`, change]))
   for (const change of latest.values()) await handlers[change.entity_type]?.(batch, change)
   if (changes.some(({ entity_type }) => entity_type === 'view')) await refreshViews(client)
   await countMoves(batch)
+  if (latest.size) emitTaskChanges(client, { kind: 'changes', changes: [...latest.values()] })
   return batch.moved
 }
 
@@ -532,7 +747,10 @@ export function taskChangeFeed(client: QueryClient, start: number | null, { dirt
     shown = JSON.stringify(state)
     onState(state)
   }
-  const reconcile = () => client.invalidateQueries({ queryKey: [...root, 'list'] })
+  const reconcile = (skipArcs?: ReadonlySet<string>) => client.invalidateQueries({
+    queryKey: [...root, 'list'],
+    predicate: skipArcs?.size ? (query) => !skipArcs.has(new URLSearchParams(String(query.queryKey[2]).split('?')[1]).get('arc') ?? '') : undefined,
+  })
 
   async function drain() {
     do {
@@ -541,12 +759,20 @@ export function taskChangeFeed(client: QueryClient, start: number | null, { dirt
         // The changes since this tab's reads are gone: reread every active task query, then go on from the high water.
         pending.clear()
         await Promise.all([client.invalidateQueries({ queryKey: root }), refreshViews(client)])
+        emitTaskChanges(client, { kind: 'reset' })
       } else if (cursor !== null) {
         const moved = await applyTaskChanges(client, page.items, dirty, abort.signal)
-        for (const change of page.items) if (change.entity_type === 'ticket' && gone(change)) pending.delete(change.entity_id)
+        const goneArcs = new Set<string>()
+        for (const change of page.items) {
+          if (change.entity_type === 'arc') {
+            if (gone(change)) goneArcs.add(change.entity_id)
+            else goneArcs.delete(change.entity_id)
+          }
+          if (change.entity_type === 'ticket' && gone(change)) pending.delete(change.entity_id)
+        }
         if (moved.size && atTop()) {
           pending.clear()
-          await reconcile()
+          await reconcile(goneArcs)
         } else for (const [id, version] of moved) pending.set(id, { version, at: performance.now() })
       }
       cursor = page.next_cursor

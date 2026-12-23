@@ -4,22 +4,41 @@ import logging
 import os
 import re
 import shutil
+from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unicodedata import category
 
 from nm_core.config import data_dir
 from nm_core.manifest import LOOPBACK, load_manifest
 
 from . import store
-from .model import TASK_KINDS, Event, utc_timestamp
+from .model import BOARD_KINDS, PAGE_KINDS, TASK_KINDS, Event, utc_timestamp
 
 _LOG = logging.getLogger("nm_core.activity.neenmachine")
 _ARTIFACTS_MANIFEST = (
     Path(__file__).resolve().parents[4] / "services/artifacts/service.toml"
 )
+_BOARD_MANIFEST = Path(__file__).resolve().parents[4] / "services/board/service.toml"
 _TASKS_MANIFEST = Path(__file__).resolve().parents[4] / "services/tasks/service.toml"
 _TASK_PAGE = 200
+_FEED_PAGE = 200
+_MAX_FEED_PAGE_BYTES = 8 * 1024 * 1024
+_MAX_FEED_PAGES = 1000
+MAX_ACTIVITY_METADATA_BYTES = 20_480
+MAX_INT32 = 2**31 - 1
+MAX_INT64 = 2**63 - 1
+_HEX32_RE = re.compile(r"[0-9a-f]{32}", re.ASCII)
+_UTC_STAMP_RE = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z",
+    re.ASCII,
+)
+_FEED_KEYS = frozenset({"events", "next_after", "has_more"})
+_EVENT_KEYS = frozenset(
+    {"id", "kind", "object_id", "event_title", "author", "occurred_at", "metadata"}
+)
+_AUTHOR_KEYS = frozenset({"name", "login"})
 _ARTIFACT_LIMIT = 50
 # Pages back through a burst of uploads; older ones past the bound are skipped.
 _ARTIFACT_PAGE, _ARTIFACT_BOUND = 200, 1000
@@ -367,6 +386,391 @@ def _poll_tasks(after: int) -> tuple[list[Event], int]:
         return [], after
 
 
+def reject_json_constant(token: str) -> None:
+    raise ValueError(f"invalid JSON constant: {token}")
+
+
+def parse_json_bytes(raw: bytes | bytearray) -> object:
+    return json.loads(raw.decode("utf-8"), parse_constant=reject_json_constant)
+
+
+def has_disallowed_unicode(value: str) -> bool:
+    return any(category(char) in {"Cc", "Cf", "Cs"} for char in value)
+
+
+def utf8_bytes(value: str) -> bytes:
+    try:
+        return value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("invalid UTF-8 string") from exc
+
+
+def validate_hex32(value: object) -> str:
+    if not isinstance(value, str) or not _HEX32_RE.fullmatch(value):
+        raise ValueError("invalid 32-char hex id")
+    return value
+
+
+def validate_bounded_text(
+    value: object,
+    *,
+    max_chars: int,
+    max_bytes: int | None = None,
+    trimmed: bool = False,
+) -> str:
+    if (
+        not isinstance(value, str)
+        or not 1 <= len(value) <= max_chars
+        or not value.strip()
+        or (trimmed and value != value.strip())
+        or has_disallowed_unicode(value)
+    ):
+        raise ValueError("invalid bounded text")
+    encoded = utf8_bytes(value)
+    if max_bytes is not None and len(encoded) > max_bytes:
+        raise ValueError("text exceeds UTF-8 byte bound")
+    return value
+
+
+def validate_canonical_occurred_at(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or len(value) != 27
+        or not _UTC_STAMP_RE.fullmatch(value)
+    ):
+        raise ValueError("invalid canonical UTC timestamp")
+    parsed = datetime.fromisoformat(value)
+    if utc_timestamp(parsed) != value:
+        raise ValueError("invalid canonical UTC timestamp")
+    return value
+
+
+def validate_iso_timestamp(value: object, *, max_chars: int = 40) -> str:
+    if (
+        not isinstance(value, str)
+        or not 1 <= len(value) <= max_chars
+        or has_disallowed_unicode(value)
+    ):
+        raise ValueError("invalid ISO timestamp")
+    parsed = datetime.fromisoformat(value)
+    if parsed.utcoffset() is None:
+        raise ValueError("timestamp requires timezone")
+    return value
+
+
+def validate_producer_author(value: object) -> dict | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != _AUTHOR_KEYS:
+        raise ValueError("invalid producer author")
+    name, login = value["name"], value["login"]
+    if (
+        not isinstance(name, str)
+        or not 1 <= len(name) <= 100
+        or not name.strip()
+        or not name.isprintable()
+        or has_disallowed_unicode(name)
+        or len(utf8_bytes(name)) > 400
+    ):
+        raise ValueError("invalid producer author name")
+    if login is not None and (
+        not isinstance(login, str)
+        or not 1 <= len(login) <= 320
+        or not login.strip()
+        or not login.isprintable()
+        or has_disallowed_unicode(login)
+        or len(utf8_bytes(login)) > 1280
+    ):
+        raise ValueError("invalid producer author login")
+    return {"name": name, "login": login}
+
+
+def validate_note_body(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or not 1 <= len(value) <= 4000
+        or not value.strip()
+        or value != value.strip()
+        or any(
+            category(char) in {"Cf", "Cs"}
+            or (category(char) == "Cc" and char not in "\n\t")
+            for char in value
+        )
+    ):
+        raise ValueError("invalid note body")
+    utf8_bytes(value)
+    return value
+
+
+def validate_board_summary(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or not 1 <= len(value) <= 500
+        or not value.strip()
+        or any(category(char) == "Cs" for char in value)
+        or len(utf8_bytes(value)) > 2000
+    ):
+        raise ValueError("invalid board change summary")
+    return value
+
+
+def validate_canonical_metadata_size(metadata: dict) -> None:
+    raw = json.dumps(
+        metadata,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+        allow_nan=False,
+    ).encode("utf-8")
+    if len(raw) > MAX_ACTIVITY_METADATA_BYTES:
+        raise ValueError("activity metadata exceeds byte limit")
+
+
+def _validate_common_event(row: object, allowed_kinds: tuple[str, ...]) -> dict:
+    if not isinstance(row, dict) or set(row) != _EVENT_KEYS:
+        raise ValueError("invalid producer event object")
+    seq, kind = row["id"], row["kind"]
+    if (
+        type(seq) is not int
+        or not 1 <= seq <= MAX_INT64
+        or not isinstance(kind, str)
+        or len(kind) > 32
+        or not kind.isascii()
+        or kind not in allowed_kinds
+    ):
+        raise ValueError("invalid producer event id or kind")
+    object_id = validate_hex32(row["object_id"])
+    event_title = validate_bounded_text(
+        row["event_title"], max_chars=500, max_bytes=2000
+    )
+    author = validate_producer_author(row["author"])
+    occurred_at = validate_canonical_occurred_at(row["occurred_at"])
+    metadata = row["metadata"]
+    if not isinstance(metadata, dict):
+        raise TypeError("invalid producer event metadata")
+    return {
+        "id": seq,
+        "kind": kind,
+        "object_id": object_id,
+        "event_title": event_title,
+        "author": author,
+        "occurred_at": occurred_at,
+        "metadata": metadata,
+    }
+
+
+def validate_page_event(row: object) -> dict:
+    event = _validate_common_event(row, PAGE_KINDS)
+    kind, meta = event["kind"], event["metadata"]
+    if kind in ("page_published", "page_updated"):
+        expected_keys = {"version", "object_title"}
+    elif kind == "page_restored":
+        expected_keys = {"version", "restored_from", "object_title"}
+    else:  # page_noted
+        expected_keys = {"version", "note_id", "object_title", "body"}
+    if set(meta) != expected_keys:
+        raise ValueError("invalid page event metadata keys")
+    version = meta["version"]
+    if type(version) is not int or not 1 <= version <= MAX_INT32:
+        raise ValueError("invalid page event version")
+    validate_bounded_text(meta["object_title"], max_chars=200, trimmed=True)
+    if kind == "page_restored":
+        restored_from = meta["restored_from"]
+        if type(restored_from) is not int or not 1 <= restored_from <= MAX_INT32:
+            raise ValueError("invalid page restored_from")
+    elif kind == "page_noted":
+        note_id = meta["note_id"]
+        if type(note_id) is not int or not 1 <= note_id <= MAX_INT64:
+            raise ValueError("invalid page note_id")
+        validate_note_body(meta["body"])
+    validate_canonical_metadata_size(meta)
+    return event
+
+
+def validate_board_event(row: object) -> dict:
+    event = _validate_common_event(row, BOARD_KINDS)
+    kind, meta = event["kind"], event["metadata"]
+    if kind == "board_updated":
+        expected_keys = {"revision", "operation_id", "object_title", "change_summary"}
+    else:
+        expected_keys = {"revision", "object_title"}
+    if set(meta) != expected_keys:
+        raise ValueError("invalid board event metadata keys")
+    revision = meta["revision"]
+    if type(revision) is not int or not 0 <= revision <= MAX_INT64:
+        raise ValueError("invalid board event revision")
+    if kind == "board_created" and revision != 0:
+        raise ValueError("board_created revision must be 0")
+    validate_bounded_text(meta["object_title"], max_chars=200, max_bytes=800)
+    if kind == "board_updated":
+        validate_hex32(meta["operation_id"])
+        validate_board_summary(meta["change_summary"])
+    validate_canonical_metadata_size(meta)
+    return event
+
+
+def page_event_extra(event: dict) -> dict:
+    extra = {
+        "page_id": event["object_id"],
+        "version": event["metadata"]["version"],
+    }
+    if event["kind"] == "page_noted":
+        extra["note_id"] = event["metadata"]["note_id"]
+    return extra
+
+
+def board_event_extra(event: dict) -> dict:
+    extra = {
+        "board_id": event["object_id"],
+        "revision": event["metadata"]["revision"],
+    }
+    if event["kind"] == "board_updated":
+        extra["operation_id"] = event["metadata"]["operation_id"]
+    return extra
+
+
+def _page_to_activity_event(validated: dict) -> Event:
+    author = validated["author"]
+    return Event(
+        "neenmachine",
+        validated["kind"],
+        validated["event_title"],
+        None,
+        "pages",
+        author["name"] if author is not None else None,
+        validated["occurred_at"],
+        f"page_event:{validated['id']}",
+        page_event_extra(validated),
+    )
+
+
+def _board_to_activity_event(validated: dict) -> Event:
+    author = validated["author"]
+    return Event(
+        "neenmachine",
+        validated["kind"],
+        validated["event_title"],
+        None,
+        "board",
+        author["name"] if author is not None else None,
+        validated["occurred_at"],
+        f"board_event:{validated['id']}",
+        board_event_extra(validated),
+    )
+
+
+def _read_feed_json(response: http.client.HTTPResponse) -> object:
+    raw = response.read(_MAX_FEED_PAGE_BYTES + 1)
+    if len(raw) > _MAX_FEED_PAGE_BYTES:
+        raise ValueError("activity feed page too large")
+    return parse_json_bytes(raw)
+
+
+def _validate_feed_page(
+    body: object,
+    *,
+    after: int,
+    validate_row: Callable[[object], dict],
+    to_event: Callable[[dict], Event],
+) -> tuple[list[Event], int, bool]:
+    if not isinstance(body, dict) or set(body) != _FEED_KEYS:
+        raise ValueError("invalid feed envelope")
+    rows, next_after, has_more = body["events"], body["next_after"], body["has_more"]
+    if (
+        not isinstance(rows, list)
+        or len(rows) > _FEED_PAGE
+        or type(next_after) is not int
+        or not 0 <= next_after <= MAX_INT64
+        or type(has_more) is not bool
+        or (has_more and len(rows) != _FEED_PAGE)
+    ):
+        raise ValueError("invalid feed page")
+    events: list[Event] = []
+    last = after
+    for row in rows:
+        validated = validate_row(row)
+        seq = validated["id"]
+        if seq <= last:
+            raise ValueError("feed event ids are not strictly increasing")
+        events.append(to_event(validated))
+        last = seq
+    if next_after != last:
+        raise ValueError("feed cursor does not match page")
+    return events, next_after, has_more
+
+
+def _poll_producer_feed(
+    *,
+    manifest_path: Path,
+    after: int,
+    validate_row: Callable[[object], dict],
+    to_event: Callable[[dict], Event],
+    warning_message: str,
+) -> tuple[list[Event], int]:
+    if type(after) is not int or not 0 <= after <= MAX_INT64:
+        _LOG.warning(warning_message)
+        return [], after
+    collected: list[Event] = []
+    current = after
+    try:
+        manifest = load_manifest(manifest_path)
+        with closing(
+            http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=5)
+        ) as conn:
+            for _ in range(_MAX_FEED_PAGES):
+                conn.request(
+                    "GET",
+                    f"{manifest.route}/api/events?after={current}&limit={_FEED_PAGE}",
+                )
+                response = conn.getresponse()
+                if response.status != 200:
+                    raise ValueError("producer feed unavailable")
+                body = _read_feed_json(response)
+                page_events, next_after, has_more = _validate_feed_page(
+                    body,
+                    after=current,
+                    validate_row=validate_row,
+                    to_event=to_event,
+                )
+                collected.extend(page_events)
+                current = next_after
+                if not has_more:
+                    return collected, current
+            raise ValueError("producer feed exceeded page limit")
+    except (
+        OSError,
+        http.client.HTTPException,
+        KeyError,
+        TypeError,
+        ValueError,
+        UnicodeError,
+        OverflowError,
+        RecursionError,
+    ):
+        _LOG.warning(warning_message)
+        return [], after
+
+
+def _poll_pages(after: int) -> tuple[list[Event], int]:
+    return _poll_producer_feed(
+        manifest_path=_ARTIFACTS_MANIFEST,
+        after=after,
+        validate_row=validate_page_event,
+        to_event=_page_to_activity_event,
+        warning_message="skipping pages activity: could not read pages events",
+    )
+
+
+def _poll_boards(after: int) -> tuple[list[Event], int]:
+    return _poll_producer_feed(
+        manifest_path=_BOARD_MANIFEST,
+        after=after,
+        validate_row=validate_board_event,
+        to_event=_board_to_activity_event,
+        warning_message="skipping board activity: could not read board events",
+    )
+
+
 def _diff(
     dashboard: dict, free_pct: float, threshold: float, previous: dict | None, now: str
 ) -> tuple[list[Event], dict]:
@@ -482,4 +886,13 @@ def poll(cursor: str | None) -> tuple[list[Event], str | None]:
     task_events, next_cursor["tasks_after"] = _poll_tasks(
         previous.get("tasks_after", 0) if previous else 0
     )
-    return events + task_events, json.dumps(next_cursor, separators=(",", ":"))
+    page_events, next_cursor["pages_after"] = _poll_pages(
+        previous.get("pages_after", 0) if previous else 0
+    )
+    board_events, next_cursor["boards_after"] = _poll_boards(
+        previous.get("boards_after", 0) if previous else 0
+    )
+    return (
+        events + task_events + page_events + board_events,
+        json.dumps(next_cursor, separators=(",", ":")),
+    )

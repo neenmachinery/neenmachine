@@ -1,9 +1,11 @@
 import json
 import re
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from hashlib import sha256
 from io import BytesIO
+from threading import Barrier
 from zipfile import ZipFile
 
 import pytest
@@ -314,6 +316,54 @@ def test_retention_prunes_oldest_versions(client, monkeypatch):
         ("put", "/from-artifact", {"json": {"artifact_id": "a", "note": "x" * 501}}),
         ("put", "/from-folder", {"json": {"folder_id": "f", "note": "\u202e"}}),
         ("put", "/from-folder", {"json": {"folder_id": "f", "title": "t"}}),
+        (
+            "put",
+            "",
+            {"params": {"if_current": "0"}, "files": {"file": ("x.html", b"x")}},
+        ),
+        (
+            "put",
+            "",
+            {"params": {"if_current": "-1"}, "files": {"file": ("x.html", b"x")}},
+        ),
+        (
+            "put",
+            "",
+            {
+                "params": {"if_current": str(2**31)},
+                "files": {"file": ("x.html", b"x")},
+            },
+        ),
+        (
+            "put",
+            "",
+            {"params": {"if_current": "abc"}, "files": {"file": ("x.html", b"x")}},
+        ),
+        (
+            "put",
+            "",
+            {"params": {"if_current": ""}, "files": {"file": ("x.html", b"x")}},
+        ),
+        (
+            "put",
+            "/from-artifact",
+            {"params": {"if_current": "0"}, "json": {"artifact_id": "a"}},
+        ),
+        (
+            "put",
+            "/from-artifact",
+            {"params": {"if_current": str(2**31)}, "json": {"artifact_id": "a"}},
+        ),
+        (
+            "put",
+            "/from-folder",
+            {"params": {"if_current": "0"}, "json": {"folder_id": "f"}},
+        ),
+        (
+            "put",
+            "/from-folder",
+            {"params": {"if_current": str(2**31)}, "json": {"folder_id": "f"}},
+        ),
         ("post", "/versions/1/restore", {"json": {"note": "ok", "extra": 1}}),
         ("post", "/versions/1/restore", {"json": {"if_current": "1"}}),
         ("post", "/versions/1/restore", {"json": {"if_current": 0}}),
@@ -445,3 +495,133 @@ def test_previous_release_on_new_schema_then_startup_reconcile(monkeypatch, tmp_
         assert db.execute(
             "SELECT last_version FROM pages WHERE id = ?", (kept,)
         ).fetchone() == (4,)
+
+
+def test_replace_if_current_matches_once_and_rejects_stale(client):
+    first = client.post(_PAGES, files={"file": ("p.html", b"v1")}).json()
+    id = first["id"]
+    url = f"{_PAGES}/{id}"
+
+    matched = client.put(
+        url, params={"if_current": 1}, files={"file": ("p.html", b"v2")}
+    )
+    assert matched.status_code == 200, matched.text
+    assert matched.json()["version"] == 2
+    assert served(client, current_token(id)) == b"v2"
+
+    facts_before = client.get(url).json()
+    versions_before = client.get(f"{url}/versions").json()
+    token_before = current_token(id)
+    events_before = client.get("/artifacts/api/events").json()["events"]
+
+    stale_body = b"stale-replacement-body"
+    stale = client.put(
+        url, params={"if_current": 1}, files={"file": ("p.html", stale_body)}
+    )
+    assert stale.status_code == 409, stale.text
+    assert stale.json() == {"detail": "the page changed"}
+    assert client.get(url).json() == facts_before
+    assert client.get(f"{url}/versions").json() == versions_before
+    assert current_token(id) == token_before
+    assert served(client, token_before) == b"v2"
+    assert client.get("/artifacts/api/events").json()["events"] == events_before
+    stale_sha = sha256(stale_body).hexdigest()
+    assert not blob(stale_sha).exists() and not referenced(stale_sha)
+
+    # Upper valid bound is accepted as an integer and conflicts when higher than current.
+    max_bound = client.put(
+        url, params={"if_current": 2**31 - 1}, files={"file": ("p.html", b"v-max")}
+    )
+    assert max_bound.status_code == 409 and max_bound.json() == {
+        "detail": "the page changed"
+    }
+
+    # Missing page still returns 404 when if_current is supplied.
+    missing = client.put(
+        f"{_PAGES}/missing",
+        params={"if_current": 1},
+        files={"file": ("p.html", b"missing")},
+    )
+    assert missing.status_code == 404
+
+    # Omitted if_current remains unconditional.
+    unconditional = client.put(url, files={"file": ("p.html", b"v3")})
+    assert unconditional.status_code == 200, unconditional.text
+    assert unconditional.json()["version"] == 3
+
+
+def test_replace_if_current_all_three_sources(client):
+    page = client.post(_PAGES, files={"file": ("p.html", b"v1")}).json()
+    id = page["id"]
+    url = f"{_PAGES}/{id}"
+
+    art = client.post(
+        "/artifacts/api/files", files={"file": ("art.html", b"from-artifact")}
+    )
+    assert art.status_code == 201, art.text
+    artifact_id = art.json()["id"]
+
+    folder = client.post("/artifacts/api/folders", json={"name": "bundle"})
+    assert folder.status_code == 201, folder.text
+    folder_id = folder.json()["id"]
+    folder_file = client.post(
+        "/artifacts/api/files",
+        params={"folder": folder_id},
+        files={"file": ("index.html", b"from-folder")},
+    )
+    assert folder_file.status_code == 201, folder_file.text
+
+    sources = [
+        ("", {"files": {"file": ("up.html", b"from-upload")}}, b"from-upload"),
+        ("/from-artifact", {"json": {"artifact_id": artifact_id}}, b"from-artifact"),
+        ("/from-folder", {"json": {"folder_id": folder_id}}, b"from-folder"),
+    ]
+    for expected_version, (suffix, kwargs, expected_body) in enumerate(
+        sources, start=1
+    ):
+        facts_before = client.get(url).json()
+        versions_before = client.get(f"{url}/versions").json()
+        token_before = current_token(id)
+        events_before = client.get("/artifacts/api/events").json()["events"]
+
+        stale = client.put(
+            url + suffix, params={"if_current": expected_version + 1}, **kwargs
+        )
+        assert stale.status_code == 409, stale.text
+        assert stale.json() == {"detail": "the page changed"}
+        assert client.get(url).json() == facts_before
+        assert client.get(f"{url}/versions").json() == versions_before
+        assert current_token(id) == token_before
+        assert client.get("/artifacts/api/events").json()["events"] == events_before
+
+        ok = client.put(url + suffix, params={"if_current": expected_version}, **kwargs)
+        assert ok.status_code == 200, ok.text
+        assert ok.json()["version"] == expected_version + 1
+        assert served(client, current_token(id)) == expected_body
+
+
+def test_replace_if_current_concurrent_race(client):
+    page = client.post(_PAGES, files={"file": ("p.html", b"v1")}).json()
+    id = page["id"]
+    url = f"{_PAGES}/{id}"
+    barrier = Barrier(2, timeout=5)
+
+    def send(body: bytes):
+        barrier.wait()
+        return client.put(
+            url, params={"if_current": 1}, files={"file": ("p.html", body)}
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(send, [b"winner-a", b"winner-b"], timeout=10))
+
+    statuses = sorted(response.status_code for response in responses)
+    assert statuses == [200, 409]
+    ok = next(r for r in responses if r.status_code == 200)
+    conflict = next(r for r in responses if r.status_code == 409)
+    assert ok.json()["version"] == 2
+    assert conflict.json() == {"detail": "the page changed"}
+    assert [v["version"] for v in client.get(f"{url}/versions").json()] == [2, 1]
+    events = client.get("/artifacts/api/events").json()["events"]
+    assert [e["kind"] for e in events] == ["page_published", "page_updated"]
+    assert served(client, current_token(id)) in (b"winner-a", b"winner-b")

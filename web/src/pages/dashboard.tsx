@@ -72,7 +72,7 @@ function ServicePanel({ service, revision }: { service: Service | undefined; rev
   )
 }
 
-const serviceGlyph: Record<string, string> = { activity: 'audio', agent: 'terminal', artifacts: 'folder', board: 'table', dashboard: 'terminal', relay: 'open-page', tasks: 'done' }
+const serviceGlyph: Record<string, string> = { activity: 'audio', agent: 'terminal', artifacts: 'folder', board: 'table', dashboard: 'terminal', documents: 'file', relay: 'open-page', tasks: 'done' }
 
 const groupHeading = 'm-0 flex h-[48px] items-center bg-toolbar px-[16px] font-mono text-sm font-semibold'
 

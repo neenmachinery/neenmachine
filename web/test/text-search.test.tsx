@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
+import { continueShelf } from '../src/pages/pageFilters'
 import { maxTextQuery, pageWrites, readPageLibrary, usePages, usePageState, useTextSearch, useUnsavedOpens } from '../src/pages/pagesQuery'
 import { useGlobals } from './globals'
 
@@ -170,10 +171,21 @@ type OpenScenario = {
   patch: (item?: typeof first, reopen?: boolean) => Promise<(ok?: boolean) => Promise<void>>
   read: () => (result?: 'abort' | 'fail') => Promise<string | null | undefined>
   markers: (...ids: string[]) => void
+  shelf: () => string[]
   savedTime: () => string | null | undefined
 }
 
 test.each<[string, (scenario: OpenScenario) => Promise<void>]>([
+  ['pending open appears in Continue before the server saves it', async ({ patch, read, shelf, savedTime }) => {
+    const save = await patch()
+    expect(shelf()).toEqual([first.id])
+    expect(savedTime()).toBeNull()
+    expect(await read()()).toBeNull()
+    expect(shelf()).toEqual([first.id])
+    await save(true)
+    expect(savedTime()).toBe(savedAt)
+    expect(shelf()).toEqual([first.id])
+  }],
   ['failed open then successful read uses server truth even after a lost PATCH reply', async ({ patch, read, markers }) => {
     await (await patch())()
     markers(first.id)
@@ -235,7 +247,7 @@ test.each<[string, (scenario: OpenScenario) => Promise<void>]>([
     await read()()
     markers()
   }],
-])('failed-open markers: %s', async (_name, scenario) => {
+])('open markers: %s', async (_name, scenario) => {
   const saved = globalThis.fetch
   const server = [first, second].map(item => ({ ...item, last_opened_at: null as string | null }))
   let get: Promise<Response> | undefined
@@ -309,6 +321,9 @@ test.each<[string, (scenario: OpenScenario) => Promise<void>]>([
       patch,
       read,
       markers: (...ids) => expect([...unsaved.keys()].sort()).toEqual(ids.sort()),
+      shelf: () => continueShelf((library.data ?? []).map(page => ({
+        ...page, last_opened_at: unsaved.get(page.id)?.at ?? page.last_opened_at,
+      }))).map(page => page.id),
       savedTime: () => library.data?.[0]?.last_opened_at,
     })
   } finally {

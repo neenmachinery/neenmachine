@@ -379,7 +379,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // A fine pointer shows the bar only with a selection; touch keeps `select`.
         assert.equal(await page.getByRole('group', { name: 'selection', exact: true }).isVisible(), touch, 'idle bar only on touch')
         const height = (await row(1).locator('..').boundingBox()).height
-        if (!touch) assert.equal(height, 49, "direction A single-line desktop row")
+        // Direction A single-line desktop ticket rows keep their 47 px desktop rhythm (NM-258).
+        if (!touch) assert.equal(height, 47, "direction A single-line desktop row")
         if (touch) {
           await selected(0)
           // The empty count stays rendered, so screen readers have the live region before its first change.

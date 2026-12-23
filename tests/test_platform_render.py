@@ -14,10 +14,41 @@ from pathlib import Path
 import pytest
 from nm_core.config import log_dir
 from nm_core.manifest import LOOPBACK, Manifest
+from nm_core.pages import isolation_headers
 from nm_platform.cli import REPO, Jobs
 from nm_platform.render import caddyfile, service_plist
 from nm_platform.scaffold import create, register
 from nm_platform.scratch import scratch_gateway
+
+
+def parse_csp(header: str) -> dict[str, set[str]]:
+    directives: dict[str, set[str]] = {}
+    for part in header.split(";"):
+        tokens = part.strip().split()
+        if not tokens:
+            continue
+        name = tokens[0]
+        assert name not in directives, f"duplicate CSP directive: {name}"
+        directives[name] = set(tokens[1:])
+    return directives
+
+
+def assert_main_origin_csp(header: str, *, pages_origin: str | None = None) -> None:
+    directives = parse_csp(header)
+    expected_frames = {"'self'"} | ({pages_origin} if pages_origin else set())
+    assert directives.get("default-src") == {"'self'"}
+    assert directives.get("script-src") == {"'self'"}
+    assert directives.get("style-src") == {"'self'", "'unsafe-inline'"}
+    assert directives.get("img-src") == {"'self'", "data:", "blob:"}
+    assert directives.get("font-src") == {"'self'", "data:", "blob:"}
+    assert directives.get("media-src") == {"'self'", "blob:"}
+    assert directives.get("connect-src") == {"'self'"}
+    assert directives.get("worker-src") == {"'self'", "blob:"}
+    assert directives.get("frame-src") == expected_frames
+    assert directives.get("object-src") == {"'none'"}
+    assert directives.get("base-uri") == {"'none'"}
+    assert directives.get("form-action") == {"'self'"}
+    assert directives.get("frame-ancestors") == {"'self'"}
 
 
 def test_scaffold_generates_formatted_app_and_registered_page(tmp_path):
@@ -54,16 +85,24 @@ def test_gateway_proxies_only_service_api_before_web_app(tmp_path):
         tmp_path / "checkout with spaces",
     )
     caddy_log = json.dumps(str(log_dir() / "caddy.log"), ensure_ascii=False)
-    assert config.startswith(
+    prefix = (
         "{\n\tauto_https off\n\tadmin off\n"
         f"\tlog {{\n\t\toutput file {caddy_log} {{\n"
         "\t\t\troll_size 5MiB\n\t\t\troll_keep 3\n\t\t}\n"
         "\t\tformat filter {\n\t\t\twrap json\n"
+        "\t\t\trequest>uri delete\n"
         "\t\t\trequest>headers>Tailscale-User-Login delete\n"
         "\t\t\trequest>headers>Tailscale-User-Name delete\n"
         "\t\t\trequest>headers>Tailscale-User-Profile-Pic delete\n\t\t}\n\t}\n}\n\n"
         "http://:8080 {\n\tbind 127.0.0.1\n"
-        "\theader Content-Security-Policy \"frame-ancestors 'self'\"\n"
+    )
+    assert config.startswith(prefix)
+    header_line, rest = config.removeprefix(prefix).split("\n", 1)
+    assert header_line.startswith("\theader Content-Security-Policy ")
+    assert_main_origin_csp(
+        json.loads(header_line.removeprefix("\theader Content-Security-Policy "))
+    )
+    assert rest.startswith(
         "\t@encodable not path /artifacts/api/files/*/raw\n"
         "\tencode @encodable zstd gzip\n\troute {\n"
     )
@@ -202,18 +241,21 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
                 gzip = {"Accept-Encoding": "gzip"}
                 status, headers = request("/artifacts/api/files", gzip)
                 assert (status, headers["Content-Encoding"]) == (200, "gzip")
-                framing = ["frame-ancestors 'self'"]
-                assert headers.get_all("Content-Security-Policy") == framing
+                policies = headers.get_all("Content-Security-Policy")
+                assert policies and len(policies) == 1
+                assert_main_origin_csp(
+                    policies[0], pages_origin="https://pages.test:10000"
+                )
+                main_policy = policies[0]
                 # A full raw download keeps its size and range support.
                 status, headers = request("/artifacts/api/files/7/raw", gzip)
                 assert status == 200 and "Content-Encoding" not in headers
                 assert headers["Content-Length"] == str(len(text))
                 assert headers["Accept-Ranges"] == "bytes"
                 # The upstream policy is kept next to the gateway's.
-                assert sorted(headers.get_all("Content-Security-Policy")) == [
-                    *framing,
-                    "sandbox",
-                ]
+                assert sorted(headers.get_all("Content-Security-Policy")) == sorted(
+                    [main_policy, "sandbox"]
+                )
                 status, received = request(probe, denied, port=pages_port)
                 assert status == 200
                 assert received["Referrer-Policy"] == "no-referrer"
@@ -364,6 +406,54 @@ def test_jobs_up_restarts_unchanged_running_service(tmp_path, monkeypatch):
     assert calls == [("kickstart", "-k", f"gui/{os.getuid()}/{label}")]
 
 
+def test_caddyfile_redacts_request_uri_and_preserves_method_host_and_identity_filters(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("NM_PAGES_ORIGIN", "https://pages.test:10000")
+    expected_filter = (
+        "\t\tformat filter {\n"
+        "\t\t\twrap json\n"
+        "\t\t\trequest>uri delete\n"
+        "\t\t\trequest>headers>Tailscale-User-Login delete\n"
+        "\t\t\trequest>headers>Tailscale-User-Name delete\n"
+        "\t\t\trequest>headers>Tailscale-User-Profile-Pic delete\n"
+        "\t\t}\n"
+    )
+    configs = [
+        caddyfile([manifest("documents", "/documents", 8104)], 8080, tmp_path),
+        caddyfile([manifest("hello", "/hello", 8101)], 8080, tmp_path),
+        caddyfile([manifest("artifacts", "/artifacts", 8102)], 8080, tmp_path),
+    ]
+    for config in configs:
+        assert expected_filter in config
+        assert "request>method" not in config
+        assert "request>host" not in config
+    assert "\t\texclude http.log.error.pages\n" in configs[2]
+
+    if CADDY is not None:
+        result = subprocess.run(
+            [CADDY, "adapt", "--config", "-", "--adapter", "caddyfile"],
+            input=configs[0],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert result.returncode == 0, result.stderr
+        adapted = json.loads(result.stdout)
+        encoder = adapted["logging"]["logs"]["default"]["encoder"]
+        assert encoder == {
+            "format": "filter",
+            "wrap": {"format": "json"},
+            "fields": {
+                "request>uri": {"filter": "delete"},
+                "request>headers>Tailscale-User-Login": {"filter": "delete"},
+                "request>headers>Tailscale-User-Name": {"filter": "delete"},
+                "request>headers>Tailscale-User-Profile-Pic": {"filter": "delete"},
+            },
+        }
+
+
 @pytest.mark.skipif(CADDY is None, reason="caddy is not installed")
 def test_caddy_log_omits_tailnet_identity_on_upstream_errors(tmp_path):
     identity = {
@@ -377,7 +467,11 @@ def test_caddy_log_omits_tailnet_identity_on_upstream_errors(tmp_path):
     with scratch_gateway([manifest("hello", "/hello", dead)], tmp_path) as gateway:
         connection = HTTPConnection(LOOPBACK, gateway.port, timeout=2)
         try:
-            connection.request("GET", "/hello/api/status", headers=identity)
+            connection.request(
+                "GET",
+                "/hello/api/status?token=secret-token-value",
+                headers={"Host": "gateway.example.test", **identity},
+            )
             assert connection.getresponse().status == 502
         finally:
             connection.close()
@@ -387,6 +481,186 @@ def test_caddy_log_omits_tailnet_identity_on_upstream_errors(tmp_path):
         ):
             assert time.monotonic() < deadline, text
             time.sleep(0.05)
-    assert "/hello/api/status" in text
+    entries = [json.loads(line) for line in text.splitlines() if '"status":502' in line]
+    assert entries, text
+    req = entries[-1]["request"]
+    assert req["method"] == "GET"
+    assert req["host"] == "gateway.example.test"
+    assert "uri" not in req
+    assert "/hello/api/status" not in text
+    assert "secret-token-value" not in text
     leaked = [value for value in identity.values() if value in text]
     assert not leaked, text
+
+
+@pytest.mark.skipif(CADDY is None, reason="caddy is not installed")
+def test_caddy_error_log_omits_request_uri_query_and_preserves_method_host(tmp_path):
+    canary = "imsg-private-external-id-canary-9981"
+    identity = {
+        "Tailscale-User-Login": "fixture-login@example.test",
+        "Tailscale-User-Name": "Fixture Name",
+        "Tailscale-User-Profile-Pic": "https://example.test/fixture-picture.png",
+    }
+    with socket.socket() as sock:  # a closed loopback port: a dead upstream
+        sock.bind((LOOPBACK, 0))
+        dead = sock.getsockname()[1]
+    with scratch_gateway(
+        [manifest("documents", "/documents", dead)], tmp_path
+    ) as gateway:
+        connection = HTTPConnection(LOOPBACK, gateway.port, timeout=2)
+        try:
+            connection.request(
+                "POST",
+                f"/documents/api/documents?source=imessage&external_id={canary}",
+                headers={"Host": "vault.example.test", **identity},
+            )
+            assert connection.getresponse().status == 502
+        finally:
+            connection.close()
+        deadline = time.monotonic() + 5
+        while '"status":502' not in (
+            text := gateway.log.read_text() if gateway.log.exists() else ""
+        ):
+            assert time.monotonic() < deadline, text
+            time.sleep(0.05)
+    entries = [json.loads(line) for line in text.splitlines() if '"status":502' in line]
+    assert entries, text
+    req = entries[-1]["request"]
+    assert req["method"] == "POST"
+    assert req["host"] == "vault.example.test"
+    assert "uri" not in req
+    assert canary not in text
+    assert "external_id" not in text
+    assert "/documents/api/documents" not in text
+    for header_name in (
+        "Tailscale-User-Login",
+        "Tailscale-User-Name",
+        "Tailscale-User-Profile-Pic",
+    ):
+        assert header_name not in req.get("headers", {})
+    leaked = [value for value in identity.values() if value in text]
+    assert not leaked, text
+    stderr_text = (tmp_path / "caddy.err.log").read_text()
+    assert canary not in stderr_text
+    assert not any(value in stderr_text for value in identity.values()), stderr_text
+
+
+@pytest.mark.skipif(CADDY is None, reason="caddy is not installed")
+def test_gateway_sets_main_origin_csp_and_keeps_pages_and_kit_isolated(
+    tmp_path, monkeypatch
+):
+    pages_origin = "https://pages.test:10000"
+    app_origin = "https://pages.test"
+    monkeypatch.setenv("NM_PAGES_ORIGIN", pages_origin)
+    seen: list[tuple[str, str | None]] = []
+
+    class Upstream(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Tailscale-User-Login")))
+            payload = b"ok"
+            self.send_response(200)
+            if self.path.endswith("/raw"):
+                self.send_header("Content-Security-Policy", "sandbox")
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format, *args):
+            return
+
+    def get(path: str, *, port: int, headers: dict[str, str] | None = None):
+        connection = HTTPConnection(LOOPBACK, port, timeout=2)
+        try:
+            connection.request(
+                "GET",
+                path,
+                headers={"Host": "pages.test", **(headers or {})},
+            )
+            response = connection.getresponse()
+            body = response.read()
+            return response.status, response.headers, body
+        finally:
+            connection.close()
+
+    root = tmp_path / "app"
+    (root / "web/dist/assets").mkdir(parents=True)
+    (root / "web/dist/index.html").write_text("<!doctype html><div id='root'></div>")
+    (root / "web/dist/assets/entry.js").write_text("console.log('ok');")
+    shutil.copytree(REPO / "web/kit", root / "web/kit")
+
+    with (
+        HTTPServer((LOOPBACK, 0), Upstream) as dashboard_upstream,
+        HTTPServer((LOOPBACK, 0), Upstream) as artifacts_upstream,
+    ):
+        threads = [
+            threading.Thread(target=server.serve_forever)
+            for server in (dashboard_upstream, artifacts_upstream)
+        ]
+        for thread in threads:
+            thread.start()
+        try:
+            manifests = [
+                manifest("dashboard", "/", dashboard_upstream.server_port),
+                manifest("artifacts", "/artifacts", artifacts_upstream.server_port),
+            ]
+            with scratch_gateway(manifests, root) as gateway:
+                for path in ("/", "/tasks", "/activity/42", "/assets/entry.js"):
+                    status, headers, _ = get(path, port=gateway.port)
+                    assert status == 200, path
+                    policies = headers.get_all("Content-Security-Policy")
+                    assert policies and len(policies) == 1, (path, policies)
+                    assert_main_origin_csp(policies[0], pages_origin=pages_origin)
+
+                # Main-origin API preserves Tailscale identity headers and adds CSP.
+                identity = {"Tailscale-User-Login": "alice@example.test"}
+                status, headers, _ = get(
+                    "/api/services", port=gateway.port, headers=identity
+                )
+                assert status == 200
+                assert seen[-1] == ("/api/services", "alice@example.test")
+                assert_main_origin_csp(
+                    headers["Content-Security-Policy"], pages_origin=pages_origin
+                )
+
+                # Raw artifact keeps its upstream `sandbox` alongside main-origin CSP.
+                status, headers, _ = get(
+                    "/artifacts/api/files/7/raw", port=gateway.port
+                )
+                assert status == 200
+                policies = headers.get_all("Content-Security-Policy")
+                assert policies and len(policies) == 2 and "sandbox" in policies
+                main_policy = next(policy for policy in policies if policy != "sandbox")
+                assert_main_origin_csp(main_policy, pages_origin=pages_origin)
+
+                # Separate pages listener and `/_kit/v2/` keep only pages isolation CSP.
+                expected_pages_csp = isolation_headers(pages_origin, app_origin)[
+                    "Content-Security-Policy"
+                ]
+                status, headers, _ = get(
+                    "/p/demo/", port=gateway.pages_port, headers=identity
+                )
+                assert status == 200
+                assert seen[-1] == ("/p/demo/", None)
+                assert headers.get_all("Content-Security-Policy") == [
+                    expected_pages_csp
+                ]
+                assert (
+                    "frame-ancestors 'self'" not in headers["Content-Security-Policy"]
+                )
+
+                for kit_path in (
+                    "/_kit/v2/nm-page.css",
+                    "/_kit/v2/fonts/IoskeleyMono-Regular.woff2",
+                ):
+                    status, headers, _ = get(kit_path, port=gateway.pages_port)
+                    assert status == 200, kit_path
+                    assert headers.get_all("Content-Security-Policy") == [
+                        expected_pages_csp
+                    ]
+                    assert headers["Access-Control-Allow-Origin"] == "null"
+        finally:
+            for server in (dashboard_upstream, artifacts_upstream):
+                server.shutdown()
+            for thread in threads:
+                thread.join()

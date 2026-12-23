@@ -806,7 +806,9 @@ def test_canonical_surface_and_schema(client, monkeypatch):
             for r in db.execute(
                 "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             )
-        } - set(runs.SCHEMA_OBJECTS) == set(storage.ELEMENT_TABLES)
+        } - set(runs.SCHEMA_OBJECTS) == set(storage.ELEMENT_TABLES) | {
+            "activity_events"
+        }
 
 
 @pytest.mark.parametrize(

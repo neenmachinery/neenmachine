@@ -45,6 +45,9 @@ LOG = Path.home() / "Library/Logs/nm-sync.log"
 # A run exits at once when the last full success is newer than this.
 RUN_AFTER_HOURS = 20
 PASSES = ("upload", "free", "worktrees")
+RETRY_DELAYS = (4, 8, 16, 32)  # 5 tries over 60 s
+RETRYABLE_STATUSES = frozenset({502, 503, 504})
+RETRYABLE_METHODS = frozenset({"GET", "HEAD", "DELETE"})
 CHUNK = 1024 * 1024
 SCAN_BYTES = 8 * 1024 * 1024
 # A file is freed only when it and every entry in its unit are older than this.
@@ -380,47 +383,64 @@ class Server:
     ):
         """Return (status, JSON body or None); raise Failure when unreachable.
 
-        With a sink, a 200 body is passed to it in chunks instead.
+        Retries idempotent methods with replayable bodies on connection errors
+        and HTTP 502/503/504 with bounded backoff; never retries POST or after
+        delivering bytes to a sink. With a sink, a 200 body is passed to it in
+        chunks instead.
         """
         url = base_path + path + (f"?{urlencode(query)}" if query else "")
         headers = {"Accept": "application/json", **(headers or {})}
         if payload is not None:
             body = json.dumps(payload).encode()
             headers["Content-Type"] = "application/json"
-        # Servers close idle keep-alive sockets (uvicorn after 5 s); never write to one.
-        if self.connection is not None and time.monotonic() - self.last_used > 2:
-            self.close()
-        if self.connection is None:
-            self.connection = self.connection_class(
-                self.host, self.port, timeout=timeout
-            )
-        try:
-            self.connection.request(method, url, body=body, headers=headers)
-            response = self.connection.getresponse()
-            if sink is not None and response.status == 200:
-                while chunk := response.read(CHUNK):
-                    sink(chunk)
-                raw = b""
-            else:
-                raw = response.read()
-        except (OSError, http.client.HTTPException):
-            self.close()
-            raise Failure(
-                6,
-                "unreachable",
-                f"cannot reach {self.server}.",
-                "connect to the tailnet and retry.",
-            ) from None
-        except Changed:
-            self.close()
-            raise
-        self.last_used = time.monotonic()
-        if response.will_close:
-            self.close()
-        try:
-            return response.status, json.loads(raw) if raw else None
-        except ValueError:
-            return response.status, None
+        can_retry = method.upper() in RETRYABLE_METHODS and (
+            body is None or isinstance(body, (bytes, bytearray, memoryview, str))
+        )
+        delays = RETRY_DELAYS if can_retry else ()
+        for attempt in range(len(delays) + 1):
+            # Servers close idle keep-alive sockets (uvicorn after 5 s); never write to one.
+            if self.connection is not None and time.monotonic() - self.last_used > 2:
+                self.close()
+            sank = False
+            try:
+                if self.connection is None:
+                    self.connection = self.connection_class(
+                        self.host, self.port, timeout=timeout
+                    )
+                self.connection.request(method, url, body=body, headers=headers)
+                response = self.connection.getresponse()
+                if sink is not None and response.status == 200:
+                    while chunk := response.read(CHUNK):
+                        sank = True
+                        sink(chunk)
+                    raw = b""
+                else:
+                    raw = response.read()
+            except (OSError, http.client.HTTPException):
+                self.close()
+                if not sank and attempt < len(delays):
+                    time.sleep(delays[attempt])
+                    continue
+                raise Failure(
+                    6,
+                    "unreachable",
+                    f"cannot reach {self.server}.",
+                    "connect to the tailnet and retry.",
+                ) from None
+            except Changed:
+                self.close()
+                raise
+            if response.status in RETRYABLE_STATUSES and attempt < len(delays):
+                self.close()
+                time.sleep(delays[attempt])
+                continue
+            self.last_used = time.monotonic()
+            if response.will_close:
+                self.close()
+            try:
+                return response.status, json.loads(raw) if raw else None
+            except ValueError:
+                return response.status, None
 
     def listing(self, query):
         status, data = self.request("GET", "/files", query=query)

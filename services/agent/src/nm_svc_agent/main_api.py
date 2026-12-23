@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
 from nm_core.agent import socket_path
 from nm_core.config import data_dir
+from nm_core.db import DatabaseBusy
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -28,7 +29,7 @@ from pydantic import (
     model_validator,
 )
 
-from . import audit, mcp_servers, watchers
+from . import audit, improvements, mcp_servers, personal_manager, watchers
 from .accounts import ACCOUNT_ID
 from .context import ContextError, ContextRef
 from .main_service import MainThreadService
@@ -83,6 +84,16 @@ class MainRoute(APIRoute):
                 return _error(exc.status, exc.code, exc.detail)
             except StopRefused as exc:
                 return _error(409, exc.code, STOP[exc.code])
+            except personal_manager.PersonalManagerError as exc:
+                return _error(_PERSONAL_STATUS[exc.code], exc.code, exc.detail)
+            except DatabaseBusy as exc:
+                return _error(
+                    503,
+                    "database_busy",
+                    str(exc),
+                    retryable=True,
+                    headers={"Retry-After": "1"},
+                )
 
         return route
 
@@ -466,6 +477,19 @@ _STORE_STATUS = {
     "not_found": 404,
     "conflict": 409,
 }
+_PERSONAL_STATUS = {
+    "invalid_params": 422,
+    "invalid_date": 422,
+    "text_too_long": 422,
+    "unsupported_control": 422,
+    "prohibited_content": 422,
+    "not_found": 404,
+    "conflict": 409,
+    "create_id_consumed": 410,
+    "ambiguous_target": 409,
+    "invalid_state": 409,
+    "limit": 409,
+}
 
 
 def _page(rows, limit):
@@ -511,9 +535,11 @@ def _validated(model, value):
         raise Problem(422, "invalid", watchers.refusal(exc)) from None
 
 
-async def _operator_write(request: Request, tool, summary, effect):
-    """Run one operator write on the watcher store with the agent writes'
-    audit shape: `dispatched` commits before the effect, `result` after."""
+async def _operator_write(
+    request: Request, tool, summary, effect, *, read_after="the watcher"
+):
+    """Run one operator write with the agent writes' audit shape:
+    `dispatched` commits before the effect, `result` after."""
     thread = service(request).thread
     id = uuid4().hex
     scope = (thread.conversation_id, "operator", "web")
@@ -541,8 +567,20 @@ async def _operator_write(request: Request, tool, summary, effect):
     except watchers.WatcherError as exc:
         result = "stale" if exc.code == "conflict" else "failed"
         raise Problem(_STORE_STATUS[exc.code], exc.code, str(exc)) from None
+    except personal_manager.PersonalManagerError as exc:
+        result = "stale" if exc.code == "conflict" else "failed"
+        raise Problem(_PERSONAL_STATUS[exc.code], exc.code, exc.detail) from None
+    except DatabaseBusy as exc:
+        result = "failed"
+        raise Problem(
+            503,
+            "database_busy",
+            str(exc),
+            metadata={"retryable": True},
+            retry_after=1,
+        ) from None
     finally:
-        text = audit.result_summary(result, "the watcher")
+        text = audit.result_summary(result, read_after)
         await thread._db(row("result", text, result), write=True)
 
 
@@ -654,4 +692,337 @@ async def watch_hits(limit: HitLimit = 50, before: HitBefore = None):
     event to main-thread event."""
     return _page(
         await asyncio.to_thread(watchers.hits, before=before, limit=limit), limit
+    )
+
+
+# Self-improvement read API (NM-265 S2): read-only review of corrections, inert
+# proposals, saved batches, evidence, and append-only transitions.
+ImprovementLimit = Annotated[int, Query(ge=1, le=improvements.MAX_PAGE_LIMIT)]
+ImprovementBefore = Annotated[int | None, Query(ge=1, le=2**63 - 1)]
+ProposalId = Annotated[str, Path(pattern=improvements.PROPOSAL_ID_PATTERN)]
+BatchId = Annotated[str, Path(pattern=improvements.BATCH_ID_PATTERN)]
+
+
+async def _improvement_read(fn, *args, **kwargs):
+    try:
+        return await asyncio.to_thread(fn, *args, **kwargs)
+    except improvements.ImprovementError as exc:
+        status_code = 404 if exc.code == "not_found" else 422
+        raise Problem(status_code, exc.code, str(exc)) from None
+
+
+@router.get("/improvements")
+async def improvement_list(
+    state: Annotated[improvements.ProposalState | None, Query()] = None,
+    target_kind: Annotated[improvements.TargetKind | None, Query()] = None,
+    limit: ImprovementLimit = 20,
+    before: ImprovementBefore = None,
+):
+    """List improvement proposals newest first with filter counts and cursor."""
+    return await _improvement_read(
+        improvements.list_proposals,
+        state=state,
+        target_kind=target_kind,
+        limit=limit,
+        before=before,
+    )
+
+
+@router.get("/improvements/proposals/{id}")
+async def improvement_get(
+    id: ProposalId,
+    transitions_before: ImprovementBefore = None,
+):
+    """Read one improvement proposal with evidence, diff, batch, PR, and transitions."""
+    detail = await _improvement_read(
+        improvements.get_proposal, id, transitions_before=transitions_before
+    )
+    if detail is None:
+        raise Problem(404, "not_found", "Improvement proposal not found.")
+    return detail
+
+
+@router.get("/improvements/batches")
+async def improvement_batches(
+    limit: ImprovementLimit = 20, before: ImprovementBefore = None
+):
+    """List saved improvement review batches newest first."""
+    return await _improvement_read(
+        improvements.list_batches, limit=limit, before=before
+    )
+
+
+@router.get("/improvements/batches/{id}")
+async def improvement_batch(id: BatchId):
+    """Read the newest (`current`) or named improvement review batch."""
+    batch = await _improvement_read(improvements.get_batch, id)
+    if batch is None:
+        raise Problem(404, "not_found", "Improvement batch not found.")
+    return batch
+
+
+@router.get("/improvements/review")
+async def improvement_review_plan():
+    """Read the host's selected evidence for the next draft."""
+    return await _improvement_read(improvements.prepare_review)
+
+
+@router.get("/improvements/corrections")
+async def improvement_corrections(
+    state: Annotated[improvements.CorrectionState | None, Query()] = None,
+    source: Annotated[improvements.Source | None, Query()] = None,
+    area: Annotated[improvements.Area | None, Query()] = None,
+    limit: ImprovementLimit = 20,
+    before: ImprovementBefore = None,
+):
+    """List recorded improvement corrections newest first, bounded."""
+    return await _improvement_read(
+        improvements.list_corrections_page,
+        state=state,
+        source=source,
+        area=area,
+        limit=limit,
+        before=before,
+    )
+
+
+# Personal manager (NM-267): thin HTTP adapters over `personal_manager`. All
+# validation, CAS checks, and SQLite transactions live in that module; operator
+# writes use fixed content-free audit summaries.
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return result
+
+
+def _no_nonfinite(_token):
+    raise ValueError("non-finite JSON value")
+
+
+async def _personal_body(request: Request, *, forbid_id: bool = False) -> dict:
+    size = request.headers.get("content-length", "")
+    if size and (not size.isdigit() or int(size) > MAX_WATCHER_BODY):
+        raise Problem(413, "too_large", "Request body is too large.")
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_WATCHER_BODY:
+            raise Problem(413, "too_large", "Request body is too large.")
+    try:
+        value = json.loads(
+            bytes(body).decode("utf-8"),
+            object_pairs_hook=_unique_object,
+            parse_constant=_no_nonfinite,
+        )
+    except ValueError, UnicodeDecodeError:
+        raise Problem(422, "invalid_params", "Invalid JSON object.") from None
+    if type(value) is not dict:
+        raise Problem(422, "invalid_params", "Request body must be a JSON object.")
+    if "op" in value or (forbid_id and "id" in value):
+        raise personal_manager.PersonalManagerError(
+            "invalid_params", "Unexpected field not in schema."
+        )
+    return value
+
+
+def _query_int(raw: str | None, field: str) -> int | None:
+    if raw is None:
+        return None
+    if not raw.isascii() or not raw.isdecimal() or len(raw) > 19:
+        raise personal_manager.PersonalManagerError(
+            "invalid_params", f"{field} must be a non-negative integer."
+        )
+    return int(raw)
+
+
+@router.get("/people")
+async def people_list(
+    q: str | None = None,
+    limit: str | None = None,
+    offset: str | None = None,
+):
+    req = {"op": "person.list"} | {
+        k: v
+        for k, v in (
+            ("q", q),
+            ("limit", _query_int(limit, "limit")),
+            ("offset", _query_int(offset, "offset")),
+        )
+        if v is not None
+    }
+    return await asyncio.to_thread(
+        personal_manager.http_query, req, max_limit=personal_manager.HTTP_MAX_LIST_LIMIT
+    )
+
+
+@router.get("/people/due")
+async def people_due():
+    return await asyncio.to_thread(personal_manager.due_soon)
+
+
+@router.post("/people", status_code=201)
+async def people_create(request: Request):
+    body = await _personal_body(request)
+    prepared = await asyncio.to_thread(
+        personal_manager.prepare_http_change,
+        {"op": "person.create", **body},
+        source_channel="operator",
+    )
+    return await _operator_write(
+        request,
+        "person.create",
+        "Create person record (operator)",
+        partial(personal_manager.http_apply_change, prepared),
+        read_after="person.list",
+    )
+
+
+@router.get("/people/{id}")
+async def people_get(id: str):
+    return await asyncio.to_thread(
+        personal_manager.http_query, {"op": "person.get", "id": id}
+    )
+
+
+@router.patch("/people/{id}")
+async def people_update(id: str, request: Request):
+    body = await _personal_body(request, forbid_id=True)
+    prepared = await asyncio.to_thread(
+        personal_manager.prepare_http_change,
+        {"op": "person.update", "id": id, **body},
+        source_channel="operator",
+    )
+    return await _operator_write(
+        request,
+        "person.update",
+        "Update person record (operator)",
+        partial(personal_manager.http_apply_change, prepared),
+        read_after="person.get",
+    )
+
+
+@router.delete("/people/{id}")
+async def people_delete(
+    id: str,
+    request: Request,
+    expected_version: str | None = None,
+):
+    prepared = personal_manager.prepare_change(
+        {"op": "person.delete", "id": id},
+        expected_version=_query_int(expected_version, "expected_version"),
+        source_channel="operator",
+    )
+    return await _operator_write(
+        request,
+        "person.delete",
+        "Delete person record (operator)",
+        partial(personal_manager.apply_change, prepared),
+        read_after="person.get",
+    )
+
+
+@router.get("/commitments")
+async def commitments_list(
+    person_id: str | None = None,
+    person_name: str | None = None,
+    status: str | None = None,
+    direction: str | None = None,
+    due_before: str | None = None,
+    review_before: str | None = None,
+    limit: str | None = None,
+    offset: str | None = None,
+):
+    req = {"op": "commitment.list"} | {
+        k: v
+        for k, v in (
+            ("person_id", person_id),
+            ("person_name", person_name),
+            ("status", status),
+            ("direction", direction),
+            ("due_before", due_before),
+            ("review_before", review_before),
+            ("limit", _query_int(limit, "limit")),
+            ("offset", _query_int(offset, "offset")),
+        )
+        if v is not None
+    }
+    return await asyncio.to_thread(
+        personal_manager.http_query, req, max_limit=personal_manager.HTTP_MAX_LIST_LIMIT
+    )
+
+
+@router.post("/commitments", status_code=201)
+async def commitments_create(request: Request):
+    body = await _personal_body(request)
+    prepared = await asyncio.to_thread(
+        personal_manager.prepare_http_change,
+        {"op": "commitment.create", **body},
+        source_channel="operator",
+    )
+    return await _operator_write(
+        request,
+        "commitment.create",
+        "Create commitment record (operator)",
+        partial(personal_manager.http_apply_change, prepared),
+        read_after="commitment.list",
+    )
+
+
+@router.get("/commitments/{id}")
+async def commitments_get(id: str):
+    return await asyncio.to_thread(
+        personal_manager.http_query, {"op": "commitment.get", "id": id}
+    )
+
+
+@router.patch("/commitments/{id}")
+async def commitments_update(id: str, request: Request):
+    body = await _personal_body(request, forbid_id=True)
+    prepared = await asyncio.to_thread(
+        personal_manager.prepare_http_change,
+        {"op": "commitment.update", "id": id, **body},
+        source_channel="operator",
+    )
+    return await _operator_write(
+        request,
+        "commitment.update",
+        "Update commitment record (operator)",
+        partial(personal_manager.http_apply_change, prepared),
+        read_after="commitment.get",
+    )
+
+
+@router.post("/commitments/{id}/complete")
+async def commitments_complete(id: str, request: Request):
+    body = await _personal_body(request, forbid_id=True)
+    prepared = personal_manager.prepare_change(
+        {"op": "commitment.complete", "id": id, **body}, source_channel="operator"
+    )
+    return await _operator_write(
+        request,
+        "commitment.complete",
+        "Complete commitment record (operator)",
+        partial(personal_manager.http_apply_change, prepared),
+        read_after="commitment.get",
+    )
+
+
+@router.delete("/commitments/{id}")
+async def commitments_delete(
+    id: str,
+    request: Request,
+    expected_version: str | None = None,
+):
+    prepared = personal_manager.prepare_change(
+        {"op": "commitment.delete", "id": id},
+        expected_version=_query_int(expected_version, "expected_version"),
+        source_channel="operator",
+    )
+    return await _operator_write(
+        request,
+        "commitment.delete",
+        "Delete commitment record (operator)",
+        partial(personal_manager.apply_change, prepared),
+        read_after="commitment.get",
     )

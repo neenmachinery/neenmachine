@@ -13,7 +13,7 @@ import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { When, artifactBrowser, artifactKind, artifactShell, artifactStatus, artifactWorkspace } from './artifacts'
 import { ArtifactRefusal, failure } from './artifactCommands'
 import { type Crumb, type Restored, type TrashEntry, kindLabel, restoredUrl } from './artifactsApi'
-import { artifactWrite, goneFromTrash, refreshArtifacts, restoreFromTrash, restoredText, trashLimit, trashQuery, useArtifactsOnline } from './artifactsQuery'
+import { artifactWrite, goneFromTrash, refreshArtifacts, restoreFromTrash, restoredText, trashLimit, trashQuery, unknownWriteReason, useArtifactsOnline } from './artifactsQuery'
 
 type Row = { id: string; entry: TrashEntry; restored?: Restored }
 
@@ -73,8 +73,9 @@ export function Trash() {
       {!online && <p className={artifactStatus} role="status">offline · changes are unavailable.</p>}
       {query.isPending ? <SkeletonBody shape="trash" status="loading trash…" />
         : query.isError && !query.data ? <Note className="mx-gutter" tone="danger" label="Trash unavailable" role="alert">
-          <p>{query.error instanceof TypeError || (query.error instanceof ArtifactRefusal && query.error.status >= 500)
-            ? 'cannot load trash. the artifacts service did not answer.' : failure(query.error)}</p>
+          <p>{query.error instanceof TypeError ? 'cannot load trash. the artifacts service did not answer.'
+            : query.error instanceof ArtifactRefusal && query.error.status >= 500 ? `cannot load trash. the artifacts service failed (${query.error.status}).`
+            : failure(query.error)}</p>
           <Button onClick={() => void query.refetch()}>retry</Button>
         </Note>
         : <div className={`${artifactWorkspace} [&_.row>a]:py-1 [&_.rows>.row:nth-child(odd):not([data-current],[data-picked])]:bg-stripe`}>
@@ -149,7 +150,7 @@ function TrashPanel({ row: { entry, restored }, online, held, parent, onRestore,
         {held.length === 1 ? `${held[0].name} was` : `${held.length} items were`} deleted from it earlier and {held.length === 1 ? 'is' : 'are'} still in trash.
         restore or delete {held.length === 1 ? 'it' : 'them'} first to delete this permanently.</p></Note>}
       <div className="artifact-actions flex flex-wrap items-center gap-[6px] m-0 mt-[16px] [@media(max-width:700px)]:[&>.button]:min-h-[var(--spacing-target-coarse)]">
-        <Button compact className="primary" busy={busy} disabled={!online} onClick={() => {
+        <Button className="primary" busy={busy} disabled={!online} onClick={() => {
           setBusy(true)
           onRestore().catch(() => setBusy(false))
         }}>{busy ? 'restoring…' : 'restore'}</Button>
@@ -179,7 +180,7 @@ function PurgeDialog({ entry, onClose, onPurged }: { entry: TrashEntry; onClose:
             if (goneFromTrash(error)) {
               void refreshArtifacts(client)
               complete(() => onPurged(true))
-            } else setError(error instanceof UnknownWrite ? 'delete not confirmed. the artifacts service did not answer, and trash was refreshed.' : failure(error))
+            } else setError(error instanceof UnknownWrite ? `delete not confirmed. ${unknownWriteReason(error)} trash was refreshed.` : failure(error))
           } finally { setBusy(false) }
         }}>{busy ? 'deleting…' : 'delete permanently'}</Button>
       </div>

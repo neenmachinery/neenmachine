@@ -2,12 +2,13 @@ import './app.css'
 import { focusManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { createBrowserRouter, type DataStrategyFunction, isRouteErrorResponse, Link, matchPath, Outlet, useLocation, useNavigation, useRouteError } from 'react-router'
+import { createBrowserRouter, type DataStrategyFunction, isRouteErrorResponse, Link, matchPath, Outlet, useLocation, useRouteError } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
 import { AppShell, Caps } from './AppShell'
 import { dashboardQuery } from './pages/dashboardQuery'
 import { lazyRoute } from './intentPrefetch'
-import { attachRouter } from './urlParams'
+import { createPopCacheController } from './popCache'
+import { attachRouter, useNavigationIntent } from './urlParams'
 import { type Shape, SkeletonPage } from './Skeleton'
 import { shortcuts } from './shortcuts'
 import { buttonStyle, PageState, Note, watchInputKind } from './ui'
@@ -21,6 +22,7 @@ const pages: Page[] = [
   { path: '/agent', name: 'agent', shape: 'chat', lazy: () => import('./pages/AgentMain') },
   { path: '/artifacts', name: 'artifacts', shape: 'finder', lazy: () => import('./pages/artifacts') },
   { path: '/board', name: 'board', lazy: () => import('./pages/boards') },
+  { path: '/documents', name: 'documents', lazy: () => import('./pages/documents') },
   { path: '/health', name: 'machine health', lazy: () => import('./pages/machineHealth') },
   { path: '/pages', name: 'pages', lazy: () => import('./pages/pages') },
   { path: '/relay', name: 'relay', shape: 'chat', lazy: () => import('./pages/relay') },
@@ -62,15 +64,17 @@ const pendingMin = 200
 // The shown pending skeleton's first-frame time; `Layout` sets it while the skeleton shows and settles it at 0 when it goes.
 let skeletonShown: Promise<number> | undefined
 
+const popCache = createPopCacheController()
+
 // The minimum lives on the data path: a hop whose skeleton showed resolves only once that skeleton had its minimum,
 // so the page commits (and restores its scroll and focus) as visible as on a fast hop. A newer hop aborts the wait.
 // A hidden tab never holds: it paints no frames, so nothing would end the wait until the tab shows.
 // Any custom strategy turns off the router's synchronous commit for hops without a loader; no page relies on it,
 // since URL-kept search boxes use `useUrlSearch` (a local box, a debounced URL write).
 // shortcut: route middleware is not run; no route has middleware. call it here if one is added.
-const dataStrategy: DataStrategyFunction = async ({ matches, request: { signal } }) => {
-  const loading = matches.filter((match) => match.shouldLoad)
-  const results = await Promise.all(loading.map((match) => match.resolve()))
+const dataStrategy: DataStrategyFunction = async (args) => {
+  const results = await popCache.dataStrategy(args)
+  const { signal } = args.request
   const shown = skeletonShown
   if (shown && document.visibilityState === 'visible') await new Promise<void>((resolve) => {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -85,7 +89,7 @@ const dataStrategy: DataStrategyFunction = async ({ matches, request: { signal }
     document.addEventListener('visibilitychange', done)
     void shown.then((at) => { if (!signal.aborted) timer = setTimeout(done, at + pendingMin - performance.now()) })
   })
-  return Object.fromEntries(loading.map(({ route }, index) => [route.id, results[index]]))
+  return results
 }
 
 const router = createBrowserRouter([
@@ -104,10 +108,13 @@ const router = createBrowserRouter([
   },
 ], { dataStrategy })
 attachRouter(router)
+popCache.attachRouter(router)
 
 function Layout() {
   const { pathname } = useLocation()
-  const next = useNavigation().location
+  const intent = useNavigationIntent()
+  // Keep the pending target until RouterProvider's transition commits the matching Outlet.
+  const next = intent.pending || intent.destination.pathname !== pathname ? intent.destination : undefined
   const home = pathname === '/'
   const target = next && next.pathname !== pathname ? routes.find(({ path }) => matchPath(path, next.pathname)) : undefined
   // A fast or cached hop keeps the current page until the next one is ready; a slow one shows its skeleton after a beat.

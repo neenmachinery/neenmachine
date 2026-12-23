@@ -255,7 +255,7 @@ def imported_history(events, turns):
 def capture_v2(path):
     with read_db(path) as db:
         verify_integrity(db)
-        require(migration._schema(db) == migration._known()[3], "v2_schema")
+        require(migration._schema(db) == migration._known().v4, "v2_schema")
         require(
             db.execute("PRAGMA foreign_key_check").fetchone() is None, "foreign_keys"
         )
@@ -1065,7 +1065,7 @@ def _check_copy(work, revision, _fd=None):
 
 def _verify_snapshot(target):
     with check("v1_inventory"), read_db(target) as db:
-        require(migration._schema(db) == migration._known()[0], "v1_schema")
+        require(migration._schema(db) == migration._known().v1, "v1_schema")
         legacy = (
             rows(db, "SELECT * FROM boards ORDER BY updated_at DESC,id"),
             rows(
@@ -1294,7 +1294,7 @@ def audit_report(report, evidence, revision):
 
 _LIVE_READY = "board startup ready:"
 _LIVE_STATUS = re.compile(
-    r"board startup ready: orphan_cleanup=(0|[1-9][0-9]?) schema=v3 integrity=ok foreign_keys=ok"
+    r"board startup ready: orphan_cleanup=(0|[1-9][0-9]?) schema=v4 integrity=ok foreign_keys=ok"
 )
 _LIVE_BODY_LIMIT = 16 * 1024 * 1024
 _LIVE_BOARD_LIMIT = 1000
@@ -1559,7 +1559,7 @@ async def _run_live_verify(origin: str, since_text: str):
     ) as client:
         count, cleanup = await _live_verify(client, since)
     print(
-        f"live verification passed: boards={count} orphan_cleanup={cleanup} schema=v3 integrity=ok foreign_keys=ok"
+        f"live verification passed: boards={count} orphan_cleanup={cleanup} schema=v4 integrity=ok foreign_keys=ok"
     )
 
 

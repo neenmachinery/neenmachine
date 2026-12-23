@@ -21,7 +21,7 @@ from typing import Protocol
 
 from nm_core.agent import zeta_environment
 
-from . import redaction, watchers
+from . import improvements, redaction, watchers
 from .context import ContextError
 from .upstream import request
 
@@ -257,6 +257,14 @@ def dedupe_key(watcher_id, event) -> str:
 def _event(event) -> dict:
     """The event for the main thread: every text field redacted and cut
     (extra as JSON text); `id` is the stream's integer id."""
+    if slot := improvements.scheduled_review_slot(event):
+        return {
+            "id": event["id"],
+            "source": "schedule",
+            "kind": "improvement-review",
+            "external_id": event["external_id"],
+            "title": f"weekly improvement review due ({slot})",
+        }
     extra = json.dumps(event.get("extra") or {}, ensure_ascii=False)
     texts = ("source", "kind", "occurred_at", "external_id", "title", "url")
     return (
@@ -353,6 +361,7 @@ class Runner:
         ]
 
     async def _hit(self, watcher, event) -> dict:
+        public_event = _event(event)
         hit = {
             "watcher_id": watcher["id"],
             "watcher_version": watcher["version"],
@@ -360,7 +369,7 @@ class Runner:
             "source": event["source"],
             "external_id": event["external_id"],
             "kind": event.get("kind"),
-            "title": (event.get("title") or "")[: watchers.MAX_FIELD] or None,
+            "title": public_event.get("title"),
         }
         if watcher.get("open_key") is not None:
             rule = watchers.OpenKey.model_validate(watcher["open_key"])
@@ -383,7 +392,7 @@ class Runner:
             "watcher": {
                 key: watcher[key] for key in ("id", "name", "version", "created_by")
             },
-            "event": _event(event),
+            "event": public_event,
             "judge": record,
         }
         receipt = await self._deliver(KIND, payload, dedupe_key(watcher["id"], event))

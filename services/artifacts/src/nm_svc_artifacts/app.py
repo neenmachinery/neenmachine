@@ -56,12 +56,18 @@ from .pages import (
 )
 from .presentation import file_headers, kind, mime_type, sanitize_name
 from .storage import (
+    MAX_INT64,
+    ActivityAuthor,
     FolderConflict,
     FolderNotFound,
+    InvalidActivityEvent,
     Storage,
     TrashConflict,
     TrashNotFound,
     _created_at,
+    list_activity_events,
+    normalize_activity_author,
+    validate_page_title,
 )
 from .upload import read_upload
 
@@ -69,7 +75,11 @@ _FILES = "/artifacts/api/files"
 _FOLDERS = "/artifacts/api/folders"
 _PAGES = "/artifacts/api/pages"
 _NOTES = "/artifacts/api/page-notes"
+_EVENTS = "/artifacts/api/events"
 _TRASH = "/artifacts/api/trash"
+MAX_CONTEXT_URL_BYTES = 2048
+_FEED_CURSOR_RE = re.compile(r"0|[1-9][0-9]{0,18}", re.ASCII)
+_EVENT_ID_RE = re.compile(r"[1-9][0-9]{0,18}", re.ASCII)
 _LOG = logging.getLogger(__name__)
 manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 
@@ -411,6 +421,11 @@ async def invalid_bundle(request: Request, exc: InvalidBundle):
     return JSONResponse({"detail": str(exc)}, 422)
 
 
+@api.exception_handler(InvalidActivityEvent)
+async def invalid_activity_event(request: Request, exc: InvalidActivityEvent):
+    return JSONResponse({"detail": str(exc)}, 422)
+
+
 @api.exception_handler(ArtifactNotFound)
 async def source_not_found(request: Request, exc: ArtifactNotFound):
     return JSONResponse({"detail": "Artifact not found"}, 404)
@@ -441,7 +456,9 @@ def validate_note(note: str) -> str:
 
 
 Note = Annotated[str, AfterValidator(validate_note)]
+PageTitle = Annotated[str, AfterValidator(validate_page_title)]
 VersionNumber = Annotated[int, PathParam(ge=1, le=2**31 - 1)]
+IfCurrent = Annotated[int | None, Query(ge=1, le=2**31 - 1)]
 
 
 def published_by(request: Request) -> str | None:
@@ -453,7 +470,19 @@ def published_by(request: Request) -> str | None:
     return claim or login
 
 
+def page_author(request: Request) -> ActivityAuthor | None:
+    """Who makes a page or note activity event: validated author object or None."""
+    try:
+        claim, login = request_author(request)
+        if claim is None and login is None:
+            return None
+        return normalize_activity_author(ActivityAuthor(claim or login, login))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
 Author = Annotated[str | None, Depends(published_by)]
+EventAuthor = Annotated[ActivityAuthor | None, Depends(page_author)]
 
 
 class ArtifactInput(BaseModel, extra="forbid"):
@@ -465,11 +494,11 @@ class FolderInput(BaseModel, extra="forbid"):
 
 
 class ArtifactCreate(ArtifactInput):
-    title: str | None = None
+    title: PageTitle | None = None
 
 
 class FolderPageCreate(FolderInput):
-    title: str | None = None
+    title: PageTitle | None = None
 
 
 class ArtifactReplace(ArtifactInput):
@@ -581,18 +610,87 @@ class NoteChange(BaseModel, extra="forbid", strict=True):
         return self
 
 
+def page_cover_url(row) -> str | None:
+    cover_path, cover_sha = row["cover_path"], row["cover_sha256"]
+    if not cover_path or not cover_sha:
+        return None
+    # The digest changes with the bytes, so a replaced cover gets a fresh cached URL.
+    return f"{_PAGES}/{row['id']}/cover?v={cover_sha[:16]}"
+
+
+def bounded_cover_url(url: str | None) -> str | None:
+    if url is None:
+        return None
+    return url if len(url.encode("utf-8")) <= MAX_CONTEXT_URL_BYTES else None
+
+
 def page_facts(request, row):
     facts = dict(row)
-    cover_path, cover_sha = facts.pop("cover_path"), facts.pop("cover_sha256")
+    facts.pop("cover_path")
+    facts.pop("cover_sha256")
     series = {key: facts.pop(f"series_{key}") for key in SERIES_KEYS}
     return facts | {
         "series": series if series["slug"] else None,
         "url": f"{request.app.state.pages_origin}/p/{row['id']}/",
         "tags": json.loads(facts.pop("tags_json") or "[]"),
         "progress": json.loads(facts.pop("progress_json") or "null"),
-        # The digest changes with the bytes, so a replaced cover gets a fresh cached URL.
-        "cover_url": cover_path and f"{_PAGES}/{row['id']}/cover?v={cover_sha[:16]}",
+        "cover_url": page_cover_url(row),
     }
+
+
+def page_context_summary(request: Request, row) -> dict:
+    series = {key: row[f"series_{key}"] for key in SERIES_KEYS}
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "subtitle": row["subtitle"],
+        "kind": row["kind"],
+        "cover_url": bounded_cover_url(page_cover_url(row)),
+        "tags": json.loads(row["tags_json"] or "[]"),
+        "duration_sec": row["duration_sec"],
+        "reading_time_min": row["reading_time_min"],
+        "author": row["author"],
+        "series": series if series["slug"] else None,
+        "version": row["version"],
+        "updated_at": row["updated_at"],
+        "url": f"{request.app.state.pages_origin}/p/{row['id']}/",
+    }
+
+
+def page_event_change(event: dict, note_row) -> dict:
+    kind_ = event["kind"]
+    meta = event["metadata"]
+    if kind_ == "page_published":
+        return {
+            "type": "published",
+            "version": meta["version"],
+            "object_title": meta["object_title"],
+        }
+    if kind_ == "page_updated":
+        return {
+            "type": "updated",
+            "version": meta["version"],
+            "object_title": meta["object_title"],
+        }
+    if kind_ == "page_restored":
+        return {
+            "type": "restored",
+            "version": meta["version"],
+            "restored_from": meta["restored_from"],
+            "object_title": meta["object_title"],
+        }
+    if kind_ == "page_noted":
+        live = note_row is not None
+        return {
+            "type": "noted",
+            "version": meta["version"],
+            "object_title": meta["object_title"],
+            "note_id": meta["note_id"],
+            "body": meta["body"],
+            "live": live,
+            "resolved": (note_row["resolved_at"] is not None) if live else None,
+        }
+    raise ValueError(f"unknown page event kind: {kind_!r}")
 
 
 async def publish(request, operation, *args):
@@ -633,8 +731,13 @@ async def page_upload(request, *, text_field):
 
 
 @api.post(_PAGES, status_code=201)
-async def create_page(request: Request, by: Author):
+async def create_page(request: Request, by: EventAuthor):
     async with page_upload(request, text_field=b"title") as (source, title):
+        if title is not None:
+            try:
+                title = validate_page_title(title)
+            except ValueError as exc:
+                raise HTTPException(422, f"title: {exc}") from None
         return await publish(
             request,
             request.app.state.publisher.create,
@@ -646,7 +749,7 @@ async def create_page(request: Request, by: Author):
 
 @api.post(f"{_PAGES}/from-artifact", status_code=201)
 async def create_page_from_artifact(
-    request: Request, source: ArtifactCreate, by: Author
+    request: Request, source: ArtifactCreate, by: EventAuthor
 ):
     return await publish(
         request,
@@ -659,7 +762,7 @@ async def create_page_from_artifact(
 
 @api.post(f"{_PAGES}/from-folder", status_code=201)
 async def create_page_from_folder(
-    request: Request, source: FolderPageCreate, by: Author
+    request: Request, source: FolderPageCreate, by: EventAuthor
 ):
     return await publish(
         request,
@@ -741,7 +844,9 @@ async def update_page_state(request: Request, id: str, change: PageStateChange):
 
 
 @api.put(f"{_PAGES}/{{id}}")
-async def replace_page(request: Request, id: str, by: Author):
+async def replace_page(
+    request: Request, id: str, by: EventAuthor, if_current: IfCurrent = None
+):
     async with page_upload(request, text_field=b"note") as (source, note):
         if note is not None:
             try:
@@ -749,13 +854,23 @@ async def replace_page(request: Request, id: str, by: Author):
             except ValueError as exc:
                 raise HTTPException(422, f"note: {exc}") from None
         return await publish(
-            request, request.app.state.publisher.replace, id, source, note, by
+            request,
+            request.app.state.publisher.replace,
+            id,
+            source,
+            note,
+            by,
+            if_current,
         )
 
 
 @api.put(f"{_PAGES}/{{id}}/from-artifact")
 async def replace_page_from_artifact(
-    request: Request, id: str, source: ArtifactReplace, by: Author
+    request: Request,
+    id: str,
+    source: ArtifactReplace,
+    by: EventAuthor,
+    if_current: IfCurrent = None,
 ):
     return await publish(
         request,
@@ -764,12 +879,17 @@ async def replace_page_from_artifact(
         ArtifactSource(source.artifact_id),
         source.note,
         by,
+        if_current,
     )
 
 
 @api.put(f"{_PAGES}/{{id}}/from-folder")
 async def replace_page_from_folder(
-    request: Request, id: str, source: FolderReplace, by: Author
+    request: Request,
+    id: str,
+    source: FolderReplace,
+    by: EventAuthor,
+    if_current: IfCurrent = None,
 ):
     return await publish(
         request,
@@ -778,6 +898,7 @@ async def replace_page_from_folder(
         FolderSource(source.folder_id),
         source.note,
         by,
+        if_current,
     )
 
 
@@ -807,7 +928,7 @@ async def restore_version(
     request: Request,
     id: str,
     version: VersionNumber,
-    by: Author,
+    by: EventAuthor,
     body: VersionRestore | None = None,
 ):
     body = body or VersionRestore()
@@ -868,7 +989,7 @@ async def list_page_notes(
 
 
 @api.post(_NOTES, status_code=201)
-async def add_page_note(request: Request, note: NoteCreate, by: Author):
+async def add_page_note(request: Request, note: NoteCreate, by: EventAuthor):
     state = request.app.state
     row = await state.run_storage(
         page_notes.add,
@@ -902,6 +1023,57 @@ async def delete_page_note(request: Request, n: NoteId):
     state = request.app.state
     await state.run_storage(page_notes.delete, state.storage.db, n)
     return Response(status_code=204)
+
+
+def parse_events_cursor(after: str) -> int:
+    if _FEED_CURSOR_RE.fullmatch(after):
+        value = int(after)
+        if value <= MAX_INT64:
+            return value
+    raise HTTPException(422, f"after: use canonical integer from 0 to {MAX_INT64}")
+
+
+@api.get(_EVENTS)
+async def list_events(
+    request: Request,
+    response: Response,
+    after: str = "0",
+    limit: Annotated[int, Query(ge=1, le=200)] = 200,
+):
+    cursor = parse_events_cursor(after)
+    response.headers["Cache-Control"] = "no-store"
+    state = request.app.state
+    return await state.run_storage(
+        list_activity_events, state.storage.db, cursor, limit
+    )
+
+
+@api.get(f"{_EVENTS}/{{id}}/context")
+async def event_context(request: Request, response: Response, id: str):
+    # Caddy always sets X-Forwarded-Host. Only direct loopback service callers use this read.
+    if "x-forwarded-host" in request.headers or not (
+        _EVENT_ID_RE.fullmatch(id) and int(id) <= MAX_INT64
+    ):
+        raise HTTPException(404, "Event not found")
+    state = request.app.state
+    found = await state.run_storage(state.publisher.event_context, int(id))
+    if found is None:
+        raise HTTPException(404, "Event not found")
+    event, page, note_row = found
+    response.headers["Cache-Control"] = "no-store"
+    if page is None:
+        return {
+            "type": "page_revoked",
+            "event": event,
+            "page": None,
+            "change": page_event_change(event, None),
+        }
+    return {
+        "type": "page_live",
+        "event": event,
+        "page": page_context_summary(request, page),
+        "change": page_event_change(event, note_row),
+    }
 
 
 @api.get("/artifacts/api/limits")

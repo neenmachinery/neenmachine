@@ -90,7 +90,44 @@ const artifactResponses = {
   },
   ...Object.fromEntries(artifacts.flatMap((artifact, i) => [[`/artifacts/api/files/${artifact.id}`, artifact], [artifact.raw_url, { contentType: artifact.mime, body: formats[i][3] }]])),
 }
+const kitCss = await readFile(new URL('../kit/v2/nm-page.css', import.meta.url), 'utf8')
+const kitFontRegular = await readFile(new URL('../kit/v2/fonts/IoskeleyMono-Regular.woff2', import.meta.url))
+const kitFontMedium = await readFile(new URL('../kit/v2/fonts/IoskeleyMono-Medium.woff2', import.meta.url))
 const readerPath = `/width-fixture/${digest}.html`
+const readerHtml = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Archive migration fixture</title>
+  <link rel="stylesheet" href="/_kit/v2/nm-page.css">
+</head>
+<body>
+  <main class="page">
+    <header><h1>archive migration fixture</h1><p class="meta">kit v2 overflow fixture</p></header>
+    <table class="text" id="kit-table-wide" tabindex="0">
+      <caption>Table 1. Archive deployment</caption>
+      <thead><tr><th>Service</th><th>Route</th><th>Port</th><th>Status</th><th>Endpoint URL</th><th>Recommendation</th></tr></thead>
+      <tbody>
+        <tr><td>artifacts</td><td><code>/artifacts</code></td><td>8102</td><td>healthy</td><td>${url}/pages/scroll-cue-check</td><td>Keep unbroken report columns scrollable on mobile.</td></tr>
+        <tr><td>documents</td><td><code>/documents</code></td><td>8101</td><td>ready</td><td>${url}/vault/status-check</td><td>Verify snapshot integrity after restore drill.</td></tr>
+      </tbody>
+    </table>
+    <table class="text" id="kit-table-narrow">
+      <caption>Table 2. Fits</caption>
+      <thead><tr><th>Name</th><th>Port</th></tr></thead>
+      <tbody><tr><td>dashboard</td><td>8100</td></tr></tbody>
+    </table>
+    <div class="scroll" id="kit-scroll-wide" tabindex="0">
+      <table style="min-width:600px">
+        <thead><tr><th>Metric</th><th>Baseline</th><th>Current</th><th>Delta</th><th>Notes</th></tr></thead>
+        <tbody><tr><td>Latency</td><td>14 ms</td><td>11 ms</td><td>-3 ms</td><td>Measured on loopback</td></tr></tbody>
+      </table>
+    </div>
+    <pre id="kit-pre-nowrap" style="white-space:pre"><code>${line}</code></pre>
+  </main>
+</body>
+</html>`
 const section = `migration-section-${digest.slice(0, 46)}`
 const media = `migration-recording-${digest.slice(0, 44)}`
 const anchorLabels = [`section ${section}`, `${media} @ 1:12`]
@@ -99,11 +136,28 @@ const publication = { id: uid(10), title, updated_at: now, size: 1024, file_coun
 const secondPart = { ...publication, id: uid(13), title: 'Roll back the archive migration', last_opened_at: null, series: { slug: 'archive-migration', title: `${title} ${digest.slice(0, 72)}`, position: 2 } }
 const seriesPart = { ...publication, series: { ...secondPart.series, position: 1 }, title: `${title} ${digest.slice(0, 72)}` }
 const readerNote = { id: 1, page_id: publication.id, version: 1, section: digest.slice(0, 64), media: null, at: null, body: [`${title} ${url}`, ...Array.from({ length: 13 }, (_, i) => `note line ${i + 1}`)].join('\n'), author: `reviewer-${digest.slice(0, 96)}`, created_at: now, status: 'open', resolved_at: null, resolved_by: null, resolved_version: null }
+const zoomNotes = [
+  { id: 5, page_id: publication.id, version: 1, section: 'overview', media: null, at: null, body: 'Verify section heading spacing and anchor alignment.', author: 'reader', created_at: now, status: 'open', resolved_at: null, resolved_by: null, resolved_version: null },
+  { id: 4, page_id: publication.id, version: 1, section: 'proof', media: null, at: null, body: 'Clarify the base case assumption before the induction step.', author: 'reader', created_at: now, status: 'open', resolved_at: null, resolved_by: null, resolved_version: null },
+  { id: 3, page_id: publication.id, version: 1, section: 'relative-time-boundary-and-row-height', media: 'clip', at: 72.5, body: 'Long author note with realistic body text to verify zoomed sheet scroll room.', author: 'notes.longsurname@example.org', created_at: now, status: 'open', resolved_at: null, resolved_by: null, resolved_version: null },
+  { id: 2, page_id: publication.id, version: 1, section: 'summary', media: null, at: null, body: 'Check dark mode border contrast on the notes list.', author: 'reader', created_at: now, status: 'open', resolved_at: null, resolved_by: null, resolved_version: null },
+  { id: 1, page_id: publication.id, version: 1, section: null, media: null, at: null, body: 'Whole page review pass complete.', author: 'reader', created_at: now, status: 'open', resolved_at: null, resolved_by: null, resolved_version: null },
+]
+const zoomPublication = { ...seriesPart, progress: { section: 'overview', media: { clip: 72 } } }
 const pages = {
   '/artifacts/api/pages': request => ({ json: (request.searchParams.has('q') ? [{ ...seriesPart, match: { at: null, snippet: [{ text: `Snapshot ${url}`, hit: true }] } }] : [seriesPart, secondPart]).map(part => ({ ...part, url: new URL(readerPath, request).href })) }),
   [`/artifacts/api/pages/${publication.id}`]: request => ({ json: { ...seriesPart, url: new URL(readerPath, request).href } }),
   '/artifacts/api/page-notes': { notes: [readerNote], next_after: 1, has_more: false, reset_required: false },
-  [readerPath]: { contentType: 'text/html', body: '<main><h1>archive migration fixture</h1></main>' },
+  [readerPath]: { contentType: 'text/html; charset=utf-8', body: readerHtml },
+  '/_kit/v2/nm-page.css': { contentType: 'text/css; charset=utf-8', headers: { 'access-control-allow-origin': 'null' }, body: kitCss },
+  '/_kit/v2/fonts/IoskeleyMono-Regular.woff2': { contentType: 'font/woff2', headers: { 'access-control-allow-origin': 'null' }, body: kitFontRegular },
+  '/_kit/v2/fonts/IoskeleyMono-Medium.woff2': { contentType: 'font/woff2', headers: { 'access-control-allow-origin': 'null' }, body: kitFontMedium },
+}
+const zoomPages = {
+  ...pages,
+  '/artifacts/api/pages': request => ({ json: [zoomPublication, secondPart].map(part => ({ ...part, url: new URL(readerPath, request).href })) }),
+  [`/artifacts/api/pages/${publication.id}`]: request => ({ json: { ...zoomPublication, url: new URL(readerPath, request).href } }),
+  '/artifacts/api/page-notes': { notes: zoomNotes, next_after: 5, has_more: false, reset_required: false },
 }
 const relay = Object.fromEntries(['messages', 'joins', 'machines', 'enrollment-tokens'].map(name => [`/relay/api/admin/${name}`, { items: [], next_cursor: null }]))
 const health = { '/api/machines': { machines: healthFixture().map(machine => ({ ...machine, name: `${machine.name} archive-${digest}` })) } }
@@ -190,6 +244,10 @@ const fixtures = [
   { label: 'activity-empty-description', path: '/activity?id=247', responses: detailEvent('pr_opened', { ...pr, body: null, checks: { ...pr.checks, total: 0 }, reviews: { ...pr.reviews, total: 0 }, conversation: { items: [] } }), sentinel: '.detail-panel [role=tabpanel]', content: ['no description.', 'no check runs.', 'no reviews yet.', 'no comments yet.'] },
   { label: 'activity-files-error', path: '/activity?id=247&tab=files', responses: detailEvent('pr_opened', { ...pr, files: null, problems: { files: 'rate_limit' } }), sentinel: '.detail-panel [role=tabpanel]', content: ['files are unavailable. GitHub rate limit reached.'] },
   { label: 'activity-detail-loading', path: '/activity?id=247', hold: '/activity/api/events/247/detail', responses: activity, sentinel: '.detail-panel [role=status]', content: ['loading details…'] },
+  { label: 'activity-detail-unlisted-loading', path: '/activity?id=247', hold: '/activity/api/events/247/detail',
+    responses: { ...activity, '/activity/api/events': { events: [{ ...event, id: 248, title: 'Unrelated activity event' }], next: null } },
+    viewports: [{ width: 1440, height: 900 }, { width: 390, height: 844 }],
+    sentinel: '.detail-panel [role=status]', content: ['finding event…'], absentContent: ['loading details…'] },
   { label: 'activity-missing-parent', path: '/activity?id=247', responses: activityReply(404, 'GitHub object not found'), sentinel: '.detail-panel h3', content: ['pull request unavailable', 'open pull request on GitHub'] },
   { label: 'activity-upstream-error', path: '/activity?id=247', responses: activityReply(502, 'GitHub did not return this object'), sentinel: '.detail-panel [role=alert]', content: ['details are unavailable: github did not return this object.', 'retry'] },
   { label: 'activity-list', path: '/activity', responses: activity, sentinel: '.list-column .row', content: [title] },
@@ -227,6 +285,7 @@ const fixtures = [
   { label: 'board-trash-empty', path: '/board/trash', responses: { '/board/api/trash': collection([]) }, sentinel: 'main :text("trash is empty")' },
   { label: 'board-index', path: '/board', responses: boards, sentinel: 'a[href="/board/' + board.id + '"]', content: [board.title] },
   { label: 'board-trash', path: '/board/trash', responses: boards, sentinel: '.board-trash-actions', content: [board.title] },
+  { label: 'documents-setup', path: '/documents', responses: {}, sentinel: 'main h1:text-is("Documents")' },
   { label: 'health-retired', path: '/health', responses: health, sentinel: 'main article', setup: click('button', 'show retired'), settled: 'main article h2:text("fixture retired")' },
   { label: 'health-empty', path: '/health', responses: { '/api/machines': { machines: [] } }, sentinel: 'main :text("no reports yet")' },
   { label: 'health-error', path: '/health', responses: { '/api/machines': failed }, sentinel: 'main [role=alert]' },
@@ -239,6 +298,7 @@ const fixtures = [
   { label: 'reader-loading', path: `/pages/${publication.id}`, responses: pages, hold: '/artifacts/api/pages', sentinel: '.page-reader[aria-busy]' },
   { label: 'reader-error', path: '/pages/missing', responses: { ...pages, '/artifacts/api/pages': failed }, sentinel: 'main :text("could not load this page")' },
   { label: 'reader-notes', path: `/pages/${publication.id}`, responses: pages, sentinel: '.page-reader iframe', setup: page => page.locator('.page-reader-notes').press('Enter'), settled: '.page-note', content: ['note line 13', ...anchorLabels], targets: ['.page-notes-compose [aria-pressed]'], wrappedTargets: true },
+  { label: 'reader-notes-zoom-150', path: `/pages/${publication.id}`, responses: zoomPages, sentinel: '.page-reader iframe', setup: page => page.locator('.page-reader-notes').press('Enter'), settled: '.page-note', viewports: [{ width: 260, height: 563, deviceScaleFactor: 3, mobile: true }], content: ['Verify section heading spacing', 'notes.longsurname@example.org'], targets: ['.page-notes-compose [aria-pressed]', '.page-notes-compose button[type="submit"]', '.page-notes-sheet > .actions button'] },
   { label: 'pages-reader', path: `/pages/${publication.id}`, responses: pages, sentinel: '.page-reader iframe', content: [seriesPart.title] },
   ...['conversations', 'joins', 'machines'].flatMap(view => [
     { label: `relay-${view}`, path: `/relay?view=${view}`, responses: populatedRelay, sentinel: '.list-column .row' },
@@ -289,8 +349,8 @@ const fixtures = [
 const main = await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8')
 const inventory = [...main.matchAll(/path: '(\/[^']*|\*)', (?:name|Component):/g)].map(([, path]) => ({ path }))
 const representatives = ['home-services', 'activity-list', 'agent-transcript', 'artifacts-root', 'board-index',
-  'health-machines', 'pages-library-series-continue', 'relay-conversations', 'tasks-tickets', 'artifact-text',
-  'board-trash', 'board-editor', 'pages-reader', 'not-found', 'board-history']
+  'documents-setup', 'health-machines', 'pages-library-series-continue', 'relay-conversations', 'tasks-tickets',
+  'artifact-text', 'board-trash', 'board-editor', 'pages-reader', 'not-found', 'board-history']
 const routeFor = fixture => matchRoutes(inventory, fixture.path)?.at(-1)?.route.path
 assert.deepEqual(new Set(fixtures.filter(f => representatives.includes(f.label)).map(routeFor)), new Set(inventory.map(r => r.path)),
   'representative fixtures must cover every registered route in main.tsx')
@@ -353,6 +413,9 @@ async function inspect(page, fixture, viewport, engine) {
     for (const text of fixture.content ?? []) {
       if (!document.body.innerText.includes(text)) findings.push({ assertion: 'full fixture text remains rendered', text })
     }
+    for (const text of fixture.absentContent ?? []) {
+      if (document.body.innerText.includes(text)) findings.push({ assertion: 'forbidden fixture text must be absent', text })
+    }
     const lines = el => {
       const range = document.createRange()
       range.selectNodeContents(el)
@@ -383,11 +446,79 @@ async function inspect(page, fixture, viewport, engine) {
       for (const el of targets) {
         const box = el.getBoundingClientRect()
         const textLines = lines(el)
-        const minimum = viewport.width === 390 ? 44 : 40
+        const minimum = viewport.width <= 390 ? 44 : 40
         if (box.width < minimum || box.height < minimum || textLines.some(line =>
           line.top < box.top - 1 || line.bottom > box.bottom + 1 || line.left < box.left - 1 || line.right > box.right + 1) ||
           fixture.wrappedTargets && viewport.width === 390 && textLines.length < 2) {
           findings.push({ assertion: 'full label fits its normal hit target', ...evidence(el), width: box.width, height: box.height })
+        }
+      }
+    }
+    if (fixture.label === 'reader-notes-zoom-150') {
+      const sheet = document.querySelector('.page-notes-sheet')
+      const body = sheet?.querySelector('.page-notes-body')
+      const ol = body?.querySelector('ol')
+      const field = sheet?.querySelector('#page-note-text')
+      const close = sheet?.querySelector(':scope > .actions button')
+      const filter = sheet?.querySelector('.segmented')
+      if (!sheet || !body || !ol || !field || !close || !filter) {
+        findings.push({ assertion: 'zoomed notes sheet renders sheet, body, list, composer, filter, and close button' })
+      } else {
+        const sBox = sheet.getBoundingClientRect()
+        const fBox = field.getBoundingClientRect()
+        const cBox = close.getBoundingClientRect()
+        if (sBox.top < 11.5) findings.push({ assertion: 'zoomed notes sheet keeps top safe-area margin', top: sBox.top })
+        if (Math.abs(sBox.bottom - viewport.height) > 1.5) findings.push({ assertion: 'zoomed notes sheet anchors to bottom', bottom: sBox.bottom, height: viewport.height })
+        if (sBox.height < viewport.height - 20) findings.push({ assertion: 'zoomed notes sheet uses available viewport height', sheetHeight: +sBox.height.toFixed(1), viewportHeight: viewport.height })
+        if (body.clientHeight < 400) findings.push({ assertion: 'zoomed notes body exposes usable scroll height', bodyClientHeight: body.clientHeight })
+        if (sheet.scrollHeight > sheet.clientHeight + 1) findings.push({ assertion: 'outer notes sheet must not steal vertical scroll', sheetScrollHeight: sheet.scrollHeight, sheetClientHeight: sheet.clientHeight })
+        if (body.scrollHeight <= body.clientHeight) findings.push({ assertion: 'notes body owns vertical scroll', bodyScrollHeight: body.scrollHeight, bodyClientHeight: body.clientHeight })
+        if (parseFloat(getComputedStyle(field).fontSize) < 16) findings.push({ assertion: 'composer textarea stays at least 16px', fontSize: getComputedStyle(field).fontSize })
+        if (fBox.height < 44 || cBox.height < 44 || cBox.bottom > sBox.bottom + 1) findings.push({ assertion: 'composer and close button stay visible at 44px+', fieldHeight: fBox.height, closeHeight: cBox.height })
+        const prevScroll = body.scrollTop
+        body.scrollTop = ol.offsetTop - body.offsetTop
+        const bBox = body.getBoundingClientRect()
+        const measureRows = () => [...ol.querySelectorAll('.page-note')].map(row => {
+          const r = row.getBoundingClientRect()
+          const vis = Math.max(0, Math.min(r.bottom, bBox.bottom) - Math.max(r.top, bBox.top))
+          return { height: +r.height.toFixed(1), visible: +vis.toFixed(1), frac: r.height > 0 ? +(vis / r.height).toFixed(2) : 0 }
+        })
+        const atListTop = measureRows()
+        const fullOrdinary = atListTop.filter(row => row.frac >= 0.99).length
+        if (fullOrdinary < 2) findings.push({ assertion: 'at least two ordinary note rows fit after scrolling to the list', bodyClientHeight: body.clientHeight, atListTop })
+        const longRow = ol.querySelectorAll('.page-note')[2]
+        if (longRow) {
+          body.scrollTop = longRow.offsetTop - body.offsetTop
+          const atLong = measureRows()
+          const longVis = atLong[2]
+          const nextVis = atLong[3]
+          if (!longVis || longVis.frac < 0.99 || !nextVis || nextVis.frac < 0.5) {
+            findings.push({ assertion: 'long-author note plus materially more of the next row fit after scroll', bodyClientHeight: body.clientHeight, longVis, nextVis })
+          }
+        }
+        body.scrollTop = prevScroll
+      }
+    }
+    if (fixture.label === 'board-editor') {
+      const minimum = viewport.width === 390 ? 44 : 40
+      const zoom = document.querySelector('.board-zoom')?.getBoundingClientRect()
+      for (const label of ['Undo', 'Redo']) {
+        const button = document.querySelector(`.board-canvas .excalidraw button[aria-label="${label}"]`)
+        const container = button?.closest('.undo-redo-buttons')
+        const box = button?.getBoundingClientRect()
+        const shown = Boolean(button && (!container || getComputedStyle(container).display !== 'none') && getComputedStyle(button).display !== 'none' && getComputedStyle(button).visibility === 'visible' && box.width > 0 && box.height > 0)
+        if (!shown) {
+          findings.push({ assertion: `board ${label} control must be visible inside viewport`, label, box: box?.toJSON() ?? null })
+          continue
+        }
+        if (box.width + 0.01 < minimum || box.height + 0.01 < minimum) {
+          findings.push({ assertion: `board ${label} meets minimum target size`, label, minimum, width: box.width, height: box.height })
+        }
+        if (box.left < -0.5 || box.top < -0.5 || box.right > viewport.width + 0.5 || box.bottom > viewport.height + 0.5) {
+          findings.push({ assertion: `board ${label} fits inside viewport`, label, viewport, box: box.toJSON() })
+        }
+        if (zoom && box.left < zoom.right - 0.5 && box.right > zoom.left + 0.5 && box.top < zoom.bottom - 0.5 && box.bottom > zoom.top + 0.5) {
+          findings.push({ assertion: `board ${label} must not overlap zoom controls`, label, box: box.toJSON(), zoom: zoom.toJSON() })
         }
       }
     }
@@ -402,9 +533,9 @@ async function inspect(page, fixture, viewport, engine) {
       if (viewport.width === 390 && panel?.getBoundingClientRect().left !== 0) findings.push({ assertion: 'detail sheet covers viewport' })
     }
     return findings
-  }, { fixture: { label: fixture.label, content: fixture.content, split: fixture.split, arcRow: fixture.arcRow, targets: fixture.targets, wrappedTargets: fixture.wrappedTargets }, viewport })
+  }, { fixture: { label: fixture.label, content: fixture.content, absentContent: fixture.absentContent, split: fixture.split, arcRow: fixture.arcRow, targets: fixture.targets, wrappedTargets: fixture.wrappedTargets }, viewport })
   // Playwright cannot send wheel input to mobile WebKit. The DOM and scrollLeft checks above still run.
-  if (engine !== 'webkit' || viewport.width !== 390) {
+  if (engine !== 'webkit' || !(viewport.mobile ?? viewport.width === 390)) {
     const position = () => page.evaluate(() => [scrollX, ...[...document.querySelectorAll('*')].map(el => el.scrollLeft)])
     const before = await position()
     await page.mouse.move(viewport.width - 80, viewport.height / 2)
@@ -413,7 +544,143 @@ async function inspect(page, fixture, viewport, engine) {
     const after = await position()
     if (after.some((left, i) => left !== 0 && left !== before[i])) findings.push({ assertion: 'horizontal wheel must not move scrollLeft' })
   }
+  if (fixture.label === 'pages-reader') await inspectKitScrollCue(page, viewport, engine, findings)
   return findings
+}
+
+const kitScrollerIds = ['kit-table-wide', 'kit-table-narrow', 'kit-scroll-wide', 'kit-pre-nowrap']
+
+function readKitScrollCue(frame, forced = false) {
+  return frame.evaluate(async ({ ids, forced }) => {
+    const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const scrollers = ids.map(id => document.getElementById(id))
+    for (const el of scrollers) el.scrollLeft = 0
+    await settle()
+    const root = document.documentElement
+    const documentWidth = { clientWidth: root.clientWidth, scrollWidth: root.scrollWidth }
+    const [wide, narrow] = scrollers
+    const caption = wide.querySelector('caption').getBoundingClientRect()
+    const table = {
+      display: getComputedStyle(wide).display,
+      containerType: getComputedStyle(wide).containerType,
+      captionWidth: caption.width,
+      captionHeight: caption.height,
+      captionBottom: caption.bottom,
+      headTop: wide.querySelector('thead').getBoundingClientRect().top,
+      fittingHeadWidth: narrow.querySelector('thead').getBoundingClientRect().width,
+    }
+    const samples = []
+    for (const el of scrollers) {
+      const style = getComputedStyle(el)
+      const sample = {
+        id: el.id, clientWidth: el.clientWidth, scrollWidth: el.scrollWidth,
+        mask: style.maskImage,
+        overflowX: style.overflowX, scrollbarWidth: style.scrollbarWidth, scrollbarColor: style.scrollbarColor,
+      }
+      if (forced) {
+        const scrollbar = getComputedStyle(el, '::-webkit-scrollbar')
+        sample.scrollbar = { width: scrollbar.width, height: scrollbar.height, display: scrollbar.display }
+        sample.border = `${style.borderWidth} ${style.borderStyle}`
+      } else if (el.scrollWidth > el.clientWidth) {
+        el.scrollLeft = el.scrollWidth
+        await settle()
+        sample.end = { left: el.scrollLeft, mask: style.maskImage, clientWidth: el.clientWidth }
+        el.scrollLeft = 0
+        await settle()
+        sample.returnMask = style.maskImage
+      }
+      samples.push(sample)
+    }
+    return { documentWidth, table, samples }
+  }, { ids: kitScrollerIds, forced })
+}
+
+async function inspectKitScrollCue(page, viewport, engine, findings) {
+  const handle = await page.locator('.page-reader iframe').elementHandle()
+  const frame = await handle?.contentFrame()
+  if (!frame) {
+    findings.push({ assertion: 'pages-reader iframe must load kit document' })
+    return
+  }
+  const wideTable = frame.locator('#kit-table-wide')
+  await wideTable.waitFor({ timeout: 3500 })
+  await frame.evaluate(() => document.fonts.ready.then(() => {}))
+  const normal = await readKitScrollCue(frame)
+  const mobile = viewport.width === 390
+  const hasCue = mask => /gradient\(/i.test(mask)
+  const checkLayout = ({ documentWidth, table, samples }, mode) => {
+    if (documentWidth.scrollWidth > documentWidth.clientWidth) {
+      findings.push({ assertion: 'kit document must not overflow horizontally', mode, ...documentWidth })
+    }
+    if (table.display !== 'block' || table.containerType !== 'inline-size' ||
+        table.captionWidth <= 0 || table.captionHeight <= 0 || table.captionBottom > table.headTop + 1 ||
+        table.fittingHeadWidth < samples[1].clientWidth - 2) {
+      findings.push({ assertion: 'table.text must preserve container width and caption layout', mode, ...table })
+    }
+    for (const { id, clientWidth, scrollWidth } of samples) {
+      const overflows = scrollWidth > clientWidth
+      if ((id === 'kit-table-narrow' && overflows) || (mobile && id !== 'kit-table-narrow' && !overflows)) {
+        findings.push({ assertion: 'unexpected kit scroller geometry', mode, id, clientWidth, scrollWidth })
+      }
+    }
+  }
+  checkLayout(normal, 'normal')
+  for (const { id, clientWidth, scrollWidth, scrollbarWidth, overflowX, mask, end, returnMask } of normal.samples) {
+    const overflows = scrollWidth > clientWidth
+    if (scrollbarWidth === 'none' || overflowX !== 'auto') {
+      findings.push({ assertion: 'kit scroller must not suppress scrollbars', id, scrollbarWidth, overflowX })
+    }
+    if (overflows ? !hasCue(mask) || !hasCue(returnMask) : mask !== 'none') {
+      findings.push({ assertion: 'cue must appear at start and return only on overflowing scrollers', id, mask, returnMask, overflows })
+    }
+    if (end && (end.left <= 0 || end.mask !== 'none' || end.clientWidth !== clientWidth)) {
+      findings.push({ assertion: 'cue must clear at scroll end without changing clientWidth', id, end, clientWidth })
+    }
+  }
+  if (!mobile) return
+
+  // Tab away and back to land on the wide table in keyboard modality.
+  await wideTable.press('Tab')
+  await page.keyboard.press('Shift+Tab')
+  // WebKit on macOS keeps focus visible but does not natively scroll this fixture with ArrowRight on base either.
+  if (engine === 'chromium') {
+    const before = await wideTable.evaluate(el => el.scrollLeft)
+    await page.keyboard.press('ArrowRight')
+    try {
+      await frame.waitForFunction(left => document.getElementById('kit-table-wide').scrollLeft > left, before, { timeout: 1000 })
+    } catch (error) {
+      if (error.name !== 'TimeoutError') throw error
+      findings.push({ assertion: 'table.text must scroll natively with ArrowRight in chromium', before })
+    }
+  }
+  const keyboard = await wideTable.evaluate(el => {
+    const { outlineStyle, outlineWidth } = getComputedStyle(el)
+    return { focusVisible: el.matches(':focus-visible'), outlineStyle, outlineWidth }
+  })
+  if (!keyboard.focusVisible || keyboard.outlineStyle === 'none' || parseFloat(keyboard.outlineWidth) < 2) {
+    findings.push({ assertion: 'table.text must keep visible keyboard focus', ...keyboard })
+  }
+
+  await page.emulateMedia({ forcedColors: 'active' })
+  try {
+    if (!await frame.evaluate(() => matchMedia('(forced-colors: active)').matches)) {
+      if (engine === 'chromium') findings.push({ assertion: 'chromium must activate forced-colors emulation' })
+      return
+    }
+    const forced = await readKitScrollCue(frame, true)
+    // The switch to native scrollbars can change clientWidth; check overflow within this mode.
+    checkLayout(forced, 'forced')
+    for (const sample of forced.samples) {
+      const expectedBorder = sample.id === 'kit-pre-nowrap' ? '1px solid' : '0px none'
+      if (sample.mask !== 'none' || sample.border !== expectedBorder || sample.overflowX !== 'auto' ||
+          sample.scrollbarWidth !== 'auto' || sample.scrollbarColor !== 'auto' ||
+          sample.scrollbar.width !== 'auto' || sample.scrollbar.height !== 'auto' || sample.scrollbar.display === 'none') {
+        findings.push({ assertion: 'forced colors must keep native scrollbars without a custom cue', ...sample })
+      }
+    }
+  } finally {
+    await page.emulateMedia({ forcedColors: 'none' })
+  }
 }
 
 export async function stubBoardWatch(page) {
@@ -439,10 +706,10 @@ export async function assertRouteWidths(browser, engine, base) {
   let cases = 0
   const selected = fixtures.filter(fixture => !process.env.SWEEP_WIDTH_PREFIX || fixture.label.startsWith(process.env.SWEEP_WIDTH_PREFIX))
   assert.ok(selected.length, 'width fixture selection must not be empty')
-  for (const fixture of selected) for (const viewport of viewports) for (const colorScheme of ['light', 'dark']) {
+  for (const fixture of selected) for (const viewport of fixture.viewports ?? viewports) for (const colorScheme of ['light', 'dark']) {
     const label = `${engine} ${viewport.width}x${viewport.height} ${colorScheme} ${fixture.label} ${fixture.path}`
-    const mobile = viewport.width === 390
-    const context = await browser.newContext({ viewport, colorScheme, hasTouch: mobile, isMobile: mobile, serviceWorkers: 'block', reducedMotion: 'reduce' })
+    const mobile = viewport.mobile ?? viewport.width === 390
+    const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, deviceScaleFactor: viewport.deviceScaleFactor ?? 1, colorScheme, hasTouch: mobile, isMobile: mobile, serviceWorkers: 'block', reducedMotion: 'reduce' })
     let page
     const requests = []
     try {
@@ -485,6 +752,9 @@ export async function assertRouteWidths(browser, engine, base) {
       await page.locator(fixture.sentinel).first().waitFor({ timeout: 3500 })
       await fixture.setup?.(page)
       if (fixture.settled) await page.locator(fixture.settled).first().waitFor({ timeout: 3500 })
+      // Wait for every async Markdown parse in the text worker (e.g. a PR description plus all comments)
+      // to settle before inspecting full-text, prose-measure, and overflow assertions.
+      await page.waitForFunction(() => !document.querySelector('.markdown[aria-busy="true"]'), undefined, { timeout: 3500 })
       if (fixture.label === 'reader-notes') assert(await page.locator('.page-note-text').evaluate(el => el.scrollHeight === el.clientHeight), 'note line 13 must not be clamped')
       if (directory) {
         await page.evaluate(() => document.fonts.ready)
@@ -500,6 +770,19 @@ export async function assertRouteWidths(browser, engine, base) {
         await page.screenshot({ path: join(directory, `${engine}-${viewport.width}-${colorScheme}-${fixture.label}.png`), animations: 'disabled', timeout: 5000 })
       }
       failures.push(...(await inspect(page, fixture, viewport, engine)).map(finding => `${label}: ${JSON.stringify(finding)}`))
+      if (fixture.label === 'reader-notes-zoom-150') {
+        const shortcut = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k')
+        await page.keyboard.press(shortcut)
+        const paletteOpen = await page.locator('.dialog.palette').count()
+        const focusInside = await page.evaluate(() => !!document.activeElement?.closest('.page-notes-sheet'))
+        if (paletteOpen !== 0 || !focusInside) {
+          failures.push(`${label}: modal Cmd-K block failed (paletteOpen=${paletteOpen}, focusInside=${focusInside})`)
+        }
+        await page.keyboard.press('Escape')
+        await page.locator('.page-notes-sheet').waitFor({ state: 'detached', timeout: 3500 })
+        const returned = await page.locator('button.page-reader-notes').evaluate(el => el === document.activeElement)
+        if (!returned) failures.push(`${label}: Escape did not return focus to notes opener`)
+      }
       cases++
     } catch (error) {
       const text = await page?.locator('main').first().innerText({ timeout: 250 }).catch(() => '')

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { paletteOptions, ticketKey } from '../src/AppShell'
+import { navMatches, paletteOptions, shouldCloseSiteMenu, ticketKey } from '../src/AppShell'
 import { boardBlockedChords, shortcuts, type Shortcut } from '../src/shortcuts'
 import { shellQuote } from '../src/pages/artifactCommands'
 
@@ -97,4 +97,30 @@ test('every bound key is in the shortcut table', () => {
   expect(boardBlockedChords.filter(chord => canvasHelp.some(help =>
     Boolean(help.mod) === Boolean(chord.mod) && !chord.alt && chord.shift !== true &&
     help.keys.some(key => key.toLowerCase() === chord.key.toLowerCase())))).toEqual([])
+})
+
+test('navMatches keeps exact / matching and prefix matching for detail routes', () => {
+  expect(navMatches('/', '/')).toBe(true)
+  expect(navMatches('/', '/board')).toBe(false)
+  expect(navMatches('/board', '/board')).toBe(true)
+  expect(navMatches('/board', '/board/abc123')).toBe(true)
+  expect(navMatches('/board', '/board/trash')).toBe(true)
+  expect(navMatches('/board', '/boards')).toBe(false)
+  expect(navMatches('/artifacts', '/artifacts/file-1')).toBe(true)
+  expect(navMatches('/pages', '/pages/page-1')).toBe(true)
+  expect(navMatches('/documents', '/documents')).toBe(true)
+})
+
+test('shouldCloseSiteMenu ignores settlement of an already-pending token and closes on new route or desktop resize', () => {
+  const dest = (pathname: string) => ({ pathname, search: '', hash: '', state: null, key: 'k' })
+  const opened = { token: 4, pathname: '/board' }
+  // Settlement of the navigation that predated opening keeps the same token: menu stays open.
+  expect(shouldCloseSiteMenu(opened, { token: 4, destination: dest('/board') }, false)).toBe(false)
+  // Same-pathname query/search write after opening does not close the menu.
+  expect(shouldCloseSiteMenu(opened, { token: 5, destination: dest('/board') }, false)).toBe(false)
+  // A new route navigation after opening closes the menu.
+  expect(shouldCloseSiteMenu(opened, { token: 5, destination: dest('/activity') }, false)).toBe(true)
+  // Crossing to desktop width always closes the phone menu.
+  expect(shouldCloseSiteMenu(opened, { token: 4, destination: dest('/board') }, true)).toBe(true)
+  expect(shouldCloseSiteMenu(null, { token: 4, destination: dest('/board') }, false)).toBe(false)
 })

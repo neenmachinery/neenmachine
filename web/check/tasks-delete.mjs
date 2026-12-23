@@ -92,7 +92,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const overflow = async () => assert.equal(await page.evaluate(() => Math.max(document.body.scrollWidth, document.documentElement.scrollWidth)), width, `${mode}: horizontal overflow`)
         const target = async (locator, { confirmation = false } = {}) => {
           await locator.scrollIntoViewIfNeeded()
-          // The hit box, not the visible box: a 28px desktop command takes the pointer in a 40px box around it.
+          // Measure the hit box, including pseudo-elements that extend beyond the visible control.
           const rect = await locator.evaluate(node => {
             const { x, y, width, height } = node.getBoundingClientRect()
             const hits = (px, py) => node.contains(document.elementFromPoint(px, py))
@@ -100,8 +100,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             return { visible: height, command: !!node.closest('.tasks-commands'), w: reach(-1, 'x') + reach(1, 'x') + 1, h: reach(-1, 'y') + reach(1, 'y') + 1 }
           })
           assert.ok(rect.w >= minimum && rect.h >= minimum, `${mode} ${await locator.textContent()}: ${JSON.stringify(rect)}`)
-          // Panel commands are compact; the dialog confirmation uses a full-size button.
-          if (rect.command || confirmation) assert.equal(rect.visible, coarseTarget ? 44 : confirmation ? 40 : 28, `${mode} ${await locator.textContent()}: visible height`)
+          // Panel commands and dialog confirmations use the default shared Button target height.
+          if (rect.command || confirmation) assert.equal(rect.visible, coarseTarget ? 44 : 40, `${mode} ${await locator.textContent()}: visible height`)
           measured.push(rect.h)
         }
         const focusedAt = async (selector, label) => {
@@ -110,11 +110,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           })
         }
         const rowIds = () => page.locator('main .list-column .rows [data-id]').evaluateAll(rows => rows.map(row => row.dataset.id))
-        // At full width with no panel, direction A ticket rows keep their 49 px desktop rhythm.
+        // At full width with no panel, direction A ticket rows keep their 47 px desktop rhythm.
         const rows = async () => {
           if (width !== 1440 || !await page.locator('main .tasks-tickets').count()) return
           const heights = await page.locator('main .tasks-tickets .rows li.row').evaluateAll(rows => rows.map(row => row.getBoundingClientRect().height))
-          assert.ok(heights.length && heights.every(h => h === 49), `${mode}: desktop rows ${heights}`)
+          assert.ok(heights.length && heights.every(h => h === 47), `${mode}: desktop rows ${heights}`)
         }
         const trashButton = page.getByRole('button', { name: 'move to trash', exact: true })
         // The notice is announced (inside the live region) and its undo is reachable from the keyboard (alt+N, then Tab;
@@ -206,13 +206,35 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // The browser logs the expected 404 reads of the missing tickets; nothing else here may fail.
         errors.splice(before404, Infinity, ...errors.slice(before404).filter(error => !/status of 404/.test(error)))
 
-        // An arc: its ticket shows unassigned, focus goes to the arcs list, undo reconnects it and focuses its row.
+        // A doc and an arc trashed elsewhere while their panels show also transition honestly to "in trash",
+        // and recover cleanly when restored externally.
+        const elsewhereDoc = docs['first doc']
+        await go(`${base}${docList}&id=${elsewhereDoc.id}`)
+        await trashButton.waitFor()
+        await tasks(`/docs/${elsewhereDoc.id}?updated_at=${encodeURIComponent(elsewhereDoc.updated_at)}`, 'DELETE')
+        await panel.getByText('this doc was moved to trash. restore it from trash.', { exact: true }).waitFor({ timeout: 8000 })
+        assert.equal(await panel.locator('.event-kind').textContent(), 'in trash', `${mode}: heading for a doc trashed elsewhere`)
+        await page.locator(`main .rows [data-id="${elsewhereDoc.id}"]`).waitFor({ state: 'detached', timeout: 8000 })
+        await tasks(`/trash/${(await lastBatch('doc', elsewhereDoc.id)).id}/restore`, 'POST')
+        await panel.getByRole('heading', { name: elsewhereDoc.title, exact: true }).waitFor({ timeout: 8000 })
+
         const project = `/tasks?view=projects&id=${f.key}`
+        await go(`${base}${project}&arc=${f.arc.id}`)
+        await trashButton.waitFor()
+        await tasks(`/arcs/${f.arc.id}?version=${(await tasks(`/arcs/${f.arc.id}`)).version}`, 'DELETE')
+        await panel.getByText('this arc was moved to trash. restore it from trash.', { exact: true }).waitFor({ timeout: 8000 })
+        assert.equal(await panel.locator('.event-kind').textContent(), 'in trash', `${mode}: heading for an arc trashed elsewhere`)
+        await tasks(`/trash/${(await lastBatch('arc', f.arc.id)).id}/restore`, 'POST')
+        await panel.getByRole('heading', { name: f.arc.title, exact: true }).waitFor({ timeout: 8000 })
+
+        // An arc: its ticket shows unassigned, project header count agrees with empty section, focus goes to the arcs list, undo reconnects it and focuses its row.
         await go(`${base}${project}&arc=${f.arc.id}`)
         await target(trashButton)
         await press(trashButton)
         await page.waitForURL(url => !url.searchParams.has('arc'))
         await page.getByText('no arcs yet.', { exact: true }).waitFor()
+        await panel.getByText('0 arcs', { exact: true }).waitFor()
+        assert.equal(await panel.getByText('1 arc', { exact: true }).count(), 0, `${mode}: stale 1 arc count beside no arcs yet`)
         await focusedAt('main .tasks-section-heading h3', 'arc delete')
         const arcEntry = await lastBatch('arc', f.arc.id)
         assert.equal((await tasks(`/tickets/${f.assigned.key}`)).arc, null)
@@ -222,6 +244,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await undo('moved arc “orchard arc” to trash.', 'arc')
         const arcRow = `main a[data-panel-opener="arc-${f.arc.id}"]`
         await page.locator(arcRow).waitFor()
+        await panel.getByText('1 arc', { exact: true }).waitFor()
         await focusedAt(arcRow, 'arc undo')
         assert.equal((await tasks(`/tickets/${f.assigned.key}`)).arc.id, f.arc.id)
         await go(`${base}${project}&arc=${f.arc.id}`)

@@ -112,13 +112,27 @@ async def renew(client, joined, status=200):
     return await api(client, "POST", "/renew", status, headers=auth(joined))
 
 
-async def send(client, sender, target, *, id=None, status=201, code=None, **fields):
+async def send(
+    client,
+    sender,
+    target,
+    *,
+    id=None,
+    key=None,
+    headers=None,
+    status=201,
+    code=None,
+    **fields,
+):
+    req_headers = list(auth(sender).items()) if headers is None else list(headers)
+    if key is not None:
+        req_headers.append(("Idempotency-Key", key))
     return await api(
         client,
         "POST",
         "/send",
         status,
-        headers=auth(sender),
+        headers=req_headers,
         code=code,
         json={
             "id": id or uuid4().hex,
@@ -790,3 +804,534 @@ async def test_cancel_drains_query_and_does_not_requery(db, monkeypatch):
             release.set()
             await asyncio.wait_for(task, 5)
         assert drained.is_set() and queries == [1]
+
+
+async def test_send_idempotency_key_replay_after_restart_and_conflict(db, monkeypatch):
+    key = uuid4().hex
+    reply_id = uuid4().hex
+    notified = []
+
+    def track_notify(app):
+        real_notify = app.state.notifier.notify
+
+        def record_notify(recipient):
+            notified.append(recipient)
+            real_notify(recipient)
+
+        monkeypatch.setattr(app.state.notifier, "notify", record_notify)
+
+    async with server(db) as (app, client):
+        track_notify(app)
+        machine, sender, target = await peers(client)
+        other_target = await join(client, machine, project="other-target")
+        sent = await send(client, sender, target, key=key, in_reply_to=reply_id)
+        assert len(notified) == 1
+        assert _counts() == (1, 1, 1)
+
+        replayed = await send(
+            client,
+            sender,
+            target,
+            id=sent["id"],
+            key=key,
+            in_reply_to=reply_id,
+            status=201,
+        )
+        assert replayed == sent
+        assert len(notified) == 1
+        assert _counts() == (1, 1, 1)
+
+        sentinel = await send(client, sender, target, body="after-replay")
+        assert len(notified) == 2
+        async with sse(app, target) as frame:
+            assert (await message(frame))[1]["id"] == sent["id"]
+            assert (await message(frame))[1]["id"] == sentinel["id"]
+
+    reopened = storage.Store(db.clock)
+    async with server(reopened) as (app, client):
+        track_notify(app)
+        replayed = await send(
+            client,
+            sender,
+            target,
+            id=sent["id"],
+            key=key,
+            in_reply_to=reply_id,
+            status=201,
+        )
+        assert replayed == sent
+        assert len(notified) == 2
+        assert _counts() == (2, 2, 1)
+
+        for changed in (
+            {"id": uuid4().hex},
+            {"to": other_target["address"]},
+            {"kind": "question"},
+            {"title": "changed"},
+            {"body": "changed"},
+            {"in_reply_to": None},
+            {"in_reply_to": uuid4().hex},
+        ):
+            await send(
+                client,
+                sender,
+                target,
+                key=key,
+                status=409,
+                code="idempotency_conflict",
+                **{"id": sent["id"], "in_reply_to": reply_id, **changed},
+            )
+        assert len(notified) == 2
+        assert _counts() == (2, 2, 1)
+
+        await api(client, "POST", "/leave", headers=auth(target))
+        assert (
+            await send(
+                client,
+                sender,
+                target,
+                id=sent["id"],
+                key=key,
+                in_reply_to=reply_id,
+                status=201,
+            )
+            == sent
+        )
+        await send(
+            client,
+            sender,
+            target,
+            id=uuid4().hex,
+            key=key,
+            in_reply_to=reply_id,
+            status=409,
+            code="idempotency_conflict",
+        )
+
+        # Failed sends do not persist receipts; key can succeed once recipient rejoins.
+        retry_key = uuid4().hex
+        await send(
+            client,
+            sender,
+            target,
+            key=retry_key,
+            status=409,
+            code="recipient_not_joined",
+        )
+        assert _counts() == (2, 2, 1)
+        rejoined = await join(client, machine, project="recipient")
+        delivered = await send(client, sender, rejoined, key=retry_key, status=201)
+        assert delivered["id"]
+        assert _counts() == (3, 3, 2)
+
+
+def _counts():
+    with closing(connect("relay")) as conn:
+        return tuple(
+            conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+            for table in ("messages", "replay", "send_receipts")
+        )
+
+
+async def _raw_post_send(app, headers, payload):
+    body = json.dumps(payload).encode()
+    incoming = asyncio.Queue()
+    outgoing = asyncio.Queue()
+    incoming.put_nowait({"type": "http.request", "body": body, "more_body": False})
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": API + "/send",
+        "query_string": b"",
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode()),
+            *headers,
+        ],
+        "root_path": "",
+    }
+    await app(scope, incoming.get, outgoing.put)
+    start = await outgoing.get()
+    response_body = b""
+    while not outgoing.empty():
+        event = await outgoing.get()
+        if event["type"] == "http.response.body":
+            response_body += event.get("body", b"")
+    return start["status"], json.loads(response_body)
+
+
+async def test_send_idempotency_key_header_validation_does_zero_writes(db, monkeypatch):
+    valid = uuid4().hex
+    other = uuid4().hex
+    notified = []
+    async with server(db) as (app, client):
+        monkeypatch.setattr(app.state.notifier, "notify", notified.append)
+        _, sender, target = await peers(client)
+        base_headers = list(auth(sender).items())
+        for bad_headers in (
+            [*base_headers, ("Idempotency-Key", "")],
+            [*base_headers, ("Idempotency-Key", valid.upper())],
+            [*base_headers, ("Idempotency-Key", "A" + "0" * 31)],
+            [*base_headers, ("Idempotency-Key", "a" * 31)],
+            [*base_headers, ("Idempotency-Key", "a" * 33)],
+            [*base_headers, ("Idempotency-Key", "g" * 32)],
+            [*base_headers, ("Idempotency-Key", str(uuid4()))],
+            [*base_headers, ("Idempotency-Key", f"{valid},{valid}")],
+            [
+                *base_headers,
+                ("Idempotency-Key", valid),
+                ("idempotency-key", valid),
+            ],
+            [
+                *base_headers,
+                ("Idempotency-Key", valid),
+                ("Idempotency-Key", other),
+            ],
+        ):
+            await send(
+                client,
+                sender,
+                target,
+                headers=bad_headers,
+                status=422,
+                code="invalid_request",
+            )
+        # Verify raw leading/trailing whitespace is not normalized.
+        payload = {
+            "id": uuid4().hex,
+            "to": target["address"],
+            "kind": "info",
+            "title": "test",
+            "body": "hello",
+        }
+        raw_auth = (b"authorization", f"Bearer {sender['bearer']}".encode())
+        for padded in (f" {valid}", f"{valid} ", f"\t{valid}"):
+            status, body = await _raw_post_send(
+                app, [raw_auth, (b"idempotency-key", padded.encode())], payload
+            )
+            assert status == 422
+            assert body == {"code": "invalid_request"}
+        assert _counts() == (0, 0, 0)
+        assert notified == []
+
+
+async def test_send_idempotency_key_sender_scope_and_legacy_behavior(db, monkeypatch):
+    shared_key = uuid4().hex
+    notified = []
+    async with server(db) as (app, client):
+        real_notify = app.state.notifier.notify
+
+        def track(recipient):
+            notified.append(recipient)
+            real_notify(recipient)
+
+        monkeypatch.setattr(app.state.notifier, "notify", track)
+        machine1 = await enroll(client, "first")
+        machine2 = await enroll(client, "second")
+        s1_session = uuid4().hex
+        sender1 = await join(client, machine1, project="sender1", session=s1_session)
+        sender2 = await join(client, machine1, project="sender2")
+        sender3 = await join(client, machine2, project="sender3")
+        target = await join(client, machine1, project="recipient")
+
+        sent1 = await send(client, sender1, target, key=shared_key, body="from-1")
+        assert len(notified) == 1
+
+        # Re-joining with the same durable sender identity preserves key scope.
+        sender1_rejoined = await join(
+            client, machine1, project="sender1", session=s1_session
+        )
+        assert sender1_rejoined["join_id"] != sender1["join_id"]
+        assert (
+            await send(
+                client,
+                sender1_rejoined,
+                target,
+                id=sent1["id"],
+                key=shared_key,
+                body="from-1",
+                status=201,
+            )
+            == sent1
+        )
+        assert len(notified) == 1
+        await send(
+            client,
+            sender1_rejoined,
+            target,
+            id=uuid4().hex,
+            key=shared_key,
+            body="from-1",
+            status=409,
+            code="idempotency_conflict",
+        )
+
+        # Another sender colliding on live body id gets legacy id_conflict and writes no receipt.
+        await send(
+            client,
+            sender2,
+            target,
+            id=sent1["id"],
+            key=shared_key,
+            body="from-1",
+            status=409,
+            code="id_conflict",
+        )
+        assert _counts() == (1, 1, 1)
+
+        # Different senders may reuse the same key independently.
+        sent2 = await send(client, sender2, target, key=shared_key, body="from-2")
+        sent3 = await send(client, sender3, target, key=shared_key, body="from-3")
+        assert len({sent1["id"], sent2["id"], sent3["id"]}) == 3
+        assert (
+            await send(
+                client,
+                sender2,
+                target,
+                id=sent2["id"],
+                key=shared_key,
+                body="from-2",
+                status=201,
+            )
+            == sent2
+        )
+        assert (
+            await send(
+                client,
+                sender3,
+                target,
+                id=sent3["id"],
+                key=shared_key,
+                body="from-3",
+                status=201,
+            )
+            == sent3
+        )
+        assert len(notified) == 3
+
+        # Legacy unkeyed callers preserve 200 dedupe and 409 id_conflict.
+        assert (
+            await send(
+                client,
+                sender1_rejoined,
+                target,
+                id=sent1["id"],
+                body="from-1",
+                status=200,
+            )
+            == sent1
+        )
+        await send(
+            client,
+            sender1_rejoined,
+            target,
+            id=sent1["id"],
+            body="mutated",
+            status=409,
+            code="id_conflict",
+        )
+
+        # Keyed send matching an existing unkeyed message stores and replays status 200.
+        unkeyed = await send(client, sender1_rejoined, target, body="legacy-first")
+        assert len(notified) == 4
+        late_key = uuid4().hex
+        assert (
+            await send(
+                client,
+                sender1_rejoined,
+                target,
+                id=unkeyed["id"],
+                key=late_key,
+                body="legacy-first",
+                status=200,
+            )
+            == unkeyed
+        )
+        assert len(notified) == 4
+        assert (
+            await send(
+                client,
+                sender1_rejoined,
+                target,
+                id=unkeyed["id"],
+                key=late_key,
+                body="legacy-first",
+                status=200,
+            )
+            == unkeyed
+        )
+        assert len(notified) == 4
+        await send(
+            client,
+            sender1_rejoined,
+            target,
+            id=unkeyed["id"],
+            key=late_key,
+            body="different",
+            status=409,
+            code="idempotency_conflict",
+        )
+
+        # New key with existing live body id and mismatched content preserves id_conflict.
+        conflict_key = uuid4().hex
+        before_counts = _counts()
+        await send(
+            client,
+            sender1_rejoined,
+            target,
+            id=unkeyed["id"],
+            key=conflict_key,
+            body="different",
+            status=409,
+            code="id_conflict",
+        )
+        assert _counts() == before_counts
+
+
+async def test_send_idempotency_key_atomic_rollback(db, monkeypatch):
+    key = uuid4().hex
+    msg_id = uuid4().hex
+    notified = []
+    async with server(db) as (app, client):
+        real_notify = app.state.notifier.notify
+
+        def track(recipient):
+            notified.append(recipient)
+            real_notify(recipient)
+
+        monkeypatch.setattr(app.state.notifier, "notify", track)
+        _, sender, target = await peers(client)
+        with closing(connect("relay")) as conn, conn:
+            conn.execute(
+                "CREATE TRIGGER fail_receipt BEFORE INSERT ON send_receipts "
+                "BEGIN SELECT RAISE(ABORT, 'simulated receipt failure'); END;"
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="simulated receipt failure"):
+            await send(client, sender, target, id=msg_id, key=key)
+        assert _counts() == (0, 0, 0)
+        assert notified == []
+
+        with closing(connect("relay")) as conn, conn:
+            conn.execute("DROP TRIGGER fail_receipt")
+        sent = await send(client, sender, target, id=msg_id, key=key, status=201)
+        assert sent["id"] == msg_id
+        assert _counts() == (1, 1, 1)
+        assert len(notified) == 1
+
+
+async def test_send_idempotency_key_retention_cascade_and_reuse(db):
+    key = uuid4().hex
+    sender_session = uuid4().hex
+    async with server(db) as (_, client):
+        machine = await enroll(client, "first")
+        sender = await join(client, machine, project="sender", session=sender_session)
+        target = await join(client, machine, project="recipient")
+        first = await send(client, sender, target, key=key, body="first")
+        assert _counts() == (1, 1, 1)
+
+        db.clock.now += storage.TTL - 1
+        sender = await join(client, machine, project="sender", session=sender_session)
+        target = await join(client, machine, project="recipient")
+        assert (
+            await send(
+                client,
+                sender,
+                target,
+                id=first["id"],
+                key=key,
+                body="first",
+                status=201,
+            )
+            == first
+        )
+        await send(
+            client,
+            sender,
+            target,
+            key=key,
+            body="second",
+            status=409,
+            code="idempotency_conflict",
+        )
+
+        # Expiry + prune cascades send_receipts and allows key reuse.
+        db.clock.now += 1
+        await token(client)
+        assert _counts() == (0, 0, 0)
+        with closing(connect("relay")) as conn:
+            assert list(conn.execute("PRAGMA foreign_key_check")) == []
+
+        second = await send(client, sender, target, key=key, body="second")
+        assert second["id"] != first["id"]
+        assert second["expires_at"] != first["expires_at"]
+        assert _counts() == (1, 1, 1)
+
+        # Outside PRUNE_BATCH (>1000 earlier expired rows), expired receipt still permits reuse.
+        with closing(connect("relay")) as conn, conn:
+            ids = [f"{n:032x}" for n in range(1_001)]
+            conn.executemany(
+                'INSERT INTO messages SELECT ?, sender, "from", from_session_id, "to", to_session_id, kind, title, body, '
+                "in_reply_to, created_at - 1, expires_at - 1, NULL FROM messages WHERE id = ?",
+                [(mid, second["id"]) for mid in ids],
+            )
+            conn.executemany(
+                "INSERT INTO replay (recipient, message_id, created_at, expires_at) SELECT recipient, ?, created_at - 1, "
+                "expires_at - 1 FROM replay WHERE message_id = ?",
+                [(mid, second["id"]) for mid in ids],
+            )
+        db.clock.now += storage.TTL - 2
+        sender = await join(client, machine, project="sender", session=sender_session)
+        target = await join(client, machine, project="recipient")
+        db.clock.now += 2
+        third = await send(client, sender, target, key=key, body="third")
+        assert third["id"] != second["id"]
+        assert third["expires_at"] != second["expires_at"]
+        with closing(connect("relay")) as conn:
+            assert [
+                row["message_id"]
+                for row in conn.execute(
+                    "SELECT message_id FROM send_receipts WHERE key = ?", (key,)
+                )
+            ] == [third["id"]]
+            assert list(conn.execute("PRAGMA foreign_key_check")) == []
+
+
+async def test_send_idempotency_key_capacity_accounting(db, monkeypatch):
+    key1 = uuid4().hex
+    key2 = uuid4().hex
+    async with server(db) as (_, client):
+        _, sender, target = await peers(client)
+        monkeypatch.setattr(storage, "CAP", 2)
+        await send(client, sender, target, key=key1, status=503, code="capacity")
+        assert _counts() == (0, 0, 0)
+
+        unkeyed = await send(client, sender, target, status=201)
+        assert _counts() == (1, 1, 0)
+        await send(
+            client,
+            sender,
+            target,
+            id=unkeyed["id"],
+            key=key1,
+            status=503,
+            code="capacity",
+        )
+        assert _counts() == (1, 1, 0)
+        assert (
+            await send(client, sender, target, id=unkeyed["id"], status=200) == unkeyed
+        )
+
+        # CAP=5 fits existing unkeyed (2 rows) + new keyed (3 rows); replay stays allowed at cap.
+        monkeypatch.setattr(storage, "CAP", 5)
+        keyed = await send(client, sender, target, key=key1, status=201)
+        assert _counts() == (2, 2, 1)
+        assert (
+            await send(client, sender, target, id=keyed["id"], key=key1, status=201)
+            == keyed
+        )
+        await send(client, sender, target, status=503, code="capacity")
+        await send(client, sender, target, key=key2, status=503, code="capacity")
+        assert _counts() == (2, 2, 1)

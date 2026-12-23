@@ -305,6 +305,8 @@ def task_feed(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(neenmachine, "_poll_artifacts", lambda: [_UPLOAD])
     monkeypatch.setattr(neenmachine, "_prune_artifacts", lambda: None)
+    monkeypatch.setattr(neenmachine, "_poll_pages", lambda after: ([], after))
+    monkeypatch.setattr(neenmachine, "_poll_boards", lambda after: ([], after))
     store.initialize()
     manifest = neenmachine.load_manifest(neenmachine._TASKS_MANIFEST)
 
@@ -365,7 +367,13 @@ def test_task_events_migrate_cursor_map_and_deduplicate_on_retry(task_feed):
     old_cursor = json.dumps(_OLD_CURSOR)
     events, cursor = neenmachine.poll(old_cursor)
     assert requested == [0]
-    assert json.loads(cursor) == {**_OLD_CURSOR, "revision": "new", "tasks_after": 10}
+    assert json.loads(cursor) == {
+        **_OLD_CURSOR,
+        "revision": "new",
+        "tasks_after": 10,
+        "pages_after": 0,
+        "boards_after": 0,
+    }
     assert events[2:] == [
         Event(
             "neenmachine",
@@ -445,7 +453,736 @@ def test_invalid_task_page_keeps_cursor_and_other_sources(task_feed, caplog, fai
     requested = task_feed(reply)
     events, cursor = neenmachine.poll(json.dumps({**_OLD_CURSOR, "tasks_after": 17}))
     assert requested == [17]
-    assert json.loads(cursor) == {**_OLD_CURSOR, "revision": "new", "tasks_after": 17}
+    assert json.loads(cursor) == {
+        **_OLD_CURSOR,
+        "revision": "new",
+        "tasks_after": 17,
+        "pages_after": 0,
+        "boards_after": 0,
+    }
     assert [event.kind for event in events] == ["deploy", "artifact_uploaded"]
     assert events[1] == _UPLOAD
     assert caplog.messages == ["skipping tasks activity: could not read tasks events"]
+
+
+_PAGE_ID = "1" * 32
+_BOARD_ID = "2" * 32
+_OP_ID = "3" * 32
+
+
+def _page_row(
+    seq,
+    kind="page_published",
+    *,
+    object_id=_PAGE_ID,
+    object_title="Release Notes",
+    author="default",
+    occurred_at=_TASK_AT,
+    version=1,
+    restored_from=1,
+    note_id=7,
+    body="Check section 2",
+):
+    if author == "default":
+        author = {"name": "Ada", "login": "ada@example.org"}
+    if kind == "page_published":
+        event_title = f"published {object_title}"
+        metadata = {"version": version, "object_title": object_title}
+    elif kind == "page_updated":
+        event_title = f"updated {object_title}"
+        metadata = {"version": version, "object_title": object_title}
+    elif kind == "page_restored":
+        event_title = f"restored {object_title} from version {restored_from}"
+        metadata = {
+            "version": version,
+            "restored_from": restored_from,
+            "object_title": object_title,
+        }
+    elif kind == "page_noted":
+        event_title = f"noted {object_title}"
+        metadata = {
+            "version": version,
+            "note_id": note_id,
+            "object_title": object_title,
+            "body": body,
+        }
+    else:
+        raise AssertionError(f"unexpected page kind {kind}")
+    return {
+        "id": seq,
+        "kind": kind,
+        "object_id": object_id,
+        "event_title": event_title,
+        "author": author,
+        "occurred_at": occurred_at,
+        "metadata": metadata,
+    }
+
+
+def _board_row(
+    seq,
+    kind="board_created",
+    *,
+    object_id=_BOARD_ID,
+    object_title="Architecture",
+    author="default",
+    occurred_at=_TASK_AT,
+    revision=0,
+    operation_id=_OP_ID,
+    change_summary="added API gateway box",
+):
+    if author == "default":
+        author = (
+            None
+            if kind in ("board_trashed", "board_restored")
+            else {"name": "Ada", "login": "ada@example.org"}
+        )
+    if kind == "board_created":
+        event_title = f"created {object_title}"
+        metadata = {"revision": revision, "object_title": object_title}
+    elif kind == "board_renamed":
+        event_title = f"renamed board to {object_title}"
+        metadata = {"revision": revision, "object_title": object_title}
+    elif kind == "board_updated":
+        event_title = f"updated {object_title}"
+        metadata = {
+            "revision": revision,
+            "operation_id": operation_id,
+            "object_title": object_title,
+            "change_summary": change_summary,
+        }
+    elif kind == "board_trashed":
+        event_title = f"moved {object_title} to trash"
+        metadata = {"revision": revision, "object_title": object_title}
+    elif kind == "board_restored":
+        event_title = f"restored {object_title}"
+        metadata = {"revision": revision, "object_title": object_title}
+    else:
+        raise AssertionError(f"unexpected board kind {kind}")
+    return {
+        "id": seq,
+        "kind": kind,
+        "object_id": object_id,
+        "event_title": event_title,
+        "author": author,
+        "occurred_at": occurred_at,
+        "metadata": metadata,
+    }
+
+
+@pytest.fixture
+def producer_feeds(tmp_path, monkeypatch):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("NM_ACTIVITY_DISK_LOW_PERCENT", "0")
+    monkeypatch.setattr(
+        neenmachine,
+        "_dashboard",
+        lambda path: (
+            {"revision": "new", "services": []}
+            if path == "/api/services"
+            else {"doctor": None, "backup": {"newest_at": None}}
+        ),
+    )
+    monkeypatch.setattr(neenmachine, "_poll_artifacts", lambda: [_UPLOAD])
+    monkeypatch.setattr(neenmachine, "_prune_artifacts", lambda: None)
+    store.initialize()
+    tasks_manifest = neenmachine.load_manifest(neenmachine._TASKS_MANIFEST)
+    artifacts_manifest = neenmachine.load_manifest(neenmachine._ARTIFACTS_MANIFEST)
+    board_manifest = neenmachine.load_manifest(neenmachine._BOARD_MANIFEST)
+    ports = {
+        tasks_manifest.port: ("tasks", tasks_manifest.route),
+        artifacts_manifest.port: ("pages", artifacts_manifest.route),
+        board_manifest.port: ("boards", board_manifest.route),
+    }
+
+    def install(*, tasks=None, pages=None, boards=None):
+        handlers = {
+            "tasks": tasks or _paged([]),
+            "pages": pages or _paged([]),
+            "boards": boards or _paged([]),
+        }
+        requests = {"tasks": [], "pages": [], "boards": []}
+
+        class Connection:
+            def __init__(self, host, port, timeout):
+                assert host == "127.0.0.1" and timeout == 5
+                assert port in ports
+                self.name, self.route = ports[port]
+
+            def request(self, method, path):
+                assert method == "GET"
+                match = re.fullmatch(
+                    rf"{re.escape(self.route)}/api/events\?after=([0-9]+)&limit=200",
+                    path,
+                )
+                assert match is not None, path
+                self.after = int(match[1])
+                requests[self.name].append(self.after)
+
+            def getresponse(self):
+                result = handlers[self.name](self.after)
+                if isinstance(result, tuple):
+                    status, body = result
+                else:
+                    status, body = 200, result
+                raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+                response = io.BytesIO(raw)
+                response.status = status
+                return response
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(neenmachine.http.client, "HTTPConnection", Connection)
+        return requests
+
+    return install
+
+
+def test_page_and_board_events_migrate_cursor_map_filter_and_deduplicate(
+    producer_feeds,
+):
+    page_rows = [
+        _page_row(
+            2,
+            "page_published",
+            version=1,
+            author={"name": "agent", "login": "private-login@example.org"},
+        ),
+        _page_row(
+            5,
+            "page_updated",
+            object_title="Release Notes v2",
+            version=2,
+            author={"name": "zeta/editor", "login": None},
+        ),
+        _page_row(
+            8,
+            "page_restored",
+            version=3,
+            restored_from=1,
+            author={"name": "Ada", "login": "ada@example.org"},
+        ),
+        _page_row(
+            11,
+            "page_noted",
+            version=2,
+            note_id=42,
+            body="secret note body must not leak into extra",
+            author=None,
+        ),
+    ]
+    board_rows = [
+        _board_row(
+            3,
+            "board_created",
+            revision=0,
+            author={"name": "Ada", "login": "ada@example.org"},
+        ),
+        _board_row(
+            6,
+            "board_renamed",
+            object_title="System Diagram",
+            revision=1,
+            author={"name": "agent", "login": None},
+        ),
+        _board_row(
+            9,
+            "board_updated",
+            object_title="System Diagram",
+            revision=2,
+            operation_id=_OP_ID,
+            change_summary="secret board summary must not leak into extra",
+            author={"name": "Ada", "login": "ada@example.org"},
+        ),
+        _board_row(
+            12,
+            "board_trashed",
+            object_title="System Diagram",
+            revision=2,
+            author=None,
+        ),
+        _board_row(
+            15,
+            "board_restored",
+            object_title="System Diagram",
+            revision=2,
+            author=None,
+        ),
+    ]
+    task_rows = [_task_row(4)]
+    requested = producer_feeds(
+        tasks=_paged(task_rows), pages=_paged(page_rows), boards=_paged(board_rows)
+    )
+    old_cursor = json.dumps(_OLD_CURSOR)
+    events, cursor = neenmachine.poll(old_cursor)
+
+    assert requested == {"tasks": [0], "pages": [0], "boards": [0]}
+    assert json.loads(cursor) == {
+        **_OLD_CURSOR,
+        "revision": "new",
+        "tasks_after": 4,
+        "pages_after": 11,
+        "boards_after": 15,
+    }
+
+    by_id = {event.external_id: event for event in events}
+    assert set(by_id) >= {
+        "task_event:4",
+        "page_event:2",
+        "page_event:5",
+        "page_event:8",
+        "page_event:11",
+        "board_event:3",
+        "board_event:6",
+        "board_event:9",
+        "board_event:12",
+        "board_event:15",
+    }
+
+    assert by_id["page_event:2"] == Event(
+        "neenmachine",
+        "page_published",
+        "published Release Notes",
+        None,
+        "pages",
+        "agent",
+        _TASK_AT,
+        "page_event:2",
+        {"page_id": _PAGE_ID, "version": 1},
+    )
+    assert by_id["page_event:5"] == Event(
+        "neenmachine",
+        "page_updated",
+        "updated Release Notes v2",
+        None,
+        "pages",
+        "zeta/editor",
+        _TASK_AT,
+        "page_event:5",
+        {"page_id": _PAGE_ID, "version": 2},
+    )
+    assert by_id["page_event:8"] == Event(
+        "neenmachine",
+        "page_restored",
+        "restored Release Notes from version 1",
+        None,
+        "pages",
+        "Ada",
+        _TASK_AT,
+        "page_event:8",
+        {"page_id": _PAGE_ID, "version": 3},
+    )
+    assert by_id["page_event:11"] == Event(
+        "neenmachine",
+        "page_noted",
+        "noted Release Notes",
+        None,
+        "pages",
+        None,
+        _TASK_AT,
+        "page_event:11",
+        {"page_id": _PAGE_ID, "version": 2, "note_id": 42},
+    )
+    assert by_id["board_event:3"] == Event(
+        "neenmachine",
+        "board_created",
+        "created Architecture",
+        None,
+        "board",
+        "Ada",
+        _TASK_AT,
+        "board_event:3",
+        {"board_id": _BOARD_ID, "revision": 0},
+    )
+    assert by_id["board_event:6"] == Event(
+        "neenmachine",
+        "board_renamed",
+        "renamed board to System Diagram",
+        None,
+        "board",
+        "agent",
+        _TASK_AT,
+        "board_event:6",
+        {"board_id": _BOARD_ID, "revision": 1},
+    )
+    assert by_id["board_event:9"] == Event(
+        "neenmachine",
+        "board_updated",
+        "updated System Diagram",
+        None,
+        "board",
+        "Ada",
+        _TASK_AT,
+        "board_event:9",
+        {"board_id": _BOARD_ID, "revision": 2, "operation_id": _OP_ID},
+    )
+    assert by_id["board_event:12"] == Event(
+        "neenmachine",
+        "board_trashed",
+        "moved System Diagram to trash",
+        None,
+        "board",
+        None,
+        _TASK_AT,
+        "board_event:12",
+        {"board_id": _BOARD_ID, "revision": 2},
+    )
+    assert by_id["board_event:15"] == Event(
+        "neenmachine",
+        "board_restored",
+        "restored System Diagram",
+        None,
+        "board",
+        None,
+        _TASK_AT,
+        "board_event:15",
+        {"board_id": _BOARD_ID, "revision": 2},
+    )
+
+    # No private login, note body, change summary, or object title leaks into extra.
+    for event in events:
+        encoded = json.dumps(event.extra)
+        assert "private-login@example.org" not in encoded
+        assert "ada@example.org" not in encoded
+        assert "secret note body" not in encoded
+        assert "secret board summary" not in encoded
+        assert "object_title" not in event.extra
+
+    # Replay from old cursor deduplicates cleanly; next poll advances silently.
+    with closing(connect("activity")) as db, db:
+        store.upsert_events(db, events)
+        replayed, _ = neenmachine.poll(old_cursor)
+        store.upsert_events(db, replayed)
+    assert neenmachine.poll(cursor) == ([_UPLOAD], cursor)
+    assert requested == {"tasks": [0, 0, 4], "pages": [0, 0, 11], "boards": [0, 0, 15]}
+
+    with closing(TestClient(app)) as client:
+        sources = client.get("/activity/api/sources").json()
+        for kind in (
+            "page_published",
+            "page_updated",
+            "page_restored",
+            "page_noted",
+            "board_created",
+            "board_renamed",
+            "board_updated",
+            "board_trashed",
+            "board_restored",
+        ):
+            assert kind in sources["kinds"]["neenmachine"]
+        for row in [*page_rows, *board_rows]:
+            response = client.get(
+                "/activity/api/events",
+                params={"source": "neenmachine", "kind": row["kind"]},
+            )
+            assert response.status_code == 200
+            assert response.headers["cache-control"] == "no-store"
+            listed = response.json()["events"]
+            assert [event["title"] for event in listed] == [row["event_title"]]
+            assert "external_id" not in listed[0] and "extra" not in listed[0]
+            assert "private-login@example.org" not in response.text
+            assert "ada@example.org" not in response.text
+
+
+def test_page_and_board_feeds_drain_multiple_pages_in_one_poll(producer_feeds):
+    page_ids = list(range(2, 902, 2))  # 450 sparse events -> 3 pages (200, 200, 50)
+    board_ids = list(range(5, 2030, 5))  # 405 sparse events -> 3 pages (200, 200, 5)
+    requested = producer_feeds(
+        pages=_paged([_page_row(seq) for seq in page_ids]),
+        boards=_paged([_board_row(seq) for seq in board_ids]),
+    )
+    events, cursor = neenmachine.poll(None)
+    assert requested == {
+        "tasks": [0],
+        "pages": [0, 400, 800],
+        "boards": [0, 1000, 2000],
+    }
+    assert json.loads(cursor)["pages_after"] == page_ids[-1]
+    assert json.loads(cursor)["boards_after"] == board_ids[-1]
+    assert [e.external_id for e in events if e.kind == "page_published"] == [
+        f"page_event:{seq}" for seq in page_ids
+    ]
+    assert [e.external_id for e in events if e.kind == "board_created"] == [
+        f"board_event:{seq}" for seq in board_ids
+    ]
+
+
+@pytest.mark.parametrize("failing", ["pages", "boards"])
+def test_later_page_failure_preserves_cursor_atomicity_and_isolates_other_producers(
+    producer_feeds, caplog, failing
+):
+    page_rows = [_page_row(seq) for seq in range(1, 251)]
+    board_rows = [_board_row(seq) for seq in range(1, 251)]
+    task_rows = [_task_row(5)]
+
+    def fail_second_page(base_rows):
+        paged = _paged(base_rows)
+
+        def reply(after):
+            if after >= 200:
+                return (503, {"detail": "unavailable"})
+            return paged(after)
+
+        return reply
+
+    requested = producer_feeds(
+        tasks=_paged(task_rows),
+        pages=fail_second_page(page_rows) if failing == "pages" else _paged(page_rows),
+        boards=fail_second_page(board_rows)
+        if failing == "boards"
+        else _paged(board_rows),
+    )
+    start_cursor = json.dumps(
+        {**_OLD_CURSOR, "tasks_after": 0, "pages_after": 0, "boards_after": 0}
+    )
+    events, cursor = neenmachine.poll(start_cursor)
+    parsed = json.loads(cursor)
+
+    if failing == "pages":
+        assert requested == {"tasks": [0], "pages": [0, 200], "boards": [0, 200]}
+        assert (
+            parsed["tasks_after"],
+            parsed["pages_after"],
+            parsed["boards_after"],
+        ) == (
+            5,
+            0,
+            250,
+        )
+        assert not any(e.kind in neenmachine.PAGE_KINDS for e in events)
+        assert sum(e.kind == "board_created" for e in events) == 250
+        assert sum(e.kind == "ticket_created" for e in events) == 1
+        assert caplog.messages == [
+            "skipping pages activity: could not read pages events"
+        ]
+    else:
+        assert requested == {"tasks": [0], "pages": [0, 200], "boards": [0, 200]}
+        assert (
+            parsed["tasks_after"],
+            parsed["pages_after"],
+            parsed["boards_after"],
+        ) == (
+            5,
+            250,
+            0,
+        )
+        assert not any(e.kind in neenmachine.BOARD_KINDS for e in events)
+        assert sum(e.kind == "page_published" for e in events) == 250
+        assert sum(e.kind == "ticket_created" for e in events) == 1
+        assert caplog.messages == [
+            "skipping board activity: could not read board events"
+        ]
+
+    # Once the failing producer recovers, the next poll replays from cursor 0 and dedupes.
+    with closing(connect("activity")) as db, db:
+        store.upsert_events(db, events)
+        # Pre-seed an earlier event to verify replay dedupe absorbs already-stored rows.
+        first_event = (
+            neenmachine._page_to_activity_event(
+                neenmachine.validate_page_event(page_rows[0])
+            )
+            if failing == "pages"
+            else neenmachine._board_to_activity_event(
+                neenmachine.validate_board_event(board_rows[0])
+            )
+        )
+        store.upsert_events(db, [first_event])
+
+    producer_feeds(
+        tasks=_paged(task_rows), pages=_paged(page_rows), boards=_paged(board_rows)
+    )
+    recovered, next_cursor = neenmachine.poll(cursor)
+    with closing(connect("activity")) as db, db:
+        store.upsert_events(db, recovered)
+        kind = "page_published" if failing == "pages" else "board_created"
+        count = db.execute(
+            "SELECT count(*) FROM events WHERE source = 'neenmachine' AND kind = ?",
+            (kind,),
+        ).fetchone()[0]
+    assert count == 250
+    assert json.loads(next_cursor)[f"{failing}_after"] == 250
+
+
+def test_worst_valid_unicode_page_note_commits_and_overlong_metadata_rejects(
+    producer_feeds, monkeypatch, caplog
+):
+    worst_title = "🙂" * 200
+    worst_body = "🙂" * 4000
+    row = _page_row(
+        1,
+        "page_noted",
+        object_title=worst_title,
+        version=2**31 - 1,
+        note_id=2**63 - 1,
+        body=worst_body,
+    )
+    canonical = json.dumps(
+        row["metadata"], ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    ).encode("utf-8")
+    assert len(canonical) == 16_880
+
+    producer_feeds(pages=_paged([row]))
+    events, cursor = neenmachine.poll(None)
+    assert json.loads(cursor)["pages_after"] == 1
+    noted = [e for e in events if e.kind == "page_noted"]
+    assert len(noted) == 1
+    assert noted[0].extra == {
+        "page_id": _PAGE_ID,
+        "version": 2**31 - 1,
+        "note_id": 2**63 - 1,
+    }
+
+    # Defensive canonical UTF-8 byte bound enforcement rejects over-limit metadata.
+    monkeypatch.setattr(neenmachine, "MAX_ACTIVITY_METADATA_BYTES", 16_879)
+    producer_feeds(pages=_paged([row]))
+    events2, cursor2 = neenmachine.poll(None)
+    assert json.loads(cursor2)["pages_after"] == 0
+    assert not any(e.kind == "page_noted" for e in events2)
+    assert caplog.messages == ["skipping pages activity: could not read pages events"]
+
+
+@pytest.mark.parametrize("producer", ["pages", "boards"])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "outage",
+        "http_500",
+        "invalid_json",
+        "json_nan",
+        "oversized_page",
+        "extra_envelope_key",
+        "bad_cursor",
+        "bad_has_more",
+        "repeated_id",
+        "bool_id",
+        "title_alias",
+        "extra_event_key",
+        "bad_kind",
+        "bad_object_id",
+        "bad_event_title_bytes",
+        "bad_event_title_control",
+        "string_author",
+        "null_author_name",
+        "missing_author_login_key",
+        "overlong_author_login",
+        "nonprintable_author",
+        "bad_occurred_at",
+        "extra_metadata_key",
+        "bad_metadata_value",
+    ],
+)
+def test_malformed_producer_feeds_fail_closed_and_preserve_cursor(
+    producer_feeds, caplog, producer, failure
+):
+    def make_row(seq):
+        return (
+            _page_row(seq, "page_noted", note_id=9, body="ok")
+            if producer == "pages"
+            else _board_row(seq, "board_updated", revision=1, change_summary="ok")
+        )
+
+    def reply(after):
+        if failure == "outage":
+            raise ConnectionRefusedError
+        if failure == "http_500":
+            return (500, {"detail": "boom"})
+        if failure == "invalid_json":
+            return b'{"events":[broken]}'
+        if failure == "json_nan":
+            return b'{"events":[],"next_after":NaN,"has_more":false}'
+        if failure == "oversized_page":
+            return b" " * (neenmachine._MAX_FEED_PAGE_BYTES + 1)
+        page = _paged([make_row(after + 1), make_row(after + 2)])(after)
+        target = page["events"][1]
+        if failure == "extra_envelope_key":
+            page["unexpected"] = True
+        elif failure == "bad_cursor":
+            page["next_after"] += 1
+        elif failure == "bad_has_more":
+            page["has_more"] = True
+        elif failure == "repeated_id":
+            target["id"] = after + 1
+            page["next_after"] = after + 1
+        elif failure == "bool_id":
+            target["id"] = True
+            page["next_after"] = 1
+        elif failure == "title_alias":
+            target["title"] = target.pop("event_title")
+        elif failure == "extra_event_key":
+            target["url"] = "/pages/bad"
+        elif failure == "bad_kind":
+            target["kind"] = (
+                "board_created" if producer == "pages" else "page_published"
+            )
+        elif failure == "bad_object_id":
+            target["object_id"] = "A" * 32
+        elif failure == "bad_event_title_bytes":
+            target["event_title"] = "🙂" * 501
+        elif failure == "bad_event_title_control":
+            target["event_title"] = "bad\x00title"
+        elif failure == "string_author":
+            target["author"] = "Ada"
+        elif failure == "null_author_name":
+            target["author"] = {"name": None, "login": None}
+        elif failure == "missing_author_login_key":
+            target["author"] = {"name": "Ada"}
+        elif failure == "overlong_author_login":
+            target["author"] = {"name": "Ada", "login": "a" * 321}
+        elif failure == "nonprintable_author":
+            target["author"] = {"name": "Ada\nLovelace", "login": None}
+        elif failure == "bad_occurred_at":
+            target["occurred_at"] = "2026-12-01T06:30:00Z"
+        elif failure == "extra_metadata_key":
+            target["metadata"]["extra"] = 1
+        elif failure == "bad_metadata_value":
+            if producer == "pages":
+                target["metadata"]["version"] = True
+            else:
+                target["kind"] = "board_created"
+                target["metadata"] = {"revision": 1, "object_title": "bad"}
+        return page
+
+    other_page = _paged([_page_row(21)])
+    other_board = _paged([_board_row(31)])
+    producer_feeds(
+        tasks=_paged([_task_row(11)]),
+        pages=reply if producer == "pages" else other_page,
+        boards=reply if producer == "boards" else other_board,
+    )
+    start = {**_OLD_CURSOR, "tasks_after": 10, "pages_after": 20, "boards_after": 30}
+    events, cursor = neenmachine.poll(json.dumps(start))
+    parsed = json.loads(cursor)
+
+    if producer == "pages":
+        assert (
+            parsed["tasks_after"],
+            parsed["pages_after"],
+            parsed["boards_after"],
+        ) == (
+            11,
+            20,
+            31,
+        )
+        assert not any(e.kind in neenmachine.PAGE_KINDS for e in events)
+        assert any(e.external_id == "board_event:31" for e in events)
+        assert any(e.external_id == "task_event:11" for e in events)
+        assert caplog.messages == [
+            "skipping pages activity: could not read pages events"
+        ]
+    else:
+        assert (
+            parsed["tasks_after"],
+            parsed["pages_after"],
+            parsed["boards_after"],
+        ) == (
+            11,
+            21,
+            30,
+        )
+        assert not any(e.kind in neenmachine.BOARD_KINDS for e in events)
+        assert any(e.external_id == "page_event:21" for e in events)
+        assert any(e.external_id == "task_event:11" for e in events)
+        assert caplog.messages == [
+            "skipping board activity: could not read board events"
+        ]

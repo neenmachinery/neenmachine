@@ -1,5 +1,7 @@
 import fcntl
 import hashlib
+import http.client
+import io
 import json
 import os
 import plistlib
@@ -30,6 +32,12 @@ HEALTH = ("POST", "/api/machines/reports")
 MAX_BYTES = 4096
 MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
 OLD = time.time_ns() - 30 * 86_400 * 10**9  # older than the CLI's FREE_AFTER_DAYS
+FAST_SLEEP = (
+    "import runpy, sys, time; "
+    "time.sleep = lambda _delay: None; "
+    "sys.argv = sys.argv[1:]; "
+    "runpy.run_path(sys.argv[0], run_name='__main__')"
+)
 
 
 class Harness:
@@ -61,9 +69,14 @@ class Harness:
         }
         self.opener = build_opener(ProxyHandler({}))
 
-    def cli(self, *args, code=0):
+    def cli(self, *args, code=0, fast_sleep=False):
+        cmd = (
+            [sys.executable, "-I", "-S", "-c", FAST_SLEEP, str(CLI), "--json", *args]
+            if fast_sleep
+            else [sys.executable, "-I", "-S", str(CLI), "--json", *args]
+        )
         proc = subprocess.run(
-            [sys.executable, "-I", "-S", str(CLI), "--json", *args],
+            cmd,
             check=False,
             env=self.env,
             capture_output=True,
@@ -77,14 +90,14 @@ class Harness:
     def install(self, *args, machine="mini", code=0):
         return self.cli("install", self.url, "--machine", machine, *args, code=code)
 
-    def run(self, *args, code=0, fresh=True):
+    def run(self, *args, code=0, fresh=True, fast_sleep=False):
         """Run once; fresh=True first ages past runs past the 20-hour guard."""
         if fresh and self.state.exists():
             with closing(sqlite3.connect(self.state)) as db, db:
                 db.execute("UPDATE runs SET finished_at = '2000-01-01T00:00:00+00:00'")
         self.log.clear()
         self.health.clear()
-        return self.cli("run", *args, code=code)
+        return self.cli("run", *args, code=code, fast_sleep=fast_sleep)
 
     def api(self, method, path, query=None, payload=None):
         request = Request(
@@ -149,6 +162,7 @@ def sync(monkeypatch, tmp_path):
     tamper = set()  # (method, path) whose response sha256 is corrupted
     health, health_status = [], [201]
     before = {}  # (method, path) -> callable run before the app answers
+    faults = {}  # (method, path) -> list of int status, "drop", or "drop_after_app"
 
     async def logged(scope, receive, send):
         if scope["type"] != "http":
@@ -157,6 +171,44 @@ def sync(monkeypatch, tmp_path):
         log.append(request)
         if request in before:
             before[request]()
+        if faults.get(request):
+            fault = faults[request].pop(0)
+            if isinstance(fault, int):
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": fault,
+                        "headers": [(b"content-type", b"text/plain")],
+                    }
+                )
+                await send({"type": "http.response.body", "body": b"transient"})
+                return
+            if fault == "drop":
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 200,
+                        "headers": [(b"content-length", b"2")],
+                    }
+                )
+                return
+            if fault == "drop_after_app":
+                sent = False
+
+                async def drop_send(message):
+                    nonlocal sent
+                    if not sent and message["type"] == "http.response.start":
+                        sent = True
+                        await send(
+                            {
+                                "type": "http.response.start",
+                                "status": message["status"],
+                                "headers": [(b"content-length", b"2")],
+                            }
+                        )
+
+                await app(scope, receive, drop_send)
+                return
         if request == HEALTH:
             body = bytearray()
             while True:
@@ -205,6 +257,7 @@ def sync(monkeypatch, tmp_path):
         harness.health, harness.health_status = health, health_status
         harness.tamper = tamper
         harness.before = before
+        harness.faults = faults
         yield harness
     finally:
         server.should_exit = True
@@ -518,7 +571,7 @@ def test_unreachable_server_fails_the_run_and_frees_nothing(sync):
         data["server"] = f"http://{LOOPBACK}:{closed.getsockname()[1]}"
     config.write_text(json.dumps(data))
     sync.write("a.txt", "changed")
-    report = sync.run(code=1)
+    report = sync.run(code=1, fast_sleep=True)
     assert not report["ok"] and "cannot reach" in report["error"]
     assert report["free"] == {} and (sync.scratch / "cold/b.txt").exists()
     status = sync.cli("status")
@@ -1036,3 +1089,283 @@ def test_health_reports_a_failed_full_run_to_a_reachable_server(sync):
     assert not payload["sync"]["ok"] and payload["sync"]["error_code"] == "sync_failed"
     assert payload["scratch"] is None and "scratch_size_unavailable" in sync.stderr
     assert str(sync.scratch) not in json.dumps(payload)
+
+
+class _FakeResponse:
+    def __init__(self, status, body=b"", *, will_close=False, chunks=None):
+        self.status = status
+        self._body = body
+        self.will_close = will_close
+        self._chunks = list(chunks) if chunks is not None else None
+
+    def read(self, amt=None):
+        if self._chunks is not None:
+            if not self._chunks:
+                return b""
+            nxt = self._chunks.pop(0)
+            if isinstance(nxt, BaseException):
+                raise nxt
+            return nxt
+        if isinstance(self._body, BaseException):
+            raise self._body
+        data = self._body
+        self._body = b""
+        return data
+
+
+def _scripted_server(monkeypatch, outcomes):
+    """Build a real CLI Server backed by scripted connection outcomes and fake sleep."""
+    cli = runpy.run_path(str(CLI))
+    sleeps = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    calls = []
+    closed = []
+    queue = list(outcomes)
+
+    class ScriptedConnection:
+        def __init__(self, host, port, timeout=None):
+            self.host, self.port, self.timeout = host, port, timeout
+            self._outcome = None
+
+        def request(self, method, url, body=None, headers=None):
+            # Consume iterable bodies as http.client does so replay bugs are obvious.
+            if body is not None and not isinstance(
+                body, (bytes, bytearray, memoryview, str)
+            ):
+                b"".join(body)
+            calls.append((method, url))
+            outcome = queue.pop(0)
+            if isinstance(outcome, tuple) and outcome[0] == "request_error":
+                raise outcome[1]
+            self._outcome = outcome
+
+        def getresponse(self):
+            outcome = self._outcome
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        def close(self):
+            closed.append(self)
+
+    server = cli["Server"]("http://127.0.0.1:8100")
+    server.connection_class = ScriptedConnection
+    return cli, server, calls, sleeps, closed
+
+
+def test_server_request_retries_connection_failure_then_succeeds(monkeypatch):
+    _, server, calls, sleeps, closed = _scripted_server(
+        monkeypatch,
+        [
+            ("request_error", ConnectionResetError("reset")),
+            http.client.RemoteDisconnected("closed"),
+            _FakeResponse(200, b'{"max_bytes": 4096}'),
+        ],
+    )
+    status, data = server.request("GET", "/limits")
+    assert (status, data) == (200, {"max_bytes": 4096})
+    assert len(calls) == 3
+    assert sleeps == [4, 8]
+    assert len(closed) == 2
+
+
+@pytest.mark.parametrize("transient", [502, 503, 504])
+def test_server_request_retries_transient_http_statuses_then_succeeds(
+    monkeypatch, transient
+):
+    _, server, calls, sleeps, closed = _scripted_server(
+        monkeypatch,
+        [
+            _FakeResponse(transient, b"bad gateway"),
+            _FakeResponse(200, b'{"items": [], "folders": [], "total": 0}'),
+        ],
+    )
+    status, data = server.request("GET", "/files", query={"folder": "", "limit": 1})
+    assert status == 200 and data == {"items": [], "folders": [], "total": 0}
+    assert len(calls) == 2
+    assert sleeps == [4]
+    assert len(closed) == 1
+
+
+def test_server_request_retries_idempotent_delete_then_succeeds(monkeypatch):
+    _, server, calls, sleeps, _ = _scripted_server(
+        monkeypatch,
+        [
+            http.client.RemoteDisconnected("dropped after delete"),
+            _FakeResponse(404, b'{"detail": "Artifact not found"}'),
+            _FakeResponse(503, b"restarting"),
+            _FakeResponse(200, b'{"id": "batch1"}'),
+        ],
+    )
+    assert server.trash("abc123") is True
+    assert server.trash("def456") is True
+    assert len(calls) == 4
+    assert sleeps == [4, 4]
+
+
+@pytest.mark.parametrize("status", [400, 404, 408, 409, 422, 429, 500])
+def test_server_request_does_not_retry_non_retryable_statuses(monkeypatch, status):
+    _, server, calls, sleeps, _ = _scripted_server(
+        monkeypatch,
+        [_FakeResponse(status, b'{"detail": "error"}')],
+    )
+    got_status, data = server.request("GET", "/files")
+    assert (got_status, data) == (status, {"detail": "error"})
+    assert len(calls) == 1
+    assert sleeps == []
+
+
+def test_server_request_exhausts_connection_failures_with_bounded_backoff(monkeypatch):
+    cli, server, calls, sleeps, _ = _scripted_server(
+        monkeypatch,
+        [TimeoutError("timed out")] * 6,
+    )
+    with pytest.raises(cli["Failure"]) as exc_info:
+        server.request("GET", "/limits")
+    assert exc_info.value.exit_code == 6
+    assert exc_info.value.error["code"] == "unreachable"
+    assert len(calls) == 5
+    assert sleeps == [4, 8, 16, 32]
+
+
+def test_server_request_exhausts_transient_status_with_bounded_backoff(monkeypatch):
+    _, server, calls, sleeps, _ = _scripted_server(
+        monkeypatch,
+        [
+            _FakeResponse(502, b"bad gateway"),
+            _FakeResponse(503, b"unavailable"),
+            _FakeResponse(504, b"timeout"),
+            _FakeResponse(502, b"bad gateway"),
+            _FakeResponse(503, b"still down"),
+            _FakeResponse(200, b'{"never": "reached"}'),
+        ],
+    )
+    status, data = server.request("GET", "/files")
+    assert (status, data) == (503, None)
+    assert len(calls) == 5
+    assert sleeps == [4, 8, 16, 32]
+
+
+@pytest.mark.parametrize(
+    "outcome,expect_status",
+    [
+        (TimeoutError("write outcome uncertain"), None),
+        (http.client.RemoteDisconnected("dropped mid-response"), None),
+        (_FakeResponse(502, b"bad gateway"), 502),
+        (_FakeResponse(503, b"unavailable"), 503),
+        (_FakeResponse(504, b"gateway timeout"), 504),
+    ],
+)
+def test_server_request_never_replays_non_idempotent_post_on_uncertain_outcome(
+    monkeypatch, outcome, expect_status
+):
+    cli, server, calls, sleeps, _ = _scripted_server(
+        monkeypatch, [outcome, _FakeResponse(201, b'{"id": "dup"}')]
+    )
+    if expect_status is None:
+        with pytest.raises(cli["Failure"]) as exc_info:
+            server.upload("folder1", io.BytesIO(b"hello"), "a.txt", 5)
+        assert exc_info.value.exit_code == 6
+        assert exc_info.value.error["code"] == "unreachable"
+    else:
+        status, _ = server.upload("folder1", io.BytesIO(b"hello"), "a.txt", 5)
+        assert status == expect_status
+    assert len(calls) == 1
+    assert sleeps == []
+
+    # JSON POSTs (folder creation and machine health reports) are also never replayed.
+    for path, base_path in [("/folders", API), ("/machines/reports", "/api")]:
+        cli2, server2, calls2, sleeps2, _ = _scripted_server(
+            monkeypatch, [outcome, _FakeResponse(201, b'{"id": "dup"}')]
+        )
+        if expect_status is None:
+            with pytest.raises(cli2["Failure"]):
+                server2.request("POST", path, base_path=base_path, payload={"k": "v"})
+        else:
+            status, _ = server2.request(
+                "POST", path, base_path=base_path, payload={"k": "v"}
+            )
+            assert status == expect_status
+        assert len(calls2) == 1
+        assert sleeps2 == []
+
+
+def test_server_request_sink_retries_before_bytes_but_never_after_partial_write(
+    monkeypatch,
+):
+    _, server, calls, sleeps, _ = _scripted_server(
+        monkeypatch,
+        [
+            _FakeResponse(502, b"bad gateway"),
+            _FakeResponse(200, chunks=[b"abc", b"def"]),
+        ],
+    )
+    received = []
+    status, data = server.request("GET", "/files/id1/raw", sink=received.append)
+    assert (status, data) == (200, None)
+    assert b"".join(received) == b"abcdef"
+    assert len(calls) == 2
+    assert sleeps == [4]
+
+    cli2, server2, calls2, sleeps2, _ = _scripted_server(
+        monkeypatch,
+        [
+            _FakeResponse(200, chunks=[b"part", ConnectionResetError("mid-body drop")]),
+            _FakeResponse(200, chunks=[b"full"]),
+        ],
+    )
+    partial = []
+    with pytest.raises(cli2["Failure"]) as exc_info:
+        server2.request("GET", "/files/id1/raw", sink=partial.append)
+    assert exc_info.value.exit_code == 6
+    assert partial == [b"part"]
+    assert len(calls2) == 1
+    assert sleeps2 == []
+
+    cli3, server3, calls3, sleeps3, _ = _scripted_server(
+        monkeypatch,
+        [
+            _FakeResponse(200, chunks=[b"part"]),
+            _FakeResponse(200, chunks=[b"never"]),
+        ],
+    )
+
+    def broken_sink(_chunk):
+        raise OSError("disk full")
+
+    with pytest.raises(cli3["Failure"]) as exc_info:
+        server3.request("GET", "/files/id1/raw", sink=broken_sink)
+    assert exc_info.value.exit_code == 6
+    assert len(calls3) == 1
+    assert sleeps3 == []
+
+
+def test_run_recovers_from_mid_run_transient_drop_and_gateway_errors(sync):
+    sync.install()
+    sync.write("project/a.txt", "alpha")
+    sync.write("project/b.txt", "bravo")
+    sync.faults[("GET", f"{API}/limits")] = [502]
+    sync.faults[("GET", f"{API}/files")] = ["drop", 502, 503, 504]
+
+    report = sync.run(fast_sleep=True)
+    assert report["ok"] and not report["failed"] and report["error"] is None
+    assert sync.synced().keys() == {"project/a.txt", "project/b.txt"}
+    assert sync.log.count(("GET", f"{API}/limits")) == 2
+    assert sync.log.count(("GET", f"{API}/files")) >= 5
+
+
+def test_upload_with_uncertain_drop_after_server_commit_is_never_replayed(sync):
+    sync.install()
+    sync.write("project/only-once.txt", "exact bytes")
+    sync.faults[("POST", f"{API}/files")] = ["drop_after_app"]
+
+    report = sync.run(code=1, fast_sleep=True)
+    assert not report["ok"] and "cannot reach" in report["error"]
+    assert sync.log.count(("POST", f"{API}/files")) == 1
+    assert sync.rows() == 1
+
+    # On the next run, nm-sync reconciles the committed file without uploading a duplicate.
+    recovered = sync.run(fast_sleep=True)
+    assert recovered["ok"] and recovered["reconciled"] == 1 and not recovered["upload"]
+    assert sync.log.count(("POST", f"{API}/files")) == 0
+    assert sync.rows() == 1
