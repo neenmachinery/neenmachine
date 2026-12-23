@@ -416,5 +416,121 @@ async function assertSharedBehaviors(browser, browserName) {
     }
   }
 
+  // 4. Composable Menu: separator, closeOnClick=false, pointer & keyboard submenu open/action/close, onOpenChangeComplete, and ⌘K palette handoff.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', reducedMotion: 'no-preference' })
+    try {
+      const page = await ctx.newPage()
+      page.setDefaultTimeout(5000)
+      await page.goto(`${base}/check/choices-harness.html?behaviors`)
+      await page.locator('[data-loaded]').waitFor()
+
+      const trigger = page.getByRole('button', { name: 'composed menu' })
+      const rootMenu = page.getByRole('menu', { name: 'composed menu' })
+      const subMenu = page.getByRole('menu', { name: 'saved view' })
+      const completions = () => page.locator('[data-menu-completions]').textContent()
+      const stayCount = () => page.locator('[data-stay-count]').textContent()
+      const action = () => page.locator('[data-composed-action]').textContent()
+
+      // 4a. Pointer: separator renders, closeOnClick=false keeps menu open, hover does not open submenu, click opens submenu and closes all on action.
+      await trigger.click()
+      await rootMenu.waitFor()
+      check(await rootMenu.getByRole('separator').isVisible(), 'composed menu separator did not render')
+
+      const retry = rootMenu.getByRole('menuitem', { name: 'retry loading' })
+      await retry.click()
+      await settledFrames(page)
+      check(await stayCount() === '1', `closeOnClick=false click did not run action (count=${await stayCount()})`)
+      check(await rootMenu.isVisible(), 'closeOnClick=false item closed the root menu on click')
+      check(!(await completions()).includes('close'), `onOpenChangeComplete(false) fired while menu stayed open (${await completions()})`)
+
+      const subTrigger = rootMenu.getByRole('menuitem', { name: 'saved view' })
+      await subTrigger.hover()
+      await page.waitForTimeout(200)
+      check(await subMenu.isVisible().catch(() => false) === false, 'submenu opened on hover despite openOnHover=false')
+
+      await subTrigger.click()
+      await subMenu.waitFor()
+      check(await subMenu.getByText('saved view', { exact: true }).isVisible(), 'submenu passive content did not render')
+
+      await subMenu.getByRole('menuitem', { name: 'stay in submenu' }).click()
+      await settledFrames(page)
+      check(await stayCount() === '2', `submenu closeOnClick=false did not run action (count=${await stayCount()})`)
+      check(await subMenu.isVisible() && await rootMenu.isVisible(), 'submenu closeOnClick=false closed menu')
+
+      await subMenu.getByRole('menuitem', { name: 'open saved view' }).click()
+      await subMenu.waitFor({ state: 'hidden' })
+      await rootMenu.waitFor({ state: 'hidden' })
+      await page.waitForFunction(() => document.querySelector('[data-menu-completions]')?.textContent?.endsWith('close'))
+      check(await action() === 'open saved view', `pointer submenu action failed (${await action()})`)
+
+      // 4b. Keyboard: open root, navigate to submenu, ArrowRight/Escape/Enter/ArrowLeft/action, closeOnClick=false on Enter, and onOpenChangeComplete after close.
+      const beforeKey = await completions()
+      await trigger.focus()
+      await page.keyboard.press('ArrowDown')
+      await rootMenu.waitFor()
+      await page.keyboard.press('ArrowDown')
+      await page.waitForFunction(() => document.activeElement?.textContent?.includes('saved view'))
+      await page.keyboard.press('ArrowRight')
+      await subMenu.waitFor()
+      await page.waitForFunction(() => document.activeElement?.textContent === 'open saved view')
+
+      await page.keyboard.press('Escape')
+      await subMenu.waitFor({ state: 'hidden' })
+      check(await rootMenu.isVisible(), 'Escape from submenu closed the root menu')
+      check(await subTrigger.evaluate((node) => node === document.activeElement), 'Escape from submenu did not return focus to submenu trigger')
+
+      await page.keyboard.press('Enter')
+      await subMenu.waitFor()
+      await page.waitForFunction(() => document.activeElement?.textContent === 'open saved view')
+      await page.keyboard.press('ArrowLeft')
+      await subMenu.waitFor({ state: 'hidden' })
+      check(await rootMenu.isVisible(), 'ArrowLeft from submenu closed the root menu')
+      check(await subTrigger.evaluate((node) => node === document.activeElement), 'ArrowLeft from submenu did not return focus to submenu trigger')
+
+      await page.keyboard.press('ArrowDown')
+      await page.waitForFunction(() => document.activeElement?.textContent === 'retry loading')
+      await page.keyboard.press('Enter')
+      await settledFrames(page)
+      check(await stayCount() === '3', `keyboard closeOnClick=false did not run action (count=${await stayCount()})`)
+      check(await rootMenu.isVisible(), 'keyboard closeOnClick=false closed the root menu')
+
+      await page.keyboard.press('ArrowUp')
+      await page.waitForFunction(() => document.activeElement?.textContent?.includes('saved view'))
+      await page.keyboard.press('ArrowRight')
+      await subMenu.waitFor()
+      await page.waitForFunction(() => document.activeElement?.textContent === 'open saved view')
+      await page.keyboard.press('Enter')
+      await subMenu.waitFor({ state: 'hidden' })
+      await rootMenu.waitFor({ state: 'hidden' })
+      await page.waitForFunction((prev) => {
+        const now = document.querySelector('[data-menu-completions]')?.textContent ?? ''
+        return now.length > prev.length && now.endsWith('close')
+      }, beforeKey)
+      check(await trigger.evaluate((node) => node === document.activeElement), 'keyboard submenu action did not return focus to root trigger')
+
+      // 4c. Shared Menu + Submenu obeys the palette rule: ⌘K closes both menus and opens palette; one Escape returns focus to menu opener.
+      await trigger.click()
+      await rootMenu.waitFor()
+      await subTrigger.click()
+      await subMenu.waitFor()
+      const paletteKey = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k')
+      await page.keyboard.press(paletteKey)
+      const paletteInput = page.getByRole('combobox', { name: 'palette query' })
+      await paletteInput.waitFor()
+      await subMenu.waitFor({ state: 'hidden' })
+      await rootMenu.waitFor({ state: 'hidden' })
+      await page.keyboard.type('zq')
+      check(await paletteInput.inputValue() === 'zq', `palette input did not receive typed text after submenu ⌘K (${await paletteInput.inputValue()})`)
+      await page.keyboard.press('Escape')
+      await page.locator('.dialog.palette').waitFor({ state: 'hidden' })
+      await settledFrames(page)
+      check(await rootMenu.isVisible().catch(() => false) === false && await subMenu.isVisible().catch(() => false) === false, 'menu reopened after palette Escape')
+      check(await trigger.evaluate((node) => node === document.activeElement), 'palette Escape after submenu did not return focus to menu opener')
+    } finally {
+      await ctx.close()
+    }
+  }
+
   assert.deepEqual(failures, [], `${browserName}: shared choice behavior checks failed`)
 }
