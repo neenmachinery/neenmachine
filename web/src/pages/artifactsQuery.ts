@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { onlineManager, useQueries, notifyManager, replaceEqualDeep, mutationOptions, queryOptions, type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query'
+import { onlineManager, useQueries, notifyManager, replaceEqualDeep, mutationOptions, queryOptions, type QueryClient, MutationObserver, useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query'
 import { isWriteRefusal, readJson, UnknownWrite } from '../api'
 import { FieldPatches } from '../fieldPatches'
 import { notice } from '../notice'
@@ -9,15 +9,27 @@ import { ArtifactRefusal, failure, mutate, refusal } from './artifactCommands'
 const root = ['artifacts'] as const
 const listings = [...root, 'listing'] as const
 type Move = { file: Artifact; folders: Set<string>; started: number; pending: Set<Promise<void>> }
-const domains = new WeakMap<QueryClient, { ledger: FieldPatches; moves: Map<string, Move> }>()
-function domain(client: QueryClient) {
-  if (!domains.has(client)) domains.set(client, { ledger: new FieldPatches(), moves: new Map() })
+export type FolderRenameDraft = { name: string; error?: string; attempt: number }
+type Domain = {
+  ledger: FieldPatches
+  moves: Map<string, Move>
+  renameDrafts: Map<string, FolderRenameDraft>
+  renameNotices: Map<string, string>
+  pendingRenameReopen: Crumb | null
+  renameAttempt: number
+}
+const domains = new WeakMap<QueryClient, Domain>()
+function domain(client: QueryClient): Domain {
+  if (!domains.has(client)) domains.set(client, {
+    ledger: new FieldPatches(), moves: new Map(), renameDrafts: new Map(),
+    renameNotices: new Map(), pendingRenameReopen: null, renameAttempt: 0,
+  })
   return domains.get(client)!
 }
 
 type Entity = { kind: 'folder'; id: string; name: string } | { kind: 'file'; file: Artifact }
 type Change = {
-  entity: Extract<Entity, { kind: 'folder' }>; name: string; signal?: AbortSignal
+  entity: Extract<Entity, { kind: 'folder' }>; name: string; signal?: AbortSignal; onAccepted?: () => void
 } | {
   entity: Extract<Entity, { kind: 'file' }>; folder: string | null; path?: Crumb[]; signal?: AbortSignal
 }
@@ -239,6 +251,7 @@ export function artifactChange(client: QueryClient) {
       }) : ledger.begin(keyOf('folder', change.entity.id), { name: { before: change.entity.name, optimistic: change.name } })
       reproject(change)
       if ('folder' in change) void client.invalidateQueries({ ...match(change), refetchType: 'none' })
+      else change.onAccepted?.()
       await canceled
       return { patch, release }
     },
@@ -306,6 +319,117 @@ export function artifactChange(client: QueryClient) {
 
 export function useArtifactChange() {
   return useMutation(artifactChange(useQueryClient()))
+}
+
+function isFolderRenameVariables(variables: unknown, folderId?: string): boolean {
+  if (!variables || typeof variables !== 'object' || !('name' in variables) || !('entity' in variables)) return false
+  const { entity } = variables as Extract<Change, { name: string }>
+  return entity.kind === 'folder' && (folderId === undefined || entity.id === folderId)
+}
+
+export function isFolderRenaming(client: QueryClient, folderId: string): boolean {
+  return client.isMutating({ predicate: (mutation) => isFolderRenameVariables(mutation.state.variables, folderId) }) > 0
+}
+
+export function useIsFolderRenaming(folderId: string): boolean {
+  return useIsMutating({ predicate: (mutation) => isFolderRenameVariables(mutation.state.variables, folderId) }) > 0
+}
+
+export function currentFolder(client: QueryClient, fallback: Crumb): Crumb {
+  for (const [, read] of client.getQueriesData<Read<ListingPayload>>({ queryKey: listings })) {
+    const value = read?.shown.value
+    if (!value) continue
+    const hit = value.path.find(({ id }) => id === fallback.id) ?? value.folders.find(({ id }) => id === fallback.id)
+    if (hit) return { id: hit.id, name: hit.name }
+  }
+  return fallback
+}
+
+export function getRenameDraft(client: QueryClient, folderId: string): FolderRenameDraft | undefined {
+  return domain(client).renameDrafts.get(folderId)
+}
+
+export function setRenameDraft(client: QueryClient, folderId: string, name: string) {
+  const state = domain(client)
+  state.renameDrafts.set(folderId, { name, attempt: ++state.renameAttempt })
+}
+
+function dismissRenameNotice(state: Domain, folderId: string, expectedId?: string) {
+  const id = state.renameNotices.get(folderId)
+  if (!id || (expectedId !== undefined && id !== expectedId)) return
+  notice.dismiss(id)
+  state.renameNotices.delete(folderId)
+}
+
+export function clearRenameDraft(client: QueryClient, folderId: string) {
+  const state = domain(client)
+  state.renameDrafts.delete(folderId)
+  dismissRenameNotice(state, folderId)
+}
+
+export function requestRenameReopen(client: QueryClient, folder: Crumb) {
+  domain(client).pendingRenameReopen = folder
+}
+
+export function takePendingRenameReopen(client: QueryClient): Crumb | null {
+  const state = domain(client)
+  const pending = state.pendingRenameReopen
+  state.pendingRenameReopen = null
+  return pending
+}
+
+// Reuses the existing artifactChange mutation owner so perceived completion follows local optimistic acceptance,
+// while keeping the draft keyed by folder until server acknowledgement and offering draft recovery on failure.
+export function renameFolder(
+  client: QueryClient,
+  folder: Crumb,
+  name: string,
+  options: {
+    mutateAsync?: (change: Change) => Promise<Artifact | Folder>
+    onAccepted?: () => void
+    onReopen?: (folder: Crumb) => void
+  } = {},
+): Promise<Folder | null> {
+  if (globalThis.navigator?.onLine === false) return Promise.resolve(null)
+  if (isFolderRenaming(client, folder.id)) return Promise.resolve(null)
+  const state = domain(client)
+  dismissRenameNotice(state, folder.id)
+  if (name === folder.name) {
+    state.renameDrafts.delete(folder.id)
+    options.onAccepted?.()
+    return Promise.resolve(null)
+  }
+  const attempt = ++state.renameAttempt
+  state.renameDrafts.set(folder.id, { name, attempt })
+  const change: Change = { entity: { kind: 'folder', ...folder }, name, onAccepted: options.onAccepted }
+  const run = options.mutateAsync
+    ? options.mutateAsync(change)
+    : new MutationObserver(client, artifactChange(client)).mutate(change)
+  return run.then((result) => {
+    if (state.renameDrafts.get(folder.id)?.attempt === attempt) state.renameDrafts.delete(folder.id)
+    return result as Folder
+  }, (error) => {
+    const reason = failure(error)
+    const draft = state.renameDrafts.get(folder.id)
+    if (!draft || draft.attempt === attempt) state.renameDrafts.set(folder.id, { name, error: reason, attempt })
+    const latest = currentFolder(client, folder)
+    const id = `artifact-rename:${folder.id}:${attempt}`
+    state.renameNotices.set(folder.id, id)
+    notice.error(`could not rename ${latest.name}. ${reason}`, {
+      id,
+      action: options.onReopen ? {
+        label: 'retry',
+        run: () => {
+          // Leave the toast before opening the dialog so Sonner's blur/unmount restore cannot pull focus out of the dialog.
+          const active = globalThis.document?.activeElement
+          if (typeof HTMLElement !== 'undefined' && active instanceof HTMLElement && active.closest('[data-sonner-toaster]')) active.blur()
+          dismissRenameNotice(state, folder.id, id)
+          options.onReopen!(currentFolder(client, latest))
+        },
+      } : undefined,
+    })
+    throw error
+  })
 }
 
 // Offset streams use the existing family of page keys so projections cover
