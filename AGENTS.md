@@ -56,10 +56,11 @@ run these commands on macOS with Bun and Caddy on `PATH` and an active user GUI 
 - `bin/nm up [name]`: sync the Python workspace with `uv sync --locked`, then install locked web dependencies and build the app. a failed sync or build leaves `web/dist` unchanged. activate the selected service (all if omitted), dashboard, and Caddy. wait up to about 30 seconds for HTTP 200 from each activated service's `/healthz` route on loopback. on timeout, exit nonzero and name the services that did not respond with 200; there is no automatic rollback. the gateway uses `NM_GATEWAY_PORT` (default `8080`).
 - `bin/nm down [name]`: stop the selected service and remove its LaunchAgent. omit the name to also stop Caddy. run `down` before removing a service from the checkout.
 - `bin/nm status`: show each job's launchd state and probe service health directly on loopback.
-- `bin/nm doctor`: check secret names (present or missing), `.env` permissions, rendered loopback listeners, live TCP listeners (non-loopback listeners on neenmachine ports fail, except Tailscale on 443, 10000, and 8443; internal Tailscale listeners outside neenmachine ports are ignored), launchd jobs, pages origin, exactly the expected Serve HTTPS mappings and nothing else (443 and 10000 tailnet only; with the agent service, also 8443 with one handler at `/webhooks/linq`; any other port, path, target, TCP forward, foreground session, or Serve service fails), that Funnel is on only for 8443 with the agent service and off otherwise, whether `LINQ_WEBHOOK_SECRET` is present (names only, informational), with the agent service read-only host and backup volume encryption states (fixed metadata only, no volume identifiers, names, mount paths, serials, or secrets) and that provisioned automatic personal capture is enabled only when both volumes are verified encrypted, and whether the newest complete SQLite backup is at most 36 hours old. read-only; exits nonzero on problems. run `bin/nm expose` to replace unexpected Serve mappings. a GitHub rate limit prints a warning and does not fail.
+- `bin/nm doctor`: check secret names (present or missing), `.env` permissions, rendered loopback listeners, live TCP listeners (non-loopback listeners on neenmachine ports fail, except Tailscale on 443, 10000, and 8443; internal Tailscale listeners outside neenmachine ports and non-neenmachine listeners such as Jellyfin on 8096 are ignored), launchd jobs, pages origin, exactly the expected Serve HTTPS mappings and nothing else (443 and 10000 tailnet only; with the agent service, also 8443 with one handler at `/webhooks/linq`; any other port, path, target, TCP forward, foreground session, or Serve service fails), that Funnel is on only for 8443 with the agent service and off otherwise, whether `LINQ_WEBHOOK_SECRET` is present (names only, informational), with the agent service read-only host and backup volume encryption states (fixed metadata only, no volume identifiers, names, mount paths, serials, or secrets) and that provisioned automatic personal capture is enabled only when both volumes are verified encrypted, with the media service read-only metadata-only config, mounted-root/layout, capacity (pass at/above `reserve + warning`, warning without failing at `reserve <= free < reserve + warning`, fail below reserve or on unknown/unmounted/wrong root), and loopback Jellyfin reachability plus informational Jellyfin app/LaunchAgent metadata (no `osascript`/TCC, never claiming metadata proves login restart), and whether the newest complete SQLite backup is at most 36 hours old. read-only; exits nonzero on problems. run `bin/nm expose` to replace unexpected Serve mappings. a GitHub rate limit prints a warning and does not fail.
 - `bin/nm backup`: make a complete SQLite snapshot set now from the deploy checkout.
 - `bin/nm logs <name> [-f]`: tail the launchd-captured `<name>.out.log` and `<name>.err.log` (startup errors, crash tracebacks), then the app log `<name>.log` (JSON lines, rotated at 5 MB with 3 backups), from `NM_LOG_DIR` (default below; created owner-only, mode 0700). use `caddy` for gateway logs.
 - `bin/nm documents-key {status,init,restore,acknowledge-recovery}`: inspect or manage the encrypted `documents` vault master key in macOS `login.keychain-db`. `status` is read-only and prints metadata states only; `init`, `restore`, and `acknowledge-recovery` are deploy-only. see `## documents vault` for the complete setup, backup, restore, drill, validation, and rollback runbook.
+- `bin/nm media-init [--verify-only]`: deploy-only verification and initialization of the mounted non-boot `NM_MEDIA_ROOT` volume UUID and fixed four-directory layout (`incoming/`, `.staging/`, `review/`, `Movies/`). `--verify-only` mutates nothing. see `## media and jellyfin` for the full host, upgrade, move, validation, and rollback runbook.
 
 only the deploy checkout may talk to the live Caddy admin port (`127.0.0.1:2019`) or the `dev.neenmachine.*` launchd jobs. everywhere else, set `NM_CADDY_ADMIN_PORT` to a free loopback port and pass `--address 127.0.0.1:<that port>` to every `caddy reload` or `caddy stop`: without `--address`, both fall back to the live `localhost:2019`, even with `admin off`. use `off` only for a Caddy you never reload or stop (the test suite sets it). to change `NM_CADDY_ADMIN_PORT` on a running deploy, run `bin/nm down` and then `bin/nm up`.
 
@@ -216,6 +217,74 @@ record the previous deployed SHA (`git -C ~/fun/machine/.worktrees/deploy rev-pa
 - rolling back below R5 stops the `reminders-scan` and `trash-purge` schedules; existing `documents` rows remain readable in `activity.db` (older `activity` rejects new `source="documents"` ingest with 422), and the installed filter-only `documents-reminders` watcher remains valid in `agent.db`.
 - rolling back below S1b to S1a leaves the Keychain item untouched and reports `setup_required`.
 - rolling back below S1a (before `services/documents` existed): run `bin/nm down documents` from deploy **before** running `git checkout --detach <previous-sha> && bin/nm up`. this leaves `$NM_DATA_DIR/documents/documents.db` and the `login.keychain-db` item intact for forward-fix; never delete the Keychain item during rollback.
+
+## media and jellyfin
+
+the `media` service (`/media`, loopback `127.0.0.1:8109`, declared secret `JELLYFIN_API_KEY`, one-minute `reconcile` schedule) organizes legal home movie files on a verified mounted non-boot volume into `Movies/`, triggers loopback Jellyfin library refreshes, and posts idempotent `neenmachine` timeline entries. Jellyfin itself runs as a separate standalone macOS server outside Caddy and tailnet Serve/Funnel. NM-292 includes no torrent, Usenet, indexer, downloader, automated copyrighted-content acquisition, or ripping features.
+
+### private configuration, layout, and capacity policy
+
+- **private settings (never commit, print, or log):** keep the Jellyfin admin password in the operator's password manager and keep `JELLYFIN_API_KEY`, `NM_JELLYFIN_WEB_URL` (private LAN/tailnet URL for `/media` external navigation), `NM_MEDIA_ROOT` (configurable; default `/Volumes/nm-data/media`), and `NM_MEDIA_VOLUME_UUID` (required canonical macOS `VolumeUUID`) only in the gitignored mode-`0600` deploy `.env`. optional settings: `NM_MEDIA_RESERVE_BYTES` (default `214748364800`, 200 GiB), `NM_MEDIA_WARNING_BYTES` (default `107374182400`, 100 GiB), `NM_MEDIA_STABLE_SECONDS` (default `120`), and `NM_JELLYFIN_API_ORIGIN` (default `http://127.0.0.1:8096`, lexical loopback only).
+- **verified root and layout:** `NM_MEDIA_ROOT` must be an absolute, normalized, non-root, symlink-free directory on a mounted writable non-boot volume matching `NM_MEDIA_VOLUME_UUID`, containing the four fixed same-device child directories `incoming/`, `.staging/`, `review/`, and `Movies/`. initialize or verify it from deploy with `bin/nm media-init` (or read-only `bin/nm media-init --verify-only`). `media.db` lives under `$NM_DATA_DIR/media/` and enters normal SQLite backups; media files stay only under `NM_MEDIA_ROOT` and are never copied by SQLite backups.
+- **exact capacity semantics (shared across `/media/healthz`, importer, and `bin/nm doctor`):**
+  - `free >= reserve + warning`: pass (`ready`); importer may work.
+  - `reserve <= free < reserve + warning`: warning (`warning`); `bin/nm doctor` prints a capacity warning without failing (exit stays `0` if no other check fails); importer may still work.
+  - `free < reserve`: blocked (`blocked`); `bin/nm doctor` fails `media capacity`; importer performs no capture, review placement, or publish rename.
+  - unknown free space, invalid reserve/warning config, unmounted volume, wrong UUID, boot volume, or missing/wrong root or layout: blocked; `bin/nm doctor` fails `media root` and `media capacity`; importer performs no filesystem mutation and never creates paths or falls back to the boot volume.
+- **external-copy limit:** the reserve protects importer work only. **copies made outside the importer (Finder, `cp`, `rsync`, or another process) can still fill the disk**; no capacity floor can prevent external writers from consuming space.
+
+### jellyfin host setup, launchagent, and private runtime upgrade
+
+install and run Jellyfin as one headless user LaunchAgent with zero `sudo`, zero System Settings automation, zero `osascript`, and zero TCC automation:
+
+1. **install cask:** `brew install --cask jellyfin`.
+2. **one-server rule:** stop and quit the Jellyfin menu-bar controller / GUI app so only one Jellyfin server process ever runs against the data directory and port `8096`.
+3. **user LaunchAgent (`org.jellyfin.server`):** install `~/Library/LaunchAgents/org.jellyfin.server.plist` with `Label = org.jellyfin.server`, `RunAtLoad = true`, `KeepAlive = true`, explicit `--datadir`, `--cachedir`, and `--logdir` under `$HOME/Library/Application Support/jellyfin`, and `--webdir` and `--ffmpeg` from the Homebrew cask (`/Applications/Jellyfin.app/...`). validate with `plutil -lint ~/Library/LaunchAgents/org.jellyfin.server.plist` and start with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.jellyfin.server.plist`.
+4. **initial local setup:** complete Jellyfin setup privately, create Jellyfin user accounts, add only the configured `Movies/` library, create a least-privilege API key, and store `JELLYFIN_API_KEY` and `NM_JELLYFIN_WEB_URL` in deploy `.env` (mode `0600`) without printing them.
+5. **private ad-hoc-signed runtime copy and upgrade procedure:** the current observed macOS host required running a private ad-hoc-signed copy of the Jellyfin runtime under the same `$HOME/Library/Application Support/jellyfin` support directory so launchd executes it cleanly without interactive prompts. when upgrading Jellyfin on such a host:
+   1. stop the LaunchAgent (`launchctl bootout gui/$(id -u)/org.jellyfin.server`) and confirm the menu controller is stopped (one-server rule).
+   2. upgrade the cask (`brew upgrade --cask jellyfin`).
+   3. refresh the private runtime copy under `$HOME/Library/Application Support/jellyfin` from the updated cask bundle (keeping `--webdir` and `--ffmpeg` aligned with the cask).
+   4. ad-hoc sign only that private runtime copy (`codesign --force --deep --sign - "<private-runtime-path>"`); never modify `/Applications/Jellyfin.app` or use `sudo`.
+   5. validate the plist (`plutil -lint ~/Library/LaunchAgents/org.jellyfin.server.plist`) and confirm `Label`, `RunAtLoad`, `KeepAlive`, `--datadir`, `--cachedir`, `--logdir`, `--webdir`, and `--ffmpeg`.
+   6. start the LaunchAgent (`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.jellyfin.server.plist`) and verify loopback health (`bin/nm doctor`), `/media`, and LAN/tailnet playback.
+
+### networking and no public exposure
+
+- Jellyfin listens only for private home LAN and tailnet clients (TCP `8096`; optional LAN discovery UDP `7359`). configure Jellyfin's allowed local networks privately and leave remote/public access disabled.
+- do **not** add any Caddy route, Serve mapping, Funnel rule, router port forwarding, public DNS record, or third-party tunnel for Jellyfin or `media`.
+- Jellyfin TCP `8096` is not a neenmachine port; `media` on `127.0.0.1:8109` stays loopback-only, and all existing `bin/nm doctor` neenmachine port and exact Serve/Funnel checks remain unchanged.
+
+### move to a dedicated drive
+
+all database paths in `media.db` are root-relative, so moving the library to a dedicated drive changes private configuration only (no code or schema changes):
+
+1. **stop both services:** from deploy run `bin/nm down media` and stop Jellyfin (`launchctl bootout gui/$(id -u)/org.jellyfin.server`, confirming the menu controller is stopped). record the current deployed SHA and source file counts locally.
+2. **verify target volume:** attach the approved dedicated drive and verify it is mounted, external (non-boot), writable, and has enough free space for the copied tree plus the configured reserve and warning margin; obtain its `VolumeUUID` with `diskutil info`. formatting or partitioning is a separate host operation requiring its own approval.
+3. **copy while stopped:** copy the full media root with metadata-preserving `rsync -a "$src/" "$dst/"`, keeping the exact four-directory layout (`incoming/`, `.staging/`, `review/`, `Movies/`). keep the old copy intact.
+4. **verify integrity:** compare regular-file count, total bytes, relative paths, and streamed SHA-256 checksums across source and destination; stop on any mismatch.
+5. **update private deploy `.env`:** update `NM_MEDIA_ROOT` and `NM_MEDIA_VOLUME_UUID` (and optionally `NM_MEDIA_RESERVE_BYTES` / `NM_MEDIA_WARNING_BYTES`) in mode-`0600` deploy `.env` without printing values.
+6. **verify mounted root:** from deploy run `bin/nm media-init --verify-only` to prove the new volume UUID, non-boot check, and four-directory layout without mutating anything.
+7. **update Jellyfin library:** point Jellyfin's Movies library to the new `Movies/` path.
+8. **start and verify:** start Jellyfin (`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.jellyfin.server.plist`) and run `bin/nm up media` from deploy; run `bin/nm status` and `bin/nm doctor`, verify live playback on LAN and tailnet, and import one synthetic fixture.
+9. **retain old copy until verified:** keep the old copy intact through an observation window until playback and import are verified; deleting the old copy is a separate destructive action.
+
+### status, doctor, login-cycle proof, and live playback
+
+- `bin/nm status` reports `media` launchd state and `/media/healthz` (stays HTTP 200 even when blocked, warning, or degraded so absent media or Jellyfin never takes down neenmachine).
+- `bin/nm doctor` (and `bin/nm doctor --json`) runs read-only, metadata-only checks (`media config`, `media root`, `media capacity`, `media jellyfin`, `media secret JELLYFIN_API_KEY`, plus informational Jellyfin app and `org.jellyfin.server` LaunchAgent metadata) without `osascript`, System Settings, or TCC prompts and never prints root paths, volume UUIDs/names/devices, API keys, URLs, hostnames, or filenames.
+- **real login-cycle proof required:** noninteractive `launchctl` or plist metadata printed by `bin/nm doctor` does **not** prove start-at-login works. in an approved maintenance window, log out and log back into the macOS GUI session without interacting with Jellyfin, verify `org.jellyfin.server` started automatically (single server process, menu controller stopped), confirm `bin/nm status` and `bin/nm doctor` pass, and test live playback of a synthetic or public-domain fixture from both a LAN client and a tailnet client.
+
+### rollback
+
+NM-292 adds no rollback floor:
+
+- before rolling back below `media`, run `bin/nm down media` from deploy; preserve `media.db` and all media bytes.
+- never blindly reverse a completed import; Jellyfin can continue reading the organized `Movies/` directory.
+- if C2 has an active in-flight plan in `.staging/` or queued/staging state, let C2 settle or stop media and inspect durable state before downgrading.
+- older `timeline` code reads the unchanged schema and rejects keyed requests, leaving pending `media` timeline outboxes queued for roll-forward.
+- Jellyfin app, `org.jellyfin.server` LaunchAgent, private runtime, users, API key, and media directories remain untouched; uninstalling Jellyfin, revoking keys, or deleting media are separate destructive actions.
+- after rollback, run `bin/nm status`, `bin/nm doctor`, gateway checks, and private Jellyfin playback checks.
 
 ## artifacts
 
