@@ -121,6 +121,60 @@ function PostRow({
 
 type PendingFocus = { kind: 'post'; id: string } | { kind: 'last' } | { kind: 'empty' } | null
 
+type LoadOlderOutcome = {
+  pendingMinPages: number
+  addedCount: number
+  pendingFocus: PendingFocus
+  announcement: string
+}
+
+function resolvePendingFocus(
+  appended: ReturnType<typeof appendPostPage>,
+  shouldRecoverFocus: boolean,
+): PendingFocus {
+  if (appended.nextCursor !== null || !shouldRecoverFocus) return null
+  if (appended.firstAddedId !== null) return { kind: 'post', id: appended.firstAddedId }
+  return appended.posts.length === 0 ? { kind: 'empty' } : { kind: 'last' }
+}
+
+function decideLoadOlderOutcome(
+  result: InfiniteQueryObserverResult<InfiniteData<TimelinePostPage>>,
+  currentPosts: readonly TimelinePost[],
+  prevPageCount: number,
+  shouldRecoverFocus: boolean,
+): LoadOlderOutcome {
+  if (result.isError || result.isFetchNextPageError) {
+    return {
+      pendingMinPages: 0,
+      addedCount: 0,
+      pendingFocus: null,
+      announcement: 'could not load older posts',
+    }
+  }
+
+  const nextPages = result.data?.pages
+  if (!nextPages || nextPages.length <= prevPageCount) {
+    return {
+      pendingMinPages: 0,
+      addedCount: 0,
+      pendingFocus: null,
+      announcement: '',
+    }
+  }
+
+  const appended = appendPostPage(currentPosts, nextPages[nextPages.length - 1])
+  const announcement = appended.nextCursor === null
+    ? `${appended.addedCount} more loaded, end of timeline`
+    : `${appended.addedCount} more loaded`
+
+  return {
+    pendingMinPages: nextPages.length,
+    addedCount: appended.addedCount,
+    pendingFocus: resolvePendingFocus(appended, shouldRecoverFocus),
+    announcement,
+  }
+}
+
 function TimelineFeedSection({
   profileHandle,
   initialBefore,
@@ -236,44 +290,13 @@ function TimelineFeedSection({
       (result) => {
         if (scopeGenRef.current !== gen) return
         inFlightRef.current = false
-
-        if (result.isError || result.isFetchNextPageError) {
-          pendingMinPagesRef.current = 0
-          setMoreStatus({ scopeKey, busy: false, announcement: 'could not load older posts' })
-          return
-        }
-
-        const nextPages = result.data?.pages
-        if (!nextPages || nextPages.length <= prevPageCount) {
-          pendingMinPagesRef.current = 0
-          setMoreStatus({ scopeKey, busy: false, announcement: '' })
-          return
-        }
-
-        pendingMinPagesRef.current = nextPages.length
-        const nextPage = nextPages[nextPages.length - 1]
-        const appended = appendPostPage(currentPosts, nextPage)
         const shouldRecoverFocus =
           (loadMoreNode !== null && document.activeElement === loadMoreNode)
           || (loadMoreFocusedRef.current && (document.activeElement === document.body || document.activeElement === null))
-
-        if (nextPage.next_cursor === null && shouldRecoverFocus) {
-          if (appended.firstAddedId !== null) {
-            pendingFocusRef.current = { kind: 'post', id: appended.firstAddedId }
-          } else if (appended.posts.length === 0) {
-            pendingFocusRef.current = { kind: 'empty' }
-          } else {
-            pendingFocusRef.current = { kind: 'last' }
-          }
-        }
-
-        setMoreStatus({
-          scopeKey,
-          busy: false,
-          announcement: nextPage.next_cursor === null
-            ? `${appended.addedCount} more loaded, end of timeline`
-            : `${appended.addedCount} more loaded`,
-        })
+        const outcome = decideLoadOlderOutcome(result, currentPosts, prevPageCount, shouldRecoverFocus)
+        pendingMinPagesRef.current = outcome.pendingMinPages
+        if (outcome.pendingFocus !== null) pendingFocusRef.current = outcome.pendingFocus
+        setMoreStatus({ scopeKey, busy: false, announcement: outcome.announcement })
       },
       () => {
         if (scopeGenRef.current !== gen) return

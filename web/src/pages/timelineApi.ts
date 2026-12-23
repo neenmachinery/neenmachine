@@ -105,6 +105,18 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function codePointLength(value: string): number {
+  let count = 0
+  for (const _ of value) count++
+  return count
+}
+
+function isBoundedString(value: unknown, min: number, max: number): value is string {
+  if (typeof value !== 'string') return false
+  const len = codePointLength(value)
+  return len >= min && len <= max
+}
+
 export function isHandle(value: unknown): value is string {
   return typeof value === 'string' && HANDLE_RE.test(value)
 }
@@ -126,7 +138,7 @@ export function expectedArtifactRawUrl(artifactId: string): string {
 }
 
 export function isSafeHttpUrl(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length < 1 || value.length > MAX_URL_LEN) return false
+  if (!isBoundedString(value, 1, MAX_URL_LEN)) return false
   if (DISALLOWED_URL_CHAR_RE.test(value) || USERINFO_PREFIX_RE.test(value)) return false
   try {
     const parsed = new URL(value)
@@ -150,9 +162,7 @@ export function isProfileSummary(value: unknown): value is TimelineProfileSummar
   return (
     isPlainObject(value)
     && isHandle(value.handle)
-    && typeof value.display_name === 'string'
-    && value.display_name.length >= 1
-    && value.display_name.length <= MAX_DISPLAY_NAME_LEN
+    && isBoundedString(value.display_name, 1, MAX_DISPLAY_NAME_LEN)
     && isAvatarPair(value.avatar_artifact_id, value.avatar_url)
   )
 }
@@ -161,8 +171,7 @@ export function isProfile(value: unknown): value is TimelineProfile {
   if (!isPlainObject(value) || !isProfileSummary(value)) return false
   const record: Record<string, unknown> = value
   return (
-    typeof record.bio === 'string'
-    && record.bio.length <= MAX_BIO_LEN
+    isBoundedString(record.bio, 0, MAX_BIO_LEN)
     && typeof record.version === 'number'
     && Number.isSafeInteger(record.version)
     && record.version >= 1
@@ -184,9 +193,7 @@ export function isPostMedia(value: unknown): value is TimelinePostMedia {
   return (
     isPlainObject(value)
     && isHex32(value.artifact_id)
-    && typeof value.alt === 'string'
-    && value.alt.length >= 1
-    && value.alt.length <= MAX_ALT_LEN
+    && isBoundedString(value.alt, 1, MAX_ALT_LEN)
     && value.raw_url === expectedArtifactRawUrl(value.artifact_id)
   )
 }
@@ -196,9 +203,7 @@ export function isReplySummary(value: unknown): value is TimelineReplySummary {
     isPlainObject(value)
     && isHex32(value.id)
     && isProfileSummary(value.profile)
-    && typeof value.body === 'string'
-    && value.body.length >= 1
-    && value.body.length <= MAX_BODY_LEN
+    && isBoundedString(value.body, 1, MAX_BODY_LEN)
     && isTimestamp(value.created_at)
   )
 }
@@ -208,9 +213,7 @@ export function isPost(value: unknown): value is TimelinePost {
     isPlainObject(value)
     && isHex32(value.id)
     && isProfileSummary(value.profile)
-    && typeof value.body === 'string'
-    && value.body.length >= 1
-    && value.body.length <= MAX_BODY_LEN
+    && isBoundedString(value.body, 1, MAX_BODY_LEN)
     && Array.isArray(value.links)
     && value.links.length <= MAX_LINKS
     && value.links.every(isSafeHttpUrl)

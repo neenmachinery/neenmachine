@@ -158,6 +158,47 @@ test('profile, post, page, and detail validators reject malformed or inconsisten
   expect(isPostDetail({ ...detail, parent: 'bad' })).toBe(false)
 })
 
+test('server-mirrored string bounds count Unicode code points rather than UTF-16 code units', () => {
+  const nonBmp = '🚀' // U+1F680: 1 Unicode code point, 2 UTF-16 code units
+  const mediaId = hexId(55)
+  const rawUrl = `/artifacts/api/files/${mediaId}/raw`
+
+  // 141 non-BMP chars = 141 code points (valid on server), 282 UTF-16 code units.
+  const midEmojiPost = makePost(10, { body: nonBmp.repeat(141) })
+  expect(isPost(midEmojiPost)).toBe(true)
+  expect(isPostPage({ posts: [midEmojiPost], next_cursor: null })).toBe(true)
+
+  // Post body: max 280 code points.
+  expect(isPost(makePost(11, { body: nonBmp.repeat(280) }))).toBe(true)
+  expect(isPost(makePost(11, { body: nonBmp.repeat(281) }))).toBe(false)
+
+  // Reply summary body: max 280 code points.
+  const baseReply = {
+    id: hexId(12),
+    profile: { handle: 'beta', display_name: 'Beta', avatar_artifact_id: null, avatar_url: null },
+    body: nonBmp.repeat(280),
+    created_at: STAMP,
+  }
+  expect(isPost(makePost(13, { reply_to: baseReply }))).toBe(true)
+  expect(isPost(makePost(13, { reply_to: { ...baseReply, body: nonBmp.repeat(281) } }))).toBe(false)
+
+  // Profile display_name (max 80 code points) and bio (max 160 code points).
+  expect(isProfile(makeProfile({ display_name: nonBmp.repeat(80), bio: nonBmp.repeat(160) }))).toBe(true)
+  expect(isProfile(makeProfile({ display_name: nonBmp.repeat(81) }))).toBe(false)
+  expect(isProfile(makeProfile({ bio: nonBmp.repeat(161) }))).toBe(false)
+
+  // Post media alt: max 500 code points.
+  expect(isPost(makePost(14, { media: [{ artifact_id: mediaId, alt: nonBmp.repeat(500), raw_url: rawUrl }] }))).toBe(true)
+  expect(isPost(makePost(14, { media: [{ artifact_id: mediaId, alt: nonBmp.repeat(501), raw_url: rawUrl }] }))).toBe(false)
+
+  // Link URL: max 2048 code points (preserving syntax/scheme checks).
+  const urlPrefix = 'https://example.invalid/'
+  const maxUrl = `${urlPrefix}${nonBmp.repeat(2048 - urlPrefix.length)}`
+  const overUrl = `${urlPrefix}${nonBmp.repeat(2049 - urlPrefix.length)}`
+  expect(isSafeHttpUrl(maxUrl)).toBe(true)
+  expect(isSafeHttpUrl(overUrl)).toBe(false)
+})
+
 test('URL constructors build canonical API and app fallback URLs', () => {
   expect(profilesApiUrl()).toBe('/timeline/api/profiles')
   expect(profileApiUrl('alpha_1')).toBe('/timeline/api/profiles/alpha_1')
