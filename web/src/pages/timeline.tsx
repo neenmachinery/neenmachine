@@ -146,6 +146,7 @@ function TimelineFeedSection({
   }>(() => ({ scopeKey, busy: false, announcement: '' }))
 
   const inFlightRef = useRef(false)
+  const pendingMinPagesRef = useRef(0)
   const scopeGenRef = useRef(0)
   const loadMoreRef = useRef<HTMLAnchorElement>(null)
   const loadMoreFocusedRef = useRef(false)
@@ -156,15 +157,23 @@ function TimelineFeedSection({
   useEffect(() => {
     const gen = ++scopeGenRef.current
     inFlightRef.current = false
+    pendingMinPagesRef.current = 0
     loadMoreFocusedRef.current = false
     pendingFocusRef.current = null
     return () => {
       if (scopeGenRef.current === gen) scopeGenRef.current = gen + 1
       inFlightRef.current = false
+      pendingMinPagesRef.current = 0
       loadMoreFocusedRef.current = false
       pendingFocusRef.current = null
     }
   }, [scopeKey])
+
+  useEffect(() => {
+    if (pendingMinPagesRef.current > 0 && pages.length >= pendingMinPagesRef.current) {
+      pendingMinPagesRef.current = 0
+    }
+  }, [pages.length])
 
   const activeMore = moreStatus.scopeKey === scopeKey
     ? moreStatus
@@ -201,9 +210,18 @@ function TimelineFeedSection({
   const handleLoadOlder = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
-    if (inFlightRef.current || isFetchingNextPage || nextCursor === null) return
+    if (
+      busy
+      || inFlightRef.current
+      || isFetchingNextPage
+      || nextCursor === null
+      || pages.length < pendingMinPagesRef.current
+    ) {
+      return
+    }
 
     inFlightRef.current = true
+    pendingMinPagesRef.current = pages.length + 1
     const gen = scopeGenRef.current
     const currentPosts = posts
     const prevPageCount = pages.length
@@ -220,16 +238,19 @@ function TimelineFeedSection({
         inFlightRef.current = false
 
         if (result.isError || result.isFetchNextPageError) {
+          pendingMinPagesRef.current = 0
           setMoreStatus({ scopeKey, busy: false, announcement: 'could not load older posts' })
           return
         }
 
         const nextPages = result.data?.pages
         if (!nextPages || nextPages.length <= prevPageCount) {
+          pendingMinPagesRef.current = 0
           setMoreStatus({ scopeKey, busy: false, announcement: '' })
           return
         }
 
+        pendingMinPagesRef.current = nextPages.length
         const nextPage = nextPages[nextPages.length - 1]
         const appended = appendPostPage(currentPosts, nextPage)
         const shouldRecoverFocus =
@@ -257,6 +278,7 @@ function TimelineFeedSection({
       () => {
         if (scopeGenRef.current !== gen) return
         inFlightRef.current = false
+        pendingMinPagesRef.current = 0
         setMoreStatus({ scopeKey, busy: false, announcement: 'could not load older posts' })
       },
     )

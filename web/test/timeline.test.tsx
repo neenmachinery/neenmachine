@@ -477,6 +477,9 @@ test('rapid duplicate activation on load older fetches only one page and shows b
     if (url.pathname === '/timeline/api/posts' && url.searchParams.get('before') === 'c9') {
       return olderGate.promise
     }
+    if (url.pathname === '/timeline/api/posts' && url.searchParams.get('before') === 'c8') {
+      return Response.json(page([7], null))
+    }
     throw new Error(`unexpected ${url.pathname}${url.search}`)
   })
   try {
@@ -484,22 +487,52 @@ test('rapid duplicate activation on load older fetches only one page and shows b
     expect(button.textContent).toBe('load older')
     expect(button.getAttribute('href')).toBe('/timeline?before=c9')
 
+    let firstPrevented = false
+    let secondPrevented = false
     await act(async () => {
-      button.click()
-      button.click()
+      firstPrevented = button.click()
+      secondPrevented = button.click()
     })
+    expect(firstPrevented).toBe(true)
+    expect(secondPrevented).toBe(true)
     expect(ctx.calls.filter((c) => c === '/timeline/api/posts?before=c9')).toHaveLength(1)
     expect(button.getAttribute('aria-busy')).toBe('true')
     expect(button.getAttribute('aria-disabled')).toBe('true')
     expect(button.textContent).toBe('loading…')
     expect(liveStatus(ctx.doc)).toBe('loading…')
 
+    // A later activation while the delayed older-page request is still in flight must also be ignored.
+    let whileBusyPrevented = false
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      whileBusyPrevented = button.click()
+    })
+    expect(whileBusyPrevented).toBe(true)
+    expect(ctx.calls.filter((c) => c === '/timeline/api/posts?before=c9')).toHaveLength(1)
+
     olderGate.resolve(Response.json(page([8], 'c8')))
+    // Even an activation right as the response resolves before React commits the new page must not duplicate.
+    await act(async () => {
+      await Promise.resolve()
+      button.click()
+    })
     await flush()
 
+    expect(ctx.calls.filter((c) => c === '/timeline/api/posts?before=c9')).toHaveLength(1)
     expect(postIds(ctx.doc)).toEqual([hexId(9), hexId(8)])
     expect(liveStatus(ctx.doc)).toBe('1 more loaded')
     expect(loadOlderLink(ctx.doc)?.getAttribute('href')).toBe('/timeline?before=c8')
+
+    // Once the new cursor has committed, activating load older fetches the next page once.
+    await act(async () => {
+      loadOlderLink(ctx.doc)!.click()
+      loadOlderLink(ctx.doc)!.click()
+    })
+    await flush()
+
+    expect(ctx.calls.filter((c) => c === '/timeline/api/posts?before=c8')).toHaveLength(1)
+    expect(postIds(ctx.doc)).toEqual([hexId(9), hexId(8), hexId(7)])
+    expect(loadOlderLink(ctx.doc)).toBeNull()
   } finally {
     await ctx.unmount()
   }
