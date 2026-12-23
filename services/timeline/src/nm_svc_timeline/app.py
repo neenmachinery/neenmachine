@@ -16,8 +16,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import storage
 from .model import (
+    DEFAULT_EVENT_LIMIT,
     DEFAULT_POST_LIMIT,
     MAX_POST_LIMIT,
+    ActivityEventPageResponse,
     Author,
     HealthResponse,
     PostCreateRequest,
@@ -29,6 +31,8 @@ from .model import (
     ProfileUpsertRequest,
     SchemaError,
     TimelineError,
+    parse_event_cursor,
+    parse_event_limit,
 )
 
 logger = logging.getLogger("nm_core.timeline")
@@ -36,6 +40,7 @@ manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 
 _SAFE_ERROR_FIELDS = frozenset(
     {
+        "after",
         "before",
         "limit",
         "profile",
@@ -226,6 +231,26 @@ def create_post(payload: PostCreateRequest, author: Actor) -> PostResponse:
 @api.get("/posts/{post_id}", response_model=PostDetailResponse)
 def get_post(post_id: str) -> PostDetailResponse:
     return storage.get_post(post_id)
+
+
+@api.get("/events", response_model=ActivityEventPageResponse)
+def list_events(
+    request: Request,
+    after: str = "0",
+    limit: str = str(DEFAULT_EVENT_LIMIT),
+) -> ActivityEventPageResponse:
+    if any(
+        len(request.query_params.getlist(name)) != 1 for name in request.query_params
+    ):
+        raise TimelineError(
+            422,
+            "invalid_request",
+            "query parameters must not be repeated.",
+        )
+    return storage.list_activity_events(
+        after=parse_event_cursor(after),
+        limit=parse_event_limit(limit),
+    )
 
 
 app.include_router(api)
