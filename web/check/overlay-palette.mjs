@@ -22,8 +22,6 @@ const ticket = { id: '2'.repeat(32), key: 'ZETA-1', number: 1, title: 'overlay t
 const file = { id: '3'.repeat(32), name: 'overlay.bin', kind: 'other', mime: 'application/octet-stream', size: 1, sha256: '0'.repeat(64),
   created_at: now, folder_id: null, raw_url: '/artifacts/api/files/raw', download_url: '/artifacts/api/files/raw' }
 const memoryEntry = { id: 'm1', kind: 'people', summary: 'overlay fact', automatic: true, accepted: false, source_session_id: 'ses_overlay', created_at: now, updated_at: now }
-const savedView = { id: '4'.repeat(32), name: 'overlay view', url: '/tasks?view=active', version: 1,
-  created_at: now, updated_at: now, created_by: { name: 'overlay', login: null }, updated_by: { name: 'overlay', login: null } }
 const fixtures = {
   '/agent/api/status': { engine: 'ready' },
   '/agent/api/accounts': { resident_conversation_id: 'main', accounts: [], providers: [] },
@@ -52,7 +50,7 @@ const fixtures = {
   '/tasks/api/projects': { ...empty, items: [project], total: 1 },
   '/tasks/api/tickets': { items: [ticket], next_cursor: null, has_more: false },
   '/tasks/api/changes': { items: [], next_cursor: 0, has_more: false, reset_required: false },
-  '/tasks/api/views': { ...empty, items: [savedView], total: 1, limit: 100 },
+  '/tasks/api/views': { ...empty, limit: 100 },
 }
 
 // The overlay table: one row per overlay kind. A new overlay kind adds one row here and names its rule:
@@ -101,7 +99,6 @@ const overlays = [
     return 'ok'
   } },
   { kind: 'Menu', rule: 'palette', path: '/tasks', opener: (page) => page.locator('[data-task-view-trigger]'), overlay: (page) => page.getByRole('menu', { name: 'ticket views' }) },
-  { kind: 'Menu (submenu)', rule: 'palette', path: '/tasks', opener: (page) => page.locator('[data-task-view-trigger]'), overlay: (page) => page.getByRole('menu', { name: 'overlay view' }), check: checkMenuSubmenu },
   { kind: 'Menu (page actions)', rule: 'palette', path: '/pages/overlay', opener: button('page actions'), overlay: (page) => page.getByRole('menu', { name: 'page actions' }) },
   { kind: 'Select', rule: 'palette', path: '/activity', opener: (page) => page.getByRole('combobox', { name: 'source all sources', exact: true }), overlay: (page) => page.locator('.choice-popup [role=listbox]'), desktop: true },
   { kind: 'Combobox (Select over 100 options)', rule: 'palette', path: '/activity', opener: (page) => page.getByRole('combobox', { name: 'kind', exact: true }), overlay: (page) => page.locator('.choice-popup [role=listbox]'), desktop: true },
@@ -195,21 +192,6 @@ async function check(page, { rule, path, opener, overlay }) {
   const trigger = opener(page)
   await trigger.click()
   return checkOpenOverlay(page, rule, overlay(page), trigger)
-}
-
-async function checkMenuSubmenu(page, { rule, path, opener, overlay }) {
-  await page.goto(base + path)
-  const trigger = opener(page)
-  await trigger.click()
-  const rootMenu = page.getByRole('menu', { name: 'ticket views' })
-  await rootMenu.waitFor()
-  await rootMenu.getByRole('menuitem', { name: 'overlay view' }).click()
-  const submenu = overlay(page)
-  await submenu.waitFor()
-  const result = await checkOpenOverlay(page, rule, submenu, trigger)
-  if (result !== 'ok') return result
-  if (await rootMenu.isVisible()) return 'root menu still open after submenu ⌘K + Escape'
-  return 'ok'
 }
 
 async function checkMemoryDelete(page, { rule, path, opener, overlay }) {

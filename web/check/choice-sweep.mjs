@@ -417,22 +417,26 @@ async function assertSharedBehaviors(browser, browserName) {
   }
 
   // 4. Composable Menu: separator, closeOnClick=false, pointer & keyboard submenu open/action/close, onOpenChangeComplete, and ⌘K palette handoff.
-  {
+  async function openComposedMenuHarness() {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', reducedMotion: 'no-preference' })
+    const page = await ctx.newPage()
+    page.setDefaultTimeout(5000)
+    await page.goto(`${base}/check/choices-harness.html?behaviors`)
+    await page.locator('[data-loaded]').waitFor()
+    const trigger = page.getByRole('button', { name: 'composed menu' })
+    const rootMenu = page.getByRole('menu', { name: 'composed menu' })
+    const subTrigger = rootMenu.getByRole('menuitem', { name: 'saved view' })
+    const subMenu = page.getByRole('menu', { name: 'saved view' })
+    const completions = () => page.locator('[data-menu-completions]').textContent()
+    const stayCount = () => page.locator('[data-stay-count]').textContent()
+    const action = () => page.locator('[data-composed-action]').textContent()
+    return { ctx, page, trigger, rootMenu, subTrigger, subMenu, completions, stayCount, action }
+  }
+
+  // 4a. Pointer: separator renders, closeOnClick=false keeps menu open, hover does not open submenu, click opens submenu and closes all on action.
+  {
+    const { ctx, page, trigger, rootMenu, subTrigger, subMenu, completions, stayCount, action } = await openComposedMenuHarness()
     try {
-      const page = await ctx.newPage()
-      page.setDefaultTimeout(5000)
-      await page.goto(`${base}/check/choices-harness.html?behaviors`)
-      await page.locator('[data-loaded]').waitFor()
-
-      const trigger = page.getByRole('button', { name: 'composed menu' })
-      const rootMenu = page.getByRole('menu', { name: 'composed menu' })
-      const subMenu = page.getByRole('menu', { name: 'saved view' })
-      const completions = () => page.locator('[data-menu-completions]').textContent()
-      const stayCount = () => page.locator('[data-stay-count]').textContent()
-      const action = () => page.locator('[data-composed-action]').textContent()
-
-      // 4a. Pointer: separator renders, closeOnClick=false keeps menu open, hover does not open submenu, click opens submenu and closes all on action.
       await trigger.click()
       await rootMenu.waitFor()
       check(await rootMenu.getByRole('separator').isVisible(), 'composed menu separator did not render')
@@ -444,7 +448,6 @@ async function assertSharedBehaviors(browser, browserName) {
       check(await rootMenu.isVisible(), 'closeOnClick=false item closed the root menu on click')
       check(!(await completions()).includes('close'), `onOpenChangeComplete(false) fired while menu stayed open (${await completions()})`)
 
-      const subTrigger = rootMenu.getByRole('menuitem', { name: 'saved view' })
       await subTrigger.hover()
       await page.waitForTimeout(200)
       check(await subMenu.isVisible().catch(() => false) === false, 'submenu opened on hover despite openOnHover=false')
@@ -463,12 +466,19 @@ async function assertSharedBehaviors(browser, browserName) {
       await rootMenu.waitFor({ state: 'hidden' })
       await page.waitForFunction(() => document.querySelector('[data-menu-completions]')?.textContent?.endsWith('close'))
       check(await action() === 'open saved view', `pointer submenu action failed (${await action()})`)
+    } finally {
+      await ctx.close()
+    }
+  }
 
-      // 4b. Keyboard: open root, navigate to submenu, ArrowRight/Escape/Enter/ArrowLeft/action, closeOnClick=false on Enter, and onOpenChangeComplete after close.
-      const beforeKey = await completions()
+  // 4b. Keyboard (fresh page): open root, navigate to submenu, ArrowRight/Escape/Enter/ArrowLeft/action, closeOnClick=false on Enter, and onOpenChangeComplete after close.
+  {
+    const { ctx, page, trigger, rootMenu, subTrigger, subMenu, completions, stayCount, action } = await openComposedMenuHarness()
+    try {
       await trigger.focus()
       await page.keyboard.press('ArrowDown')
       await rootMenu.waitFor()
+      await page.waitForFunction(() => document.activeElement?.textContent === 'primary action')
       await page.keyboard.press('ArrowDown')
       await page.waitForFunction(() => document.activeElement?.textContent?.includes('saved view'))
       await page.keyboard.press('ArrowRight')
@@ -492,8 +502,9 @@ async function assertSharedBehaviors(browser, browserName) {
       await page.waitForFunction(() => document.activeElement?.textContent === 'retry loading')
       await page.keyboard.press('Enter')
       await settledFrames(page)
-      check(await stayCount() === '3', `keyboard closeOnClick=false did not run action (count=${await stayCount()})`)
+      check(await stayCount() === '1', `keyboard closeOnClick=false did not run action (count=${await stayCount()})`)
       check(await rootMenu.isVisible(), 'keyboard closeOnClick=false closed the root menu')
+      check(!(await completions()).includes('close'), `keyboard closeOnClick=false fired onOpenChangeComplete(false) (${await completions()})`)
 
       await page.keyboard.press('ArrowUp')
       await page.waitForFunction(() => document.activeElement?.textContent?.includes('saved view'))
@@ -503,13 +514,18 @@ async function assertSharedBehaviors(browser, browserName) {
       await page.keyboard.press('Enter')
       await subMenu.waitFor({ state: 'hidden' })
       await rootMenu.waitFor({ state: 'hidden' })
-      await page.waitForFunction((prev) => {
-        const now = document.querySelector('[data-menu-completions]')?.textContent ?? ''
-        return now.length > prev.length && now.endsWith('close')
-      }, beforeKey)
+      await page.waitForFunction(() => document.querySelector('[data-menu-completions]')?.textContent?.endsWith('close'))
+      check(await action() === 'open saved view', `keyboard submenu action failed (${await action()})`)
       check(await trigger.evaluate((node) => node === document.activeElement), 'keyboard submenu action did not return focus to root trigger')
+    } finally {
+      await ctx.close()
+    }
+  }
 
-      // 4c. Shared Menu + Submenu obeys the palette rule: ⌘K closes both menus and opens palette; one Escape returns focus to menu opener.
+  // 4c. Shared Menu + Submenu obeys the palette rule: ⌘K closes both menus and opens palette; one Escape returns focus to menu opener.
+  {
+    const { ctx, page, trigger, rootMenu, subTrigger, subMenu } = await openComposedMenuHarness()
+    try {
       await trigger.click()
       await rootMenu.waitFor()
       await subTrigger.click()
