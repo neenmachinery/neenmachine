@@ -33,13 +33,15 @@ function PublishLimits() {
 // Server messages may lack a final period ("invalid ZIP archive"); the draft note follows as its own sentence.
 const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
 
-// Keep the dialog top fixed while the steps change height; the phone footer wraps in DOM order.
+// Keep the dialog top fixed and bounded inside short desktop viewports; the new-page flow holds one desktop height
+// across steps, while the phone sheet stays content-sized and wraps its footer in DOM order.
 const publicationDialog = `publication wrap-anywhere [&_.choice-trigger]:mb-[10px] [&_:is(p,details)]:m-0 [&_:is(p,details)]:mb-[10px]
       [&_.input]:box-border [&_.input]:w-full [&_.input]:min-w-0 [&_.choice-fieldset-items]:mb-[8px]
       [&_.choice-fieldset_legend]:absolute [&_.choice-fieldset_legend]:size-px [&_.choice-fieldset_legend]:overflow-hidden [&_.choice-fieldset_legend]:[clip-path:inset(50%)] [&_.choice-fieldset_legend]:whitespace-nowrap
       [&_.form-error]:mt-[8px] [&_.form-error]:mb-[12px] [&_.form-error>:last-child]:mb-0 [&_.publication-status+.actions]:[--error-row:0px] [&_:is(.button:not([data-primitive]),.input,summary)]:min-h-(--spacing-target-coarse) [&_:is(.button:not([data-primitive]),.input,summary)]:min-w-(--spacing-target-coarse)
-      [@media(min-width:701px)]:mt-[min(12vh,96px)] [@media(max-width:700px)]:[&_form>.actions>.button]:flex-[1_1_auto] [@media(max-width:700px)]:[&_form>.actions>.button]:whitespace-nowrap [@media(max-width:700px)]:[&_form>.actions>.button.primary]:basis-full
+      [@media(min-width:701px)]:mt-[min(12vh,96px)] [@media(min-width:701px)]:max-h-[calc(100dvh-min(12vh,96px)-16px)] [@media(max-width:700px)]:[&_form>.actions>.button]:flex-[1_1_auto] [@media(max-width:700px)]:[&_form>.actions>.button]:whitespace-nowrap [@media(max-width:700px)]:[&_form>.actions>.button.primary]:basis-full
       [@media(max-width:700px)]:[&_:is(.input,.choice-input)]:text-input-touch pointer-coarse:[&_:is(.input,.choice-input)]:text-input-touch`
+const newPublicationDesktop = '[@media(min-width:701px)]:h-[460px]'
 
 export function RevokePublication({ page, onClose, onRevoked }: {
   page: PublishedPage; onClose: () => void; onRevoked: () => void
@@ -185,15 +187,15 @@ export function Publication({ command, onClose, onSaved }: {
   }
 
   return <>
-    <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (navigation.state === 'blocked') navigation.cancel(); flush(); onClose() }} busy={busy} className={publicationDialog}
+    <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (navigation.state === 'blocked') navigation.cancel(); flush(); onClose() }} busy={busy} className={replace ? publicationDialog : `${publicationDialog} ${newPublicationDesktop}`}
       finalFocus={phase === 'closing' && !replace ? () => false : undefined}
       closeLabel={keepDraftActions ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>. the published link stays the same.
         a page.json title in the new files renames the page. the current version stays in history, which keeps the newest 20 versions.</>}>
       {(cancel, complete) => <form onSubmit={event => submit(event, complete)}>
         {!online && <Note role="status" className="my-2">{pagesOffline}</Note>}
-        {missing && <p ref={missingRef} id={`${id}-missing`} aria-labelledby={`${id}-missing`} tabIndex={-1} className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
+        {missing && <p ref={missingRef} id={`${id}-missing`} aria-labelledby={`${id}-missing`} tabIndex={-1} className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden focus-visible:outline-offset-(--focus-space)" role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
         {stale ? <div>
-          <p>draft saved <Time iso={new Date(draft.savedAt).toISOString()} />. its server version differs from the current page.</p>
+          <p className="text-wrap">draft saved <Time iso={new Date(draft.savedAt).toISOString()} />. its server version differs from the current page.</p>
           <p>draft source: <strong>{draft.name}</strong>. current published page: <strong>{server?.title ?? replace?.title}</strong>.</p>
           <Button onClick={() => replaceDraft(() => edit({}), true)}>apply saved draft</Button>
         </div> : <fieldset disabled={busy} className="mt-[16px] mb-[12px] min-w-0 border-0 p-0 [&_h3]:m-0 [&_h3]:mb-[8px] [&_h3]:text-[length:1rem] [&>label]:grid [&>label]:gap-[4px]">
@@ -222,7 +224,7 @@ export function Publication({ command, onClose, onSaved }: {
         {step === 1 && !stale && <PublishLimits />}
         {/* The write error sits in the dialog's error row, just above the buttons, so they do not move. */}
         {errorRow && <div ref={errorRowRef} tabIndex={-1} className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert" aria-labelledby={`${id}-error ${id}-server`}>
-          <p id={`${id}-error`}>{sentence(unknown ? 'status unknown. check published pages before retrying.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message ?? '')} your draft is kept.</p>
+          <p id={`${id}-error`}>{sentence(unknown ? 'status unknown. check published pages before retrying.' : missing && uncertainServer ? 'page list refresh failed.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message ?? '')} your draft is kept.</p>
           {uncertainServer ? <Button ref={refreshRef} busy={query.isFetching} onClick={() => void query.refetch()}>retry page refresh</Button> : (conflict || unknown) && <p id={`${id}-server`}>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
             : 'the publication list shows server content, not this draft.'}</p>}
           {unknown && <Button ref={checkRef}   onClick={() => { write.reset(); edit({ awaitingResult: false }) }}>i checked published pages</Button>}
