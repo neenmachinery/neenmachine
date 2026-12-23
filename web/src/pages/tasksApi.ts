@@ -152,9 +152,10 @@ async function refused(response: Response): Promise<ApiError> {
 }
 
 // One request. A refusal throws ApiError; a success must be the shape `valid` accepts (204 gives null).
-export async function request<T>(method: string, path: string, valid: Check | null, body?: object, signal?: AbortSignal): Promise<T> {
+export async function request<T>(method: string, path: string, valid: Check | null, body?: object, signal?: AbortSignal, headers?: Record<string, string>): Promise<T> {
+  const requestHeaders = body || headers ? { ...(body && { 'Content-Type': 'application/json' }), ...headers } : undefined
   const response = await fetch(`${api}${path}`, {
-    method, signal, cache: 'no-store', ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    method, signal, cache: 'no-store', ...(requestHeaders && { headers: requestHeaders }), ...(body && { body: JSON.stringify(body) }),
   })
   if (!response.ok) throw await refused(response)
   if (response.status === 204 || !valid) return null as T

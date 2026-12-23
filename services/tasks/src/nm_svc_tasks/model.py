@@ -244,6 +244,9 @@ class CommentCreate(Payload):
     body: Annotated[str, AfterValidator(_byte_limit(64 * 1024))]
 
 
+IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
 def _distinct_in(order=None):
     def canonical(values: list[str]) -> list[str]:
         return sorted(set(values), key=order.index if order else None)

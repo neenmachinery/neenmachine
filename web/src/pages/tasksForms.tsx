@@ -110,11 +110,19 @@ export function hasTaskDraft(kind: DraftKind, entity: string, route = '/tasks') 
   return hasSessionDraft(taskKey(route, kind, entity)) || !!readTaskDraft(route, kind, entity)
 }
 
+export type CommentOutboxRegistration = {
+  hasPendingSends: () => boolean
+  hasEditableDraft: () => boolean
+  discardEditable: () => void
+}
+
 type SaveRegistry = {
   begin: (slot: () => boolean, token: symbol) => void
   end: (slot: () => boolean, token: symbol) => void
   clear: (slot: () => boolean) => void
   saving: (slot: () => boolean) => boolean
+  registerOutbox: (slot: () => boolean, registration: CommentOutboxRegistration) => () => void
+  outboxes: ReadonlyMap<() => boolean, CommentOutboxRegistration>
   notify: () => void
 }
 const taskSaves = createContext<SaveRegistry | null>(null)
@@ -122,6 +130,7 @@ const taskSaves = createContext<SaveRegistry | null>(null)
 export function useTaskDraftScope() {
   const drafts = useDraftScope()
   const [activeSaves] = useState(() => new Map<() => boolean, Set<symbol>>())
+  const [outboxes] = useState(() => new Map<() => boolean, CommentOutboxRegistration>())
   const [, bump] = useState(0)
   const [saves] = useState<SaveRegistry>(() => ({
     begin(slot, token) {
@@ -140,6 +149,13 @@ export function useTaskDraftScope() {
       if (activeSaves.delete(slot)) bump((count) => count + 1)
     },
     saving: (slot) => (activeSaves.get(slot)?.size ?? 0) > 0,
+    registerOutbox(slot, registration) {
+      outboxes.set(slot, registration)
+      return () => {
+        if (outboxes.get(slot) === registration) outboxes.delete(slot)
+      }
+    },
+    outboxes,
     notify: () => bump((count) => count + 1),
   }))
   return { ...drafts, saves }
@@ -156,6 +172,20 @@ export function TaskDraftScope({ scope, children }: { scope: ReturnType<typeof u
 export function useNotifyTaskDraftScope() {
   const saves = useContext(taskSaves)
   return () => saves?.notify()
+}
+
+export function useRegisterCommentOutbox(slot: () => boolean, registration: CommentOutboxRegistration) {
+  const saves = useContext(taskSaves)
+  const latest = useRef(registration)
+  latest.current = registration
+  useLayoutEffect(() => {
+    if (!saves) return
+    return saves.registerOutbox(slot, {
+      hasPendingSends: () => latest.current.hasPendingSends(),
+      hasEditableDraft: () => latest.current.hasEditableDraft(),
+      discardEditable: () => latest.current.discardEditable(),
+    })
+  }, [saves, slot])
 }
 
 export function useTaskDraft(kind: DraftKind, entity: string, version: string | number, initial: Record<string, string>) {
@@ -573,6 +603,29 @@ export function nextTaskDraftGuardAttempt<S extends DraftSlot>(
   return dirty.length ? previous : { kind: 'settle', action: 'proceed' }
 }
 
+export type TaskDraftGuardMode = 'draft' | 'sending' | 'mixed'
+
+export function taskDraftGuardMode<S extends DraftSlot>(
+  slots: ReadonlySet<S>,
+  outboxes: ReadonlyMap<() => boolean, Pick<CommentOutboxRegistration, 'hasPendingSends' | 'hasEditableDraft'>>,
+): TaskDraftGuardMode {
+  let hasPendingSends = false
+  let hasEditableDraft = false
+  for (const slot of slots) {
+    if (!slot.dirty()) continue
+    const outbox = outboxes.get(slot.dirty)
+    if (outbox) {
+      if (outbox.hasPendingSends()) hasPendingSends = true
+      if (outbox.hasEditableDraft()) hasEditableDraft = true
+    } else {
+      hasEditableDraft = true
+    }
+  }
+  if (hasPendingSends && hasEditableDraft) return 'mixed'
+  if (hasPendingSends) return 'sending'
+  return 'draft'
+}
+
 export function TaskDraftGuard({ slots, saves, navigation, clear, flush }: DraftGuard) {
   type Slot = DraftGuard['slots'] extends Set<infer Entry> ? Entry : never
   const attempt = useRef<TaskDraftGuardAttempt<Slot>>({ kind: 'idle' })
@@ -586,13 +639,29 @@ export function TaskDraftGuard({ slots, saves, navigation, clear, flush }: Draft
   }, [action, navigation])
 
   if (state.kind !== 'dialog' && state.kind !== 'closing') return null
-  return <Dialog open title="leave this draft?" className="[&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" description="keep editing here, discard unsaved changes, or keep them in this tab for later." closeLabel="keep editing"
+  const mode = taskDraftGuardMode(slots, saves.outboxes)
+  const discardEditable = () => {
+    for (const slot of slots) {
+      const outbox = saves.outboxes.get(slot.dirty)
+      if (outbox) outbox.discardEditable()
+      else slot.clear()
+    }
+  }
+  const title = mode === 'sending' ? 'leave while sending?' : 'leave this draft?'
+  const description = mode === 'sending'
+    ? 'a comment is still sending and will not be canceled if you leave. stay here to wait for it, or leave and let it finish in this tab.'
+    : mode === 'mixed'
+      ? 'keep editing here, discard unsaved draft text, or keep it in this tab for later. comments already sending will keep finishing and cannot be discarded.'
+      : 'keep editing here, discard unsaved changes, or keep them in this tab for later.'
+  const closeLabel = mode === 'sending' ? 'stay here' : 'keep editing'
+  return <Dialog open title={title} className="[&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" description={description} closeLabel={closeLabel}
     initialFocus="cancel" onOpenChange={navigation.cancel} finalFocus={navigation.finalFocus}>
     {(cancel, complete) => <div className="actions flex flex-wrap items-center gap-1.5 gap-[6px] mt-[16px] mb-0 mx-0"
       onClickCapture={(event) => { if ((event.target as Element).closest('button')) attempt.current = { kind: 'closing' } }}>
       {cancel}
-      <Button type="button" className="ghost" onClick={() => complete(navigation.proceed(clear))}>discard</Button>
-      <Button type="button" className="primary" onClick={() => complete(navigation.proceed(flush))}>leave and keep draft</Button>
+      {mode === 'draft' && <Button type="button" className="ghost" onClick={() => complete(navigation.proceed(clear))}>discard</Button>}
+      {mode === 'mixed' && <Button type="button" className="ghost" onClick={() => complete(navigation.proceed(discardEditable))}>discard unsaved draft</Button>}
+      <Button type="button" className="primary" onClick={() => complete(navigation.proceed(flush))}>{mode === 'sending' ? 'leave anyway' : 'leave and keep draft'}</Button>
     </div>}
   </Dialog>
 }

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { nextTaskDraftGuardAttempt, type TaskDraftGuardAttempt } from '../src/pages/tasksForms'
+import { nextTaskDraftGuardAttempt, taskDraftGuardMode, type TaskDraftGuardAttempt } from '../src/pages/tasksForms'
 
 function makeSlot(dirty = false) {
   let isDirty = dirty
@@ -84,4 +84,32 @@ test('held navigation proceeds when all drafts clear and closing state is preser
   // A dialog already closing stays closing even if drafts clear during exit animation.
   expect(nextTaskDraftGuardAttempt({ kind: 'closing' }, true, slots, isSaving)).toEqual({ kind: 'closing' })
   expect(nextTaskDraftGuardAttempt({ kind: 'closing' }, false, slots, isSaving)).toEqual({ kind: 'idle' })
+})
+
+test('taskDraftGuardMode distinguishes editable draft, in-flight comment sends only, and mixed draft plus sends', () => {
+  const ticket = makeSlot(false)
+  const comment = makeSlot(true)
+  const slots = new Set([ticket.slot, comment.slot])
+  let pendingSends = true
+  let editableComment = false
+  const outboxes = new Map([[comment.slot.dirty, {
+    hasPendingSends: () => pendingSends,
+    hasEditableDraft: () => editableComment,
+  }]])
+
+  // Only in-flight comment sends -> 'sending' (no discard button).
+  expect(taskDraftGuardMode(slots, outboxes)).toBe('sending')
+
+  // In-flight comment sends + typed comment text -> 'mixed' (discard clears only editable text).
+  editableComment = true
+  expect(taskDraftGuardMode(slots, outboxes)).toBe('mixed')
+
+  // In-flight comment sends + unrelated ticket form draft (comment box empty) -> 'mixed'.
+  editableComment = false
+  ticket.setDirty(true)
+  expect(taskDraftGuardMode(slots, outboxes)).toBe('mixed')
+
+  // No pending sends, only editable draft -> 'draft'.
+  pendingSends = false
+  expect(taskDraftGuardMode(slots, outboxes)).toBe('draft')
 })

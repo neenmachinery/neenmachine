@@ -135,6 +135,17 @@ CREATE TABLE IF NOT EXISTS comments (
     author_login TEXT
 );
 CREATE INDEX IF NOT EXISTS comments_ticket_created ON comments(ticket_id, created_at, id);
+CREATE TABLE IF NOT EXISTS comment_idempotency (
+    ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+    author TEXT NOT NULL,
+    author_login TEXT NOT NULL DEFAULT '',
+    idempotency_key TEXT NOT NULL,
+    comment_id TEXT NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+    ticket_version INTEGER NOT NULL CHECK (ticket_version > 0),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (ticket_id, author, author_login, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS comment_idempotency_comment ON comment_idempotency(comment_id);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL CHECK (kind IN ('ticket_created','ticket_status_changed','ticket_commented','project_deleted')),
@@ -1011,9 +1022,33 @@ def list_comments(key, limit, offset):
         )
 
 
-def add_comment(key, body, author: Author):
+def add_comment(key, body, author: Author, idempotency_key: str | None = None):
     with _transaction(write=True) as db:
         row = _ticket(db, key)
+        author_login = author.login or ""
+        if idempotency_key is not None:
+            existing = db.execute(
+                """SELECT c.id, c.ticket_id, c.body, c.created_at, c.author, c.author_login,
+                          ci.ticket_version
+                   FROM comment_idempotency ci
+                   JOIN comments c ON c.id = ci.comment_id
+                   WHERE ci.ticket_id = ?
+                     AND ci.author = ?
+                     AND ci.author_login = ?
+                     AND ci.idempotency_key = ?""",
+                (row["id"], author.name, author_login, idempotency_key),
+            ).fetchone()
+            if existing is not None:
+                if existing["body"] != body:
+                    raise TaskError(
+                        409,
+                        "idempotency_conflict",
+                        "idempotency-key was already used for a different comment.",
+                    )
+                return {
+                    "comment": _comment_resource(existing),
+                    "ticket_version": existing["ticket_version"],
+                }
         now = _now()
         comment = {
             "id": uuid4().hex,
@@ -1025,6 +1060,20 @@ def add_comment(key, body, author: Author):
         }
         _insert(db, "comments", comment)
         version = row["version"] + 1
+        if idempotency_key is not None:
+            _insert(
+                db,
+                "comment_idempotency",
+                {
+                    "ticket_id": row["id"],
+                    "author": author.name,
+                    "author_login": author_login,
+                    "idempotency_key": idempotency_key,
+                    "comment_id": comment["id"],
+                    "ticket_version": version,
+                    "created_at": now,
+                },
+            )
         db.execute("UPDATE tickets SET version = ? WHERE id = ?", (version, row["id"]))
         _change(db, "comment", comment["id"], row["project_id"], "create", now)
         _change(db, "ticket", row["id"], row["project_id"], "update", now, version)
