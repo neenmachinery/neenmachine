@@ -100,9 +100,6 @@ class Notifier:
                     query = None
                 if event is not None:
                     cursor, expiry, lease_expiry, message = event
-                    frame = (
-                        f"id: {cursor}\nevent: message\ndata: {json.dumps(message)}\n\n"
-                    )
                     async with self._terminal:
                         if not current():
                             return
@@ -115,7 +112,11 @@ class Notifier:
                     # Lock release does not suspend; the next write cannot start before yield.
                     heartbeat = self.loop.time() + HEARTBEAT
                     if current():
-                        yield frame
+                        if "authority_envelope" in message:
+                            message["authority_envelope"] = message[
+                                "authority_envelope"
+                            ].decode("utf-8")
+                        yield f"id: {cursor}\nevent: message\ndata: {json.dumps(message)}\n\n"
                     continue
                 try:
                     await asyncio.wait_for(

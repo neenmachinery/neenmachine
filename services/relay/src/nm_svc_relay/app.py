@@ -12,7 +12,7 @@ from nm_core.db import DatabaseBusy
 from nm_core.web import install_guard
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from .store import RelayError, Store, digest
+from .store import CAPABILITIES, RelayError, Store, digest
 from .stream import EventStream, Notifier
 
 ID = r"[0-9a-f]{32}"
@@ -54,6 +54,16 @@ class Join(Payload):
     project_id: str = Field(pattern=f"^{PROJECT}$")
     session_id: Id
     name: str = Field(pattern=f"^{NAME}$")
+    capabilities: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
+        default_factory=list, max_length=16
+    )
+
+    @field_validator("capabilities")
+    @classmethod
+    def valid_capabilities(cls, value):
+        if any(not name.isascii() for name in value) or value != sorted(set(value)):
+            raise ValueError("invalid capabilities")
+        return value
 
     @field_validator("project_id")
     @classmethod
@@ -64,12 +74,16 @@ class Join(Payload):
 
 
 class Send(Payload):
+    model_config = ConfigDict(hide_input_in_errors=True, val_json_bytes="utf8")
+
     id: Id
     to: str
     kind: Literal["bug_report", "change_request", "question", "info", "reply"]
     title: str = Field(min_length=1, max_length=200)
     body: str
     in_reply_to: Id | None = None
+    # Strict JSON validation accepts only strings for bytes and encodes them as UTF-8.
+    authority_envelope: bytes | None = Field(default=None, repr=False)
 
     @field_validator("to")
     @classmethod
@@ -83,6 +97,14 @@ class Send(Payload):
     def valid_body(cls, value):
         if len(value.encode("utf-8")) > 64 * 1024:
             raise ValueError("body too long")
+        return value
+
+    @field_validator("authority_envelope")
+    @classmethod
+    def valid_authority_envelope(cls, value):
+        # The omitted default skips validation; an explicit null is invalid.
+        if value is None or not 1 <= len(value) <= 8192:
+            raise ValueError("invalid authority envelope")
         return value
 
 
@@ -216,7 +238,7 @@ def create_app(store=None):
 
     @app.get("/relay/healthz")
     def healthz():
-        return {"status": "ok"}
+        return {"status": "ok", "capabilities": sorted(CAPABILITIES)}
 
     @admin.post("/enrollment-tokens", status_code=201)
     def create_token():

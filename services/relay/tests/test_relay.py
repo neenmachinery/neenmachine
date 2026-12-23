@@ -17,6 +17,7 @@ from nm_svc_relay.app import MAX_REQUEST, create_app
 
 pytestmark = pytest.mark.anyio
 API = "/relay/api"
+CAPABILITY = "relay_authority_envelope_v1"
 ADMIN = {"tailscale-user-login": "operator"}
 
 
@@ -92,6 +93,7 @@ async def join(
     name="agent",
     status=201,
     code=None,
+    **fields,
 ):
     return await api(
         client,
@@ -104,6 +106,7 @@ async def join(
             "project_id": project,
             "session_id": session or uuid4().hex,
             "name": name,
+            **fields,
         },
     )
 
@@ -660,8 +663,9 @@ async def test_cap_and_pair_prune_preserve_live_rows_and_replace_expired_id_outs
                 conn.execute("DELETE FROM messages WHERE id = ?", (original["id"],))
             ids = [f"{n:032x}" for n in range(1_001)]
             conn.executemany(
-                'INSERT INTO messages SELECT ?, sender, "from", from_session_id, "to", to_session_id, kind, title, body, '
-                "in_reply_to, created_at - 1, expires_at - 1, NULL FROM messages WHERE id = ?",
+                f"INSERT INTO messages (sender, {storage.MESSAGE_FIELDS}) "
+                'SELECT sender, ?, "from", from_session_id, "to", to_session_id, kind, title, body, '
+                "in_reply_to, created_at - 1, expires_at - 1 FROM messages WHERE id = ?",
                 [(id, original["id"]) for id in ids],
             )
             conn.executemany(
@@ -761,7 +765,8 @@ async def test_locked_replay_allows_heartbeats_and_other_recipient_then_resumes(
                     assert await first() == ": heartbeat\n\n"
                     assert await second() == ": heartbeat\n\n"
                     assert (await client.get("/relay/healthz")).json() == {
-                        "status": "ok"
+                        "status": "ok",
+                        "capabilities": [CAPABILITY],
                     }
                     lock.rollback()
                     while (chunk := await first()) == ": heartbeat\n\n":
@@ -1273,8 +1278,9 @@ async def test_send_idempotency_key_retention_cascade_and_reuse(db):
         with closing(connect("relay")) as conn, conn:
             ids = [f"{n:032x}" for n in range(1_001)]
             conn.executemany(
-                'INSERT INTO messages SELECT ?, sender, "from", from_session_id, "to", to_session_id, kind, title, body, '
-                "in_reply_to, created_at - 1, expires_at - 1, NULL FROM messages WHERE id = ?",
+                f"INSERT INTO messages (sender, {storage.MESSAGE_FIELDS}) "
+                'SELECT sender, ?, "from", from_session_id, "to", to_session_id, kind, title, body, '
+                "in_reply_to, created_at - 1, expires_at - 1 FROM messages WHERE id = ?",
                 [(mid, second["id"]) for mid in ids],
             )
             conn.executemany(
@@ -1335,3 +1341,345 @@ async def test_send_idempotency_key_capacity_accounting(db, monkeypatch):
         await send(client, sender, target, status=503, code="capacity")
         await send(client, sender, target, key=key2, status=503, code="capacity")
         assert _counts() == (2, 2, 1)
+
+
+async def envelope_peers(client, *, sender_offer=True, target_offer=True):
+    machine = await enroll(client, "first")
+    session = uuid4().hex
+    sender = await join(
+        client,
+        machine,
+        project="sender",
+        capabilities=[CAPABILITY] if sender_offer else [],
+    )
+    target = await join(
+        client,
+        machine,
+        project="recipient",
+        session=session,
+        capabilities=[CAPABILITY] if target_offer else [],
+    )
+    return machine, sender, target, session
+
+
+@pytest.mark.parametrize(
+    "envelope", [' \n{"x":"é\\t😀","x":"\\u0061"}\r\n', "x", "é" * 4096]
+)
+async def test_envelope_byte_exact_through_restart_and_sse(db, envelope):
+    async with server(db) as (_, client):
+        _, sender, target, _ = await envelope_peers(client)
+        sent = await send(client, sender, target, authority_envelope=envelope)
+        unsigned = await send(client, sender, target)
+        with closing(connect("relay")) as conn:
+            row = conn.execute(
+                "SELECT authority_envelope, typeof(authority_envelope) FROM messages WHERE id = ?",
+                (sent["id"],),
+            ).fetchone()
+            assert tuple(row) == (envelope.encode(), "blob")
+    async with server(db) as (app, _), sse(app, target) as frame:
+        _, delivered = await message(frame)
+        assert delivered["id"] == sent["id"]
+        assert delivered["authority_envelope"].encode() == envelope.encode()
+        _, delivered = await message(frame)
+        assert delivered["id"] == unsigned["id"]
+        assert "authority_envelope" not in delivered
+
+
+@pytest.mark.parametrize(
+    "envelope", [None, {}, [], 42, 1.25, False, "", "é" * 4096 + "x"]
+)
+async def test_envelope_invalid_type_or_length(db, envelope):
+    async with server(db) as (_, client):
+        _, sender, target, _ = await envelope_peers(client)
+        await send(
+            client,
+            sender,
+            target,
+            authority_envelope=envelope,
+            status=422,
+            code="invalid_request",
+        )
+        assert (await listing(client, "messages"))["items"] == []
+
+
+async def test_envelope_request_and_body_caps_and_invalid_utf8(db):
+    async with server(db) as (_, client):
+        _, sender, target, _ = await envelope_peers(client)
+        payload = {
+            "id": uuid4().hex,
+            "to": target["address"],
+            "kind": "info",
+            "title": "test",
+            "body": "ok",
+        }
+        for data, status, code in (
+            (
+                json.dumps({**payload, "authority_envelope": None}).encode()
+                + b" " * MAX_REQUEST,
+                413,
+                "request_too_large",
+            ),
+            (
+                json.dumps({**payload, "authority_envelope": "\ud800"}).encode(),
+                422,
+                "invalid_request",
+            ),
+            (
+                json.dumps({**payload, "authority_envelope": "x"})
+                .encode()
+                .replace(b'"x"', b'"\xff"'),
+                422,
+                "invalid_request",
+            ),
+        ):
+            await api(
+                client,
+                "POST",
+                "/send",
+                status,
+                code=code,
+                headers=auth(sender),
+                content=data,
+            )
+        await send(
+            client,
+            sender,
+            target,
+            body="x" * (64 * 1024 + 1),
+            authority_envelope="x",
+            status=422,
+            code="invalid_request",
+        )
+        await send(
+            client, sender, target, body="x" * (64 * 1024), authority_envelope="x"
+        )
+
+
+async def test_envelope_not_in_logs_errors_admin_or_model_repr(db, caplog):
+    from nm_svc_relay.app import Send
+
+    caplog.set_level("DEBUG")
+    marker = "synthetic-envelope-canary"
+    async with server(db) as (app, client):
+        _, sender, target, _ = await envelope_peers(client)
+        sent = await send(client, sender, target, authority_envelope=marker)
+        assert "authority_envelope" not in sent
+        assert (
+            "authority_envelope" not in (await listing(client, "messages"))["items"][0]
+        )
+        await send(
+            client,
+            sender,
+            target,
+            authority_envelope={"data": marker},
+            status=422,
+            code="invalid_request",
+        )
+        async with sse(app, target) as frame:
+            assert (await message(frame))[1]["authority_envelope"] == marker
+        model = Send.model_validate_json(
+            json.dumps(
+                {
+                    "id": sent["id"],
+                    "to": target["address"],
+                    "kind": "info",
+                    "title": "test",
+                    "body": "ok",
+                    "authority_envelope": marker,
+                }
+            )
+        )
+        assert marker not in repr(model)
+    assert marker not in caplog.text
+
+
+@pytest.mark.parametrize("sender_offer,target_offer", [(False, True), (True, False)])
+async def test_envelope_requires_both_joins_without_pruning_or_receipting(
+    db, sender_offer, target_offer
+):
+    async with server(db) as (_, client):
+        _, sender, target, _ = await envelope_peers(
+            client, sender_offer=sender_offer, target_offer=target_offer
+        )
+        key = uuid4().hex
+        expired = await send(client, sender, target, key=key)
+        with closing(connect("relay")) as conn, conn:
+            conn.execute("UPDATE messages SET expires_at = ?", (db.clock.now,))
+            conn.execute("UPDATE replay SET expires_at = ?", (db.clock.now,))
+        await send(
+            client,
+            sender,
+            target,
+            id=expired["id"],
+            key=key,
+            authority_envelope="opaque",
+            status=409,
+            code="capability_unavailable",
+        )
+        with closing(connect("relay")) as conn:
+            for table, column in (
+                ("messages", "id"),
+                ("replay", "message_id"),
+                ("send_receipts", "message_id"),
+            ):
+                assert [
+                    row[0] for row in conn.execute(f"SELECT {column} FROM {table}")
+                ] == [expired["id"]]
+
+
+async def test_envelope_retry_and_replay_after_recipient_rejoins_without_capability(db):
+    async with server(db) as (app, client):
+        machine, sender, target, session = await envelope_peers(client)
+        await renew(client, sender)
+        await renew(client, target)
+        key = uuid4().hex
+        envelope = {"authority_envelope": "opaque"}
+        sent = await send(client, sender, target, key=key, **envelope)
+        async with sse(app, target) as frame:
+            cursor, delivered = await message(frame)
+            assert delivered.pop("authority_envelope") == "opaque"
+        await api(client, "POST", "/leave", headers=auth(target))
+        assert (
+            await send(client, sender, target, id=sent["id"], key=key, **envelope)
+            == sent
+        )
+        await send(
+            client,
+            sender,
+            target,
+            status=409,
+            code="capability_unavailable",
+            **envelope,
+        )
+        target = await join(client, machine, project="recipient", session=session)
+        assert target["capabilities"] == []
+        assert (
+            await send(client, sender, target, id=sent["id"], key=key, **envelope)
+            == sent
+        )
+        assert (
+            await send(client, sender, target, id=sent["id"], status=200, **envelope)
+            == sent
+        )
+        async with sse(app, target) as frame:
+            assert await message(frame) == (cursor, delivered)
+
+
+@pytest.mark.parametrize("keyed", [False, True])
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        ({}, {"authority_envelope": "A"}),
+        ({"authority_envelope": "A"}, {}),
+        ({"authority_envelope": "A"}, {"authority_envelope": "A "}),
+    ],
+)
+async def test_envelope_presence_and_bytes_are_send_identity(db, keyed, first, second):
+    async with server(db) as (_, client):
+        _, sender, target, _ = await envelope_peers(client)
+        key = uuid4().hex if keyed else None
+        sent = await send(client, sender, target, key=key, **first)
+        await send(
+            client,
+            sender,
+            target,
+            id=sent["id"],
+            key=key,
+            **second,
+            status=409,
+            code="idempotency_conflict" if keyed else "id_conflict",
+        )
+        assert (
+            await send(
+                client,
+                sender,
+                target,
+                id=sent["id"],
+                key=key,
+                status=201 if keyed else 200,
+                **first,
+            )
+            == sent
+        )
+
+
+async def test_healthz_and_join_capability_intersection(db):
+    async with server(db) as (_, client):
+        assert (await client.get("/relay/healthz")).json() == {
+            "status": "ok",
+            "capabilities": [CAPABILITY],
+        }
+        machine = await enroll(client, "first")
+        assert (await join(client, machine))["capabilities"] == []
+        names = [f"future-{n:02d}" + "x" * 55 for n in range(15)]
+        assert (
+            await join(client, machine, name="max", capabilities=[*names, CAPABILITY])
+        )["capabilities"] == [CAPABILITY]
+        assert (await join(client, machine, name="unknown", capabilities=names))[
+            "capabilities"
+        ] == []
+
+
+@pytest.mark.parametrize(
+    "offer",
+    [
+        None,
+        CAPABILITY,
+        {},
+        [1],
+        ["é"],
+        [""],
+        ["x" * 65],
+        [f"cap-{n:02d}" for n in range(17)],
+        [CAPABILITY] * 2,
+        ["z", "a"],
+    ],
+)
+async def test_join_rejects_invalid_capability_offer(db, offer):
+    async with server(db) as (_, client):
+        machine = await enroll(client, "first")
+        await join(
+            client, machine, capabilities=offer, status=422, code="invalid_request"
+        )
+
+
+async def test_additive_envelope_migration_preserves_legacy_rows(db):
+    async with server(db) as (_, client):
+        machine, sender, target, session = await envelope_peers(
+            client, sender_offer=False, target_offer=False
+        )
+        key = uuid4().hex
+        sent = await send(client, sender, target, key=key)
+    tables = ("joins", "messages", "replay", "send_receipts", "recipient_cursors")
+    with closing(connect("relay")) as conn, conn:
+        conn.execute("ALTER TABLE joins DROP COLUMN authority_envelope_v1")
+        conn.execute("ALTER TABLE messages DROP COLUMN authority_envelope")
+        legacy = {
+            table: [tuple(row) for row in conn.execute(f"SELECT * FROM {table}")]
+            for table in tables
+        }
+    async with server(db) as (app, client):
+        with closing(connect("relay")) as conn:
+            for table, rows in legacy.items():
+                added = {"joins": (0,), "messages": (None,)}.get(table, ())
+                assert [
+                    tuple(row) for row in conn.execute(f"SELECT * FROM {table}")
+                ] == [row + added for row in rows]
+        target = await join(
+            client,
+            machine,
+            project="recipient",
+            session=session,
+            capabilities=[CAPABILITY],
+        )
+        assert await send(client, sender, target, key=key, id=sent["id"]) == sent
+        await send(
+            client,
+            sender,
+            target,
+            authority_envelope="opaque",
+            status=409,
+            code="capability_unavailable",
+        )
+        async with sse(app, target) as frame:
+            assert "authority_envelope" not in (await message(frame))[1]

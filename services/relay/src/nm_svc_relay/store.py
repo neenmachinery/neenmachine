@@ -14,6 +14,8 @@ TTL = 86400
 LEASE = 90
 CAP = 100_000
 PRUNE_BATCH = 1000
+AUTHORITY_ENVELOPE = "relay_authority_envelope_v1"
+CAPABILITIES = frozenset({AUTHORITY_ENVELOPE})
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS machines (
@@ -114,6 +116,17 @@ class Store:
     def initialize(self):
         with closing(connect("relay")) as db:
             db.executescript(SCHEMA)
+            with transaction(db, write=True):
+                for table, column, definition in (
+                    ("messages", "authority_envelope", "BLOB NULL"),
+                    ("joins", "authority_envelope_v1", "INTEGER NOT NULL DEFAULT 0"),
+                ):
+                    if column not in {
+                        row["name"] for row in db.execute(f"PRAGMA table_info({table})")
+                    }:
+                        db.execute(
+                            f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                        )
         with self._transaction(prune=True):
             pass
 
@@ -175,7 +188,8 @@ class Store:
             ).fetchall()
         return {"ok": True}, joins
 
-    def join(self, machine_hash, project_id, session_id, name):
+    def join(self, machine_hash, project_id, session_id, name, capabilities=()):
+        accepted = sorted(CAPABILITIES.intersection(capabilities))
         bearer = secrets.token_urlsafe(32)
         with self._transaction(write=True, prune=True) as (db, now):
             machine = db.execute(
@@ -219,8 +233,8 @@ class Store:
             ).fetchone()
             join_id = uuid4().hex
             db.execute(
-                "INSERT INTO joins (id, secret, recipient, address, lease_expires_at, highest_issued_cursor) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO joins (id, secret, recipient, address, lease_expires_at, highest_issued_cursor, "
+                "authority_envelope_v1) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     join_id,
                     digest(bearer),
@@ -228,18 +242,22 @@ class Store:
                     address,
                     now + LEASE,
                     cursor["acked_cursor"],
+                    AUTHORITY_ENVELOPE in accepted,
                 ),
             )
         joined = record(
             {"join_id": join_id, "address": address, "lease_expires_at": now + LEASE},
             bearer=bearer,
+            capabilities=accepted,
         )
         return joined, [(cursor["key"], replaced["id"])] if replaced else []
 
     @staticmethod
     def _join(db, now, secret):
         row = db.execute(
-            f"SELECT * FROM presence WHERE secret = ? AND {ACTIVE}", (secret, now)
+            "SELECT p.*, j.authority_envelope_v1 FROM presence p JOIN joins j USING (id) "
+            "WHERE p.secret = ? AND p.revoked_at IS NULL AND p.lease_expires_at > ?",
+            (secret, now),
         ).fetchone()
         if row is None:
             raise RelayError(401, "unauthorized")
@@ -301,17 +319,18 @@ class Store:
         title,
         body,
         in_reply_to,
+        authority_envelope=None,
         idempotency_key=None,
     ):
-        content = (to, kind, title, body, in_reply_to)
+        content = (to, kind, title, body, in_reply_to, authority_envelope)
         request_fields = (id, *content)
-        with self._transaction(write=True, prune=True) as (db, now):
+        with self._transaction(write=True) as (db, now):
             sender = self._join(db, now, secret)
             expired_receipt_id = None
             if idempotency_key is not None:
                 receipt = db.execute(
                     'SELECT r.status, r.response_json, m.id, m."to", m.kind, m.title, '
-                    "m.body, m.in_reply_to, m.expires_at "
+                    "m.body, m.in_reply_to, m.authority_envelope, m.expires_at "
                     "FROM send_receipts r JOIN messages m ON m.id = r.message_id "
                     "WHERE r.sender = ? AND r.key = ?",
                     (sender["recipient"], idempotency_key),
@@ -325,6 +344,7 @@ class Store:
                             receipt["title"],
                             receipt["body"],
                             receipt["in_reply_to"],
+                            receipt["authority_envelope"],
                         )
                         if stored_fields != request_fields:
                             raise RelayError(409, "idempotency_conflict")
@@ -335,7 +355,7 @@ class Store:
                         )
                     expired_receipt_id = receipt["id"]
             existing = db.execute(
-                'SELECT sender, "to", kind, title, body, in_reply_to, expires_at '
+                'SELECT sender, "to", kind, title, body, in_reply_to, authority_envelope, expires_at '
                 "FROM messages WHERE id = ? AND expires_at > ?",
                 (id, now),
             ).fetchone()
@@ -344,6 +364,7 @@ class Store:
                     raise RelayError(409, "id_conflict")
                 result = record({"id": id, "expires_at": existing["expires_at"]})
                 if idempotency_key is not None:
+                    self._prune(db, now)
                     if expired_receipt_id is not None:
                         self._delete_expired(db, expired_receipt_id, now)
                     self._check_capacity(db, 1)
@@ -360,12 +381,22 @@ class Store:
                         ),
                     )
                 return None, 200, result
+            # Retries above use stored identity; only new sends need live negotiation.
             target = db.execute(
-                f"SELECT recipient, session_id FROM presence WHERE address = ? AND {ACTIVE}",
+                "SELECT p.recipient, p.session_id, j.authority_envelope_v1 "
+                "FROM presence p JOIN joins j USING (id) "
+                "WHERE p.address = ? AND p.revoked_at IS NULL AND p.lease_expires_at > ?",
                 (to, now),
             ).fetchone()
+            if authority_envelope is not None and (
+                not sender["authority_envelope_v1"]
+                or target is None
+                or not target["authority_envelope_v1"]
+            ):
+                raise RelayError(409, "capability_unavailable")
             if target is None:
                 raise RelayError(409, "recipient_not_joined")
+            self._prune(db, now)
             self._delete_expired(db, id, now)
             if expired_receipt_id is not None and expired_receipt_id != id:
                 self._delete_expired(db, expired_receipt_id, now)
@@ -373,7 +404,8 @@ class Store:
             expiry = now + TTL
             result = record({"id": id, "expires_at": expiry})
             db.execute(
-                f"INSERT INTO messages (sender, {MESSAGE_FIELDS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                f"INSERT INTO messages (sender, {MESSAGE_FIELDS}, authority_envelope) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     sender["recipient"],
                     id,
@@ -387,6 +419,7 @@ class Store:
                     in_reply_to,
                     now,
                     expiry,
+                    authority_envelope,
                 ),
             )
             db.execute(
@@ -430,10 +463,17 @@ class Store:
         with self._transaction() as (db, now):
             join = self._join(db, now, secret)
             row = db.execute(
-                f"SELECT r.cursor, {MESSAGE_FIELDS} FROM messages JOIN "
+                f"SELECT r.cursor, {MESSAGE_FIELDS}, "
+                "CASE WHEN ? THEN authority_envelope END AS authority_envelope FROM messages JOIN "
                 "(SELECT cursor, message_id FROM replay WHERE recipient = ? AND cursor > ? AND expires_at > ? "
                 "ORDER BY cursor LIMIT 1) r ON id = r.message_id WHERE expires_at > ?",
-                (join["recipient"], max(after, join["acked_cursor"]), now, now),
+                (
+                    join["authority_envelope_v1"],
+                    join["recipient"],
+                    max(after, join["acked_cursor"]),
+                    now,
+                    now,
+                ),
             ).fetchone()
         if row is None:
             return None
@@ -449,6 +489,8 @@ class Store:
                 )
         fields = dict(row)
         fields.pop("cursor")
+        if fields["authority_envelope"] is None:
+            del fields["authority_envelope"]
         return cursor, row["expires_at"], join["lease_expires_at"], record(fields)
 
     def list_addresses(self, secret, limit, cursor):
