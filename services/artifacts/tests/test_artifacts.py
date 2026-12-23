@@ -1308,3 +1308,147 @@ def test_page_progress_is_validated_and_stored_compact(artifacts):
     assert client.delete(url).status_code == 204
     with closing(sqlite3.connect(root.parent / "artifacts.db")) as db:
         assert db.execute("SELECT COUNT(*) FROM pages").fetchone()[0] == 0
+
+
+def test_folder_name_search_scoped_and_everywhere(artifacts):
+    client, _ = artifacts
+    # Active folders across multiple depths plus Unicode/LIKE-special names and trashed/excluded ones.
+    root_reports = create_folder(client, "Reports")
+    root_other = create_folder(client, "Scratch")
+    root_special = create_folder(client, "100%_raw\\dir")
+    root_unicode = create_folder(client, "Straße")
+    child_reports = create_folder(client, "Q4-report", root_reports["id"])
+    child_other = create_folder(client, "Notes", root_reports["id"])
+    deep_reports = create_folder(client, "weekly_report", child_other["id"])
+    excluded_reports = create_folder(client, "scratch-report", root_other["id"])
+    trashed_reports = create_folder(client, "old-report", root_reports["id"])
+    assert client.delete(f"{_FOLDERS}/{trashed_reports['id']}").status_code == 200
+
+    root_file = upload(client, "root-report.txt", b"r")
+    nested_resp = client.post(
+        _FILES,
+        params={"folder": root_reports["id"]},
+        files={"file": ("sub-report.txt", b"s")},
+    )
+    assert nested_resp.status_code == 201
+    nested_file = nested_resp.json()
+
+    # Without q, the existing contract is unchanged: direct children locally, none everywhere.
+    no_q_root = client.get(_FILES, params={"folder": ""}).json()
+    assert [f["id"] for f in no_q_root["folders"]] == [
+        root_special["id"],
+        root_reports["id"],
+        root_other["id"],
+        root_unicode["id"],
+    ]
+    assert all("folder_path" not in f for f in no_q_root["folders"])
+    no_q_everywhere = client.get(
+        _FILES, params={"folder": "", "everywhere": "1"}
+    ).json()
+    assert no_q_everywhere["folders"] == []
+
+    # Scoped search at root returns only matching direct-child folders (no folder_path) and matching root files.
+    scoped_root = client.get(_FILES, params={"folder": "", "q": "REPORT"}).json()
+    assert scoped_root["folders"] == [root_reports]
+    assert "folder_path" not in scoped_root["folders"][0]
+    assert scoped_root["items"] == [root_file]
+    assert scoped_root["total"] == 1
+
+    # Scoped search inside a folder returns only matching active direct children (no deleted or deep descendants).
+    scoped_sub = client.get(
+        _FILES, params={"folder": root_reports["id"], "q": "report"}
+    ).json()
+    assert scoped_sub["folders"] == [child_reports]
+    assert "folder_path" not in scoped_sub["folders"][0]
+    assert scoped_sub["items"] == [nested_file]
+    assert scoped_sub["total"] == 1
+
+    # Everywhere search returns matching active folders at any depth with folder_path attached.
+    everywhere = client.get(
+        _FILES, params={"folder": root_reports["id"], "everywhere": "1", "q": "report"}
+    ).json()
+    assert everywhere["folders"] == [
+        {
+            **child_reports,
+            "folder_path": [{"id": root_reports["id"], "name": "Reports"}],
+        },
+        {**root_reports, "folder_path": []},
+        {
+            **excluded_reports,
+            "folder_path": [{"id": root_other["id"], "name": "Scratch"}],
+        },
+        {
+            **deep_reports,
+            "folder_path": [
+                {"id": root_reports["id"], "name": "Reports"},
+                {"id": child_other["id"], "name": "Notes"},
+            ],
+        },
+    ]
+    assert len(everywhere["items"]) == 2
+    assert everywhere["total"] == 2
+
+    # Exclude drops excluded folder and its descendants from everywhere folder matches too.
+    with_exclude = client.get(
+        _FILES,
+        params={
+            "folder": "",
+            "everywhere": "1",
+            "q": "report",
+            "exclude": root_other["id"],
+        },
+    ).json()
+    assert [f["id"] for f in with_exclude["folders"]] == [
+        child_reports["id"],
+        root_reports["id"],
+        deep_reports["id"],
+    ]
+
+    # Casefold (German ß -> ss) and LIKE wildcard escaping match file-search semantics exactly.
+    assert [
+        f["id"]
+        for f in client.get(
+            _FILES, params={"folder": "", "everywhere": "1", "q": "STRASSE"}
+        ).json()["folders"]
+    ] == [root_unicode["id"]]
+    assert [
+        f["id"]
+        for f in client.get(_FILES, params={"folder": "", "q": "100%_raw\\"}).json()[
+            "folders"
+        ]
+    ] == [root_special["id"]]
+    assert (
+        client.get(_FILES, params={"folder": "", "q": "100X_raw"}).json()["folders"]
+        == []
+    )
+
+    # NUL byte in q matches neither files nor folders.
+    nul = client.get(_FILES, params={"folder": "", "q": "rep\x00ort"}).json()
+    assert nul["folders"] == []
+    assert nul["items"] == []
+    assert nul["total"] == 0
+
+    # Publishable search keeps folders empty (page publisher picks HTML/ZIP files only).
+    pub = client.get(
+        _FILES, params={"everywhere": "1", "publishable": "1", "q": "report"}
+    ).json()
+    assert pub["folders"] == []
+
+
+def test_folder_name_search_everywhere_response_size(artifacts):
+    client, _ = artifacts
+    # Measure global folder response size on a large multi-depth active hierarchy (200 matching folders).
+    parents = [create_folder(client, f"alpha-group-{i:02d}") for i in range(20)]
+    for i, parent in enumerate(parents):
+        for j in range(9):
+            create_folder(client, f"alpha-leaf-{i:02d}-{j:02d}", parent["id"])
+    response = client.get(
+        _FILES, params={"folder": "", "everywhere": "1", "q": "alpha"}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["folders"]) == 200
+    # 200 matching folders with paths should stay modest (< 64 KiB JSON).
+    assert len(response.content) < 65_536, (
+        f"response size {len(response.content)} bytes"
+    )

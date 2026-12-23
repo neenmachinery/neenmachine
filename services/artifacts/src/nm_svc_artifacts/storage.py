@@ -967,19 +967,44 @@ class Storage:
         path = self._folder_path(folder_id)
         if exclude is not None:
             self.get_folder(exclude)
-        folders = (
-            []
-            if everywhere
-            else [
+        if "\0" in q:
+            return [], 0, [], path
+        if not q:
+            folders = (
+                []
+                if everywhere
+                else [
+                    dict(row)
+                    for row in self.db.execute(
+                        f"SELECT {_FOLDER_COLUMNS} FROM folders WHERE parent_id IS ? AND deleted_at IS NULL ORDER BY casefold(name), name",
+                        (folder_id,),
+                    )
+                ]
+            )
+        elif publishable:
+            folders = []
+        else:
+            folder_clauses, folder_params = ["deleted_at IS NULL"], []
+            if not everywhere:
+                folder_clauses.append("parent_id IS ?")
+                folder_params.append(folder_id)
+            if exclude is not None:
+                folder_clauses.append(
+                    "id NOT IN (WITH RECURSIVE tree(id) AS ("
+                    "SELECT ? UNION ALL SELECT f.id FROM folders f JOIN tree ON f.parent_id = tree.id"
+                    ") SELECT id FROM tree)"
+                )
+                folder_params.append(exclude)
+            folder_clauses.append("casefold(name) LIKE ? ESCAPE '\\'")
+            folder_params.append(_like(q))
+            folder_where = "WHERE " + " AND ".join(folder_clauses)
+            folders = [
                 dict(row)
                 for row in self.db.execute(
-                    f"SELECT {_FOLDER_COLUMNS} FROM folders WHERE parent_id IS ? AND deleted_at IS NULL ORDER BY casefold(name), name",
-                    (folder_id,),
+                    f"SELECT {_FOLDER_COLUMNS} FROM folders {folder_where} ORDER BY casefold(name), name",
+                    folder_params,
                 )
             ]
-        )
-        if "\0" in q:
-            return [], 0, folders, path
         clauses, params = ["deleted_at IS NULL"], []
         # An omitted folder keeps the flat feed used by activity and older clients.
         scoped = folder is not None and not everywhere
@@ -1016,6 +1041,11 @@ class Storage:
         ]
         if everywhere:
             paths = {folder_id: path}
+            for row in folders:
+                parent_id = row["parent_id"]
+                if parent_id not in paths:
+                    paths[parent_id] = self._folder_path(parent_id)
+                row["folder_path"] = paths[parent_id]
             for row in rows:
                 id = row["folder_id"]
                 if id not in paths:

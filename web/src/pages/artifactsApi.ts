@@ -3,7 +3,8 @@ import { readJson } from '../api'
 // The artifacts service's data: types, checks and URLs, shared by the artifacts pages and previews elsewhere.
 
 export type Crumb = { id: string; name: string }
-export type Folder = Crumb & { parent_id: string | null; created_at: string }
+// `folder_path` is attached only on everywhere search matches: the folders that hold this folder, top first.
+export type Folder = Crumb & { parent_id: string | null; created_at: string; folder_path?: Crumb[] }
 type InertKind = 'image' | 'audio' | 'video' | 'pdf' | 'text' | 'markdown' | 'json' | 'csv' | 'other'
 
 export type Artifact = ({ kind: InertKind } | { kind: 'html'; preview_url: string }) & {
@@ -26,10 +27,12 @@ export const api = '/artifacts/api'
 export const pageSize = 50
 
 const isCrumbs = (body: any) => Array.isArray(body) && body.every((crumb) => typeof crumb?.id === 'string' && typeof crumb?.name === 'string')
+const isFolder = (body: any) => typeof body?.id === 'string' && typeof body?.name === 'string' &&
+  (body.folder_path === undefined || isCrumbs(body.folder_path))
 export const isArtifact = (body: any) => typeof body?.id === 'string' && typeof body?.name === 'string' && typeof body?.raw_url === 'string' && typeof body?.size === 'number' && typeof body?.sha256 === 'string' &&
   (body.kind !== 'html' || typeof body.preview_url === 'string')
 const isListing = (body: any) => Array.isArray(body?.items) && body.items.every(isArtifact) && typeof body?.total === 'number' &&
-  isCrumbs(body?.folders) && isCrumbs(body?.path)
+  Array.isArray(body?.folders) && body.folders.every(isFolder) && isCrumbs(body?.path)
 
 // The listing of one folder ('' is the root). A search everywhere looks in every folder instead.
 // null when the folder does not exist.
