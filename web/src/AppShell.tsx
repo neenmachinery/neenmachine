@@ -122,6 +122,7 @@ const navPaths: Record<string, string> = {
   '/pages': 'M6 3h9l4 4v14H6zm8 0v5h5M9 12h7m-7 4h7',
   '/relay': 'm3 7 18-3-6 17-4-8-8-6zm8 6 10-9',
   '/tasks': 'M8 5h13M8 12h13M8 19h13M3 5h1m-1 7h1m-1 7h1',
+  '/timeline': 'M5 4v16M9 7h10M9 12h7M9 17h10',
 }
 
 function ShellIcon({ path }: { path: string }) {

@@ -324,6 +324,7 @@ const fixtures = [
   { label: 'tasks-create', path: '/tasks?view=tickets&project=ARC&id=new', responses: tasks, sentinel: '#ticket-title:visible' },
   { label: 'tasks-history', path: '/tasks?view=history&project=ARC', responses: { ...tasks, '/tasks/api/tickets': { ...tasks['/tasks/api/tickets'], items: [{ ...ticket, status: 'done' }] } }, sentinel: '.list-column .row' },
   { label: 'tasks-ticket-detail', path: '/tasks?view=tickets&project=ARC&id=ARC-247', responses: tasks, sentinel: '.detail-panel .markdown table', content: [...cells, line], split: 'ordinary', wideShot: true },
+  { label: 'timeline-scaffold', path: '/timeline', responses: { '/timeline/api/hello': { message: 'hello from timeline' } }, sentinel: 'main h1:text-is("timeline")' },
   // These routes mount before their held query resolves. The router fallback is only transient.
   { label: 'home-pending', path: '/?id=archive-maintenance', hold: '/api/services', responses: home,
     sentinel: 'main.home [role=status]:text-is("loading home…")',
@@ -350,7 +351,7 @@ const main = await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8')
 const inventory = [...main.matchAll(/path: '(\/[^']*|\*)', (?:name|Component):/g)].map(([, path]) => ({ path }))
 const representatives = ['home-services', 'activity-list', 'agent-transcript', 'artifacts-root', 'board-index',
   'documents-setup', 'health-machines', 'pages-library-series-continue', 'relay-conversations', 'tasks-tickets',
-  'artifact-text', 'board-trash', 'board-editor', 'pages-reader', 'not-found', 'board-history']
+  'timeline-scaffold', 'artifact-text', 'board-trash', 'board-editor', 'pages-reader', 'not-found', 'board-history']
 const routeFor = fixture => matchRoutes(inventory, fixture.path)?.at(-1)?.route.path
 assert.deepEqual(new Set(fixtures.filter(f => representatives.includes(f.label)).map(routeFor)), new Set(inventory.map(r => r.path)),
   'representative fixtures must cover every registered route in main.tsx')
