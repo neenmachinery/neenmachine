@@ -7,6 +7,7 @@ import { RouterProvider } from 'react-router/dom'
 import { AppShell, Caps } from './AppShell'
 import { dashboardQuery } from './pages/dashboardQuery'
 import { lazyRoute } from './intentPrefetch'
+import { createPopCacheController } from './popCache'
 import { attachRouter, useNavigationIntent } from './urlParams'
 import { type Shape, SkeletonPage } from './Skeleton'
 import { shortcuts } from './shortcuts'
@@ -63,15 +64,17 @@ const pendingMin = 200
 // The shown pending skeleton's first-frame time; `Layout` sets it while the skeleton shows and settles it at 0 when it goes.
 let skeletonShown: Promise<number> | undefined
 
+const popCache = createPopCacheController()
+
 // The minimum lives on the data path: a hop whose skeleton showed resolves only once that skeleton had its minimum,
 // so the page commits (and restores its scroll and focus) as visible as on a fast hop. A newer hop aborts the wait.
 // A hidden tab never holds: it paints no frames, so nothing would end the wait until the tab shows.
 // Any custom strategy turns off the router's synchronous commit for hops without a loader; no page relies on it,
 // since URL-kept search boxes use `useUrlSearch` (a local box, a debounced URL write).
 // shortcut: route middleware is not run; no route has middleware. call it here if one is added.
-const dataStrategy: DataStrategyFunction = async ({ matches, request: { signal } }) => {
-  const loading = matches.filter((match) => match.shouldLoad)
-  const results = await Promise.all(loading.map((match) => match.resolve()))
+const dataStrategy: DataStrategyFunction = async (args) => {
+  const results = await popCache.dataStrategy(args)
+  const { signal } = args.request
   const shown = skeletonShown
   if (shown && document.visibilityState === 'visible') await new Promise<void>((resolve) => {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -86,7 +89,7 @@ const dataStrategy: DataStrategyFunction = async ({ matches, request: { signal }
     document.addEventListener('visibilitychange', done)
     void shown.then((at) => { if (!signal.aborted) timer = setTimeout(done, at + pendingMin - performance.now()) })
   })
-  return Object.fromEntries(loading.map(({ route }, index) => [route.id, results[index]]))
+  return results
 }
 
 const router = createBrowserRouter([
@@ -105,6 +108,7 @@ const router = createBrowserRouter([
   },
 ], { dataStrategy })
 attachRouter(router)
+popCache.attachRouter(router)
 
 function Layout() {
   const { pathname } = useLocation()
