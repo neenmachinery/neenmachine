@@ -237,7 +237,7 @@ export async function runTasksPickers(base) {
 
       console.log(`${engine}: project accessible names, project selection, arc clearing, and NM-218 loading/concurrency passed`)
 
-      // NM-287: TaskViewSwitcher uses shared Menu (shared note inset for empty "no saved views",
+      // NM-287: TaskViewSwitcher uses shared Menu (visible "no saved views" status associated via aria-describedby,
       // overflowed Home scrollTop + first-item focus without stationary-pointer steal, and keep-open retry wiring).
       const viewPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
       viewPage.setDefaultTimeout(5000)
@@ -270,34 +270,30 @@ export async function runTasksPickers(base) {
           return json ? route.fulfill({ json }) : route.abort()
         })
 
-        // 1. Empty "no saved views" must render with shared Menu note inset and aria-describedby.
+        // 1. Empty "no saved views" must be visible as status text and associated with the menu via aria-describedby.
         await viewPage.goto(`${base}/tasks`)
         const viewTrigger = viewPage.locator('[data-task-view-trigger]')
         const viewMenu = viewPage.getByRole('menu', { name: 'ticket views', exact: true })
         await viewTrigger.click()
         await viewMenu.waitFor()
-        const emptyNote = viewMenu.locator('.choice-menu-note', { hasText: 'no saved views' })
-        await emptyNote.waitFor({ timeout: 2000 })
-        const noteMetrics = await viewMenu.evaluate(menuNode => {
-          const noteNode = menuNode.querySelector('.choice-menu-note')
-          const style = noteNode ? getComputedStyle(noteNode) : null
-          const menuRect = menuNode.getBoundingClientRect()
-          const noteRect = noteNode?.getBoundingClientRect()
+        const emptyStatus = viewMenu.locator('[role="status"]', { hasText: 'no saved views' })
+        await emptyStatus.waitFor({ state: 'visible', timeout: 2000 })
+        const noteAssociation = await viewMenu.evaluate(menuNode => {
+          const describedByIds = (menuNode.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean)
+          const describedNodes = describedByIds
+            .map(id => document.getElementById(id))
+            .filter(Boolean)
+          const statusNode = menuNode.querySelector('[role="status"]')
           return {
-            describedBy: menuNode.getAttribute('aria-describedby'),
-            noteId: noteNode?.id ?? null,
-            marginTop: style?.marginTop,
-            padding: style ? `${style.paddingTop} ${style.paddingRight} ${style.paddingBottom} ${style.paddingLeft}` : null,
-            leftInset: noteRect ? Math.round(noteRect.left - menuRect.left) : null,
-            rightInset: noteRect ? Math.round(menuRect.right - noteRect.right) : null,
+            describedByIds,
+            describedText: describedNodes.map(node => node.textContent?.trim() ?? '').join(' ').trim(),
+            containsStatus: !!statusNode && describedNodes.some(node => node === statusNode || node.contains(statusNode)),
           }
         })
-        assert.ok(noteMetrics.noteId && noteMetrics.describedBy === noteMetrics.noteId,
-          `${engine}: empty "no saved views" must be linked via shared Menu aria-describedby (got ${JSON.stringify(noteMetrics)})`)
-        assert.equal(noteMetrics.marginTop, '4px', `${engine}: empty "no saved views" must use shared Menu note top inset`)
-        assert.equal(noteMetrics.padding, '6px 8px 4px 8px', `${engine}: empty "no saved views" must use shared Menu note padding`)
-        assert.ok(noteMetrics.leftInset >= 4 && noteMetrics.rightInset >= 4,
-          `${engine}: empty "no saved views" must stay inset inside popup (got ${JSON.stringify(noteMetrics)})`)
+        assert.ok(
+          noteAssociation.containsStatus && noteAssociation.describedText.includes('no saved views'),
+          `${engine}: empty "no saved views" status must be associated with the menu via aria-describedby (got ${JSON.stringify(noteAssociation)})`,
+        )
         await viewPage.keyboard.press('Escape')
         await viewMenu.waitFor({ state: 'hidden' })
 
@@ -357,11 +353,11 @@ export async function runTasksPickers(base) {
         const readsBeforeRetry = viewReads
         savedViewsMode = 'empty'
         await retry.click()
-        await viewMenu.locator('.choice-menu-note', { hasText: 'no saved views' }).waitFor()
+        await viewMenu.locator('[role="status"]', { hasText: 'no saved views' }).waitFor({ state: 'visible' })
         assert.equal(await viewMenu.isVisible(), true, `${engine}: retry item must keep menu open`)
         assert.equal(viewReads, readsBeforeRetry + 1, `${engine}: retry item must refetch saved views`)
 
-        console.log(`${engine}: NM-287 task view menu shared note inset, overflow Home scrollTop, and keep-open retry passed`)
+        console.log(`${engine}: NM-287 task view menu empty status aria-describedby, overflow Home scrollTop, and keep-open retry passed`)
       } finally {
         await viewPage.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
         if (!viewPage.isClosed()) await viewPage.close().catch(() => {})
