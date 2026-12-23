@@ -15,7 +15,7 @@ import { ApiError, type Arc, arcPath, type Author, type Comment, type Doc, docPa
 import { focusIn, moveToTrash, offerUndo } from './tasksTrashQuery'
 import { pageSize, NEW, statusName, arcValue, StatusGlyph, ArcStatusGlyph, statusOptions, priorityOptions, plural } from './tasksFilters'
 import { pageLeaving, unconfirmed, useCommentDraft } from './commentDraft'
-import { useWrites, RestoreFromTrash, InTrashOrWrongLink, submitKey, ArcForm, DeleteProject, ProjectForm, useProjectArcs, hasTaskDraft, requireSaved, type TicketFields, TicketForm, DocForm } from './tasksForms'
+import { useWrites, RestoreFromTrash, InTrashOrWrongLink, submitKey, ArcForm, DeleteProject, ProjectForm, useProjectArcs, hasTaskDraft, requireSaved, type TicketFields, TicketForm, DocForm, useNotifyTaskDraftScope } from './tasksForms'
 
 import { by, TicketComment, TicketDescription, TicketIdentity } from './ticketContext'
 const panelStyle = 'tasks-panel min-w-0 [&_h2]:wrap-anywhere [&_h3]:wrap-anywhere [&_.event-kind]:flex-wrap [&_.event-kind_a]:min-w-0 [&_.event-kind_a]:wrap-anywhere [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-(length:--text-xs) pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]'
@@ -413,6 +413,12 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
   const deleted = loaded === 'gone' && mode === 'edit' && !!last.current
   const ticket = deleted ? last.current! : loaded
   const writes = useWrites('ticket', () => { void reload() }, ticketKey)
+  const notifyDraftScope = useNotifyTaskDraftScope()
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const arcs = useProjectArcs(ready(ticket) ? ticket.project.key : '')
   const currentWrite = useRef<Record<string, number>>({})
   const serverVersion = useServerVersion(ready(ticket) ? ticket.id : '')
@@ -428,17 +434,22 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
     currentWrite.current[owner] = sequence
     writes.reset()
     holdFocusForWrite(writes.form.current)
-    void ticketChange.mutateAsync({ ticket, fields }).then(() => {
+    return ticketChange.mutateAsync({ ticket, fields }).then(() => {
       if (sequence !== currentWrite.current[owner]) return
-      if ('title' in fields) { clear?.(); setMode('view'); onChanged() }
+      if ('title' in fields) {
+        clear?.()
+        if (mounted.current) { setMode('view'); onChanged() }
+      }
     }, (error) => {
       if (sequence !== currentWrite.current[owner]) return
       if (error instanceof ApiError && error.status === 409) {
         const current = isTicket(error.current) ? error.current as Ticket : undefined
         // The query already installed this authoritative conflict response; the form can review it directly.
-        if (!('title' in fields) || current?.id !== ticket.id || current.version <= ticket.version) writes.setConflict('changed')
+        if (mounted.current && (!('title' in fields) || current?.id !== ticket.id || current.version <= ticket.version)) writes.setConflict('changed')
       }
-      else if ('title' in fields) writes.setError(writeFailure(`save ${ticket.key}`, error))
+      else if ('title' in fields) {
+        if (mounted.current) writes.setError(writeFailure(`save ${ticket.key}`, error))
+      }
       else notice.error(writeFailure(`change the ${owner} of ${ticket.key}`, error), { id: `ticket:${ticket.id}:${owner}`, action: { label: 'retry', run: () => {
         void reload().then((fresh) => {
           if (fresh) void ticketChange.mutateAsync({ ticket: fresh, fields }).catch((error) => writes.setError(writeFailure(`change the ${owner} of ${ticket.key}`, error)))
@@ -496,7 +507,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
             onClick={() => void writes.run(async () => onDeleted(await moveToTrash(`${ticketPath(ticket.key)}?version=${ticket.version}`)), `move ${ticket.key} to trash`)}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button>
         </Actions>
       </>}
-      {!deleted && <Comments ticket={ticket} onAdded={() => { void reload() }} />}
+      {!deleted && <Comments ticket={ticket} onAdded={() => { notifyDraftScope(); void reload() }} />}
     </div>
   )
 }
@@ -636,7 +647,7 @@ export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string;
           <details className="mt-[8px] [&>summary]:cursor-pointer [&>summary]:text-muted [&>h3]:mt-[12px]! [&>h3]:mb-[4px]!"><summary>show the current doc</summary><h3>{doc.title}</h3>{doc.body && <Markdown text={doc.body} />}</details>
         </Conflict>}
         <DocForm doc={doc} busy={writes.busy} gone={deleted} error={writes.error} formRef={writes.form} onCancel={() => { writes.reset(); setMode('view') }}
-          onSubmit={(fields, clear) => void writes.run(async () => {
+          onSubmit={(fields, clear) => writes.run(async () => {
             const saved = await request<Doc>('PATCH', docPath(doc.id), isDoc, { updated_at: doc.updated_at, ...fields })
             requireSaved(saved?.id === doc.id)
             clear()

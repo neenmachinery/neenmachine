@@ -8,8 +8,7 @@ import { Button, type ChoiceOption, PageHeader, Glyph, Note } from '../ui'
 import { selectRow, setUrlParams, type ParamChanges, useUrlParams, useUrlSearch } from '../urlParams'
 import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query, unreachable, type TrashEntry } from './tasksApi'
 import { TaskViewSwitcher, TicketFilters, ticketFilterCount, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, plural } from './tasksFilters'
-import { hasTaskDraft, TaskDraftGuard } from './tasksForms'
-import { SessionDraftScope, useDraftScope } from '../sessionDraft'
+import { hasTaskDraft, TaskDraftGuard, TaskDraftScope, useTaskDraftScope } from './tasksForms'
 import { Projects, Tickets, Docs } from './tasksLists'
 import { TasksTrash } from './tasksTrash'
 import { focusIn, offerUndo } from './tasksTrashQuery'
@@ -132,7 +131,7 @@ function TasksUnavailable({ filters }: { filters: ReturnType<typeof readFilters>
 }
 
 function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loader>>, { trash: false }> }) {
-  const drafts = useDraftScope()
+  const drafts = useTaskDraftScope()
   const { filters } = data
   const params = useUrlParams()
   const navigation = useNavigation()
@@ -260,7 +259,7 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
     </FilterDisclosure>
   )
   return (
-    <SessionDraftScope value={drafts.slots}>
+    <TaskDraftScope scope={drafts}>
     <main ref={main} className={`${workspaceStyle} [&_.list-detail]:min-h-0 [&_.list-detail]:flex-1 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_.list-column]:overscroll-auto [&_:is(.list-column,.detail-panel)]:box-border [&_:is(.list-column,.detail-panel)]:pb-[calc(var(--spacing-notice-action)+42px+env(safe-area-inset-bottom))] [&_.panel-bar]:justify-start [@media(min-width:701px)]:[&_.panel-bar]:h-auto [@media(min-width:701px)]:[&_.panel-bar]:min-h-(--spacing-target-coarse) [@media(min-width:701px)]:[&_.panel-bar]:py-1 [&_.panel-bar_.button]:min-h-(--spacing-target-coarse) [&_.panel-bar_.button]:min-w-(--spacing-target-coarse)
       [&_.list-column]:[--group-label-height:50px] [&_.rows>.row]:min-h-[47px] [&_.rows>.row]:grid-cols-[minmax(0,1fr)] [&_.rows>.row:nth-child(odd):not([data-current],[data-picked])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current],[data-picked]):hover]:bg-hover [&_.rows>.row>[data-id]]:min-h-[47px] [&_.rows>.row>[data-id]]:min-w-0 [&_.rows>.row>[data-id]]:px-[16px]`} aria-busy={pending || undefined} onClickCapture={rememberPanelOpener}>
       <title>{`${view}${current ? ` · ${current.key}` : ''} · tasks · neenmachine`}</title>
@@ -283,6 +282,6 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
         onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={deleted} onChanged={() => void revalidate()} />}
     </main>
     <TaskDraftGuard {...drafts} />
-    </SessionDraftScope>
+    </TaskDraftScope>
   )
 }
