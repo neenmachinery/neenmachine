@@ -148,18 +148,19 @@ export function Component() {
 
   const restore = async (board: TrashedBoard) => {
     if (busy.has(board.id)) return
+    const noticeId = `board-restore:${board.id}`
     setBusy((current) => new Set(current).add(board.id))
     setFailed(undefined)
     try {
       await restoreBoard(board.id)
       gone(board)
-      notice.success(`restored ${board.title}.`, { action: { label: 'open', run: () => void navigate(`/board/${encodeURIComponent(board.id)}`) } })
+      notice.success(`restored ${board.title}.`, { id: noticeId, action: { label: 'open', run: () => void navigate(`/board/${encodeURIComponent(board.id)}`) } })
     } catch (error) {
       if (goneFromTrash(error)) {
         gone(board)
-        notice.error(`${board.title} was already restored or deleted.`)
+        notice.error(`${board.title} was already restored or deleted.`, { id: noticeId })
       } else {
-        notice.error(`could not restore ${board.title}. ${failure(error)}`)
+        notice.error(`could not restore ${board.title}. ${failure(error)}`, { id: noticeId })
         setFailed(board.id)
       }
     } finally {

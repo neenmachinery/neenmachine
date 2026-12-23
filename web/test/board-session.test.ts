@@ -439,3 +439,219 @@ test('flush saves a pending draft at once and resolves when the server holds it'
     globalThis.fetch = originalFetch
   }
 })
+
+async function startLiveSession(handlers: {
+  title?: string
+  onRename?: (title: string) => Promise<Response>
+  onApply?: (body: string) => Promise<Response>
+} = {}) {
+  const originalFetch = globalThis.fetch
+  const session = new BoardSession('board', input => [...input ?? []])
+  const peer = { presence_id: 'me', actor: human, status: 'editing', connected: true, focus: [], target: null }
+  const initialTitle = handlers.title ?? 'initial'
+  let attached!: ReadableStreamDefaultController<Uint8Array>
+  const send = (text: string) => attached.enqueue(new TextEncoder().encode(text))
+  globalThis.fetch = Object.assign(async (url: string | URL | Request, options?: RequestInit) => {
+    const path = String(url).replace('/board/api/boards/board', '')
+    const method = options?.method ?? 'GET'
+    if (path === '/presence') return Response.json({ cursor: 10, presence_id: 'me', presence: peer })
+    if (path === '/scene') return Response.json({ ...head, title: initialTitle })
+    if (path.startsWith('/watch?')) return new Response(new ReadableStream({ start(controller) {
+      attached = controller
+      send(`event: snapshot\ndata: ${JSON.stringify({ cursor: 10, title: initialTitle, presence: [] })}\n\n`)
+    } }), { headers: { 'Content-Type': 'text/event-stream' } })
+    if (path === '' && method === 'PATCH' && handlers.onRename) {
+      const body = JSON.parse(String(options?.body ?? '{}')) as { title: string }
+      return handlers.onRename(body.title)
+    }
+    if (path === '/apply' && method === 'POST' && handlers.onApply) {
+      return handlers.onApply(String(options?.body ?? '{}'))
+    }
+    return Response.json(peer)
+  }, { preconnect: originalFetch.preconnect }) as typeof fetch
+  session.start()
+  const deadline = Date.now() + 2000
+  while (session.getSnapshot().transport !== 'live' && Date.now() < deadline) await Bun.sleep(5)
+  expect(session.getSnapshot().transport).toBe('live')
+  expect(session.getSnapshot().title).toBe(initialTitle)
+  return {
+    session,
+    send,
+    cleanup() {
+      session.stop()
+      try { attached?.close() } catch { /* stream already closed */ }
+      globalThis.fetch = originalFetch
+    },
+  }
+}
+
+const waitFor = async (predicate: () => boolean, label: string) => {
+  const deadline = Date.now() + 2000
+  while (!predicate() && Date.now() < deadline) await Bun.sleep(5)
+  expect(predicate(), label).toBe(true)
+}
+
+const trashedResponse = () => Response.json({ code: 'board_trashed', detail: 'board is in trash' }, { status: 410 })
+const renamedResponse = (title: string) => Response.json({ id: 'board', title, revision: 2, updated_at: head.updated_at })
+
+test('live title frame updates durable title before trash during a pending rename', async () => {
+  const pending = new Map<string, PromiseWithResolvers<Response>>()
+  const { session, send, cleanup } = await startLiveSession({
+    onRename: (title) => {
+      const gate = Promise.withResolvers<Response>()
+      pending.set(title, gate)
+      return gate.promise
+    },
+  })
+  const trashedTitles: string[] = []
+  session.subscribe(() => { const view = session.getSnapshot(); if (view.transport === 'trashed') trashedTitles.push(view.title) })
+  try {
+    const mine = session.rename('mine')
+    expect(session.getSnapshot().title).toBe('mine')
+    send(`event: title\ndata: ${JSON.stringify({ title: 'theirs' })}\n\n`)
+    await waitFor(() => session.getSnapshot().title === 'theirs', 'live title frame applied')
+    send('event: error\ndata: {"status":410,"code":"board_trashed","detail":"board is in trash"}\n\n')
+    await waitFor(() => session.getSnapshot().transport === 'trashed', 'watch stream reported trash')
+    pending.get('mine')!.resolve(trashedResponse())
+    await mine
+    expect(session.getSnapshot().transport).toBe('trashed')
+    expect(session.getSnapshot().title).toBe('theirs')
+    expect(trashedTitles.length).toBeGreaterThan(0)
+    expect(trashedTitles.every(title => title === 'theirs')).toBe(true)
+  } finally { cleanup() }
+})
+
+test('three pending renames resolving out of order keep greatest successful generation as durable title on trash', async () => {
+  const pending = new Map<string, PromiseWithResolvers<Response>>()
+  const { session, cleanup } = await startLiveSession({
+    onRename: (title) => {
+      const gate = Promise.withResolvers<Response>()
+      pending.set(title, gate)
+      return gate.promise
+    },
+  })
+  const trashedTitles: string[] = []
+  session.subscribe(() => { const view = session.getSnapshot(); if (view.transport === 'trashed') trashedTitles.push(view.title) })
+  try {
+    const renameA = session.rename('A')
+    const renameB = session.rename('B')
+    const renameC = session.rename('C')
+    expect(session.getSnapshot().title).toBe('C')
+
+    pending.get('C')!.resolve(renamedResponse('C'))
+    await renameC
+    pending.get('B')!.resolve(renamedResponse('B'))
+    await renameB
+    pending.get('A')!.resolve(trashedResponse())
+    await renameA
+
+    expect(session.getSnapshot().transport).toBe('trashed')
+    expect(session.getSnapshot().title).toBe('C')
+    expect(trashedTitles.length).toBeGreaterThan(0)
+    expect(trashedTitles.every(title => title === 'C')).toBe(true)
+  } finally { cleanup() }
+})
+
+test('newer authoritative title frame beats all older pending rename replies', async () => {
+  const pending = new Map<string, PromiseWithResolvers<Response>>()
+  const { session, send, cleanup } = await startLiveSession({
+    onRename: (title) => {
+      const gate = Promise.withResolvers<Response>()
+      pending.set(title, gate)
+      return gate.promise
+    },
+  })
+  try {
+    const renameA = session.rename('A')
+    const renameB = session.rename('B')
+    send(`event: title\ndata: ${JSON.stringify({ title: 'C' })}\n\n`)
+    await waitFor(() => session.getSnapshot().title === 'C', 'frame C applied')
+    const renameE = session.rename('E')
+    expect(session.getSnapshot().title).toBe('E')
+
+    pending.get('B')!.resolve(renamedResponse('B'))
+    await renameB
+    pending.get('A')!.resolve(renamedResponse('A'))
+    await renameA
+    pending.get('E')!.resolve(trashedResponse())
+    await renameE
+
+    expect(session.getSnapshot().transport).toBe('trashed')
+    expect(session.getSnapshot().title).toBe('C')
+  } finally { cleanup() }
+})
+
+test('successful rename issued after an authoritative frame becomes the durable title', async () => {
+  const pending = new Map<string, PromiseWithResolvers<Response>>()
+  const { session, send, cleanup } = await startLiveSession({
+    onRename: (title) => {
+      const gate = Promise.withResolvers<Response>()
+      pending.set(title, gate)
+      return gate.promise
+    },
+  })
+  try {
+    const renameA = session.rename('A')
+    send(`event: title\ndata: ${JSON.stringify({ title: 'C' })}\n\n`)
+    await waitFor(() => session.getSnapshot().title === 'C', 'frame C applied')
+    const renameD = session.rename('D')
+    const renameE = session.rename('E')
+
+    pending.get('D')!.resolve(renamedResponse('D'))
+    await renameD
+    pending.get('E')!.resolve(trashedResponse())
+    await renameE
+
+    expect(session.getSnapshot().transport).toBe('trashed')
+    expect(session.getSnapshot().title).toBe('D')
+
+    pending.get('A')!.resolve(renamedResponse('A'))
+    await renameA
+    expect(session.getSnapshot().title).toBe('D')
+  } finally { cleanup() }
+})
+
+test('save transport failure uses fixed sanitized copy, preserves draft, and retries cleanly', async () => {
+  let attempt = 0
+  let savedBodies: string[] = []
+  let emitDelta!: (x: number, revision: number, cursor: number, op: string) => void
+  const { session, send, cleanup } = await startLiveSession({
+    onApply: async (body) => {
+      attempt++
+      savedBodies.push(body)
+      if (attempt === 1) throw new TypeError('Failed to fetch')
+      if (attempt === 2) {
+        emitDelta(160, 3, 20, 'op-retry')
+        return Response.json({ operation_id: 'op-retry', board_revision: 3, cursor: 20, element_revisions: { a: 3 }, created_ids: [] })
+      }
+      return Response.json({ code: 'invalid_scene', detail: 'board rejected invalid stroke' }, { status: 422 })
+    },
+  })
+  emitDelta = (x, revision, cursor, op) => {
+    setTimeout(() => send(`id: ${cursor}\nevent: delta\ndata: ${JSON.stringify({ board_revision: revision, operation_id: op, actor: human, summary: 'edit board', occurred_at: head.updated_at, elements: { a: mark('a', x) }, element_revisions: { a: revision }, created_ids: [], moves: [] })}\n\n`), 10)
+  }
+  try {
+    let displayed = session.getInitial()
+    session.attach({ getSceneElementsIncludingDeleted: () => displayed, replace: elements => { displayed = elements } })
+    session.changed(displayed.map(e => e.id === 'a' ? { ...e, x: 160 } : e), { selectedElementIds: {} } as AppState)
+    expect(session.getSnapshot().dirty).toBe(true)
+
+    expect(await session.flush()).toBe(false)
+    expect(session.getSnapshot().dirty).toBe(true)
+    expect(session.getSnapshot().saving).toBe(false)
+    expect(session.getSnapshot().issue).toBe('the board could not save your changes. your draft is kept. try again.')
+    expect(session.getSnapshot().issue).not.toContain('Failed to fetch')
+
+    session.retry()
+    expect(await session.flush()).toBe(true)
+    expect(session.getSnapshot()).toMatchObject({ dirty: false, saving: false, issue: undefined, revision: 3 })
+    expect(savedBodies).toHaveLength(2)
+    expect(savedBodies[1]).toBe(savedBodies[0])
+
+    // Intentional BoardFailure detail remains visible.
+    session.changed(displayed.map(e => e.id === 'a' ? { ...e, x: 180 } : e), { selectedElementIds: {} } as AppState)
+    expect(await session.flush()).toBe(false)
+    expect(session.getSnapshot().dirty).toBe(true)
+    expect(session.getSnapshot().issue).toBe('board rejected invalid stroke')
+  } finally { cleanup() }
+})
