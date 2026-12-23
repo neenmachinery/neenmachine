@@ -1,8 +1,10 @@
 """Focused tests for NM-289 slice 1 timeline schema, read models, pagination, and permalink."""
 
 import sqlite3
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -2185,3 +2187,454 @@ def test_post_media_validation_ordering_atomicity_and_log_nondisclosure():
     log_text = (log_dir() / "timeline.log").read_text(encoding="utf-8")
     assert alt_canary not in log_text
     assert emoji_alt_500 not in log_text
+
+
+def test_post_create_idempotency_accept_then_retry_and_normalized_replay():
+    key = _hex32(9001)
+    minimal_key = _hex32(9002)
+    media_ids = [_hex32(9101), _hex32(9102)]
+    headers = {
+        "X-Neenmachine-Author": "media",
+        "Tailscale-User-Login": "operator@example.invalid",
+    }
+
+    with TestClient(app) as client:
+        assert (
+            client.put(
+                "/timeline/api/profiles/neenmachine",
+                json={"display_name": "Neenmachine"},
+            ).status_code
+            == 201
+        )
+        parent = client.post(
+            "/timeline/api/posts",
+            json={"profile": "neenmachine", "body": "parent post"},
+        )
+        assert parent.status_code == 201
+        parent_id = parent.json()["id"]
+
+        first = client.post(
+            "/timeline/api/posts",
+            json={
+                "profile": "neenmachine",
+                "body": "  added Fixture One (2024)\r\nto the library  ",
+                "links": [
+                    "https://example.invalid/one",
+                    "https://example.invalid/two",
+                ],
+                "media": [
+                    {"artifact_id": media_ids[0], "alt": "  first\r\nposter  "},
+                    {"artifact_id": media_ids[1], "alt": "second poster"},
+                ],
+                "reply_to": parent_id,
+                "idempotency_key": key,
+            },
+            headers=headers,
+        )
+        assert first.status_code == 201
+        assert first.headers["cache-control"] == "no-store"
+        created_post = first.json()
+        assert created_post["id"] == key
+        assert created_post["body"] == "added Fixture One (2024)\nto the library"
+
+        # Exact retry after ambiguous network failure returns 200 with identical post and no duplicate event.
+        retry = client.post(
+            "/timeline/api/posts",
+            json={
+                "profile": "neenmachine",
+                "body": "  added Fixture One (2024)\r\nto the library  ",
+                "links": [
+                    "https://example.invalid/one",
+                    "https://example.invalid/two",
+                ],
+                "media": [
+                    {"artifact_id": media_ids[0], "alt": "  first\r\nposter  "},
+                    {"artifact_id": media_ids[1], "alt": "second poster"},
+                ],
+                "reply_to": parent_id,
+                "idempotency_key": key,
+            },
+            headers=headers,
+        )
+        assert retry.status_code == 200
+        assert retry.headers["cache-control"] == "no-store"
+        assert retry.json() == created_post
+
+        # Retry with different raw formatting that normalizes identically also replays with 200.
+        normalized_retry = client.post(
+            "/timeline/api/posts",
+            json={
+                "profile": "neenmachine",
+                "body": "added Fixture One (2024)\nto the library",
+                "links": [
+                    "https://example.invalid/one",
+                    "https://example.invalid/two",
+                ],
+                "media": [
+                    {"artifact_id": media_ids[0], "alt": "first\nposter"},
+                    {"artifact_id": media_ids[1], "alt": "  second poster  "},
+                ],
+                "reply_to": parent_id,
+                "idempotency_key": key,
+            },
+            headers={
+                "X-Neenmachine-Author": "  media  ",
+                "Tailscale-User-Login": "operator@example.invalid",
+            },
+        )
+        assert normalized_retry.status_code == 200
+        assert normalized_retry.headers["cache-control"] == "no-store"
+        assert normalized_retry.json() == created_post
+
+        # Omitted optional fields match explicit empty/null fields on retry.
+        minimal_first = client.post(
+            "/timeline/api/posts",
+            json={
+                "profile": "neenmachine",
+                "body": "minimal keyed post",
+                "idempotency_key": minimal_key,
+            },
+            headers=headers,
+        )
+        assert minimal_first.status_code == 201
+        assert minimal_first.json()["id"] == minimal_key
+
+        minimal_retry = client.post(
+            "/timeline/api/posts",
+            json={
+                "profile": "neenmachine",
+                "body": "minimal keyed post",
+                "links": [],
+                "media": [],
+                "reply_to": None,
+                "idempotency_key": minimal_key,
+            },
+            headers=headers,
+        )
+        assert minimal_retry.status_code == 200
+        assert minimal_retry.json() == minimal_first.json()
+
+        events = client.get("/timeline/api/events").json()["events"]
+        assert [e["object_id"] for e in events] == [parent_id, key, minimal_key]
+
+    with closing(connect("timeline")) as db:
+        assert db.execute("SELECT count(1) FROM posts").fetchone()[0] == 3
+        assert db.execute("SELECT count(1) FROM activity_events").fetchone()[0] == 3
+        assert storage._schema(db) == storage._expected_v1_schema()
+
+
+def test_post_create_idempotency_conflicts_on_any_field_order_or_author_mismatch():
+    key = _hex32(9201)
+    media_ids = [_hex32(9211), _hex32(9212), _hex32(9213)]
+    body_canary = "BODY_CANARY_IDEMPOTENCY_9201"
+    alt_canary = "ALT_CANARY_IDEMPOTENCY_9201"
+    login_canary = "login-canary-9201@example.invalid"
+    base_headers = {
+        "X-Neenmachine-Author": "media",
+        "Tailscale-User-Login": login_canary,
+    }
+
+    with TestClient(app) as client:
+        for handle in ("alpha", "beta"):
+            assert (
+                client.put(
+                    f"/timeline/api/profiles/{handle}",
+                    json={"display_name": handle.title()},
+                ).status_code
+                == 201
+            )
+        parent_a = client.post(
+            "/timeline/api/posts",
+            json={"profile": "alpha", "body": "parent a"},
+        ).json()["id"]
+        parent_b = client.post(
+            "/timeline/api/posts",
+            json={"profile": "alpha", "body": "parent b"},
+        ).json()["id"]
+
+        base_payload = {
+            "profile": "alpha",
+            "body": body_canary,
+            "links": [
+                "https://example.invalid/a",
+                "https://example.invalid/b",
+            ],
+            "media": [
+                {"artifact_id": media_ids[0], "alt": alt_canary},
+                {"artifact_id": media_ids[1], "alt": "second"},
+            ],
+            "reply_to": parent_a,
+            "idempotency_key": key,
+        }
+        created = client.post(
+            "/timeline/api/posts",
+            json=base_payload,
+            headers=base_headers,
+        )
+        assert created.status_code == 201
+        original_post = created.json()
+
+        conflict_cases: list[tuple[str, dict, dict[str, str]]] = [
+            ("different_profile", {**base_payload, "profile": "beta"}, base_headers),
+            ("missing_profile", {**base_payload, "profile": "ghost"}, base_headers),
+            ("different_body", {**base_payload, "body": "changed body"}, base_headers),
+            ("reply_removed", {**base_payload, "reply_to": None}, base_headers),
+            ("different_reply", {**base_payload, "reply_to": parent_b}, base_headers),
+            ("self_reply", {**base_payload, "reply_to": key}, base_headers),
+            (
+                "reordered_links",
+                {
+                    **base_payload,
+                    "links": [
+                        "https://example.invalid/b",
+                        "https://example.invalid/a",
+                    ],
+                },
+                base_headers,
+            ),
+            (
+                "fewer_links",
+                {**base_payload, "links": ["https://example.invalid/a"]},
+                base_headers,
+            ),
+            (
+                "reordered_media",
+                {
+                    **base_payload,
+                    "media": [
+                        {"artifact_id": media_ids[1], "alt": "second"},
+                        {"artifact_id": media_ids[0], "alt": alt_canary},
+                    ],
+                },
+                base_headers,
+            ),
+            (
+                "different_media_alt",
+                {
+                    **base_payload,
+                    "media": [
+                        {"artifact_id": media_ids[0], "alt": "changed alt"},
+                        {"artifact_id": media_ids[1], "alt": "second"},
+                    ],
+                },
+                base_headers,
+            ),
+            (
+                "different_media_artifact",
+                {
+                    **base_payload,
+                    "media": [
+                        {"artifact_id": media_ids[2], "alt": alt_canary},
+                        {"artifact_id": media_ids[1], "alt": "second"},
+                    ],
+                },
+                base_headers,
+            ),
+            (
+                "different_author_claim",
+                base_payload,
+                {
+                    "X-Neenmachine-Author": "other_service",
+                    "Tailscale-User-Login": login_canary,
+                },
+            ),
+            (
+                "missing_author_claim",
+                base_payload,
+                {"Tailscale-User-Login": login_canary},
+            ),
+            (
+                "different_author_login",
+                base_payload,
+                {
+                    "X-Neenmachine-Author": "media",
+                    "Tailscale-User-Login": "different@example.invalid",
+                },
+            ),
+            (
+                "missing_author_login",
+                base_payload,
+                {"X-Neenmachine-Author": "media"},
+            ),
+            (
+                "no_auth_headers",
+                base_payload,
+                {},
+            ),
+        ]
+
+        for label, payload, headers in conflict_cases:
+            resp = client.post("/timeline/api/posts", json=payload, headers=headers)
+            assert resp.status_code == 409, (label, resp.status_code, resp.text)
+            assert resp.headers["cache-control"] == "no-store"
+            body = resp.json()
+            assert body["code"] == "idempotency_conflict", (label, body)
+            assert "current" not in body
+            for canary in (body_canary, alt_canary, login_canary, key):
+                assert canary not in resp.text
+
+        # Original post remains unchanged and no duplicate posts/events were written.
+        fetched = client.get(f"/timeline/api/posts/{key}")
+        assert fetched.status_code == 200
+        assert fetched.json()["post"] == original_post
+
+    with closing(connect("timeline")) as db:
+        assert db.execute("SELECT count(1) FROM posts").fetchone()[0] == 3
+        assert db.execute("SELECT count(1) FROM activity_events").fetchone()[0] == 3
+
+    log_text = (log_dir() / "timeline.log").read_text(encoding="utf-8")
+    assert body_canary not in log_text
+    assert alt_canary not in log_text
+    assert login_canary not in log_text
+
+
+def test_post_create_idempotency_validation_and_unkeyed_behavior_unchanged():
+    with TestClient(app) as client:
+        assert (
+            client.put(
+                "/timeline/api/profiles/alpha",
+                json={"display_name": "Alpha"},
+            ).status_code
+            == 201
+        )
+
+        # Unkeyed requests keep 201 + distinct random IDs and separate activity events.
+        first_unkeyed = client.post(
+            "/timeline/api/posts",
+            json={"profile": "alpha", "body": "same body unkeyed"},
+        )
+        second_unkeyed = client.post(
+            "/timeline/api/posts",
+            json={"profile": "alpha", "body": "same body unkeyed"},
+        )
+        third_null_key = client.post(
+            "/timeline/api/posts",
+            json={
+                "profile": "alpha",
+                "body": "same body unkeyed",
+                "idempotency_key": None,
+            },
+        )
+        assert first_unkeyed.status_code == 201
+        assert second_unkeyed.status_code == 201
+        assert third_null_key.status_code == 201
+        ids = {
+            first_unkeyed.json()["id"],
+            second_unkeyed.json()["id"],
+            third_null_key.json()["id"],
+        }
+        assert len(ids) == 3
+
+        # Invalid idempotency_key values fail closed with 422 without echoing key material.
+        bad_canary = "INVALID_KEY_CANARY_9301"
+        for bad_key in (
+            "",
+            "abc",
+            "a" * 31,
+            "a" * 33,
+            "A" * 32,
+            "g" * 32,
+            f" {_hex32(1)}",
+            f"{_hex32(1)} ",
+            bad_canary,
+            12345,
+        ):
+            bad = client.post(
+                "/timeline/api/posts",
+                json={
+                    "profile": "alpha",
+                    "body": "bad key",
+                    "idempotency_key": bad_key,
+                },
+            )
+            assert bad.status_code == 422, (bad_key, bad.status_code, bad.text)
+            assert bad.headers["cache-control"] == "no-store"
+            assert bad.json()["code"] == "invalid_request"
+            assert bad_canary not in bad.text
+
+        # New key with missing profile or missing reply_to (including self-reply) returns 404.
+        missing_profile = client.post(
+            "/timeline/api/posts",
+            json={
+                "profile": "ghost",
+                "body": "no profile",
+                "idempotency_key": _hex32(9302),
+            },
+        )
+        assert missing_profile.status_code == 404
+        assert missing_profile.json()["code"] == "profile_not_found"
+
+        self_key = _hex32(9303)
+        missing_reply = client.post(
+            "/timeline/api/posts",
+            json={
+                "profile": "alpha",
+                "body": "self reply",
+                "reply_to": self_key,
+                "idempotency_key": self_key,
+            },
+        )
+        assert missing_reply.status_code == 404
+        assert missing_reply.json()["code"] == "post_not_found"
+
+    with closing(connect("timeline")) as db:
+        assert db.execute("SELECT count(1) FROM posts").fetchone()[0] == 3
+        assert db.execute("SELECT count(1) FROM activity_events").fetchone()[0] == 3
+
+
+def test_post_create_idempotency_concurrent_same_key_creates_once_and_replays_once(
+    monkeypatch,
+):
+    key = _hex32(9401)
+    media_id = _hex32(9402)
+    headers = {
+        "X-Neenmachine-Author": "media",
+        "Tailscale-User-Login": "operator@example.invalid",
+    }
+    payload = {
+        "profile": "alpha",
+        "body": "concurrent keyed post",
+        "links": ["https://example.invalid/concurrent"],
+        "media": [{"artifact_id": media_id, "alt": "concurrent poster"}],
+        "idempotency_key": key,
+    }
+
+    with TestClient(app) as client:
+        assert (
+            client.put(
+                "/timeline/api/profiles/alpha",
+                json={"display_name": "Alpha"},
+            ).status_code
+            == 201
+        )
+
+    barrier = Barrier(2, timeout=5)
+    real_transaction = storage._transaction
+
+    @contextmanager
+    def synchronized_transaction(*, write: bool = False):
+        if write:
+            barrier.wait()
+        with real_transaction(write=write) as db:
+            yield db
+
+    def submit(_index: int) -> tuple[int, dict]:
+        worker_client = TestClient(app)
+        resp = worker_client.post("/timeline/api/posts", json=payload, headers=headers)
+        assert resp.headers["cache-control"] == "no-store"
+        return resp.status_code, resp.json()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_transaction", synchronized_transaction)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(submit, range(2)))
+
+    assert sorted(status for status, _ in results) == [200, 201]
+    assert results[0][1] == results[1][1]
+    assert results[0][1]["id"] == key
+
+    with closing(connect("timeline")) as db:
+        assert db.execute("SELECT count(1) FROM posts").fetchone()[0] == 1
+        assert db.execute("SELECT count(1) FROM post_links").fetchone()[0] == 1
+        assert db.execute("SELECT count(1) FROM post_media").fetchone()[0] == 1
+        assert db.execute("SELECT count(1) FROM activity_events").fetchone()[0] == 1

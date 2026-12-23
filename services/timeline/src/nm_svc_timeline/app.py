@@ -56,6 +56,7 @@ _SAFE_ERROR_FIELDS = frozenset(
         "artifact_id",
         "alt",
         "reply_to",
+        "idempotency_key",
     }
 )
 
@@ -219,11 +220,17 @@ def list_posts(
     return storage.list_posts(before=before, limit=limit, profile=profile)
 
 
-@api.post("/posts", response_model=PostResponse, status_code=201)
-def create_post(payload: PostCreateRequest, author: Actor) -> PostResponse:
-    post = storage.create_post(payload, author)
+@api.post("/posts", response_model=PostResponse)
+def create_post(
+    payload: PostCreateRequest,
+    author: Actor,
+    response: Response,
+) -> PostResponse:
+    post, created = storage.create_post(payload, author)
+    response.status_code = 201 if created else 200
     logger.info(
-        "timeline post created: post_id=%s links=%d media=%d has_reply=%s",
+        "timeline post %s: post_id=%s links=%d media=%d has_reply=%s",
+        "created" if created else "replayed",
         post.id,
         len(post.links),
         len(post.media),
