@@ -168,6 +168,17 @@ const base = `http://127.0.0.1:${server.httpServer.address().port}`
 const results = []
 const failures = []
 
+function waitForGate(promise, label) {
+  const timeoutMs = 10_000
+  let timer
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`timed out after ${timeoutMs}ms waiting for ${label}`)), timeoutMs)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
+
 async function installRoutes(context, options = {}) {
   await context.route('**/*', async (route) => {
     const url = new URL(route.request().url())
@@ -208,7 +219,7 @@ try {
             boardStarted = Promise.withResolvers()
             boardGate = Promise.withResolvers()
             await page.locator('#site-nav a[href="/board"]').click()
-            await boardStarted.promise
+            await waitForGate(boardStarted.promise, '/board/api/boards request to start')
             assert.equal(new URL(page.url()).pathname, '/', 'route is still pending on home')
             assert.deepEqual(await activeHrefs(), ['/board'], 'pending destination nav is active and old nav is inactive')
 
@@ -265,7 +276,7 @@ try {
             await menu.waitFor({ state: 'visible' })
             await menu.getByRole('link', { name: 'board', exact: true }).click()
             await menu.waitFor({ state: 'detached' })
-            await boardStarted.promise
+            await waitForGate(boardStarted.promise, '/board/api/boards request to start')
             assert.equal(new URL(page.url()).pathname, '/', 'board hop is pending before reopening menu')
 
             // Open the phone menu while /board is still pending.
