@@ -1504,3 +1504,496 @@ def test_doctor_documents_text_and_json_names_only_matrix(
     )
     for token in forbidden:
         assert token not in combined
+
+
+MEDIA_CANARY_UUID = "11111111-2222-4333-8444-555555555555"
+MEDIA_CANARY_API_KEY = "canary-media-jellyfin-key-5511"
+MEDIA_CANARY_WEB_URL = "https://canary-media-box.example.ts.net:8920"
+
+
+def _ready_media_outcome():
+    from nm_platform import media_doctor
+
+    return media_doctor.MediaDoctorOutcome(
+        config_ok=True,
+        config_issues=(),
+        root_ok=True,
+        root_reason=None,
+        capacity_state="ready",
+        capacity_reason=None,
+        free_bytes=322_122_547_200,
+        reserve_bytes=214_748_364_800,
+        warning_bytes=107_374_182_400,
+        headroom_bytes=107_374_182_400,
+        jellyfin_state="reachable",
+        jellyfin_reason=None,
+    )
+
+
+def _setup_media_doctor_repo(
+    monkeypatch,
+    tmp_path: Path,
+    *,
+    jellyfin_app_present: bool = True,
+    launchd_state: str = "running",
+) -> Path:
+    from nm_platform import media_doctor
+
+    repo = tmp_path.resolve()
+    media_root = repo / "canary-external-volume" / "canary-media-root"
+
+    monkeypatch.setattr(cli, "REPO", repo)
+    monkeypatch.setattr(Path, "home", lambda: repo)
+    monkeypatch.setattr(cli.os, "getuid", lambda: 501)
+    monkeypatch.setenv("NM_HOME", str(repo))
+    monkeypatch.setenv("NM_GITHUB_REPOS", "")
+    for key in (
+        "NM_MEDIA_ROOT",
+        "NM_MEDIA_VOLUME_UUID",
+        "NM_MEDIA_RESERVE_BYTES",
+        "NM_MEDIA_WARNING_BYTES",
+        "NM_MEDIA_STABLE_SECONDS",
+        "NM_JELLYFIN_API_ORIGIN",
+        "NM_JELLYFIN_WEB_URL",
+        "JELLYFIN_API_KEY",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("LINQ_API_KEY", "unrelated-linq-secret-canary-5511")
+
+    env_file = repo / ".env"
+    env_file.write_text(
+        serve_env(monkeypatch)
+        + f"NM_MEDIA_ROOT={media_root}\n"
+        + f"NM_MEDIA_VOLUME_UUID={MEDIA_CANARY_UUID}\n"
+        + f"NM_JELLYFIN_WEB_URL={MEDIA_CANARY_WEB_URL}\n"
+        + f"JELLYFIN_API_KEY={MEDIA_CANARY_API_KEY}\n"
+    )
+    env_file.chmod(0o600)
+
+    artifacts = artifacts_fixture(repo)
+    media_dir = repo / "services/media"
+    media_dir.mkdir(parents=True)
+    (media_dir / "service.toml").write_text(
+        'name = "media"\nroute = "/media"\nport = 8109\nsecrets = ["JELLYFIN_API_KEY"]\n'
+    )
+    media = next(m for m in cli.discover(repo) if m.name == "media")
+    config = repo / ".nm/Caddyfile"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    (repo / "caddy.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "ProgramArguments": [
+                    "caddy",
+                    "run",
+                    "--config",
+                    str(config),
+                    "--adapter",
+                    "caddyfile",
+                ]
+            }
+        )
+    )
+    for manifest in (artifacts, media):
+        (repo / f"{manifest.name}.plist").write_bytes(
+            plistlib.dumps({"ProgramArguments": service_args(repo, manifest)})
+        )
+
+    class _Jobs:
+        def __init__(self, _agents):
+            pass
+
+        def inspect(self, name):
+            return repo / f"{name}.plist", "running"
+
+    monkeypatch.setattr(cli, "Jobs", _Jobs)
+    monkeypatch.setattr(
+        "nm_platform.doctor._read_json",
+        lambda *args: adapted_caddy() if args[0] == "caddy" else serve_status(),
+    )
+    monkeypatch.setattr(
+        "nm_platform.doctor.latest_backup",
+        lambda *_: datetime.now(UTC) - timedelta(hours=1),
+    )
+    monkeypatch.setattr(
+        media_doctor,
+        "inspect_jellyfin_host",
+        lambda **_kwargs: media_doctor.JellyfinHostMetadata(
+            app_state="present" if jellyfin_app_present else "absent",
+            plist_summary=(
+                "plist=present label_ok=true run_at_load=true "
+                "keep_alive=true executable=present"
+            ),
+            job_state=launchd_state,
+        ),
+    )
+    return media_root
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_rc", "expected_lines", "expected_failed"),
+    [
+        (
+            {},
+            0,
+            (
+                "media config: ok",
+                "media root: mounted and verified",
+                "media capacity: ok (free=322122547200B, reserve=214748364800B, warning_margin=107374182400B, headroom=107374182400B)",
+                "media jellyfin: reachable",
+            ),
+            [],
+        ),
+        (
+            {
+                "capacity_state": "warning",
+                "capacity_reason": "below_warning",
+                "free_bytes": 214_748_364_800,
+                "headroom_bytes": 0,
+            },
+            0,
+            (
+                "media capacity: warning (below_warning; free=214748364800B, reserve=214748364800B, warning_margin=107374182400B, headroom=0B)",
+            ),
+            [],
+        ),
+        (
+            {
+                "capacity_state": "blocked",
+                "capacity_reason": "below_reserve",
+                "free_bytes": 214_748_364_799,
+                "headroom_bytes": 0,
+            },
+            1,
+            (
+                "media capacity: failed (below_reserve; free=214748364799B, reserve=214748364800B, warning_margin=107374182400B)",
+            ),
+            ["media capacity"],
+        ),
+        (
+            {
+                "config_ok": False,
+                "config_issues": ("reserve_bytes_invalid",),
+                "root_ok": False,
+                "root_reason": "volume_unmounted",
+                "capacity_state": "unknown",
+                "capacity_reason": "capacity_unknown",
+                "free_bytes": None,
+                "headroom_bytes": None,
+                "jellyfin_state": "unreachable",
+                "jellyfin_reason": "jellyfin_unreachable",
+            },
+            1,
+            (
+                "media config: invalid (reserve_bytes_invalid)",
+                "media root: volume_unmounted",
+                "media capacity: failed (capacity_unknown)",
+                "media jellyfin: unreachable (jellyfin_unreachable)",
+            ),
+            ["media config", "media root", "media capacity", "media jellyfin"],
+        ),
+    ],
+    ids=["ready", "warning", "blocked", "config-root-jellyfin-failed"],
+)
+def test_doctor_media_outcome_reporting(
+    overrides,
+    expected_rc,
+    expected_lines,
+    expected_failed,
+    monkeypatch,
+    tmp_path,
+    capsys,
+):
+    from dataclasses import replace
+
+    from nm_platform import media_doctor
+
+    media_root = _setup_media_doctor_repo(monkeypatch, tmp_path)
+    outcome = replace(_ready_media_outcome(), **overrides)
+    seen_filtered_envs: list[dict[str, str]] = []
+
+    def fake_run_helper(environ, **_kwargs):
+        seen_filtered_envs.append(media_doctor._helper_env(environ))
+        return outcome
+
+    monkeypatch.setattr(media_doctor, "_run_helper", fake_run_helper)
+
+    monkeypatch.setattr(sys, "argv", ["nm", "doctor"])
+    assert cli.main() == expected_rc
+    text_out = capsys.readouterr()
+
+    monkeypatch.setattr(sys, "argv", ["nm", "doctor", "--json"])
+    assert cli.main() == expected_rc
+    json_out = capsys.readouterr()
+
+    for line in expected_lines:
+        assert line in text_out.out
+    assert "does not prove login restart" in text_out.out
+    assert "media secret JELLYFIN_API_KEY: present" in text_out.out
+    assert json.loads(json_out.out) == {"failed": expected_failed}
+    assert seen_filtered_envs and all(
+        "LINQ_API_KEY" not in e for e in seen_filtered_envs
+    )
+
+    combined = text_out.out + text_out.err + json_out.out + json_out.err
+    for canary in (
+        str(media_root),
+        "canary-external-volume",
+        "canary-media-root",
+        MEDIA_CANARY_UUID,
+        MEDIA_CANARY_API_KEY,
+        MEDIA_CANARY_WEB_URL,
+        "canary-media-box.example.ts.net",
+        "unrelated-linq-secret-canary-5511",
+    ):
+        assert canary not in combined
+
+
+def test_doctor_preserves_port_and_serve_checks_with_jellyfin_8096(
+    monkeypatch, tmp_path, capsys
+):
+    from nm_platform import media_doctor
+
+    _setup_media_doctor_repo(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        media_doctor, "_run_helper", lambda *_args, **_kwargs: _ready_media_outcome()
+    )
+
+    # Jellyfin listening on non-loopback 8096 is allowed (not a neenmachine port),
+    # while media on loopback 8109 passes.
+    ok_table = NETSTAT_HEADER + "\n".join(
+        (
+            netstat_row("tcp4", "127.0.0.1.8080", "caddy:1"),
+            netstat_row("tcp4", "127.0.0.1.8109", "python3.14:2"),
+            netstat_row("tcp4", "*.8096", "jellyfin:3"),
+            netstat_row("tcp4", "192.168.1.20.8096", "jellyfin:3"),
+        )
+    )
+    monkeypatch.setattr("nm_platform.doctor._listen_table", lambda: ok_table)
+    monkeypatch.setattr(sys, "argv", ["nm", "doctor", "--json"])
+    assert cli.main() == 0
+    assert json.loads(capsys.readouterr().out) == {"failed": []}
+
+    # Non-loopback listener on media's neenmachine port 8109 MUST STILL FAIL.
+    exposed_media_table = NETSTAT_HEADER + "\n".join(
+        (
+            netstat_row("tcp4", "127.0.0.1.8080", "caddy:1"),
+            netstat_row("tcp4", "*.8109", "python3.14:2"),
+            netstat_row("tcp4", "*.8096", "jellyfin:3"),
+        )
+    )
+    monkeypatch.setattr("nm_platform.doctor._listen_table", lambda: exposed_media_table)
+    monkeypatch.setattr(sys, "argv", ["nm", "doctor", "--json"])
+    assert cli.main() == 1
+    assert json.loads(capsys.readouterr().out) == {"failed": ["TCP listeners"]}
+
+    # Unexpected Tailscale Serve mapping for 8096 MUST STILL FAIL Serve entries.
+    monkeypatch.setattr("nm_platform.doctor._listen_table", lambda: ok_table)
+    bad_serve = serve_status()
+    bad_serve["TCP"]["8096"] = {"HTTPS": True}
+    bad_serve["Web"][f"{HOST}:8096"] = {
+        "Handlers": {"/": {"Proxy": "http://127.0.0.1:8096"}}
+    }
+    monkeypatch.setattr(
+        "nm_platform.doctor._read_json",
+        lambda *args: adapted_caddy() if args[0] == "caddy" else bad_serve,
+    )
+    monkeypatch.setattr(sys, "argv", ["nm", "doctor", "--json"])
+    assert cli.main() == 1
+    assert json.loads(capsys.readouterr().out) == {"failed": ["Serve entries"]}
+
+
+def test_media_doctor_inspect_jellyfin_host_metadata_no_osascript_or_leaks(tmp_path):
+    from nm_platform import media_doctor
+
+    fake_home = tmp_path / "private-home-canary"
+    agents = fake_home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    app_bundle = tmp_path / "Jellyfin.app"
+    app_bundle.mkdir()
+    runtime_bin = (
+        fake_home
+        / "Library"
+        / "Application Support"
+        / "jellyfin"
+        / "runtime-canary"
+        / "jellyfin"
+    )
+    runtime_bin.parent.mkdir(parents=True)
+    runtime_bin.write_text("#!/bin/sh\n")
+    runtime_bin.chmod(0o755)
+
+    plist_path = agents / "org.jellyfin.server.plist"
+    plist_path.write_bytes(
+        plistlib.dumps(
+            {
+                "Label": "org.jellyfin.server",
+                "RunAtLoad": True,
+                "KeepAlive": True,
+                "ProgramArguments": [
+                    str(runtime_bin),
+                    "--datadir",
+                    str(fake_home / "secret-datadir-canary"),
+                ],
+            }
+        )
+    )
+
+    meta = media_doctor.inspect_jellyfin_host(
+        home=fake_home,
+        app_bundle=app_bundle,
+        platform_name="darwin",
+        launchctl_runner=lambda: subprocess.CompletedProcess(
+            ["/bin/launchctl"],
+            0,
+            stdout="\tstate = running\n\tpath = /private/canary/path\n",
+            stderr="",
+        ),
+    )
+    rendered = "\n".join(meta.lines())
+    assert "media jellyfin app: present (informational)" in rendered
+    assert (
+        "media jellyfin launchd: plist=present label_ok=true run_at_load=true "
+        "keep_alive=true executable=present job=running "
+        "(informational; metadata only, does not prove login restart)"
+    ) in rendered
+    for canary in (
+        "private-home-canary",
+        "runtime-canary",
+        "secret-datadir-canary",
+        "/private/canary/path",
+    ):
+        assert canary not in rendered
+
+    # Missing plist on non-darwin platform stays safe and informational.
+    absent_meta = media_doctor.inspect_jellyfin_host(
+        home=tmp_path / "empty-home",
+        app_bundle=tmp_path / "missing.app",
+        platform_name="linux",
+    )
+    absent_rendered = "\n".join(absent_meta.lines())
+    assert "media jellyfin app: absent (informational)" in absent_rendered
+    assert (
+        "media jellyfin launchd: plist=absent job=unsupported_platform "
+        "(informational; metadata only, does not prove login restart)"
+    ) in absent_rendered
+
+    # Symlink plist is rejected as invalid without reading target.
+    symlink_home = tmp_path / "symlink-home"
+    (symlink_home / "Library" / "LaunchAgents").mkdir(parents=True)
+    (
+        symlink_home / "Library" / "LaunchAgents" / "org.jellyfin.server.plist"
+    ).symlink_to(plist_path)
+    sym_meta = media_doctor.inspect_jellyfin_host(
+        home=symlink_home,
+        app_bundle=app_bundle,
+        platform_name="darwin",
+        launchctl_runner=lambda: subprocess.CompletedProcess(
+            ["/bin/launchctl"], 113, stdout="", stderr="Could not find service"
+        ),
+    )
+    assert "plist=invalid job=not_loaded" in "\n".join(sym_meta.lines())
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "import time; time.sleep(10)",
+        "import sys; sys.stderr.write('MEDIA_STDERR_CANARY_9911\\n'); sys.stderr.flush(); sys.exit(1)",
+        "print('not-json')",
+        'print(\'{"schema_version":1,"ok":true,"action":"doctor","config":{"ok":false,"issues":["CANARY_REASON"]},"root":{"ok":true,"layout_verified":true,"reason":null},"capacity":{"state":"ready","reason":null,"free_bytes":1,"reserve_bytes":1,"warning_bytes":0,"headroom_bytes":0},"jellyfin":{"state":"reachable","reason":null}}\')',
+    ],
+    ids=["timeout", "nonzero", "malformed-json", "unlisted-reason"],
+)
+def test_doctor_media_helper_failures_fail_closed_without_leak(
+    monkeypatch, tmp_path, capsys, script
+):
+    from nm_platform import media_doctor
+
+    real_popen = subprocess.Popen
+    spawned: list[subprocess.Popen[bytes]] = []
+
+    def fake_popen(args, **kwargs):
+        assert args == [sys.executable, "-I", "-m", "nm_svc_media.doctor_cli"]
+        proc = real_popen([sys.executable, "-I", "-c", script], **kwargs)
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(media_doctor.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(
+        media_doctor,
+        "inspect_jellyfin_host",
+        lambda **_kwargs: media_doctor.JellyfinHostMetadata(
+            app_state="absent",
+            plist_summary="plist=absent",
+            job_state="unsupported_platform",
+        ),
+    )
+
+    recorded: list[tuple[str, bool, str, str]] = []
+    media_doctor.run_doctor_checks(
+        {},
+        lambda s, g, ok, fail: recorded.append((s, g, ok, fail)),
+        timeout=0.3,
+    )
+    captured = capsys.readouterr()
+    assert recorded == [
+        ("media config", False, "", "helper unavailable"),
+        ("media root", False, "", "helper unavailable"),
+        ("media capacity", False, "", "failed (helper unavailable)"),
+        ("media jellyfin", False, "", "helper unavailable"),
+    ]
+    rendered = f"{recorded!r} {captured.out} {captured.err}"
+    assert "MEDIA_STDERR_CANARY_9911" not in rendered
+    assert "CANARY_REASON" not in rendered
+    assert len(spawned) == 1
+    assert spawned[0].returncode is not None
+
+
+def test_doctor_media_real_isolated_subprocess_and_no_osascript(
+    monkeypatch, tmp_path, capsys
+):
+    from nm_platform import media_doctor
+
+    invoked_commands: list[list[str]] = []
+
+    def spy_run(cmd, *args, **kwargs):
+        invoked_commands.append(list(cmd))
+        return subprocess.CompletedProcess(
+            cmd, 113, stdout="", stderr="Could not find service"
+        )
+
+    monkeypatch.setattr(media_doctor.subprocess, "run", spy_run)
+    recorded: list[tuple[str, bool, str, str]] = []
+    media_doctor.run_doctor_checks(
+        {
+            "NM_MEDIA_ROOT": str(tmp_path / "canary-uninitialized-root"),
+            "NM_MEDIA_RESERVE_BYTES": "0",
+            "NM_JELLYFIN_API_ORIGIN": "https://public.example.invalid:8096",
+            "NM_JELLYFIN_WEB_URL": "https://public.example.invalid/web",
+        },
+        lambda s, g, ok, fail: recorded.append((s, g, ok, fail)),
+        home=tmp_path,
+    )
+    out = capsys.readouterr().out
+    assert (
+        "media root",
+        False,
+        "mounted and verified",
+        "volume_uuid_missing",
+    ) in recorded
+    assert ("media capacity", False, "", "failed (capacity_unknown)") in recorded
+    assert (
+        "media jellyfin",
+        False,
+        "",
+        "misconfigured (jellyfin_api_origin_invalid)",
+    ) in recorded
+    config_check = next(item for item in recorded if item[0] == "media config")
+    assert config_check[1] is False
+    assert "volume_uuid_missing" in config_check[3]
+    assert "reserve_bytes_invalid" in config_check[3]
+    assert not (tmp_path / "canary-uninitialized-root").exists()
+    assert "does not prove login restart" in out
+    assert all("osascript" not in " ".join(cmd) for cmd in invoked_commands)
+    assert "canary-uninitialized-root" not in out + repr(recorded)
+    assert "public.example.invalid" not in out + repr(recorded)

@@ -24,7 +24,7 @@ from nm_core.storage_encryption import (
     provisioned_personal_capture_state,
 )
 
-from . import agent_status, documents_key, mcp_env
+from . import agent_status, documents_key, mcp_env, media_doctor
 from .ports import GATEWAY_HTTPS, PAGES_HTTPS, gateway_port, listener_ports
 from .render import service_args
 from .serve import ServeMapping, ServePlan, serve_command, serve_plan
@@ -217,6 +217,42 @@ def _check_agent_storage_encryption(
             "",
             "unrecognized AGENTS.md capture policy; run bin/nm up agent",
         )
+
+
+def _check_service_diagnostics(
+    repo: Path,
+    manifests: dict[str, Manifest],
+    env: dict[str, str],
+    report: Callable[[str, bool, str, str], None],
+) -> None:
+    """Run per-service read-only doctor checks for installed services."""
+    if "documents" in manifests:
+        for subject, good, success, failure in documents_key.doctor_checks(
+            repo / service_data_dir(environ=env)
+        ):
+            report(subject, good, success, failure)
+
+    if "agent" in manifests:
+        # Written by the Linq subscription, which needs the Funnel first.
+        secret = "present" if env.get("LINQ_WEBHOOK_SECRET") else "missing"
+        print(f"agent LINQ_WEBHOOK_SECRET: {secret} (informational)")
+        agent_data = repo / service_data_dir(environ=env)
+        # Names only: the engine's MCP secrets are never printed.
+        secrets = mcp_env_path(agent_data)
+        try:
+            names = sorted(mcp_env.read(secrets))
+            report(
+                "agent mcp.env",
+                True,
+                f"names: {', '.join(names)}" if names else "no secrets",
+                "",
+            )
+        except ValueError as exc:
+            report("agent mcp.env", False, "", str(exc))
+        _check_agent_storage_encryption(agent_data, env.get("NM_BACKUP_DIR"), report)
+
+    if "media" in manifests:
+        media_doctor.run_doctor_checks(env, report)
 
 
 def doctor(
@@ -437,30 +473,7 @@ def doctor(
                 f"unexpected: {', '.join(extra)}; run bin/nm expose to restore the expected mappings",
             )
 
-    if "documents" in manifests:
-        for subject, good, success, failure in documents_key.doctor_checks(
-            repo / service_data_dir(environ=env)
-        ):
-            report(subject, good, success, failure)
-
-    if "agent" in manifests:
-        # Written by the Linq subscription, which needs the Funnel first.
-        secret = "present" if env.get("LINQ_WEBHOOK_SECRET") else "missing"
-        print(f"agent LINQ_WEBHOOK_SECRET: {secret} (informational)")
-        agent_data = repo / service_data_dir(environ=env)
-        # Names only: the engine's MCP secrets are never printed.
-        secrets = mcp_env_path(agent_data)
-        try:
-            names = sorted(mcp_env.read(secrets))
-            report(
-                "agent mcp.env",
-                True,
-                f"names: {', '.join(names)}" if names else "no secrets",
-                "",
-            )
-        except ValueError as exc:
-            report("agent mcp.env", False, "", str(exc))
-        _check_agent_storage_encryption(agent_data, env.get("NM_BACKUP_DIR"), report)
+    _check_service_diagnostics(repo, manifests, env, report)
 
     try:
         inspect_job = job_inspector()
