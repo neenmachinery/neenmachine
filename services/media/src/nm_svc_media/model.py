@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 
@@ -84,6 +85,21 @@ CredentialState = Literal["configured", "missing", "invalid"]
 
 _HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_OWNED_STAGING_DIR_RE = re.compile(r"^[0-9a-f]{32}(?:\.review)?$")
+_RESERVED_LAYOUT_NAMES: frozenset[str] = frozenset(
+    {"incoming", ".staging", "review", "movies"}
+)
+_RESERVED_DEVICE_STEMS: frozenset[str] = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
+MAX_FILENAME_BYTES = 255
 
 
 class MediaError(Exception):
@@ -179,6 +195,39 @@ def validate_basename(name: str | None) -> str | None:
     return name
 
 
+def is_owned_staging_dir_name(name: str) -> bool:
+    """Return True iff `name` is strictly an importer-owned `.staging/` directory name."""
+    return isinstance(name, str) and _OWNED_STAGING_DIR_RE.fullmatch(name) is not None
+
+
+def _has_unsafe_unicode_char(text: str) -> bool:
+    return any(
+        ord(ch) < 32 or ord(ch) == 127 or unicodedata.category(ch) in ("Cc", "Cf")
+        for ch in text
+    )
+
+
+def is_safe_library_component(name: str) -> bool:
+    """Return True iff `name` is a safe, non-reserved single component for `Movies/`."""
+    try:
+        validated = validate_basename(name)
+    except ValidationError:
+        return False
+    if validated is None or validated.startswith("."):
+        return False
+    if validated.endswith((" ", ".")):
+        return False
+    if _has_unsafe_unicode_char(validated):
+        return False
+    if len(validated.encode("utf-8")) > MAX_FILENAME_BYTES:
+        return False
+    folded = validated.casefold()
+    if folded in _RESERVED_LAYOUT_NAMES:
+        return False
+    stem = folded.split(".", 1)[0]
+    return stem not in _RESERVED_DEVICE_STEMS
+
+
 @dataclass(frozen=True, slots=True)
 class CandidateFileInput:
     """Input describing one observed file belonging to a candidate."""
@@ -257,6 +306,31 @@ class ReviewPlacementPlan:
     staging_relpath: str
     review_relpath: str
     members: tuple[CandidateFileRecord, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ImportRecord:
+    """Completed movie import committed atomically with its delivery outbox rows."""
+
+    id: str
+    candidate_id: str
+    target_relpath: str
+    title: str
+    year: int
+    imported_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryOutboxRecord:
+    """Durable side-effect delivery outbox row created atomically with an import."""
+
+    import_id: str
+    kind: str
+    state: str
+    attempts: int
+    next_attempt_at: str
+    last_error_code: str | None
+    delivered_at: str | None
 
 
 def import_staging_relpath(candidate_id: str) -> str:
