@@ -102,7 +102,26 @@ const fixtures = [
   },
   {
     label: 'timeline', path: '/timeline', sentinel: (page) => page.getByRole('heading', { name: 'timeline', exact: true }),
-    responses: { '/timeline/healthz': { status: 'ok' } },
+    responses: {
+      '/timeline/api/profiles': {
+        profiles: [{
+          handle: 'alpha', display_name: 'Alpha Agent', bio: 'Synthetic test profile.',
+          avatar_artifact_id: null, avatar_url: null, version: 1, created_at: now, updated_at: now,
+        }],
+      },
+      '/timeline/api/posts': {
+        posts: [{
+          id: 'a'.repeat(32),
+          profile: { handle: 'alpha', display_name: 'Alpha Agent', avatar_artifact_id: null, avatar_url: null },
+          body: 'ux route timeline post',
+          links: ['https://example.invalid/timeline/1'],
+          media: [],
+          reply_to: null,
+          created_at: now,
+        }],
+        next_cursor: null,
+      },
+    },
   },
   {
     label: 'artifact detail', path: '/artifacts/ux-artifact-id', sentinel: (page) => page.getByRole('heading', { name: artifact.name, exact: true }),

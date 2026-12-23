@@ -232,6 +232,73 @@ const activityFilesFallback = { ...pr, files: [
 ] }
 const activityReply = (status, error) => ({ ...activity, '/activity/api/events/247/detail': { status, json: { event, detail: null, error } } })
 
+const timelineProfile = {
+  handle: 'alpha',
+  display_name: 'Alpha Agent',
+  bio: 'Synthetic timeline profile bio for width checks.',
+  avatar_artifact_id: null,
+  avatar_url: null,
+  version: 1,
+  created_at: now,
+  updated_at: now,
+}
+const timelineProfileSummary = {
+  handle: timelineProfile.handle,
+  display_name: timelineProfile.display_name,
+  avatar_artifact_id: null,
+  avatar_url: null,
+}
+const timelineParentId = 'a'.repeat(32)
+const timelinePostId = 'b'.repeat(32)
+const timelineReplyId = 'c'.repeat(32)
+const timelineParentPost = {
+  id: timelineParentId,
+  profile: timelineProfileSummary,
+  body: 'Parent update for timeline route width checks.',
+  links: [],
+  media: [],
+  reply_to: null,
+  created_at: now,
+}
+const timelinePost = {
+  id: timelinePostId,
+  profile: timelineProfileSummary,
+  body: 'Combined timeline status update with an explicit link.',
+  links: ['https://example.invalid/timeline/1'],
+  media: [],
+  reply_to: {
+    id: timelineParentId,
+    profile: timelineProfileSummary,
+    body: timelineParentPost.body,
+    created_at: now,
+  },
+  created_at: now,
+}
+const timelineReplyPost = {
+  id: timelineReplyId,
+  profile: timelineProfileSummary,
+  body: 'Direct reply to the selected timeline post.',
+  links: [],
+  media: [],
+  reply_to: {
+    id: timelinePostId,
+    profile: timelineProfileSummary,
+    body: timelinePost.body,
+    created_at: now,
+  },
+  created_at: now,
+}
+const timelineResponses = {
+  '/timeline/api/profiles': { profiles: [timelineProfile] },
+  '/timeline/api/profiles/alpha': timelineProfile,
+  '/timeline/api/posts': { posts: [timelinePost], next_cursor: null },
+  [`/timeline/api/posts/${timelinePostId}`]: {
+    post: timelinePost,
+    parent: timelineParentPost,
+    replies: [timelineReplyPost],
+    reply_count: 1,
+  },
+}
 const fixtures = [
   { label: 'activity-pr-description', path: '/activity?id=247', responses: activity, sentinel: 'article table', split: 'ordinary', content: [...cells, line, 'Snapshot validation note 12', '1 approved'], wideShot: true },
   { label: 'activity-pr-files', path: '/activity?id=247&tab=files', responses: activity, sentinel: '.diff', split: 'ordinary', content: [file, line], targets: ['[role=tab]', '[aria-label="changed files"] a'], wideShot: true },
@@ -324,7 +391,9 @@ const fixtures = [
   { label: 'tasks-create', path: '/tasks?view=tickets&project=ARC&id=new', responses: tasks, sentinel: '#ticket-title:visible' },
   { label: 'tasks-history', path: '/tasks?view=history&project=ARC', responses: { ...tasks, '/tasks/api/tickets': { ...tasks['/tasks/api/tickets'], items: [{ ...ticket, status: 'done' }] } }, sentinel: '.list-column .row' },
   { label: 'tasks-ticket-detail', path: '/tasks?view=tickets&project=ARC&id=ARC-247', responses: tasks, sentinel: '.detail-panel .markdown table', content: [...cells, line], split: 'ordinary', wideShot: true },
-  { label: 'timeline-scaffold', path: '/timeline', responses: { '/timeline/healthz': { status: 'ok' } }, sentinel: 'main h1:text-is("timeline")' },
+  { label: 'timeline-feed', path: '/timeline', responses: timelineResponses, sentinel: 'main h1:text-is("timeline")' },
+  { label: 'timeline-profile', path: '/timeline/profile/alpha', responses: timelineResponses, sentinel: 'main h1:text-is("Alpha Agent")' },
+  { label: 'timeline-post', path: `/timeline/post/${timelinePostId}`, responses: timelineResponses, sentinel: 'main h2:text-is("replies")' },
   // These routes mount before their held query resolves. The router fallback is only transient.
   { label: 'home-pending', path: '/?id=archive-maintenance', hold: '/api/services', responses: home,
     sentinel: 'main.home [role=status]:text-is("loading home…")',
@@ -351,7 +420,7 @@ const main = await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8')
 const inventory = [...main.matchAll(/path: '(\/[^']*|\*)', (?:name|Component):/g)].map(([, path]) => ({ path }))
 const representatives = ['home-services', 'activity-list', 'agent-transcript', 'artifacts-root', 'board-index',
   'documents-setup', 'health-machines', 'pages-library-series-continue', 'relay-conversations', 'tasks-tickets',
-  'timeline-scaffold', 'artifact-text', 'board-trash', 'board-editor', 'pages-reader', 'not-found', 'board-history']
+  'timeline-feed', 'timeline-profile', 'timeline-post', 'artifact-text', 'board-trash', 'board-editor', 'pages-reader', 'not-found', 'board-history']
 const routeFor = fixture => matchRoutes(inventory, fixture.path)?.at(-1)?.route.path
 assert.deepEqual(new Set(fixtures.filter(f => representatives.includes(f.label)).map(routeFor)), new Set(inventory.map(r => r.path)),
   'representative fixtures must cover every registered route in main.tsx')
