@@ -302,12 +302,10 @@ async function withBrowser(engine, run) {
     const browser = await engine.connect(browserServer.wsEndpoint(), { timeout: actionMs })
     return await run(browser)
   } finally {
-    try {
-      await bounded(browserServer.close(), `${engine.name()} browser shutdown`)
-    } catch (error) {
+    await bounded(browserServer.close(), `${engine.name()} browser shutdown`).catch(async error => {
       await bounded(browserServer.kill(), `${engine.name()} browser kill`)
       throw error
-    }
+    })
   }
 }
 
