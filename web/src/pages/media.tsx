@@ -496,10 +496,6 @@ function CandidateDetailPane({
   if (!detail) return null
 
   const activeDraft = draft ?? seedDraft(detail)
-  const trimmedTitle = activeDraft.title.trim()
-  const previewYear = parseDraftYear(activeDraft.year)
-  const targetPreview =
-    trimmedTitle && previewYear.valid ? `Movies/${trimmedTitle} (${previewYear.year})/` : null
   const reasonText = reviewReasonLabel(detail.review_reason)
   const volumeBlocked =
     status?.root.readiness === 'blocked' ||
@@ -660,12 +656,6 @@ function CandidateDetailPane({
                   Four-digit year ({MIN_MOVIE_YEAR}–{maxMovieYear()}).
                 </p>
               </div>
-
-              {targetPreview && (
-                <p className="m-0 font-mono text-2xs text-muted wrap-anywhere">
-                  Target folder: <code className="text-fg">{targetPreview}</code>
-                </p>
-              )}
 
               {formError && (
                 <div ref={errorRef} tabIndex={-1} className="focus-visible:focus-indicator">
