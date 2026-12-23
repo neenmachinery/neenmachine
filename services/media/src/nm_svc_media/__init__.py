@@ -1,4 +1,4 @@
-"""Safe blocked-by-default foundation for the home movie library service."""
+"""Safe blocked-by-default foundation and C1 discovery/matching for the home movie library service."""
 
 from .config import (
     DEFAULT_JELLYFIN_API_ORIGIN,
@@ -12,7 +12,37 @@ from .config import (
     evaluate_capacity,
     load_config,
 )
-from .jellyfin import JellyfinClient, JellyfinProbeResult, probe_jellyfin
+from .discovery import (
+    SUBTITLE_EXTENSIONS,
+    VIDEO_EXTENSIONS,
+    DiscoveredGroup,
+    HashResult,
+    IncomingScanResult,
+    ObservedFile,
+    ReviewDirObservation,
+    group_incoming_files,
+    hash_observed_file,
+    scan_incoming,
+    scan_review_directories,
+)
+from .jellyfin import (
+    JellyfinClient,
+    JellyfinMovieMatch,
+    JellyfinProbeResult,
+    JellyfinSearchResult,
+    probe_jellyfin,
+)
+from .matching import (
+    LibraryMemberTarget,
+    LibraryTargetPlan,
+    MatchOutcome,
+    ParsedFilename,
+    build_library_target,
+    decide_jellyfin_match,
+    extract_subtitle_suffix,
+    normalize_match_title,
+    parse_movie_filename,
+)
 from .mount import (
     LAYOUT_DIRS,
     BootVolumeFacts,
@@ -21,6 +51,7 @@ from .mount import (
     MountGuard,
     VerifiedMount,
 )
+from .reconciler import ReconcileSummary, reconcile_once, reconcile_scheduled
 
 __all__ = [
     "DEFAULT_JELLYFIN_API_ORIGIN",
@@ -29,17 +60,42 @@ __all__ = [
     "DEFAULT_STABLE_SECONDS",
     "DEFAULT_WARNING_BYTES",
     "LAYOUT_DIRS",
+    "SUBTITLE_EXTENSIONS",
+    "VIDEO_EXTENSIONS",
     "BootVolumeFacts",
     "CapacityAssessment",
+    "DiscoveredGroup",
+    "HashResult",
+    "IncomingScanResult",
     "JellyfinApiOrigin",
     "JellyfinClient",
+    "JellyfinMovieMatch",
     "JellyfinProbeResult",
+    "JellyfinSearchResult",
+    "LibraryMemberTarget",
+    "LibraryTargetPlan",
+    "MatchOutcome",
     "MediaConfig",
     "MediaInitResult",
     "MountCheckResult",
     "MountGuard",
+    "ObservedFile",
+    "ParsedFilename",
+    "ReconcileSummary",
+    "ReviewDirObservation",
     "VerifiedMount",
+    "build_library_target",
+    "decide_jellyfin_match",
     "evaluate_capacity",
+    "extract_subtitle_suffix",
+    "group_incoming_files",
+    "hash_observed_file",
     "load_config",
+    "normalize_match_title",
+    "parse_movie_filename",
     "probe_jellyfin",
+    "reconcile_once",
+    "reconcile_scheduled",
+    "scan_incoming",
+    "scan_review_directories",
 ]
