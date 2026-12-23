@@ -12,6 +12,7 @@ dependencies = [
     "neenmachine-service-documents",
     "neenmachine-service-relay",
     "neenmachine-service-tasks",
+    "neenmachine-service-timeline",
     "nm-svc-dashboard",
 ]
 
@@ -36,6 +37,7 @@ neenmachine-service-board = { workspace = true }
 neenmachine-service-relay = { workspace = true }
 neenmachine-service-tasks = { workspace = true }
 neenmachine-service-documents = { workspace = true }
+neenmachine-service-timeline = { workspace = true }
 
 [tool.uv.workspace]
 members = ["core", "platform", "services/*"]

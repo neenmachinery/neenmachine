@@ -1,0 +1,414 @@
+"""SQLite persistence, exact v1 schema verification, and read queries for timeline."""
+
+import re
+import sqlite3
+from collections.abc import Iterator, Sequence
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime, timedelta
+from functools import lru_cache
+from pathlib import Path
+
+from nm_core import runs
+from nm_core.db import connect, connect_file, transaction
+
+from .model import (
+    DEFAULT_POST_LIMIT,
+    MAX_POST_LIMIT,
+    MAX_PROFILES,
+    MAX_REPLIES,
+    PostDetailResponse,
+    PostMediaResponse,
+    PostPageResponse,
+    PostResponse,
+    ProfileListResponse,
+    ProfileResponse,
+    ProfileSummary,
+    ReplySummaryResponse,
+    SchemaError,
+    TimelineError,
+    artifact_raw_url,
+    decode_post_cursor,
+    encode_post_cursor,
+    validate_handle,
+    validate_post_id,
+)
+
+V1_SCHEMA = """
+CREATE TABLE profiles (
+  handle TEXT PRIMARY KEY
+    CHECK (length(handle) BETWEEN 1 AND 30 AND handle NOT GLOB '*[^a-z0-9_]*'),
+  display_name TEXT NOT NULL
+    CHECK (length(display_name) BETWEEN 1 AND 80),
+  bio TEXT NOT NULL DEFAULT ''
+    CHECK (length(bio) <= 160),
+  avatar_artifact_id TEXT
+    CHECK (
+      avatar_artifact_id IS NULL
+      OR (length(avatar_artifact_id) = 32 AND avatar_artifact_id NOT GLOB '*[^0-9a-f]*')
+    ),
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_login TEXT,
+  updated_by TEXT NOT NULL,
+  updated_login TEXT
+);
+CREATE TABLE posts (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE
+    CHECK (length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
+  profile_handle TEXT NOT NULL REFERENCES profiles(handle),
+  body TEXT NOT NULL
+    CHECK (length(body) BETWEEN 1 AND 280),
+  reply_to_id TEXT REFERENCES posts(id)
+    CHECK (reply_to_id IS NULL OR reply_to_id != id),
+  created_at TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_login TEXT
+);
+CREATE INDEX posts_seq_desc ON posts(seq DESC);
+CREATE INDEX posts_profile_seq_desc ON posts(profile_handle, seq DESC);
+CREATE INDEX posts_reply_to_seq_asc ON posts(reply_to_id, seq ASC);
+CREATE TABLE post_links (
+  post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 3),
+  url TEXT NOT NULL CHECK (length(url) BETWEEN 1 AND 2048),
+  PRIMARY KEY (post_id, position),
+  UNIQUE (post_id, url)
+);
+CREATE TABLE post_media (
+  post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 3),
+  artifact_id TEXT NOT NULL
+    CHECK (length(artifact_id) = 32 AND artifact_id NOT GLOB '*[^0-9a-f]*'),
+  alt_text TEXT NOT NULL
+    CHECK (length(alt_text) BETWEEN 1 AND 500),
+  PRIMARY KEY (post_id, position),
+  UNIQUE (post_id, artifact_id)
+);
+CREATE TABLE activity_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK (kind IN ('post_created')),
+  object_id TEXT NOT NULL
+    CHECK (length(object_id) = 32 AND object_id NOT GLOB '*[^0-9a-f]*'),
+  event_title TEXT NOT NULL,
+  author_name TEXT NOT NULL,
+  author_login TEXT,
+  occurred_at TEXT NOT NULL,
+  metadata_json TEXT NOT NULL
+    CHECK (length(CAST(metadata_json AS BLOB)) <= 20480)
+);
+"""
+
+_POST_SELECT = """
+SELECT
+  p.seq,
+  p.id,
+  p.body,
+  p.reply_to_id,
+  p.created_at,
+  pr.handle AS profile_handle,
+  pr.display_name AS profile_display_name,
+  pr.avatar_artifact_id AS profile_avatar_artifact_id,
+  parent.id AS parent_id,
+  parent.body AS parent_body,
+  parent.created_at AS parent_created_at,
+  ppr.handle AS parent_profile_handle,
+  ppr.display_name AS parent_profile_display_name,
+  ppr.avatar_artifact_id AS parent_profile_avatar_artifact_id
+FROM posts p
+JOIN profiles pr ON pr.handle = p.profile_handle
+LEFT JOIN posts parent ON parent.id = p.reply_to_id
+LEFT JOIN profiles ppr ON ppr.handle = parent.profile_handle
+"""
+
+
+def _connection(
+    database: Path | None = None, *, read_only: bool = False
+) -> sqlite3.Connection:
+    if database is None:
+        return connect("timeline")
+    return connect_file(database, read_only=read_only)
+
+
+@contextmanager
+def _transaction(*, write: bool = False) -> Iterator[sqlite3.Connection]:
+    with closing(_connection()) as db, transaction(db, write=write):
+        yield db
+
+
+def _now(previous: str | None = None) -> str:
+    value = datetime.now(UTC)
+    if previous is not None:
+        value = max(value, datetime.fromisoformat(previous) + timedelta(microseconds=1))
+    return value.isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _run_schema(db: sqlite3.Connection, schema: str) -> None:
+    for statement in schema.split(";"):
+        if statement.strip():
+            db.execute(statement)
+
+
+def _schema(db: sqlite3.Connection) -> set[tuple[str, str, str, str | None]]:
+    return {
+        (kind, name, table, re.sub(r'"(\w+)"', r"\1", sql) if sql else None)
+        for kind, name, table, sql in db.execute(
+            "SELECT type, name, tbl_name, sql FROM sqlite_schema "
+            "WHERE name NOT GLOB 'sqlite_*'"
+        )
+        # nm_core scheduler receipts live in every service db; they are not timeline schema.
+        if name not in runs.SCHEMA_OBJECTS
+    }
+
+
+@lru_cache(maxsize=1)
+def _expected_v1_schema() -> frozenset[tuple[str, str, str, str | None]]:
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("PRAGMA foreign_keys = ON")
+        _run_schema(db, V1_SCHEMA)
+        return frozenset(_schema(db))
+
+
+def _verify_integrity(db: sqlite3.Connection) -> None:
+    if [row[0] for row in db.execute("PRAGMA integrity_check")] != ["ok"]:
+        raise SchemaError("timeline database failed integrity check.")
+    if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise SchemaError("timeline database failed foreign key check.")
+
+
+def initialize(*, database: Path | None = None) -> None:
+    """Create the exact v1 schema on an empty DB or verify an existing v1 DB, failing closed otherwise."""
+    expected = _expected_v1_schema()
+    with closing(_connection(database)) as db:
+        with transaction(db):
+            schema = _schema(db)
+            if schema == expected:
+                _verify_integrity(db)
+                return
+            if schema:
+                raise SchemaError("unrecognized timeline database schema.")
+        with transaction(db, write=True):
+            schema = _schema(db)
+            if schema == expected:
+                _verify_integrity(db)
+                return
+            if schema:
+                raise SchemaError("unrecognized timeline database schema.")
+            _run_schema(db, V1_SCHEMA)
+            if _schema(db) != expected:
+                raise SchemaError(
+                    "installed timeline database schema did not match v1."
+                )
+            _verify_integrity(db)
+
+
+def _avatar_url(artifact_id: str | None) -> str | None:
+    return artifact_raw_url(artifact_id) if artifact_id is not None else None
+
+
+def _profile_response(row: sqlite3.Row) -> ProfileResponse:
+    avatar_id = row["avatar_artifact_id"]
+    return ProfileResponse(
+        handle=row["handle"],
+        display_name=row["display_name"],
+        bio=row["bio"],
+        avatar_artifact_id=avatar_id,
+        avatar_url=_avatar_url(avatar_id),
+        version=row["version"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _links_for(db: sqlite3.Connection, post_ids: Sequence[str]) -> dict[str, list[str]]:
+    links: dict[str, list[str]] = {}
+    if not post_ids:
+        return links
+    placeholders = ",".join("?" for _ in post_ids)
+    rows = db.execute(
+        f"SELECT post_id, url FROM post_links WHERE post_id IN ({placeholders}) "
+        "ORDER BY post_id, position ASC",
+        tuple(post_ids),
+    )
+    for row in rows:
+        links.setdefault(row["post_id"], []).append(row["url"])
+    return links
+
+
+def _media_for(
+    db: sqlite3.Connection, post_ids: Sequence[str]
+) -> dict[str, list[PostMediaResponse]]:
+    media: dict[str, list[PostMediaResponse]] = {}
+    if not post_ids:
+        return media
+    placeholders = ",".join("?" for _ in post_ids)
+    rows = db.execute(
+        f"SELECT post_id, artifact_id, alt_text FROM post_media WHERE post_id IN ({placeholders}) "
+        "ORDER BY post_id, position ASC",
+        tuple(post_ids),
+    )
+    for row in rows:
+        artifact_id = row["artifact_id"]
+        media.setdefault(row["post_id"], []).append(
+            PostMediaResponse(
+                artifact_id=artifact_id,
+                alt=row["alt_text"],
+                raw_url=artifact_raw_url(artifact_id),
+            )
+        )
+    return media
+
+
+def _post_response(
+    row: sqlite3.Row,
+    links_by_post: dict[str, list[str]],
+    media_by_post: dict[str, list[PostMediaResponse]],
+) -> PostResponse:
+    profile = ProfileSummary(
+        handle=row["profile_handle"],
+        display_name=row["profile_display_name"],
+        avatar_artifact_id=row["profile_avatar_artifact_id"],
+        avatar_url=_avatar_url(row["profile_avatar_artifact_id"]),
+    )
+    reply_to: ReplySummaryResponse | None = None
+    if row["parent_id"] is not None:
+        reply_to = ReplySummaryResponse(
+            id=row["parent_id"],
+            profile=ProfileSummary(
+                handle=row["parent_profile_handle"],
+                display_name=row["parent_profile_display_name"],
+                avatar_artifact_id=row["parent_profile_avatar_artifact_id"],
+                avatar_url=_avatar_url(row["parent_profile_avatar_artifact_id"]),
+            ),
+            body=row["parent_body"],
+            created_at=row["parent_created_at"],
+        )
+    post_id = row["id"]
+    return PostResponse(
+        id=post_id,
+        profile=profile,
+        body=row["body"],
+        links=links_by_post.get(post_id, []),
+        media=media_by_post.get(post_id, []),
+        reply_to=reply_to,
+        created_at=row["created_at"],
+    )
+
+
+def list_profiles() -> ProfileListResponse:
+    with _transaction() as db:
+        rows = db.execute(
+            "SELECT handle, display_name, bio, avatar_artifact_id, version, "
+            "created_at, updated_at FROM profiles ORDER BY handle ASC LIMIT ?",
+            (MAX_PROFILES,),
+        ).fetchall()
+    return ProfileListResponse(profiles=[_profile_response(row) for row in rows])
+
+
+def get_profile(handle: str) -> ProfileResponse:
+    handle = validate_handle(handle)
+    with _transaction() as db:
+        row = db.execute(
+            "SELECT handle, display_name, bio, avatar_artifact_id, version, "
+            "created_at, updated_at FROM profiles WHERE handle = ?",
+            (handle,),
+        ).fetchone()
+    if row is None:
+        raise TimelineError(404, "profile_not_found", "profile was not found.")
+    return _profile_response(row)
+
+
+def list_posts(
+    *,
+    before: str | None = None,
+    limit: int = DEFAULT_POST_LIMIT,
+    profile: str | None = None,
+) -> PostPageResponse:
+    if type(limit) is not int or not 1 <= limit <= MAX_POST_LIMIT:
+        raise TimelineError(
+            422,
+            "invalid_request",
+            f"limit must be an integer from 1 to {MAX_POST_LIMIT}.",
+        )
+    before_seq = decode_post_cursor(before) if before is not None else None
+    profile_handle = validate_handle(profile) if profile is not None else None
+
+    with _transaction() as db:
+        where: list[str] = []
+        params: list[object] = []
+        if profile_handle is not None:
+            exists = db.execute(
+                "SELECT 1 FROM profiles WHERE handle = ?", (profile_handle,)
+            ).fetchone()
+            if exists is None:
+                raise TimelineError(404, "profile_not_found", "profile was not found.")
+            where.append("p.profile_handle = ?")
+            params.append(profile_handle)
+        if before_seq is not None:
+            where.append("p.seq < ?")
+            params.append(before_seq)
+        where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+        rows = db.execute(
+            f"{_POST_SELECT} {where_sql} ORDER BY p.seq DESC LIMIT ?",
+            (*params, limit + 1),
+        ).fetchall()
+        page_rows = rows[:limit]
+        has_more = len(rows) > limit
+        post_ids = [row["id"] for row in page_rows]
+        links_by_post = _links_for(db, post_ids)
+        media_by_post = _media_for(db, post_ids)
+        posts = [_post_response(row, links_by_post, media_by_post) for row in page_rows]
+        next_cursor = encode_post_cursor(page_rows[-1]["seq"]) if has_more else None
+        return PostPageResponse(posts=posts, next_cursor=next_cursor)
+
+
+def get_post(post_id: str) -> PostDetailResponse:
+    post_id = validate_post_id(post_id)
+    with _transaction() as db:
+        post_row = db.execute(
+            f"{_POST_SELECT} WHERE p.id = ?",
+            (post_id,),
+        ).fetchone()
+        if post_row is None:
+            raise TimelineError(404, "post_not_found", "post was not found.")
+        parent_row: sqlite3.Row | None = None
+        if post_row["reply_to_id"] is not None:
+            parent_row = db.execute(
+                f"{_POST_SELECT} WHERE p.id = ?",
+                (post_row["reply_to_id"],),
+            ).fetchone()
+        reply_rows = db.execute(
+            f"{_POST_SELECT} WHERE p.reply_to_id = ? ORDER BY p.seq ASC LIMIT ?",
+            (post_id, MAX_REPLIES),
+        ).fetchall()
+        reply_count = int(
+            db.execute(
+                "SELECT count(1) FROM posts WHERE reply_to_id = ?",
+                (post_id,),
+            ).fetchone()[0]
+        )
+        all_rows = [
+            post_row,
+            *([] if parent_row is None else [parent_row]),
+            *reply_rows,
+        ]
+        all_ids = list(dict.fromkeys(row["id"] for row in all_rows))
+        links_by_post = _links_for(db, all_ids)
+        media_by_post = _media_for(db, all_ids)
+        post = _post_response(post_row, links_by_post, media_by_post)
+        parent = (
+            _post_response(parent_row, links_by_post, media_by_post)
+            if parent_row is not None
+            else None
+        )
+        replies = [
+            _post_response(row, links_by_post, media_by_post) for row in reply_rows
+        ]
+        return PostDetailResponse(
+            post=post,
+            parent=parent,
+            replies=replies,
+            reply_count=reply_count,
+        )
