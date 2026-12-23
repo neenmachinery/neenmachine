@@ -24,7 +24,6 @@ import {
   MainRefusal,
   improvementCorrectionStates,
   improvementFilterStates,
-  limitReached,
   readImprovementBatches,
   readImprovementCorrections,
   readImprovementProposal,
@@ -93,14 +92,10 @@ function improvementsUrl(options: {
 function sendRefusalText(cause: unknown): string {
   if (!(cause instanceof MainRefusal)) return 'message not confirmed. check the main thread before trying again.'
   if (cause.code === 'engine_unavailable') return 'sending is off: the engine is unavailable.'
-  if (cause.status === 429) return 'too many messages in a minute. wait a moment, then try again.'
   return `not sent (${cause.code || cause.status}).`
 }
 
 function receiptRefusalText(reason: string | null | undefined): string {
-  if (reason === 'daily_event_limit' || reason === 'tree_budget_exhausted') {
-    return `${limitReached(reason)}; resets at 00:00 UTC.`
-  }
   return `not accepted (${reason ?? 'refused'}).`
 }
 
@@ -155,10 +150,9 @@ function ApprovalCommandBox({ command, onOpenThread }: { command: string; onOpen
   const inFlight = useRef(false)
 
   const loading = !thread.conversationId
-  const blocked = loading || thread.kind === 'configuration' || thread.kind === 'limit'
+  const blocked = loading || thread.kind === 'configuration'
   const blockReason = loading ? 'waiting for main thread to load.'
     : thread.kind === 'configuration' ? 'sending is off until the engine configuration is fixed.'
-    : thread.kind === 'limit' ? 'sending is off until the daily limit resets at 00:00 UTC.'
     : ''
 
   const submitCommand = async () => {

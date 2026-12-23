@@ -57,7 +57,7 @@ from test_native_agent_improvements import (
     mcp_call,
 )
 from test_native_agent_main_thread import inbound as web_event
-from test_native_agent_main_thread import rows, stub_admission
+from test_native_agent_main_thread import rows
 from test_native_agent_media import runner_for_writes, running
 
 PROJECT = "p_" + "1" * 32
@@ -1109,7 +1109,6 @@ def _exercise_cancellation(
         await main.transition(ev1, "failed", "interrupted")
         improvements.initialize()
         reopened = await MainThread.open()
-        stub_admission(reopened)
         service.thread = reopened
         monkeypatch.setattr(automations, "emit_activity_event", published.append)
         ev2 = await _seed_running_text(reopened, cmd, msg_id=f"c2-{cancel_at}")
@@ -1218,7 +1217,6 @@ def test_duplicate_restart_concurrent_and_conflicting_replay(monkeypatch):
         await main.transition(ev1, "completed", "completed")
         improvements.initialize()
         reopened = await MainThread.open()
-        stub_admission(reopened)
         service.thread = reopened
         ev2 = await _seed_running_text(reopened, "approve IMP-050 r1", msg_id="dup-2")
         assert ev2 != ev1
@@ -2210,7 +2208,6 @@ def test_no_applying_state_and_interrupted_approved_restart_recovery_vs_refusal(
 
         improvements.initialize()
         reopened = await MainThread.open()
-        stub_admission(reopened)
         service.thread = reopened
         ev2 = await _seed_running_text(
             reopened, "approve IMP-220 r1", msg_id="intr-pre-2"
@@ -2245,7 +2242,6 @@ def test_no_applying_state_and_interrupted_approved_restart_recovery_vs_refusal(
 
         improvements.initialize()
         reopened2 = await MainThread.open()
-        stub_admission(reopened2)
         service.thread = reopened2
         ev4 = await _seed_running_text(
             reopened2, "approve IMP-221 r1", msg_id="intr-post-2"

@@ -1,4 +1,4 @@
-"""The dormant main-thread service and API: auth, limits, Q5 stops, SSE, driver."""
+"""The dormant main-thread service and API: auth, Q5 stops, SSE, driver."""
 
 import asyncio
 import json
@@ -37,7 +37,7 @@ def within(awaitable, seconds=10):
 async def mounted(path=Path("/nonexistent/zeta.sock")):
     """A bound main thread, its service, and an HTTP client for the router."""
     main = await MainThread.open()
-    await bind_fixture(main)  # admission reads a stub tree budget
+    await bind_fixture(main)
     service = await MainThreadService.open(main, path)
     admitted = []
 
@@ -102,26 +102,16 @@ def test_web_message_is_interactive_web_and_idempotent():
     asyncio.run(check())
 
 
-def test_rolling_limit_is_per_serve_identity():
+def test_web_admits_beyond_old_minute_limit_and_text_length():
     async def check():
         _, _, client, admitted = await mounted()
         async with client:
-            sent = [str(uuid4()) for _ in range(20)]
-            for delivery in sent:
-                assert (await send(client, delivery)).status_code == 202
-            limited = await send(client)
-            assert limited.status_code == 429
-            assert limited.json() == {
-                "code": "rate_limited",
-                "detail": "Wait before sending another message.",
-                "retryable": True,
-            }
-            assert 0 < int(limited.headers["retry-after"]) <= 60
-            # A retry of an admitted message is a receipt read, not a new message.
-            assert (await send(client, sent[0])).status_code == 202
-            other = {"Tailscale-User-Login": "other@example.com"}
-            assert (await send(client, headers=other)).status_code == 202
-            assert len(admitted) == 21
+            for _ in range(21):
+                response = await send(client)
+                assert response.status_code == 202
+                assert response.json()["state"] == "accepted"
+            assert (await send(client, text="x" * 8001)).status_code == 202
+        assert len(admitted) == 22
 
     asyncio.run(check())
 
@@ -152,7 +142,6 @@ def test_unavailable_admission_is_503_with_retryable(cause, retryable):
                 "detail": "The agent engine is unavailable.",
                 "retryable": retryable,
             }
-            assert not service._rate  # nothing counted
         assert not rows("SELECT * FROM main_thread_events")
 
     asyncio.run(check())
@@ -377,7 +366,6 @@ def test_backoff_ends_on_stop_without_orphans(monkeypatch, cause):
         assert snapshot["status"] == {
             "state": "blocked",
             "cause": cause,
-            "reset_at": None,
         }
 
     asyncio.run(check())
@@ -427,7 +415,7 @@ def test_cutover_has_no_legacy_writes():
     asyncio.run(check())
 
 
-def test_concurrent_submit_positions_and_atomic_rolling_limit():
+def test_concurrent_submit_positions_and_burst_over_twenty():
     async def check():
         _, _, client, admitted = await mounted()
         async with client:
@@ -435,10 +423,8 @@ def test_concurrent_submit_positions_and_atomic_rolling_limit():
             assert all(response.status_code == 202 for response in first)
             assert sorted(response.json()["position"] for response in first) == [0, 1]
             burst = await within(asyncio.gather(*(send(client) for _ in range(19))))
-            assert sorted(response.status_code for response in burst) == [202] * 18 + [
-                429
-            ]
-            assert len(admitted) == 20
+            assert all(response.status_code == 202 for response in burst)
+            assert len(admitted) == 21
 
     asyncio.run(check())
 

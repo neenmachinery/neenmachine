@@ -8,15 +8,13 @@ account and sign-in calls over a second controller.
 import asyncio
 import json
 import logging
-import math
 import random
 import re
 import sqlite3
-import time
 from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -54,17 +52,15 @@ _LOG = logging.getLogger("nm_core.agent.main")
 
 # D7: a transport block may clear on the next attempt; the web client retries.
 TRANSPORT = ("stream_interrupted", "socket_unavailable", "engine_unavailable")
-# These need an operator or a new UTC day: reconnect once a minute, not every 8 s.
+# These need an operator or an engine fix: reconnect once a minute, not every 8 s.
 SLOW = (
     "protocol_mismatch",
     "policy_mismatch",
     "mcp_unavailable",
     "z1_policy_mismatch",
-    "tree_budget_exhausted",
     "reconciliation_invalid",
     "session_tools_restricted",
 )
-LIMITS = ("tree_budget_exhausted", "daily_event_limit")
 ACCOUNT_DISCONNECTED = (
     Unavailable,
     Rejected,
@@ -80,7 +76,6 @@ BACKOFF_FLOOR, BACKOFF_CEILING, SLOW_PAUSE = 0.25, 8, 60
 HEARTBEAT = 15  # seconds without a frame before an SSE comment
 FRAMES = 1024  # retained SSE frames; an older cursor gets 410
 POLL = 1  # queue re-read while work is queued or running
-RATE_LIMIT, RATE_WINDOW = 20, 60
 SNAPSHOT_MESSAGES = 200
 WEB = Presentation(format="markdown", verbosity="normal")
 
@@ -108,11 +103,7 @@ def _personal_capture_status() -> dict[str, object]:
 def _runner_status(block):
     if block is None:
         return {"state": "ready"}
-    reset = None
-    if block in LIMITS:
-        today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-        reset = (today + timedelta(days=1)).isoformat()
-    return {"state": "blocked", "cause": block, "reset_at": reset}
+    return {"state": "blocked", "cause": block}
 
 
 # Live views from the runner, mapped to the bodies the web decoder reads. The
@@ -126,7 +117,6 @@ _VIEWS = {
     # A reasoning block's text, keyed by the id its committed row takes; it
     # extends the block's text, or replaces it when `replace`.
     "reasoning": lambda value: value,
-    "usage_warning": lambda value: value,
 }
 
 
@@ -225,8 +215,6 @@ class MainThreadService:
             publish=self._publish,
             hold=self.imessage.dispatch_hold,
         )
-        self._rate = deque()
-        self._submit_lock = asyncio.Lock()
         # SSE frames (seq, kind, data); ids come from the shared durable block,
         # so a cursor from an earlier process is below `_retained`: 410.
         self._frames = deque(maxlen=FRAMES)
@@ -301,8 +289,7 @@ class MainThreadService:
         """`MainThread.enqueue_host_event`, then wake the runner like a channel
         event: an idle runner waits on its wake, not on the queue."""
         receipt = await self.thread.enqueue_host_event(kind, payload, dedupe_key)
-        if receipt.state == "accepted":
-            self.runner.wake.set()
+        self.runner.wake.set()
         self._nudge()
         return receipt
 
@@ -324,29 +311,19 @@ class MainThreadService:
         await self._publish(conversation, "message", value)
         return True
 
-    async def submit_web(self, text, delivery_id, actor, context_ref) -> dict:
+    async def submit_web(self, text, delivery_id, context_ref) -> dict:
         """Admit one web message; the same delivery id returns the same receipt."""
-        async with self._submit_lock:
-            try:
-                return await self._submit_web(text, delivery_id, actor, context_ref)
-            except DatabaseBusy:
-                raise engine_unavailable(True) from None
-            except Rejected, ThreadInvariant, sqlite3.Error:
-                raise engine_unavailable(False) from None
+        try:
+            return await self._submit_web(text, delivery_id, context_ref)
+        except DatabaseBusy:
+            raise engine_unavailable(True) from None
+        except Rejected, ThreadInvariant, sqlite3.Error:
+            raise engine_unavailable(False) from None
 
-    async def _submit_web(self, text, delivery_id, actor, context_ref):
+    async def _submit_web(self, text, delivery_id, context_ref):
         route = ("web", "web", delivery_id)
         receipt = await self.thread._db(lambda db: _receipt(db, route))
         if receipt is None:
-            rate, wait = self._rate_snapshot(actor)
-            if wait:
-                raise Problem(
-                    429,
-                    "rate_limited",
-                    "Wait before sending another message.",
-                    metadata={"retryable": True},
-                    retry_after=rate["retry_after_seconds"],
-                )
             page = None
             if context_ref is not None:
                 page = await asyncio.to_thread(
@@ -365,8 +342,6 @@ class MainThreadService:
                 receipt = await self.enqueue(event)
             except Unavailable as exc:
                 raise engine_unavailable(exc.cause in TRANSPORT) from None
-            if receipt.state == "accepted":
-                self._rate.append((time.monotonic(), actor))
         state = await self.thread.queue()
         position = next(
             (i["position"] - 1 for i in state["queue"] if i["event_id"] == receipt.id),
@@ -378,21 +353,6 @@ class MainThreadService:
             "position": position,
             "reason": receipt.reason,
         }
-
-    def _rate_snapshot(self, actor):
-        at = time.monotonic()
-        while self._rate and self._rate[0][0] <= at - RATE_WINDOW:
-            self._rate.popleft()
-        entries = [stamp for stamp, identity in self._rate if identity == actor]
-        wait = (
-            max(0, entries[0] + RATE_WINDOW - at) if len(entries) >= RATE_LIMIT else 0
-        )
-        return {
-            "used": len(entries),
-            "limit": RATE_LIMIT,
-            "window_seconds": RATE_WINDOW,
-            "retry_after_seconds": math.ceil(wait),
-        }, wait
 
     # stop scope (Q5): the caller names its channel; web may stop any event
 
@@ -437,7 +397,6 @@ class MainThreadService:
             "last_event_id": cursor,
             "messages": messages,
             "has_older": has_older,
-            "warnings": await self.thread.warnings(),
             "status": await self._current_status(),
             "stopped_from_web": await self.thread.last_web_stop(),
             **await self.thread.queue(),
@@ -489,12 +448,12 @@ class MainThreadService:
             return None
         return await asyncio.to_thread(_Database.audit, id)
 
-    async def status(self, actor) -> dict:
+    async def status(self) -> dict:
         status = await self._current_status()
         connection = self.runner.connection_status()
         connected = connection.pop("connected")
         block = status.get("cause")
-        ready = connected and (block is None or block in LIMITS)
+        ready = connected and block is None
         second = self._account is not None and not self._account.reader.done()
         return {
             **connection,
@@ -509,10 +468,6 @@ class MainThreadService:
                 "controller_limit": 2,
                 "sessions": int(connected),
                 "session_limit": 1,
-            },
-            "limits": {
-                "rate": self._rate_snapshot(actor)[0],
-                "daily": await self.thread.daily_usage(),
             },
         }
 

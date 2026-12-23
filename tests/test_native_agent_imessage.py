@@ -30,7 +30,6 @@ from nm_svc_agent.imessage import (
     parse_time,
     plain,
     preview_link,
-    sender_digest,
     utf16_units,
 )
 from nm_svc_agent.main_service import MainThreadService
@@ -215,19 +214,15 @@ def test_inbound_accepts_only_the_allowed_sender_in_the_chat():
     allow = frozenset({SENDER})
     accepted = inbound(message(created_at="2026-12-17T05:00:00-05:00"), CHAT, allow)
     assert accepted is not None
-    assert (accepted.message_id, accepted.chat_id, accepted.sender) == (
-        MESSAGE,
-        CHAT,
-        SENDER,
-    )
+    assert (accepted.message_id, accepted.chat_id) == (MESSAGE, CHAT)
     assert accepted.created_at == datetime(2026, 12, 17, 10, tzinfo=UTC)
     assert (accepted.text, accepted.kind, accepted.sent_at) == (BODY, "text", None)
     assert repr(accepted) == "Inbound(kind=text, <redacted>)"
     legacy = {k: v for k, v in message().items() if k != "from_handle"} | {
         "from": SENDER
     }
-    assert inbound(legacy, CHAT, allow).sender == SENDER
-    assert inbound(message(from_handle=SENDER), CHAT, allow).sender == SENDER
+    assert inbound(legacy, CHAT, allow) is not None
+    assert inbound(message(from_handle=SENDER), CHAT, allow) is not None
     sent = inbound(message(sent_at="2026-12-17T09:00:00+01:00"), CHAT, allow)
     assert sent.sent_at == datetime(2026, 12, 17, 8, tzinfo=UTC)
 
@@ -354,7 +349,7 @@ def test_plain_strips_markdown_residue_and_keeps_urls(text, cleaned):
     assert plain(text) == (text if cleaned is None else cleaned)
 
 
-def test_idempotency_key_and_sender_digest():
+def test_idempotency_key():
     key = idempotency_key("outbound-1", 0)
     assert key == idempotency_key("outbound-1", 0)
     assert (
@@ -366,10 +361,6 @@ def test_idempotency_key_and_sender_digest():
     for bad in (("", 0), ("o", -1), ("o", True)):
         with pytest.raises(ValueError):
             idempotency_key(*bad)
-    digest = sender_digest(SENDER, b"k" * 32)
-    assert digest == sender_digest(SENDER, b"k" * 32)
-    assert digest != sender_digest(SENDER, b"j" * 32)
-    leaks(digest)
 
 
 def test_list_chats_follows_cursor_and_sends_auth():
@@ -1161,7 +1152,6 @@ def test_duplicate_poll_and_restart_create_one_event():
         )
         await restarted.poll()
         assert len(events()) == 1
-        assert len(rows("SELECT * FROM imessage_admission")) == 1
         # Each enable updates the floor, including for an existing chat.
         assert rows("SELECT floor_at FROM imessage_sync") == rows(
             "SELECT enabled_at AS floor_at FROM imessage_state"
@@ -1181,7 +1171,7 @@ def test_crash_between_admission_and_enqueue_completes_once():
 
         service.runner.enqueue = crash
         await adapter._guard(adapter.poll)  # the loop survives any failure
-        assert events() == [] and len(rows("SELECT * FROM imessage_admission")) == 1
+        assert events() == []
         assert adapter.status()["reason"] == "internal_error"
         service.runner.enqueue = main.enqueue
         restarted = IMessageAdapter(
@@ -1189,12 +1179,12 @@ def test_crash_between_admission_and_enqueue_completes_once():
         )
         await restarted.poll()
         await restarted.poll()
-        assert len(events()) == 1 and len(rows("SELECT * FROM imessage_admission")) == 1
+        assert len(events()) == 1
 
     asyncio.run(within(check()))
 
 
-def test_engine_unavailable_keeps_the_watermark_and_counts_the_sender_once():
+def test_engine_unavailable_keeps_the_watermark():
     async def check():
         main, service, adapter, linq, clock = await setup()
         clock.advance(minutes=1)
@@ -1216,7 +1206,7 @@ def test_engine_unavailable_keeps_the_watermark_and_counts_the_sender_once():
         assert status["retry_at"] == (clock() + timedelta(seconds=30)).isoformat(
             timespec="microseconds"
         )
-        # The watermark stops before the failed message; both used a sender slot.
+        # The watermark stops before the failed message.
         assert rows("SELECT latest_created_at FROM imessage_sync") == [
             {
                 "latest_created_at": (clock() - timedelta(seconds=1)).isoformat(
@@ -1224,77 +1214,65 @@ def test_engine_unavailable_keeps_the_watermark_and_counts_the_sender_once():
                 )
             }
         ]
-        assert len(rows("SELECT * FROM imessage_admission")) == 2
         await adapter.poll()  # still in backoff: no call
         assert len(calls) == 2
         service.runner.enqueue = main.enqueue
         clock.advance(seconds=30)
         await adapter.poll()
         assert [e["text"] for e in events()] == ["first", "second"]
-        assert len(rows("SELECT * FROM imessage_admission")) == 2
         assert adapter.status()["state"] == "ready"
 
     asyncio.run(within(check()))
 
 
-def test_sender_limits_survive_restart():
-    def limits(linq):
-        return linq.texts().count("message limit reached; try again later")
-
+def test_sender_texts_beyond_old_hourly_and_daily_counts():
     async def check():
         _main, service, adapter, linq, clock = await setup()
         for n in range(31):
             clock.advance(seconds=10)
-            linq.inbound(n, f"hour {n}", at=clock())
+            linq.inbound(n, f"first batch {n}", at=clock())
         await adapter.poll()
+        assert len(events()) == 31 and linq.texts() == []
         restarted = IMessageAdapter(
             service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
         )
-        await restarted.poll()
-        assert len(events()) == 30 and limits(linq) == 1
-        posts = len(linq.posts)
-        clock.advance(seconds=10)
-        linq.inbound(61, "still limited", at=clock())
-        await restarted.poll()  # restart does not buy another limit notice
-        assert len(linq.posts) == posts and len(events()) == 30
-        # A new hour; the day cap (50) still holds after another restart.
         clock.advance(hours=1)
-        again = IMessageAdapter(
-            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
-        )
-        await again.poll()
-        for n in range(31, 60):
+        await restarted.poll()
+        for n in range(31, 52):
             clock.advance(seconds=10)
-            linq.inbound(n, f"day {n}", at=clock())
-        await again.poll()
-        assert len(events()) == 50 and limits(linq) == 2
-        assert len(rows("SELECT * FROM imessage_admission")) == 50
+            linq.inbound(n, f"second batch {n}", at=clock())
+        await restarted.poll()
+        assert len(events()) == 52 and linq.texts() == []
 
     asyncio.run(within(check()))
 
 
-def test_busy_thread_queues_the_event_and_sends_the_queued_notice_once():
+def test_busy_thread_queues_the_burst_silently_even_after_restart():
     async def check():
-        main, _service, adapter, linq, clock = await setup()
+        main, service, adapter, linq, clock = await setup()
         web = await main.enqueue(web_event(1))
         assert (await main.claim_next()).id == web.id
+        await main.transition(web.id, "running")
         clock.advance(minutes=1)
         linq.inbound(1, at=clock())
         await adapter.poll()
-        await adapter.poll()
-        assert [e["state"] for e in events()] == ["queued"]
-        assert linq.texts() == ["queued behind current work"]
-        assert len(linq.posts) == 1
-        # Nothing waits ahead of the next one: no notice.
-        await main.transition(web.id, "running")
+        assert linq.texts() == []
+        restarted = IMessageAdapter(
+            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        await restarted.poll()
+        for n in (2, 3):
+            clock.advance(seconds=1)
+            linq.inbound(n, at=clock())
+        await restarted.poll()
+        assert [e["state"] for e in events()] == ["queued"] * 3
+        assert linq.texts() == []
         await main.transition(web.id, "completed", "completed")
-        clock.advance(minutes=1)
-        await main.claim_next()
-        await main.transition((await main.active()).id, "running")
-        await main.transition((await main.active()).id, "completed", "completed")
-        linq.inbound(2, at=clock())
-        await adapter.poll()
-        assert len(linq.posts) == 1
+        item = await main.claim_next()
+        assert len(item.joined) == 2
+        await reply(main, item.id, "answer")
+        await restarted.drain()
+        assert linq.texts() == ["answer"]
 
     asyncio.run(within(check()))
 
@@ -1783,19 +1761,17 @@ def test_web_stop_of_a_text_turn_sends_one_notice_and_no_partial_reply():
     asyncio.run(within(check()))
 
 
-def test_attachment_long_text_and_carrier_stop():
+def test_attachment_and_carrier_stop():
     async def check():
         main, _service, adapter, linq, clock = await setup()
         clock.advance(minutes=1)
         linq.inbound(1, at=clock(), parts=[{"type": "media", "url": "x"}])
-        linq.inbound(2, "x" * 8001, at=clock() + timedelta(seconds=1))
         linq.inbound(3, "STOP", at=clock() + timedelta(seconds=2))
         await adapter.poll()
         await adapter.poll()
         assert events() == []
         assert linq.texts() == [
             "text only for now; please send it as text",
-            "that message is too long; please send a shorter one",
         ]
         assert rows("SELECT latest_stop_at IS NOT NULL AS stop FROM imessage_sync") == [
             {"stop": 1}
@@ -1876,7 +1852,7 @@ def test_status_logs_and_tables_carry_no_private_identifiers(caplog):
         await adapter.poll()
         tables = [
             json.dumps(rows(f"SELECT * FROM {name}"), default=str)
-            for name in ("imessage_sync", "imessage_admission", "imessage_notices")
+            for name in ("imessage_sync", "imessage_notices")
         ]
         return json.dumps(adapter.status()), repr(adapter), tables
 
@@ -2145,11 +2121,7 @@ async def cosmetics(adapter):
     await adapter._cosmetics.drain(adapter._linq)
 
 
-def test_read_receipt_once_per_accepted_text_and_never_for_refused_texts(
-    monkeypatch,
-):
-    monkeypatch.setattr(imessage, "HOUR_LIMIT", 2)
-
+def test_read_receipt_once_per_accepted_text_and_never_for_refused_texts():
     async def check():
         main, _service, adapter, linq, clock = await setup()
         clock.advance(minutes=1)
@@ -2159,35 +2131,16 @@ def test_read_receipt_once_per_accepted_text_and_never_for_refused_texts(
         await cosmetics(adapter)
         assert linq.actions == [READ]
         await main.claim_next()  # first text is active, so "second" queues behind it
-        # Notice-only texts (attachment, too long) and a carrier stop get no
+        # Attachment notices and a carrier stop get no
         # read receipt.
         linq.inbound(2, at=clock(), parts=[{"type": "media", "url": "x"}])
-        linq.inbound(3, "x" * 8001, at=clock() + timedelta(seconds=1))
         linq.inbound(4, "STOP", at=clock() + timedelta(seconds=2))
-        linq.inbound(5, "second", at=clock() + timedelta(seconds=3))
+        linq.inbound(5, "x" * 8001, at=clock() + timedelta(seconds=3))
         clock.advance(seconds=5)
         await adapter.poll()
         await cosmetics(adapter)
-        assert linq.actions == [READ, READ]  # only for "second"
-        # Queued behind current work: accepted, so read, plus the queued notice.
-        assert "queued behind current work" in linq.texts()
-        # A text over the sender limit, alone in its poll: no read receipt.
-        linq.inbound(6, "over the hour limit", at=clock())
-        clock.advance(seconds=1)
-        await adapter.poll()
-        await cosmetics(adapter)
-        assert adapter.status()["counts"]["limited"] == 1
-        assert linq.actions == [READ, READ]
-        # A text the core refuses (daily event limit), alone in its poll: none.
-        monkeypatch.setattr(imessage, "HOUR_LIMIT", 30)
-        monkeypatch.setattr(main_thread, "EVENT_LIMIT", 2)
-        linq.inbound(7, "over the daily limit", at=clock())
-        clock.advance(seconds=1)
-        await adapter.poll()
-        await cosmetics(adapter)
-        assert adapter.status()["counts"]["refused"] == 1
-        assert linq.actions == [READ, READ]
-        assert [e["text"] for e in events()] == [BODY, "second"]
+        assert linq.actions == [READ, READ]  # only for the queued text
+        assert [e["text"] for e in events()] == [BODY, "x" * 8001]
         assert adapter.status()["counts"]["cosmetic_sent"] == 2
 
     asyncio.run(within(check()))
@@ -2557,13 +2510,11 @@ def test_will_join_preclaim_burst_acknowledgements():
             await cosmetics(adapter)
         assert linq.actions == [READ, READ, READ]
         assert linq.texts() == []
-        assert "notice_queued" not in adapter.status()["counts"]
 
     asyncio.run(within(check()))
 
 
-@pytest.mark.parametrize("interleaving", ["write_gate", "read_to_will_join_gate"])
-def test_will_join_cap_race_enqueue_first_zero_queued_notices(interleaving):
+def test_burst_cap_race_enqueue_first_joins_silently():
     """NM-283 S1: enqueue-first cap race (t=0, t=19.5) with explicit
     transaction gates (no sleep) joins follow-up with 0 queued notices."""
     import threading
@@ -2578,56 +2529,34 @@ def test_will_join_cap_race_enqueue_first_zero_queued_notices(interleaving):
 
         clock.advance(seconds=19.5)
         linq.inbound(2, "follow", at=clock())
-        if interleaving == "write_gate":
-            enqueue_in_tx = threading.Event()
-            release_enqueue = threading.Event()
-            claim_ready = threading.Event()
-            orig_db = main._db
+        enqueue_in_tx = threading.Event()
+        release_enqueue = threading.Event()
+        claim_ready = threading.Event()
+        orig_db = main._db
 
-            async def gated_enqueue_first(operation, *, write=False):
-                if write and operation.__name__ == "<lambda>":
+        async def gated_enqueue_first(operation, *, write=False):
+            if write and operation.__name__ == "write_event":
 
-                    def wrapped(db):
-                        result = operation(db)
-                        enqueue_in_tx.set()
-                        assert release_enqueue.wait(5)
-                        return result
+                def wrapped(db):
+                    result = operation(db)
+                    enqueue_in_tx.set()
+                    assert release_enqueue.wait(5)
+                    return result
 
-                    return await orig_db(wrapped, write=True)
-                if write and operation.__name__ == "write":
-                    claim_ready.set()
-                return await orig_db(operation, write=write)
+                return await orig_db(wrapped, write=True)
+            if write and operation.__name__ == "write":
+                claim_ready.set()
+            return await orig_db(operation, write=write)
 
-            main._db = gated_enqueue_first
-            poll_task = asyncio.create_task(adapter.poll())
-            assert await asyncio.to_thread(enqueue_in_tx.wait, 5)
-            claim_task = asyncio.create_task(main.claim_next())
-            assert await asyncio.to_thread(claim_ready.wait, 5)
-            release_enqueue.set()
-            await within(poll_task)
-            claimed = await within(claim_task)
-            main._db = orig_db
-        else:
-            # Claim commits AFTER _admit's queue() snapshot sees active=None/pos=2
-            # and BEFORE will_join runs: will_join sees main_thread_joins => True.
-            queue_read_done = asyncio.Event()
-            release_will_join = asyncio.Event()
-            orig_queue = main.queue
-
-            async def gated_queue():
-                state = await orig_queue()
-                if len(state["queue"]) == 2:
-                    queue_read_done.set()
-                    await release_will_join.wait()
-                return state
-
-            main.queue = gated_queue
-            poll_task = asyncio.create_task(adapter.poll())
-            await within(queue_read_done.wait())
-            claimed = await main.claim_next()
-            release_will_join.set()
-            await within(poll_task)
-            main.queue = orig_queue
+        main._db = gated_enqueue_first
+        poll_task = asyncio.create_task(adapter.poll())
+        assert await asyncio.to_thread(enqueue_in_tx.wait, 5)
+        claim_task = asyncio.create_task(main.claim_next())
+        assert await asyncio.to_thread(claim_ready.wait, 5)
+        release_enqueue.set()
+        await within(poll_task)
+        claimed = await within(claim_task)
+        main._db = orig_db
 
         await cosmetics(adapter)
         follow_id = rows("SELECT id FROM main_thread_events ORDER BY seq")[1]["id"]
@@ -2638,15 +2567,14 @@ def test_will_join_cap_race_enqueue_first_zero_queued_notices(interleaving):
         ]
         assert linq.actions == [READ, READ]
         assert linq.texts() == []
-        assert "notice_queued" not in adapter.status()["counts"]
 
     asyncio.run(within(check()))
 
 
-def test_will_join_cap_race_claim_first_one_queued_notice():
+def test_burst_cap_race_claim_first_queues_silently():
     """NM-283 S1: claim-first active race (t=0, t=19.5) with explicit SQLite
     write-order gate (no sleep) leaves follow-up queued behind active head with
-    1 read receipt and exactly 1 queued notice."""
+    one read receipt and no outbound text."""
     import threading
 
     async def check():
@@ -2676,7 +2604,7 @@ def test_will_join_cap_race_claim_first_one_queued_notice():
                     return result
 
                 return await orig_db(wrapped, write=True)
-            if write and operation.__name__ == "<lambda>":
+            if write and operation.__name__ == "write_event":
                 enqueue_at_gate.set()
                 await start_enqueue_tx.wait()
                 enqueue_entering_tx.set()
@@ -2696,14 +2624,11 @@ def test_will_join_cap_race_claim_first_one_queued_notice():
         main._db = orig_db
         await cosmetics(adapter)
 
-        follow_id = rows("SELECT id FROM main_thread_events ORDER BY seq")[1]["id"]
         assert claimed.id == head_id and claimed.joined == ()
-        assert await main.will_join(follow_id) is False
         assert rows("SELECT event_id, head_id FROM main_thread_joins") == []
         assert [e["state"] for e in events()] == ["dispatching", "queued"]
         assert linq.actions == [READ, READ]
-        assert linq.texts() == ["queued behind current work"]
-        assert adapter.status()["counts"]["notice_queued"] == 1
+        assert linq.texts() == []
 
     asyncio.run(within(check()))
 

@@ -254,25 +254,6 @@ def test_a_failed_message_call_still_gets_the_notice():
     asyncio.run(within(check()))
 
 
-def test_the_notice_is_outside_the_host_share():
-    async def check():
-        main, _service, adapter, linq, clock = await setup()
-        event = await text_event(adapter, linq, clock)
-        for n in range(100):
-            receipt = await main.enqueue_host_event("watch_hit", {}, f"watch:{n}")
-            assert receipt.state == "accepted"
-        await run_turn(main, event, (("r", "only on the web"),))
-        assert host_events()[-1]["key"] == f"notice:{event}", (
-            "the reminder was refused by the host share"
-        )
-        # It still counts toward the daily event count.
-        assert rows("SELECT accepted_events FROM main_thread_daily_admission") == [
-            {"accepted_events": 102}
-        ]
-
-    asyncio.run(within(check()))
-
-
 @pytest.mark.parametrize("terminal", ["user_stop", "interrupted"])
 def test_a_stopped_or_interrupted_text_turn_gets_no_notice(terminal):
     async def check():
@@ -347,7 +328,7 @@ def test_joined_texts_get_one_notice_for_the_head():
 # enqueue_host_event
 
 
-def test_enqueue_host_event_dedupes_admits_and_runs_in_fifo(monkeypatch):
+def test_enqueue_host_event_dedupes_admits_and_runs_in_fifo():
     async def check():
         main, *_ = await setup()
         web = await main.enqueue(web_event("first"))
@@ -372,32 +353,6 @@ def test_enqueue_host_event_dedupes_admits_and_runs_in_fifo(monkeypatch):
             "payload": {"pr": 7},
         }
         assert "reply" not in context["data"]
-        monkeypatch.setattr(main_thread, "EVENT_LIMIT", 3)
-        refused = await main.enqueue_host_event("watcher", {}, "watch:9")
-        assert (refused.state, refused.reason) == ("refused", "daily_event_limit")
-        assert len(host_events()) == 1
-        # A refusal writes nothing: the same key can be accepted later.
-        monkeypatch.setattr(main_thread, "EVENT_LIMIT", 10)
-        again = await main.enqueue_host_event("watcher", {}, "watch:9")
-        assert again.state == "accepted"
-
-    asyncio.run(within(check()))
-
-
-def test_host_events_never_use_the_operators_share_of_admission():
-    async def check():
-        main, *_ = await setup()
-        for n in range(100):
-            receipt = await main.enqueue_host_event("watch_hit", {}, f"watch:{n}")
-            assert receipt.state == "accepted"
-        refused = await main.enqueue_host_event("watch_hit", {}, "watch:100")
-        assert (refused.state, refused.reason) == ("refused", "host_event_limit")
-        assert len(host_events()) == 100
-        web = await main.enqueue(web_event("still mine"))
-        assert web.state == "accepted"
-        assert rows("SELECT accepted_events FROM main_thread_daily_admission") == [
-            {"accepted_events": 101}
-        ]
 
     asyncio.run(within(check()))
 

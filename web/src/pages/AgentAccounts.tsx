@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Dialog, openDialog } from '../Dialog'
-import { Button, Facts, Glyph, Icon, Meter, Note, StatusBadge } from '../ui'
+import { Button, Facts, Glyph, Icon, Meter, StatusBadge } from '../ui'
 import { type Account, type Accounts, AgentRefusal, changeAccount, type EngineDetails, readAccounts, readEngine } from './agentApi'
 import { useAgentLogin, AgentLogin } from './AgentLogin'
 import type { MainThread } from './useMainThread'
@@ -14,9 +14,6 @@ export function AgentTime({ at }: { at: string }) {
 // zeta account ids carry the engine provider name; the login routes use the agent provider id.
 const accountProvider: Record<string, string> = { anthropic: 'claude', codex: 'codex' }
 
-const utc = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short' })
-const count = (n: number) => n.toLocaleString()
-
 const modelLabel: Record<string, string> = { seven_day_opus: 'Opus', seven_day_sonnet: 'Sonnet' }
 
 function windowLabel(minutes: number, kind?: string): string {
@@ -27,27 +24,9 @@ function windowLabel(minutes: number, kind?: string): string {
   return `${minutes}-minute usage window`
 }
 
-function Limit({ label, used, max, suffix }: { label: string; used?: number; max?: number; suffix?: string }) {
-  return <div className="agent-limit grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-[8px] gap-y-[4px]">
-    <dt>{label}</dt><dd className="m-0 tabular-nums">{used !== undefined && max !== undefined ? `${count(used)} of ${count(max)}${suffix ?? ''}` : 'unknown'}</dd>
-    {used !== undefined && max !== undefined && max > 0 && <div className="col-span-full"><Meter value={used} max={max} warn={max * .8} danger={max * .95} label={label} /></div>}
-  </div>
-}
-
 function EngineFacts({ details, engine }: { details?: Partial<EngineDetails>; engine?: string }) {
-  const { resident, limits } = details ?? {}
-  const { rate, daily } = limits ?? {}
+  const resident = details?.resident
   return <>
-    <section className="border-t border-line-soft py-[12px] [&_p]:my-[6px]">
-      <h3 className="mx-0 mt-0 mb-[6px] text-(length:--text-xs)">Local guardrails</h3>
-      <dl className="m-0 grid gap-[10px]">
-        <Limit label="Daily messages" used={daily?.requests} max={daily?.request_limit} />
-        <Limit label="Daily tokens" used={daily?.tokens} max={daily?.token_limit} />
-        <Limit label="Burst rate" used={rate?.used} max={rate?.limit} suffix=" this minute" />
-      </dl>
-      {daily && <p className="text-2xs/normal text-muted">Daily reset · <time dateTime={daily.reset_at}>{utc.format(new Date(daily.reset_at))}</time></p>}
-      {daily?.blocked && <Note tone="warn" className="my-2! text-xs!">daily ceiling reached. send again after the reset.</Note>}
-    </section>
     <details className="border-t border-line-soft py-[12px] [&_p]:my-[6px] [&_dt]:text-muted">
       <summary className="flex min-h-target-pointer cursor-pointer list-none items-center gap-[6px] font-medium pointer-coarse:min-h-target-coarse [&::-webkit-details-marker]:hidden [&>.glyph]:size-[13px] [&>.glyph]:flex-none [details[open]>&>.glyph]:rotate-90 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:transition-transform motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:duration-150 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:ease-out"><Glyph name="chevron" /> Engine diagnostics <StatusBadge>{engine ?? 'checking'}</StatusBadge></summary>
       <Facts className="my-0! mt-2! tabular-nums" rows={[

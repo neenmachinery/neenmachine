@@ -238,7 +238,6 @@ def test_a_tapback_on_our_text_is_one_event_with_the_quoted_snippet(caplog):
         assert linq.reads == [OURS]
         assert tap_events() == first
         # It went through the sender's admission, like a text.
-        assert len(rows("SELECT * FROM imessage_admission")) == 2
         # A changed tapback is new input; a removed one is ignored.
         linq.record(OURS)["parts"][0]["reactions"] = [reaction(SENDER, "dislike")]
         await adapter.poll()

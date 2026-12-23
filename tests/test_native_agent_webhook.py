@@ -380,7 +380,6 @@ def test_webhook_wake_and_backstop_poll_admit_the_message_once(monkeypatch):
             await within(task)
             await within(server.wait_closed())
         assert len(events()) == 1
-        assert len(rows("SELECT * FROM imessage_admission")) == 1
         status = adapter.status()
         # One read receipt for the one accepted text, despite the repeated reads.
         assert status["counts"] == {"accepted": 1, "cosmetic_sent": 1}
@@ -698,7 +697,7 @@ def test_a_follow_up_during_the_hold_joins_the_held_turn(monkeypatch):
             first = await t.hold()
             t.advance(5)
             await t.text(2)
-            assert "notice_queued" not in t.adapter.status()["counts"]
+            assert t.linq.texts() == []
             assert first == pytest.approx(19)
             # The older typing belonged to text 2; only the 3 s base debounce remains.
             assert await t.hold() == pytest.approx(3)
@@ -758,7 +757,6 @@ def test_a_tapback_never_holds_and_is_never_joined(monkeypatch):
             queued = await t.main.dispatch_queue()
             assert len(queued) == 2 and queued[0]["event_id"] == tap.id
             assert t.adapter.dispatch_hold(queued[:1]) == 0
-            assert await t.main.will_join(queued[1]["event_id"]) is False
 
     asyncio.run(within(check()))
 
@@ -774,9 +772,7 @@ def test_a_follow_up_after_the_claim_is_its_own_turn(monkeypatch):
             first = await t.claim()  # held the whole bound: it goes alone
             assert first.joined == () and first.text == "text 1"
             await t.text(2)
-            # The notice goes out after the event row commits.
-            await wait_for(lambda: t.adapter.status()["counts"].get("notice_queued"))
-            assert t.adapter.status()["counts"]["notice_queued"] == 1
+            assert t.linq.texts() == []
             assert [e["state"] for e in events()] == ["dispatching", "queued"]
 
     asyncio.run(within(check()))

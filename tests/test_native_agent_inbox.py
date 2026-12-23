@@ -617,7 +617,6 @@ def test_a_repoll_or_a_crash_before_enqueue_downloads_once():
         await restarted.poll()  # the webhook wake and the backstop poll
         assert len(events()) == 1 and len(cdn.calls) == 1
         assert f"path {folder / '1.csv'}" in events()[0]["text"]
-        assert len(rows("SELECT * FROM imessage_admission")) == 1
 
     asyncio.run(within(check()))
 

@@ -15,7 +15,6 @@ import logging
 import os
 import signal
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
@@ -32,7 +31,6 @@ POLL_SECONDS = 30
 BATCH = 100
 PAGE = 200  # the activity API's largest page
 JUDGE_TIMEOUT = 30.0
-JUDGE_DAILY = 300
 JUDGE_INPUT = 8192  # bytes of judge input text
 EVENT_EXTRA = 4096  # characters of the event's extra JSON for the main thread
 DATA_ONLY = (
@@ -54,13 +52,6 @@ class Accepted:
 
 
 @dataclass(frozen=True)
-class Refused:
-    """The main thread refused the event, for example by daily admission."""
-
-    reason: str
-
-
-@dataclass(frozen=True)
 class Failed:
     """The main thread rejected the event as invalid. Not retried: the same
     event would fail the same way."""
@@ -70,12 +61,12 @@ class Failed:
 
 class Deliver(Protocol):
     """`MainThread.enqueue_host_event`: durable, deduped by `dedupe_key`,
-    counted toward daily admission, no reply route. Any other exception is
+    no reply route. Any other exception is
     retried at the next poll."""
 
     async def __call__(
         self, kind: str, payload: dict, dedupe_key: str
-    ) -> Accepted | Refused | Failed: ...
+    ) -> Accepted | Failed: ...
 
 
 def host_events(enqueue) -> Deliver:
@@ -92,9 +83,8 @@ def host_events(enqueue) -> Deliver:
             return Failed(
                 "host event too large" if too_large else "invalid host event payload"
             )
-        if receipt.state == "accepted":
-            return Accepted(receipt.id)
-        return Refused(receipt.reason or "refused")
+
+        return Accepted(receipt.id)
 
     return deliver
 
@@ -173,11 +163,10 @@ class Judge:
     """One `zeta decisions` predicate at a time, in the hosted engine's
     environment (its own home and account store, never ~/.zeta)."""
 
-    def __init__(self, executable, env, *, timeout=JUDGE_TIMEOUT, daily=JUDGE_DAILY):
+    def __init__(self, executable, env, *, timeout=JUDGE_TIMEOUT):
         self._executable = str(executable)
         self._env = env
         self._timeout = timeout
-        self._daily = daily
         self._lock = asyncio.Lock()
 
     @classmethod
@@ -187,9 +176,6 @@ class Judge:
     async def __call__(self, judge: watchers.Judge, event) -> tuple[bool | None, dict]:
         """(passed, record); passed is None when the judge is unavailable."""
         async with self._lock:
-            day = datetime.now(UTC).date().isoformat()
-            if not await asyncio.to_thread(watchers.take_judge_call, day, self._daily):
-                return None, {"error": f"over {self._daily} judge calls today"}
             return await self._ask(judge, event)
 
     async def _ask(self, judge, event):
@@ -398,7 +384,5 @@ class Runner:
         receipt = await self._deliver(KIND, payload, dedupe_key(watcher["id"], event))
         if isinstance(receipt, Accepted):
             return hit | {"outcome": "delivered", "main_event_id": receipt.event_id}
-        if isinstance(receipt, Failed):
-            _LOG.warning("watch hit not delivered: %s", receipt.reason)
-            return hit | {"outcome": "delivery_failed", "detail": receipt.reason}
-        return hit | {"outcome": "refused_admission", "detail": receipt.reason}
+        _LOG.warning("watch hit not delivered: %s", receipt.reason)
+        return hit | {"outcome": "delivery_failed", "detail": receipt.reason}

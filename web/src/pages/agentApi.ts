@@ -85,7 +85,6 @@ export type EngineDetails = {
   zeta_revision: string | null; protocol_version: string | null; last_reconnect_at: string | null; degraded_cause: string | null
   capabilities: string[]
   resident: { controllers: number; controller_limit: number; sessions: number; session_limit: number }
-  limits: { rate: { used: number; limit: number }; daily: { requests: number; request_limit: number; tokens: number; token_limit: number; reset_at: string; blocked: boolean } | null }
 }
 
 export async function readEngine(signal: AbortSignal) {

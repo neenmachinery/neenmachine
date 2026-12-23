@@ -235,19 +235,6 @@ def test_channels_share_main_and_outbound_replay_keeps_original_owner():
 
 async def bind_fixture(main):
     await main.bind_session((await main.checkpoint())["operation_id"], "root")
-    stub_admission(main)
-
-
-def stub_admission(main):
-    enqueue = main.enqueue
-
-    async def fake_status(session):
-        return budget_snapshot(session=session)
-
-    async def admit(event, *, observe=fake_status):
-        return await enqueue(event, observe=observe)
-
-    main.enqueue = admit
 
 
 TEST_BUDGET = {
@@ -363,34 +350,18 @@ def test_status_identity_migration_preserves_existing_block():
     asyncio.run(check())
 
 
-def test_atomic_admission_receipts_and_event_warnings(monkeypatch):
+def test_more_than_200_events_are_queued_and_deduped_across_restart():
     async def check():
         main = await MainThread.open()
         events = [inbound(i) for i in range(201)]
         receipts = await asyncio.gather(*(main.enqueue(event) for event in events))
-        assert sum(r.state == "accepted" for r in receipts) == 200
-        assert sum(r.reason == "daily_event_limit" for r in receipts) == 1
-        assert len(rows("SELECT * FROM main_thread_receipts")) == 201
-        assert rows("SELECT accepted_events FROM main_thread_daily_admission") == [
-            {"accepted_events": 200}
-        ]
-        assert [(w["metric"], w["percent"]) for w in await main.warnings()] == [
-            ("events", 70),
-            ("events", 90),
-        ]
-        assert not rows("SELECT * FROM daily_usage")
-        monkeypatch.setattr(
-            "nm_svc_agent.main_thread.now", lambda: "2040-01-01T00:00:00Z"
-        )
+        assert all(r.state == "accepted" for r in receipts)
+        assert len((await main.queue())["queue"]) == 201
+        restarted = await MainThread.open()
         assert (
-            await asyncio.gather(
-                *(main.enqueue(replace(event, text="changed")) for event in events)
-            )
-            == receipts
+            await restarted.enqueue(replace(events[-1], text="changed")) == receipts[-1]
         )
-        assert rows("SELECT accepted_events FROM main_thread_daily_admission") == [
-            {"accepted_events": 200}
-        ]
+        assert len((await restarted.queue())["queue"]) == 201
 
     asyncio.run(check())
 
@@ -405,7 +376,6 @@ def test_admission_transaction_error_is_not_a_refusal():
             with pytest.raises(sqlite3.IntegrityError):
                 await main.enqueue(item)
             assert not rows("SELECT * FROM main_thread_events")
-            assert not rows("SELECT * FROM main_thread_daily_admission")
             db.execute("DROP TRIGGER fail_receipt")
         assert (await main.enqueue(item)).state == "accepted"
 
@@ -502,9 +472,6 @@ def test_joined_texts_are_one_turn_through_stop_restart_and_replay():
         follow = await main.enqueue(inbound("follow", stamp=1, channel="imessage"))
         web = await main.enqueue(inbound("web", stamp=2))
         later = await main.enqueue(inbound("later", stamp=3, channel="imessage"))
-        assert await main.will_join(follow.id) is True  # a web event ends it
-        assert await main.will_join(web.id) is False
-        assert await main.will_join(later.id) is False
         claimed = await main.claim_next()
         assert [event for event, _ in claimed.joined] == [follow.id]
         assert claimed.delivery_id == head.delivery_id
@@ -695,106 +662,6 @@ def test_claim_joins_consecutive_imessage_texts_without_hold():
     asyncio.run(asyncio.wait_for(check(), 10))
 
 
-def test_will_join_is_read_only_and_matches_claim_boundaries():
-    """NM-283 S1: will_join is read-only and matches claim_next boundaries,
-    existing joins, and active-head separation."""
-
-    async def check():
-        main = await MainThread.open()
-        await bind_fixture(main)
-        head = await main.enqueue(inbound("h", stamp=0, channel="imessage"))
-        f1 = await main.enqueue(inbound("f1", stamp=3, channel="imessage"))
-        f2 = await main.enqueue(inbound("f2", stamp=6, channel="imessage"))
-        other = await main.enqueue(
-            inbound("other", stamp=7, channel="imessage", route="other-chat")
-        )
-        after_other = await main.enqueue(
-            inbound("after-other", stamp=8, channel="imessage")
-        )
-
-        before_events = rows("SELECT id, state FROM main_thread_events ORDER BY seq")
-        before_joins = rows("SELECT event_id, head_id FROM main_thread_joins")
-
-        assert await main.will_join(head.id) is False
-        assert await main.will_join(f1.id) is True
-        assert await main.will_join(f2.id) is True
-        assert await main.will_join(other.id) is False
-        assert await main.will_join(after_other.id) is False
-        assert await main.will_join("unknown-event-id") is False
-
-        # Strictly read-only: no claim, join, or mutation.
-        assert rows("SELECT id, state FROM main_thread_events ORDER BY seq") == (
-            before_events
-        )
-        assert rows("SELECT event_id, head_id FROM main_thread_joins") == before_joins
-
-        # Once claimed, joined events still report True, while queued events
-        # behind the active head report False (even same-chat behind another
-        # queued event).
-        claimed = await main.claim_next()
-        assert claimed.id == head.id
-        other_follow = await main.enqueue(
-            inbound("other-follow", stamp=9, channel="imessage", route="other-chat")
-        )
-        assert await main.will_join(f1.id) is True
-        assert await main.will_join(f2.id) is True
-        assert await main.will_join(head.id) is False
-        assert await main.will_join(other.id) is False
-        assert await main.will_join(other_follow.id) is False
-        assert await main.will_join(after_other.id) is False
-
-        # Remains True while running and after completion.
-        await main.transition(head.id, "running")
-        assert await main.will_join(f1.id) is True
-        assert await main.will_join(other.id) is False
-        await main.transition(head.id, "completed", "completed")
-        assert await main.will_join(f1.id) is True
-
-        # With active cleared, other-chat head is followed by after_other (different chat)
-        # so after_other does not join, and other_follow is after that boundary.
-        assert await main.will_join(other.id) is False
-        assert await main.will_join(after_other.id) is False
-        assert await main.will_join(other_follow.id) is False
-
-        # Tapback boundary and tapback head never join.
-        await main.cancel(
-            other.id, channel="imessage", external_thread="other-chat", expect="queued"
-        )
-        await main.cancel(
-            other_follow.id,
-            channel="imessage",
-            external_thread="other-chat",
-            expect="queued",
-        )
-        tap = await main.enqueue(inbound("tapback-9", stamp=10, channel="imessage"))
-        behind_tap = await main.enqueue(
-            inbound("behind-tap", stamp=11, channel="imessage")
-        )
-        assert await main.will_join(after_other.id) is False
-        assert await main.will_join(tap.id) is False
-        assert await main.will_join(behind_tap.id) is False
-        assert await main.will_join(other.id) is False  # cancelled / non-queued
-
-        # Web head never joins iMessage follow-up.
-        await main.cancel(
-            after_other.id, channel="imessage", external_thread="owner", expect="queued"
-        )
-        await main.cancel(
-            tap.id, channel="imessage", external_thread="owner", expect="queued"
-        )
-        await main.cancel(
-            behind_tap.id, channel="imessage", external_thread="owner", expect="queued"
-        )
-        web = await main.enqueue(inbound("web-head", stamp=12, channel="web"))
-        behind_web = await main.enqueue(
-            inbound("behind-web", stamp=13, channel="imessage")
-        )
-        assert await main.will_join(web.id) is False
-        assert await main.will_join(behind_web.id) is False
-
-    asyncio.run(asyncio.wait_for(check(), 10))
-
-
 # NM-283 S2: dormant durable schemas, narrow helpers, and architecture gate
 
 
@@ -945,7 +812,6 @@ def test_nm283_s2_steer_reservation_and_fallback_without_stop():
             web.id,
             s3.id,
         ]
-        assert await main.will_join(s1.id) is False
 
         r2 = await main.reserve_steer(head.id)
         assert r2 is not None and r2.event_id == s2.id
@@ -1783,7 +1649,6 @@ def test_nm283_s3_deterministic_composite_projection_across_restart():
         # Restart + re-replay from stale cursor=None (simulating lost ack after
         # commit): must produce byte-identical transcript and single release.
         restarted = await MainThread.open()
-        stub_admission(restarted)
         with closing(connect("agent")) as db, transaction(db, write=True):
             db.execute("UPDATE main_thread_runner SET cursor=NULL")
         rep_again = _main_replay.completed_turns(

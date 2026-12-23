@@ -29,12 +29,9 @@ from nm_svc_agent.zeta_client import (
 # zeta b359b8892 protocol.py:301 (ZETA-522); a literal so base runs reach it.
 ABORT_EXPECTED = "abort_expected_delivery"
 from test_native_agent_main_thread import (
-    TEST_BUDGET,
-    TEST_WINDOW,
     budget_snapshot,
     inbound,
     rows,
-    stub_admission,
 )
 
 
@@ -79,8 +76,6 @@ class MainPeer:
         self.extra_features = list(MAIN_FEATURES)
         self.operations = {}
         self.create_duplicates = []
-        self.day = "2026-01-01"
-        self.tokens = 0
         self.streams = 0
         self.stream_seq = 0
         self.fault = None
@@ -233,7 +228,6 @@ class MainPeer:
                 assert params == {"scope": "effective"}
                 result = {"data": {"items": self.mcp_servers}}
             case "new_session" | "resume":
-                assert params["session_tree_budget_window"] == TEST_WINDOW
                 if method == "new_session":
                     identity = {
                         k: v
@@ -245,7 +239,6 @@ class MainPeer:
                     self.create_duplicates.append(prior is not identity)
                 else:
                     assert params["session_id"] == "root" and self.operations
-                assert params["session_tree_budget"] == TEST_BUDGET
                 result = {
                     "session": {
                         "session_id": "root",
@@ -253,22 +246,12 @@ class MainPeer:
                         "tool_allow": None,
                         "tool_deny": [],
                     },
-                    "session_tree_budget_window": budget_snapshot(
-                        self.tokens, day=self.day
-                    ),
                 }
                 if method == "new_session":
                     result["duplicate"] = self.create_duplicates[-1]
             case "project_init":
                 assert set(params) == {"directory"}
                 result = {"data": {"project_id": "p_main", "created": False}}
-            case "status":
-                assert params == {"session_id": "root"}
-                result = {
-                    "session_tree_budget_window": budget_snapshot(
-                        self.tokens, day=self.day
-                    )
-                }
             case "delivery_status":
                 assert set(params) == {"delivery_id"}
                 did = params["delivery_id"]
@@ -721,7 +704,6 @@ async def open_root(peer, path, main):
     await runner_for(main, path).run(until_idle())
     assert (await main.checkpoint())["session_id"] == "root"
     peer.calls.clear()
-    stub_admission(main)
 
 
 @pytest.mark.parametrize(
@@ -1782,12 +1764,12 @@ def test_envelope_retry_is_byte_identical_and_oversize_is_never_sent(tmp_path):
         with pytest.raises(ContextError) as refused:
             await within(main.enqueue(text_page))
         assert refused.value.code == "context_invalid", "page context is web-only"
-        admitted = rows("SELECT * FROM main_thread_daily_admission")
+        admitted = rows("SELECT * FROM main_thread_receipts")
         big = {"data": {"body": "x" * 16_384}, "label": "big"}
         with pytest.raises(ContextError) as refused:
             await within(main.enqueue(replace(inbound("big", stamp=2), context=big)))
         assert (refused.value.status, refused.value.code) == (413, "context_too_large")
-        assert rows("SELECT * FROM main_thread_daily_admission") == admitted
+        assert rows("SELECT * FROM main_thread_receipts") == admitted
         assert not rows(
             "SELECT id FROM main_thread_receipts WHERE external_message_id='big'"
         ), "nothing is admitted"
@@ -1874,73 +1856,70 @@ def test_abort_residual_race_cancels_a_wake(tmp_path):
     run_peer(tmp_path, test, StopPeer)
 
 
-@pytest.mark.parametrize("case", ["attach", "deadline", "lock-free"])
-def test_enqueue_never_waits_for_a_whole_run(tmp_path, monkeypatch, case):
-    """D1: admission uses the attaching controller, or refuses by a deadline."""
-
-    async def test(peer, path):
-        await open_root(peer, path, await MainThread.open())
-        main = await MainThread.open()  # real admission, not the stub
+def test_enqueue_does_not_wait_for_the_attaching_runner(tmp_path, monkeypatch):
+    async def check(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
         runner = runner_for(main, path)
-        reached, release, stop = asyncio.Event(), asyncio.Event(), asyncio.Event()
-        sent = asyncio.Event()
-        peer.on_send = lambda delivery: sent.set()
+        reached, release, stop, sent = (asyncio.Event() for _ in range(4))
+        peer.on_send = lambda _: sent.set()
         call = Client.call
 
         async def gated(client, method, **params):
-            if method == "resume" and case != "lock-free":
+            if method == "resume":
                 reached.set()
-                await asyncio.wait_for(release.wait(), 10)
+                await within(release.wait())
             return await call(client, method, **params)
 
         monkeypatch.setattr(Client, "call", gated)
-        if case == "deadline":
-            monkeypatch.setattr(zeta_client, "ENQUEUE_DEADLINE", 0.2)
         task = asyncio.create_task(runner.run(stop))
         try:
-            if case == "lock-free":
-                result = await asyncio.wait_for(
-                    asyncio.gather(
-                        runner.enqueue(inbound("during")), return_exceptions=True
-                    ),
-                    10,
-                )
-            else:
-                await asyncio.wait_for(reached.wait(), 10)
-                admission = asyncio.create_task(runner.enqueue(inbound("during")))
-                if case == "attach":
-                    await asyncio.sleep(0.05)
-                    assert not admission.done(), "waits for the attaching wake"
-                    release.set()
-                result = await asyncio.wait_for(
-                    asyncio.gather(admission, return_exceptions=True), 10
-                )
-            (receipt,) = result
-            if isinstance(receipt, Unavailable):
-                assert case != "attach"
-                assert receipt.cause == "engine_unavailable"
-                assert not rows("SELECT * FROM main_thread_receipts")
-            else:
-                assert case != "deadline" and receipt.state == "accepted"
-                if case == "attach":
-                    # One controller: the admission used the bound client.
-                    assert [m for m, _ in peer.calls].count("hello") == 1
-                # A stop set before the runner handles the wake leaves the
-                # event queued for the next run; wait for its send instead.
-                await asyncio.wait_for(sent.wait(), 10)
+            await within(reached.wait())
+            receipt = await within(runner.enqueue(inbound("during")))
+            assert receipt.state == "accepted"
+            assert not peer.sends
             release.set()
+            await within(sent.wait())
             stop.set()
-            await asyncio.wait_for(task, 10)
+            await within(task)
         finally:
             release.set()
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         await assert_runner_closed(peer, runner)
-        assert peer.sends == (
-            [] if isinstance(receipt, Unavailable) else [receipt.delivery_id]
-        )
+        assert peer.sends == [receipt.delivery_id]
 
-    run_peer(tmp_path, test, MainPeer)
+    run_peer(tmp_path, check, MainPeer)
+
+
+def test_new_root_keeps_running_after_old_token_budget(tmp_path):
+    class MeteredPeer(MainPeer):
+        tokens = 0
+        token_limit = None
+
+        def apply(self, method, params):
+            if method == "new_session":
+                policy = params.get("session_tree_budget_window", {})
+                self.token_limit = policy.get("token_limit")
+            if method == "send":
+                if self.token_limit is not None and self.tokens >= self.token_limit:
+                    return {"error": {"code": -32005}}
+                self.tokens += 5_100_000
+            return super().apply(method, params)
+
+    async def check(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        first = await main.enqueue(inbound("first"))
+        await runner_for(main, path).run(until_idle())
+        assert peer.tokens == 5_100_000
+        second = await main.enqueue(inbound("second"))
+        await runner_for(main, path).run(until_idle())
+        assert second.state == "accepted"
+        assert peer.sends == [first.delivery_id, second.delivery_id]
+        assert peer.token_limit is None
+
+    run_peer(tmp_path, check, MeteredPeer)
 
 
 def test_idle_wait_wakes_on_local_input_and_server_frames(tmp_path):
@@ -2561,8 +2540,6 @@ def test_restart_safe_create(tmp_path, monkeypatch, boundary):
         assert list(peer.operations) == [operation]
         assert peer.operations[operation] == {
             "operation_id": operation,
-            "session_tree_budget": TEST_BUDGET,
-            "session_tree_budget_window": TEST_WINDOW,
         }
         assert peer.create_duplicates == (
             [False, True] if boundary.startswith(("B3", "B4")) else [False]
@@ -2658,70 +2635,6 @@ def test_create_result_fails_closed(tmp_path, field, value):
     run_peer(tmp_path, test, BadCreate)
 
 
-@pytest.mark.parametrize(
-    "field",
-    [
-        "root_session_id",
-        "kind",
-        "starts_at",
-        "ends_at",
-        "updated_at",
-        "limits",
-        "used",
-        "remaining",
-        "warning_percents",
-        "next_warning_percent",
-        "in_flight",
-        "exhausted",
-        "state",
-        "alias",
-    ],
-)
-@pytest.mark.parametrize("rpc", ["new_session", "resume", "status"])
-def test_window_snapshot_fail_closed(tmp_path, rpc, field):
-    values = {
-        "root_session_id": "foreign",
-        "kind": "cumulative",
-        "starts_at": "2026-01-01",
-        "ends_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-01-01T00:00:00+01:00",
-        "limits": {"tokens": False},
-        "used": [],
-        "remaining": {},
-        "warning_percents": [80],
-        "next_warning_percent": True,
-        "in_flight": True,
-        "exhausted": ["tokens"],
-        "state": "warning",
-    }
-
-    class BudgetPeer(MainPeer):
-        def apply(self, method, params):
-            response = super().apply(method, params)
-            if method == rpc and self.release.is_set():
-                result = response["result"]
-                if field == "alias":
-                    result["session_tree_budget"] = result.pop(
-                        "session_tree_budget_window"
-                    )
-                else:
-                    result["session_tree_budget_window"][field] = values[field]
-            return response
-
-    async def test(peer, path):
-        main = await MainThread.open()
-        if rpc != "new_session":
-            await open_root(peer, path, main)
-        await main.enqueue(inbound("queued"))
-        peer.release.set()
-        await runner_for(main, path).run(until_idle())
-        assert (await main.checkpoint())["block"] == "budget_window_invalid"
-        assert not peer.sends
-        assert rows("SELECT state FROM main_thread_events") == [{"state": "queued"}]
-
-    run_peer(tmp_path, test, BudgetPeer)
-
-
 def budget_event_id(label):
     return hashlib.sha256(label.encode()).hexdigest()
 
@@ -2751,216 +2664,6 @@ def warning_row(identity, snapshot, percent):
         source_session_id="root:1",
         source_kind="background",
     )
-
-
-@pytest.mark.parametrize("delivery", ["live", "history-only"])
-def test_window_warnings_ordered_and_recovered(tmp_path, monkeypatch, delivery):
-    async def test(peer, path):
-        main = await MainThread.open()
-        await open_root(peer, path, main)
-        peer.running_turn = True
-        peer.tokens = 4_600_000
-        warnings = [
-            warning_row(f"threshold-{n}", budget_snapshot(peer.tokens), n)
-            for n in (70, 90)
-        ]
-        views = []
-
-        async def publish(_, kind, view):
-            if kind == "usage_warning":
-                views.append((view["id"], view["percent"]))
-
-        runner = runner_for(main, path, publish=publish)
-        received = asyncio.Event()
-        original = runner._wait_for_turn
-
-        async def waiting(*args):
-            received.set()
-            await original(*args)
-
-        monkeypatch.setattr(runner, "_wait_for_turn", waiting)
-        task = asyncio.create_task(runner.run(until_idle()))
-        try:
-            await asyncio.wait_for(received.wait(), 5)
-            peer.history.extend(warnings)
-            peer.running_turn = False
-            if delivery == "history-only":
-                peer.writer.close()
-            else:
-                # The 70 live frame can be lost; replay must still publish 70 first.
-                await peer.write(
-                    peer.writer,
-                    {
-                        "jsonrpc": "2.0",
-                        "method": "event",
-                        "params": {
-                            "session_id": "root",
-                            "stream_id": f"stream-{peer.streams}",
-                            "seq": 1,
-                            "event": warnings[1]["event"],
-                            "data": warnings[1]["data"],
-                        },
-                    },
-                )
-            await asyncio.wait_for(task, 5)
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        if delivery == "history-only":
-            assert not views
-            runner = runner_for(await MainThread.open(), path, publish=publish)
-        await runner.run(until_idle())
-        await runner.run(until_idle())
-        assert views == [
-            (budget_event_id("threshold-70"), 70),
-            (budget_event_id("threshold-90"), 90),
-        ]
-        assert len(await main.warnings()) == 2
-
-    run_peer(tmp_path, test, MainPeer)
-
-
-def test_budget_exhaustion_and_skipped_day_renewal(tmp_path):
-    async def test(peer, path):
-        main = await MainThread.open()
-        event = inbound("queued")
-        receipt = await main.enqueue(event)
-        runner = runner_for(main, path)
-        peer.tokens = 5_000_000
-        await runner.run(until_idle())
-        assert (await main.checkpoint())["block"] == "tree_budget_exhausted"
-        assert rows("SELECT state FROM main_thread_events") == [{"state": "queued"}]
-        refused = await runner.enqueue(inbound("blocked"))
-        assert refused.reason == "tree_budget_exhausted"
-        assert await runner.enqueue(event) == receipt
-        peer.day, peer.tokens = "2026-01-04", 0
-        peer.history.extend(
-            [
-                budget_row(
-                    "renewed",
-                    budget_snapshot(day=peer.day),
-                    "renewal",
-                    previous_window_id="2026-01-01",
-                    skipped_windows=2,
-                ),
-                warning_row(
-                    "late-90",
-                    budget_snapshot(5_100_000) | {"updated_at": "2026-01-04T00:00:00Z"},
-                    90,
-                ),
-            ]
-        )
-        assert (await runner.enqueue(inbound("next"))).state == "accepted"
-        await runner.run(until_idle())
-        checkpoint = await main.checkpoint()
-        assert (
-            checkpoint["block"] is None
-            and json.loads(checkpoint["budget_window"])["window_id"] == peer.day
-        )
-        assert len(peer.sends) == 2 and peer.sends[0] == receipt.delivery_id
-        # A late warning of a past window is stored but never republished.
-        assert rows("SELECT id FROM main_thread_warnings") == [
-            {"id": budget_event_id("late-90")}
-        ]
-        assert await main.warnings() == []
-
-    run_peer(tmp_path, test, MainPeer)
-
-
-def test_resume_budget_policy_conflict_keeps_root_and_queue(tmp_path):
-    class ConflictPeer(MainPeer):
-        def apply(self, method, params):
-            if method == "resume":
-                assert params["session_tree_budget_window"] == TEST_WINDOW
-                return {
-                    "error": {
-                        "code": -32005,
-                        "data": {
-                            "code": "session_tree_budget_window_conflict",
-                            "session_tree_budget": TEST_BUDGET,
-                            "session_tree_budget_window": None,
-                        },
-                    }
-                }
-            return super().apply(method, params)
-
-    async def test(peer, path):
-        main = await MainThread.open()
-        await open_root(peer, path, main)
-        await main.enqueue(inbound("queued"))
-        await runner_for(main, path).run(until_idle())
-        checkpoint = await main.checkpoint()
-        assert checkpoint["session_id"] == "root"
-        assert checkpoint["block"] == "session_tree_budget_window_conflict"
-        assert not peer.sends and not any(m == "new_session" for m, _ in peer.calls)
-
-    run_peer(tmp_path, test, ConflictPeer)
-
-
-@pytest.mark.parametrize("malformed", [False, True])
-def test_live_budget_refusal_blocks_queued_work(tmp_path, monkeypatch, malformed):
-    async def test(peer, path):
-        main = await MainThread.open()
-        await main.enqueue(inbound("waiting"))
-        runner = runner_for(main, path)
-        peer.running_turn = True
-        wait = runner._wait_for_turn
-
-        async def inject(client, session, stream, old_stream, active):
-            snapshot = budget_snapshot(
-                5_000_000, session="other" if malformed else "root"
-            )
-            await peer.write(
-                peer.writer,
-                {
-                    "jsonrpc": "2.0",
-                    "method": "event",
-                    "params": {
-                        "session_id": "root",
-                        "stream_id": stream,
-                        "seq": 1,
-                        "event": "error",
-                        "error": {"code": "session_tree_budget_exhausted"},
-                        "data": {"session_tree_budget_window": snapshot},
-                    },
-                },
-            )
-            await wait(client, session, stream, old_stream, active)
-
-        monkeypatch.setattr(runner, "_wait_for_turn", inject)
-        await asyncio.wait_for(runner.run(until_idle()), 5)
-        assert (await main.checkpoint())["block"] == (
-            "budget_window_invalid" if malformed else "tree_budget_exhausted"
-        )
-        assert rows("SELECT state FROM main_thread_events") == [{"state": "queued"}]
-        assert not peer.sends and not rows("SELECT * FROM main_thread_outbound")
-
-    run_peer(tmp_path, test, MainPeer)
-
-
-def test_bound_ingress_cap_and_duplicate_receipt(tmp_path):
-    async def test(peer, path):
-        main = await MainThread.open()
-        runner = runner_for(main, path)
-        await runner.run(until_idle())
-
-        # Use the real runner preflight for the boundary and duplicate retry.
-        async def observe(_):
-            return budget_snapshot()
-
-        for i in range(199):
-            await main.enqueue(inbound(str(i)), observe=observe)
-        event = inbound("200")
-        last = await runner.enqueue(event)
-        assert last.state == "accepted"
-        count = len(peer.calls)
-        assert await runner.enqueue(event) == last and len(peer.calls) == count
-        assert (await runner.enqueue(inbound("201"))).reason == "daily_event_limit"
-        assert rows("SELECT accepted_events FROM main_thread_daily_admission") == [
-            {"accepted_events": 200}
-        ]
-
-    run_peer(tmp_path, test, MainPeer)
 
 
 def test_live_reply_view_is_increments_and_skips_nested_tools(tmp_path):
@@ -4135,7 +3838,6 @@ def test_imessage_burst_three_texts_one_send_after_latest_deadline(tmp_path):
             ]
             assert linq.actions == [READ, READ, READ]
             assert linq.texts() == []
-            assert "notice_queued" not in adapter.status()["counts"]
 
             # Drain the turn's message() call: one fake-Linq reply.
             await adapter.drain()
@@ -4294,7 +3996,6 @@ def test_imessage_burst_restart_before_claim_is_exactly_once(tmp_path):
             ]
             assert linq.actions == [READ, READ, READ]
             assert linq.texts() == []
-            assert "notice_queued" not in adapter2.status()["counts"]
 
             await adapter2.drain()
             assert len(linq.posts) == 1
@@ -5272,14 +4973,8 @@ def test_imessage_running_turn_text_is_steered_into_one_composite_reply(
                 )
             )
 
-            # Immediate acknowledgements: 2 read receipts + 1 queued notice for follow-up.
             assert linq.actions == [READ, READ]
-            queued_posts = [
-                p
-                for p in linq.multipart_posts
-                if p[2] == [{"type": "text", "value": "queued behind current work"}]
-            ]
-            assert len(queued_posts) == 1
+            assert linq.multipart_posts == []
 
             # Enqueue boundary events behind running head: web, other chat, tapback.
             web_ev = await service.enqueue(inbound("web-later", stamp=10))
@@ -7198,7 +6893,6 @@ def test_history_paging_detached_same_id_approval_shadow_fails_closed(tmp_path):
         assert checkpoint["block"] == "reconciliation_invalid"
         assert checkpoint["cursor"] == prior_cursor
         assert len(rows("SELECT id FROM messages")) == prior_messages
-        assert await main.warnings() == []
 
     run_peer(tmp_path, test, MainPeer)
 
@@ -7283,7 +6977,6 @@ def test_history_paging_detached_shadow_at_page_start_fails_closed_after_paging(
         assert checkpoint["block"] == "reconciliation_invalid"
         assert checkpoint["cursor"] == prior_cursor
         assert len(rows("SELECT id FROM messages")) == prior_messages
-        assert await main.warnings() == []
 
     run_peer(tmp_path, test, MainPeer)
 
@@ -7397,7 +7090,6 @@ def test_history_paging_valid_adjacent_approval_lifecycle_group_across_pages(tmp
             )
         ]
         assert replies[-1] == "projected after group"
-        assert [w["percent"] for w in await main.warnings()] == [70]
 
     run_peer(tmp_path, test, MainPeer)
 

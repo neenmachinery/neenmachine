@@ -1,5 +1,5 @@
 import { type KeyboardEvent, type RefObject, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
-import { buttonStyle, Button, composing, focusLanding, Glyph, IconButton, Menu, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
+import { buttonStyle, Button, composing, focusLanding, Glyph, IconButton, Menu, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
 import { Link, useNavigate } from 'react-router'
 import type { ReactNode } from 'react'
 import { useAgentPageContext } from '../AgentContextRef'
@@ -12,7 +12,7 @@ import { AgentTools } from './AgentTools'
 import { AgentMemory } from './AgentMemory'
 import { AgentRequests } from './AgentRequests'
 import { AgentWatchers } from './AgentWatchers'
-import { type BlockKind, limitReached, readReasoning, readStep, type SearchHit, searchMain, type Warning } from './agentMainApi'
+import { type BlockKind, readReasoning, readStep, type SearchHit, searchMain } from './agentMainApi'
 import { MainQueue } from './MainQueue'
 import { AgentTranscript, scrollColumn } from './AgentTranscript'
 import { useResidentThread } from './MainThreadOwner'
@@ -20,9 +20,7 @@ import { type MainThread } from './useMainThread'
 
 // Step details and reasoning, read when a row opens.
 const readers = { step: readStep, reasoning: readReasoning }
-const metricLabel = (metric: string) => metric === 'events' ? 'messages' : metric
 const cause = ({ status }: MainThread) => status.state === 'blocked' ? status.cause : ''
-const resetNote = (thread: MainThread) => `${limitReached(cause(thread))}; resets at 00:00 UTC`
 const causeText: Record<string, string> = {
   stream_interrupted: 'connection lost',
   socket_unavailable: 'engine socket unavailable',
@@ -47,38 +45,16 @@ function status(thread: MainThread): { text: string; tone: 'neutral' | 'warn' | 
   if (!thread.conversationId) return thread.loadError ? { text: loadErrorText, tone: 'bad' } : { text: 'loading', tone: 'neutral' }
   if (kind === 'transport') return { text: `reconnecting (${causeLabel(cause(thread), 'transport')})`, tone: 'warn' }
   if (kind === 'configuration') return { text: `engine unavailable (${causeLabel(cause(thread), 'configuration')})`, tone: 'bad' }
-  if (kind === 'limit') return { text: resetNote(thread), tone: 'warn' }
   if (link === 'reconnecting') return { text: 'reconnecting (live updates)', tone: 'warn' }
   if (link === 'connecting') return { text: 'connecting', tone: 'neutral' }
   return { text: 'ready', tone: 'good' }
 }
 
-// Warnings of the budget window day and of today, newest percent per metric.
-function warningLines(warnings: Warning[]) {
-  const top = new Map<string, Warning>()
-  for (const row of warnings) if ((top.get(row.metric)?.percent ?? 0) < row.percent) top.set(row.metric, row)
-  return [...top.values()].map((row) => `${metricLabel(row.metric)} at ${row.percent}% of the daily limit (${row.day})`)
-}
-
-// What a block means for the reader: the consequence, then what still works.
-// A limit block shows no lower warnings: the limit is already reached.
 function blockDetail(kind: BlockKind) {
   return kind === 'transport' ? 'showing committed messages only. you can still send: a message waits here and retries until the agent takes it.'
-    : kind === 'configuration' ? 'sending is off until the engine configuration is fixed. queued messages stay queued and you can cancel them.'
-    : 'sending is off until the reset. queued messages stay queued.'
+    : 'sending is off until the engine configuration is fixed. queued messages stay queued and you can cancel them.'
 }
 
-// Usage warnings aligned to the transcript column; blocks state reason in the header badge and consequence in the composer.
-function Warnings({ thread }: { thread: MainThread }) {
-  if (thread.kind !== 'ready') return null
-  const lines = warningLines(thread.warnings)
-  if (!lines.length) return null
-  return <div className="mx-auto box-border w-full max-w-[46rem] shrink-0 px-gutter pt-[28px] pb-3 max-[700px]:pt-[18px] max-[700px]:pb-2 [.agent-dock_&]:pt-[18px] [.agent-dock_&]:pb-2">
-    <Note tone="warn" className="my-0! max-w-none! text-xs!"><p className="m-0">{lines.join('; ')}.</p></Note>
-  </div>
-}
-
-// Danger only for a configuration block; transport and limit blocks are warnings everywhere.
 const blockTone = (kind: BlockKind) => kind === 'configuration' ? 'danger' : 'warn'
 const toneText = { danger: 'text-danger', warn: 'text-orange' } as const
 
@@ -96,7 +72,7 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
   const loading = !thread.conversationId
   const { outgoing } = delivery
   const { context, removeContext } = useAgentPageContext()
-  const blocked = loading || kind === 'configuration' || kind === 'limit'
+  const blocked = loading || kind === 'configuration'
   const stopBusy = !!active && thread.queueBusy.has(active.event_id)
   const stopping = !!active && active.abort_requested
   // The turn whose stop write failed (keyed by event_id so a later turn never inherits it).
@@ -133,7 +109,7 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
       <label className="sr-only" htmlFor={id}>message to the main agent</label>
       <div className="flex items-end gap-[8px]">
         {/* Blocked: read-only, not disabled, so a kept draft can still be selected and copied. */}
-        <textarea id={id} ref={field} data-primitive="" rows={1} maxLength={8000} aria-describedby={hint} aria-disabled={blocked || undefined}
+        <textarea id={id} ref={field} data-primitive="" rows={1} aria-describedby={hint} aria-disabled={blocked || undefined}
           className="input box-border field-sizing-content min-w-0 flex-1 min-h-target-pointer max-h-[200px] resize-none overflow-auto rounded-control border-0 bg-transparent p-[8px] font-mono text-base focus-visible:outline-none aria-disabled:text-muted pointer-coarse:min-h-target-coarse [@media(max-width:700px)]:text-input-touch"
           placeholder={blocked ? 'sending is off' : 'write a message'} readOnly={blocked || !!outgoing}
           value={outgoing?.text ?? delivery.text} onChange={(event) => delivery.edit(event.target.value)}
@@ -299,7 +275,6 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
       : panel === 'requests' ? <AgentRequests onClose={close} /> : panel === 'improvements' ? <AgentImprovements onClose={close} /> : <>
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto_auto] [main_&]:min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(16rem,22rem)] [main_&]:min-[1100px]:grid-rows-[minmax(0,1fr)_auto]">
         <div className="flex min-h-0 min-w-0 flex-col">
-          <Warnings thread={thread} />
           {q ? <Search query={q} /> : thread.loadError && !conversation
             ? <ThreadState alert message={loadErrorText} />
             : !conversation ? <ThreadState message={loadingText} />

@@ -73,7 +73,6 @@ from test_native_agent_inbox import (
     poll_voice,
     transcriber,
 )
-from test_native_agent_main_thread import rows
 
 DOC_ID_RE = re.compile(r"^doc_[0-9a-f]{32}$")
 DOC_LINE_RE = re.compile(
@@ -430,7 +429,6 @@ def test_webhook_poll_crash_restart_and_completed_duplicates(tmp_path):
             assert event["text"] == (
                 f"(no text)\n[document received: {first_id}, processing locally]"
             )
-            assert len(rows("SELECT * FROM imessage_admission")) == 1
             # Third poll (already admitted) does not re-download from CDN.
             calls_before = len(cdn.calls)
             await restarted.poll()

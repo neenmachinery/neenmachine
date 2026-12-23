@@ -10,7 +10,7 @@ import stat
 import traceback
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from functools import partial
 from uuid import uuid4
 
@@ -19,11 +19,11 @@ from nm_core.agent import (
     FEATURES,
     MAIN_FEATURES,
     RESERVED_MCP_SERVER,
-    TOKEN_LIMIT,
     TOOL_TIMING,
     workspace_path,
 )
 from nm_core.config import data_dir
+from nm_core.cron import schedule_zone
 from nm_core.db import DatabaseBusy
 
 from . import (
@@ -68,96 +68,25 @@ RELAY_AUTHORITY = "trusted_assignment"
 # defaults `[memory] model` to a codex model; these must be in the pin's
 # zeta/models/catalog.py:PROVIDER_MODELS for the same provider.
 MEMORY_MODELS = {"claude": "claude-haiku-4-5", "codex": "gpt-5.6-luna"}
-ENQUEUE_DEADLINE = 5
-WINDOW = "session_tree_budget_window"
-WINDOW_CHANGED = "session_tree_budget_window_changed"
-WINDOW_LIMITS = {
-    "requests": 2**63 - 1,
-    "tokens": TOKEN_LIMIT,
-    "provider_turns": 2**63 - 1,
-}
-WINDOW_WARNINGS = (70, 90)
-# Largest live reply increment per view frame (one frame).
-DELTA_CHARS = 8000
+# Optional: an already-bound root may still have an immutable zeta window.
+# Remove these when the hosted zeta pin can clear that legacy window.
+LEGACY_WINDOW = "session_tree_budget_window"
+LEGACY_BUDGET_FEATURES = ("session_tree_budget_v1", "session_tree_budget_windows_v1")
+DELTA_CHARS = 8000  # largest live reply increment per frame
 
 
-def _require_budget_metrics(snapshot, limits):
-    used, remaining = snapshot["used"], snapshot["remaining"]
-    if (
-        snapshot["limits"] != limits
-        or set(used) != set(limits)
-        or set(remaining) != set(limits)
-        or any(
-            type(n) is not int or n < 0
-            for m in (snapshot["limits"], used, remaining)
-            for n in m.values()
-        )
-        or any(remaining[k] != max(0, limit - used[k]) for k, limit in limits.items())
-        or any(used[k] > limits[k] for k in ("requests", "provider_turns"))
-    ):
-        raise ValueError
-    return used
-
-
-def _utc_timestamp(value):
-    if not isinstance(value, str) or not re.fullmatch(
-        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)",
-        value,
-    ):
-        raise ValueError
-    return datetime.fromisoformat(value)
-
-
-def _window_snapshot(value, session):
-    try:
-        snapshot = value[WINDOW]
-        if "session_tree_budget" in value or set(snapshot) != {
-            "root_session_id",
-            "state",
-            "kind",
-            "window_id",
-            "starts_at",
-            "ends_at",
-            "warning_percents",
-            "limits",
-            "used",
-            "remaining",
-            "exhausted",
-            "in_flight",
-            "updated_at",
-            "next_warning_percent",
-        }:
-            raise ValueError
-        used = _require_budget_metrics(snapshot, WINDOW_LIMITS)
-        start, end, updated = (
-            _utc_timestamp(snapshot[k]) for k in ("starts_at", "ends_at", "updated_at")
-        )
-        exhausted = [k for k, n in WINDOW_LIMITS.items() if used[k] >= n]
-        percent = max(used[k] * 100 // n for k, n in WINDOW_LIMITS.items())
-        next_warning = next((p for p in WINDOW_WARNINGS if p > percent), None)
-        if (
-            snapshot["root_session_id"] != session
-            or snapshot["kind"] != "utc_day"
-            or snapshot["window_id"] != start.date().isoformat()
-            or start != datetime.combine(start.date(), datetime.min.time(), UTC)
-            or end != start + timedelta(days=1)
-            or updated < start  # Late settlements can update past the exclusive end.
-            or snapshot["warning_percents"] != list(WINDOW_WARNINGS)
-            or any(type(n) is not int for n in snapshot["warning_percents"])
-            or type(snapshot["in_flight"]) is not int
-            or not 0 <= snapshot["in_flight"] <= used["requests"]
-            or snapshot["exhausted"] != exhausted
-            or snapshot["state"]
-            != ("exhausted" if exhausted else "warning" if percent >= 70 else "active")
-            or snapshot["next_warning_percent"] != next_warning
-            or type(snapshot["next_warning_percent"]) is not type(next_warning)
-        ):
-            raise ValueError
-    except ValueError, TypeError, KeyError, AttributeError, OverflowError:
-        raise Unavailable(
-            "invalid tree budget snapshot", "budget_window_invalid"
-        ) from None
-    return snapshot
+def _legacy_usage_notice(data):
+    snapshot = data.get(LEGACY_WINDOW) if isinstance(data, dict) else None
+    reset = (
+        accounts.timestamp(snapshot.get("ends_at"))
+        if isinstance(snapshot, dict)
+        else None
+    )
+    if reset:
+        local = datetime.fromisoformat(reset).astimezone(schedule_zone())
+        clock = local.strftime("%I:%M" if local.minute else "%I").lstrip("0")
+        return f"out of usage until {clock}{'am' if local.hour < 12 else 'pm'}"
+    return "out of usage; no reset time available"
 
 
 def _lacks_full_toolset(metadata):
@@ -172,67 +101,6 @@ def _lacks_full_toolset(metadata):
         or bool(metadata.get("tool_deny"))
         or bool(metadata.get("tool_allow_layers"))
     )
-
-
-def _window_event(data, session):
-    snapshot = _window_snapshot(data, session)
-    try:
-        transition, identity, day = (
-            data[k] for k in ("transition", "event_id", "window_id")
-        )
-        if (
-            not isinstance(identity, str)
-            or not re.fullmatch(r"[0-9a-f]{64}", identity)
-            or day != snapshot["window_id"]
-        ):
-            raise ValueError
-        extra = set(data) - {"transition", "event_id", "window_id", WINDOW}
-        if transition == "renewal":
-            previous = data["previous_window_id"]
-            delta = (
-                datetime.fromisoformat(day) - datetime.fromisoformat(previous)
-            ).days
-            if (
-                extra != {"previous_window_id", "skipped_windows"}
-                or delta < 1
-                or previous != datetime.fromisoformat(previous).date().isoformat()
-                or type(data["skipped_windows"]) is not int
-                or data["skipped_windows"] != delta - 1
-                or any(snapshot["used"].values())
-                or snapshot["in_flight"]
-                or snapshot["updated_at"][:10] != day
-            ):
-                raise ValueError
-            return snapshot, None
-        metric, source, kind = (
-            data[k] for k in ("metric", "source_session_id", "source_kind")
-        )
-        if (
-            metric not in WINDOW_LIMITS
-            or not isinstance(source, str)
-            or not re.fullmatch(r"[A-Za-z0-9_:-]{1,128}", source)
-            or kind
-            not in ("foreground", "background", "notification", "compaction", "memory")
-        ):
-            raise ValueError
-        fields = {"metric", "source_session_id", "source_kind"}
-        if transition == "warning" and extra == fields | {"threshold_percent"}:
-            percent = data["threshold_percent"]
-            if (
-                type(percent) is int
-                and percent in WINDOW_WARNINGS
-                and snapshot["used"][metric] * 100 >= WINDOW_LIMITS[metric] * percent
-            ):
-                return snapshot, (identity, metric, day, percent)
-        if (
-            transition == "exhausted"
-            and extra == fields
-            and metric in snapshot["exhausted"]
-        ):
-            return snapshot, None
-    except ValueError, TypeError, KeyError:
-        pass
-    raise Unavailable("invalid budget window event", "budget_window_invalid")
 
 
 class Unavailable(Exception):
@@ -453,7 +321,9 @@ def _history_gap(exc):
 async def negotiate(client):
     required = (*FEATURES, *MAIN_FEATURES)
     info = await client.call(
-        "hello", protocol_version="1.2", features=(*required, ABORT_EXPECTED)
+        "hello",
+        protocol_version="1.2",
+        features=(*required, ABORT_EXPECTED, *LEGACY_BUDGET_FEATURES),
     )
     upgrade = info.get("storage_upgrade")
     if isinstance(upgrade, dict) and TOOL_TIMING in (
@@ -589,7 +459,6 @@ class MainThreadRunner:
         self.last_reconnect_at = None
         self.tools = tools
         self.revision = revision
-        self._published_warnings = set()
         self.lock = asyncio.Lock()
         self._publish = publish
         self._published_message = 0
@@ -722,10 +591,6 @@ class MainThreadRunner:
                 seq = value.pop("seq")
                 await self._publish_view("message", value)
                 self._published_message = seq
-        for warning in await self.thread.warnings():
-            if warning["id"] not in self._published_warnings:
-                await self._publish_view("usage_warning", warning)
-                self._published_warnings.add(warning["id"])
         if status and status["id"] != self._published_status:
             identity = status["id"]
             await self._publish_view("runner_status", status)
@@ -862,7 +727,7 @@ class MainThreadRunner:
     async def _run_bound(self, client, stop):
         """Serve one attachment; True when the main thread moved to a new root."""
         self._live_turn = None
-        session, restricted = await self._create_or_resume(client, attach_tools=True)
+        session, restricted = await self._create_or_resume(client)
         self._client = client
         settings_synced = False
         self.wake.clear()
@@ -1037,6 +902,16 @@ class MainThreadRunner:
             )
             self._live_turn = turn if owned and isinstance(turn, str) else None
         elif event in ("agent_end", "error", "turn_aborted"):
+            error = frame.get("error")
+            if (
+                self._live_turn
+                and event == "error"
+                and isinstance(error, dict)
+                and error.get("code") == "session_tree_budget_exhausted"
+            ):
+                self._usage_limits[self._live_turn] = UsageLimit(
+                    _legacy_usage_notice(data), None
+                )
             self._live_turn = None
         elif event == "account_limit" and self._live_turn and isinstance(data, dict):
             alternative = data.get("alternative")
@@ -1051,30 +926,18 @@ class MainThreadRunner:
                 accounts.limit_notice(data), alternative
             )
 
-    async def _create_or_resume(self, client, *, attach_tools):
+    async def _create_or_resume(self, client):
         checkpoint = await self.thread.checkpoint()
         session = checkpoint["session_id"]
-        params = {
-            "session_tree_budget": dict(
-                zip(
-                    ("request_limit", "token_limit", "provider_turn_limit"),
-                    WINDOW_LIMITS.values(),
-                    strict=True,
-                )
-            ),
-            WINDOW: {"kind": "utc_day", "warning_percents": list(WINDOW_WARNINGS)},
-        }
-        if attach_tools and self.tools:
+        params = {}
+        if self.tools:
             params["mcp_bindings"] = self.tools.begin_main(
                 self.thread.conversation_id, self._mutate
             )
         operation = checkpoint["operation_id"]
         try:
             if session:
-                if attach_tools:
-                    client.observe_frame = lambda frame: self._observe_limit(
-                        session, frame
-                    )
+                client.observe_frame = lambda frame: self._observe_limit(session, frame)
                 result = await client.call("resume", session_id=session, **params)
             else:
                 if (
@@ -1088,11 +951,6 @@ class MainThreadRunner:
                 )
         except Rejected as exc:
             code = exc.safe_code
-            if session and (exc.code, code) == (
-                -32005,
-                "session_tree_budget_window_conflict",
-            ):
-                raise Unavailable("immutable budget disagrees", code) from None
             if not session and (exc.code, code) in {
                 (-32005, "new_session_operation_conflict"),
                 (-32005, "new_session_operation_collision"),
@@ -1115,7 +973,6 @@ class MainThreadRunner:
             or ("attached" in result and result["attached"] != "live_turn")
         ):
             raise Unavailable("invalid root attachment", "root_attachment_invalid")
-        snapshot = _window_snapshot(result, identity)
         restricted = _lacks_full_toolset(result["session"])
         if not session:
             if restricted:
@@ -1128,61 +985,14 @@ class MainThreadRunner:
                     "new root lacks the full toolset", "session_tools_restricted"
                 )
             await self.thread.bind_session(operation, identity)
-        await self.thread.observe_window(snapshot)
-        if attach_tools and not session:
+        if not session:
             client.observe_frame = lambda frame: self._observe_limit(identity, frame)
         return identity, restricted
 
     async def enqueue(self, event):
-        """Admit with fresh status from the bound root, sharing its controller.
-
-        Never waits longer than ENQUEUE_DEADLINE for the controller: on a
-        deadline or a lost connection nothing is admitted and Unavailable
-        names `engine_unavailable`, which a caller may retry.
-        """
-
-        async def observe(session):
-            try:
-                return await asyncio.wait_for(fresh(session), ENQUEUE_DEADLINE)
-            except TimeoutError:
-                raise Unavailable("engine unavailable", "engine_unavailable") from None
-            except Unavailable as exc:
-                if exc.cause in ("stream_interrupted", "socket_unavailable"):
-                    raise Unavailable(
-                        "engine unavailable", "engine_unavailable"
-                    ) from None
-                raise
-
-        async def fresh(session):
-            if self._client is None and self.lock.locked():
-                # A wake is connecting; use its controller once it attaches.
-                await self.attached.wait()
-            if (client := self._client) is not None:
-                return await self._status_window(client, session)
-            # Losing this lock to a new wake ends in the deadline, never a wait
-            # for a whole run.
-            async with self.lock:
-                client = await Client.connect(self.path)
-                try:
-                    self._conditional_abort = await negotiate(client)
-                    if (await self._create_or_resume(client, attach_tools=False))[
-                        0
-                    ] != session:
-                        raise ThreadInvariant("admission session changed")
-                    return await self._status_window(client, session)
-                finally:
-                    await client.close()
-
-        receipt = await self.thread.enqueue(event, observe=observe)
-        if receipt.state == "accepted":
-            self.wake.set()
+        receipt = await self.thread.enqueue(event)
+        self.wake.set()
         return receipt
-
-    @staticmethod
-    async def _status_window(client, session):
-        return _window_snapshot(
-            await client.call("status", session_id=session), session
-        )
 
     def _discard_previous_frames(self, client):
         # The next authoritative snapshot replaces these frames, including any
@@ -1398,13 +1208,6 @@ class MainThreadRunner:
             else None
         )
         self._uncertain_stop = False
-        await self.thread.budget_events(
-            [
-                _window_event(row["data"], session)
-                for row in rows
-                if row.get("event") == WINDOW_CHANGED
-            ]
-        )
         self._track_foreground(None, active, replay=foreground)
         # The open tail's committed thinking: the live reasoning ids go on from it.
         turn_id = (
@@ -1497,10 +1300,6 @@ class MainThreadRunner:
                 raise Unavailable("invalid decision reply")
 
     async def _dispatch_next(self, client, session, outcome):
-        snapshot = await self._status_window(client, session)
-        reason = await self.thread.observe_window(snapshot)
-        if reason:
-            raise Unavailable("tree budget does not admit a new delivery", reason)
         current = await self.thread.active()
         if current and outcome != "unknown":
             raise ThreadInvariant("idle delivery has no durable terminal")
@@ -1640,18 +1439,6 @@ class MainThreadRunner:
             await self._record_compaction(session, frame)
         elif event in ("agent_end", "error", "turn_aborted"):
             self._compaction_start = None
-        if event == WINDOW_CHANGED:
-            # Publish crossings in durable history order, including missing live frames.
-            _window_event(frame["data"], session)
-        if (
-            event == "error"
-            and frame.get("error", {}).get("code") == "session_tree_budget_exhausted"
-        ):
-            snapshot = _window_snapshot(frame.get("data"), session)
-            if snapshot["state"] != "exhausted":
-                raise Unavailable("invalid budget refusal", "budget_window_invalid")
-            await self.thread.observe_window(snapshot)
-            raise Unavailable("tree budget refused work", "tree_budget_exhausted")
 
     async def _record_compaction(self, session, frame):
         started_at = (
@@ -2046,8 +1833,6 @@ class MainThreadRunner:
             event = frame["event"]
             proven = self._track_foreground(frame, active)
             await self._publish_live(session, stream, frame)
-            if event == WINDOW_CHANGED:
-                return  # Publish from ordered durable history, even mid-turn.
             # Replay denies an approval request (_deny_approvals).
             if event in ("agent_end", "error", "turn_aborted", "approval_request"):
                 return

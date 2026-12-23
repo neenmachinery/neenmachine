@@ -16,7 +16,7 @@ texts in), for exactly one allowlisted direct sender.
 
 Private values (the API key, the line number, the allowed sender, chat ids, message
 ids, and message bodies) never appear in a repr, an exception, a log line, or the
-`check` output. Logs carry metadata only; use `sender_digest` to correlate a sender.
+`check` output. Logs carry metadata only.
 
 `python -m nm_svc_agent.imessage check` and `subscriptions` are GET-only: their
 client cannot send. `subscribe PUBLIC_URL` creates the one webhook subscription.
@@ -235,7 +235,6 @@ class Inbound:
 
     message_id: str
     chat_id: str
-    sender: str
     created_at: datetime
     sent_at: datetime | None
     text: str
@@ -397,7 +396,6 @@ def inbound(record: object, chat_id: str, allowlist: frozenset[str]) -> Inbound 
     return Inbound(
         message_id,
         chat_id,
-        sender,
         created_at,
         sent_at,
         text,
@@ -659,11 +657,6 @@ def build_multipart_message_body(
     if reply_to is not None:
         message["reply_to"] = {"message_id": reply_to}
     return {"message": message}
-
-
-def sender_digest(sender: str, key: bytes) -> str:
-    """A keyed digest of a sender for logs and status, never the sender itself."""
-    return "s-" + hmac.new(key, sender.encode(), "sha256").hexdigest()[:16]
 
 
 def _reply_to(out) -> str | None:
@@ -1264,7 +1257,6 @@ DELIVERED = frozenset({"delivered", "received", "read"})
 CHECK_GONE = frozenset({"not_found", "malformed", "too_large", "invalid"})
 DELIVERY_NOTICE = "imessage delivery failed: {}"
 NOTICE_PREVIEW = 80
-HOUR_LIMIT, DAY_LIMIT = 30, 50
 TYPING_REFRESH = timedelta(seconds=60)  # Linq shows typing for about 85-90 s
 # Every queued iMessage text head debounces BURST_DEBOUNCE after the latest
 # consecutive same-chat non-tapback text; the sender's typing webhook extends
@@ -1282,17 +1274,13 @@ BURST_DEBOUNCE = timedelta(seconds=3)  # quiet gap after the latest burst text
 SENDER_TYPING_TTL = timedelta(seconds=30)  # a start without refresh expires
 HOLD_MAX = timedelta(seconds=20)  # whole base+typing clamp from head.sent_at
 COSMETIC_QUEUE = 16
-MAX_INBOUND_UNITS = 8000
 PRESENTATION = Presentation(
     format="plain_text", verbosity="short", max_chunk_chars=CHUNK_UNITS
 )
 # One fixed text per triggering message. `stop` records a stop that acted: the
 # turn's projection sends its fixed stop notice, so this sends nothing.
 NOTICES = {
-    "queued": "queued behind current work",
-    "limit": "message limit reached; try again later",
     "attachment": "text only for now; please send it as text",
-    "too_long": "that message is too long; please send a shorter one",
     "nothing_running": "nothing is running",
     "stop": None,
 }
@@ -1339,11 +1327,9 @@ _COUNT_KEYS = {
     "dropped",
     "gaps",
     "hints_dropped",
-    "limited",
     "link_refused",
     "media_delete_failed",
     "outbound_sent",
-    "refused",
     "typing_held",
     "typing_ignored",
     "typing_started",
@@ -1353,8 +1339,7 @@ _COUNT_KEYS = {
 _STATUS_COUNT_CAP = 2**31 - 1
 
 _ADAPTER_SCHEMA = (
-    # The digest key is the adapter's own random key, independent of the API key,
-    # so a key rotation keeps every digest (and the D9 counts) stable.
+    # The digest key is independent of the API key, so rotation keeps digests stable.
     """CREATE TABLE IF NOT EXISTS imessage_state (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         digest_key BLOB NOT NULL, enabled_at TEXT NOT NULL
@@ -1363,15 +1348,6 @@ _ADAPTER_SCHEMA = (
         external_thread TEXT PRIMARY KEY, floor_at TEXT NOT NULL,
         latest_created_at TEXT, latest_message_id TEXT, latest_stop_at TEXT,
         last_success_at TEXT, retry_at TEXT, retry_delay_seconds INTEGER
-    )""",
-    """CREATE TABLE IF NOT EXISTS imessage_admission (
-        external_message_id TEXT PRIMARY KEY, sender_digest TEXT NOT NULL,
-        accepted_at TEXT NOT NULL
-    )""",
-    """CREATE INDEX IF NOT EXISTS imessage_admission_window
-        ON imessage_admission(sender_digest, accepted_at)""",
-    """CREATE TABLE IF NOT EXISTS imessage_limit_notice (
-        sender_digest TEXT PRIMARY KEY, reserved_at TEXT NOT NULL
     )""",
     """CREATE TABLE IF NOT EXISTS imessage_notices (
         external_message_id TEXT PRIMARY KEY, kind TEXT NOT NULL, sent_at TEXT
@@ -1446,44 +1422,6 @@ def _sync(db, thread, floor):
         db.execute(
             "SELECT * FROM imessage_sync WHERE external_thread=?", (thread,)
         ).fetchone()
-    )
-
-
-def _admit(db, message, sender, now):
-    """D9: count and admit once, or refuse."""
-    if db.execute(
-        "SELECT 1 FROM imessage_admission WHERE external_message_id=?", (message,)
-    ).fetchone():
-        return True
-    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    hour, today = db.execute(
-        """SELECT count(*) FILTER (WHERE accepted_at>?), count(*) FILTER (WHERE accepted_at>=?)
-        FROM imessage_admission WHERE sender_digest=?""",
-        (_iso(now - timedelta(hours=1)), _iso(day), sender),
-    ).fetchone()
-    if hour >= HOUR_LIMIT or today >= DAY_LIMIT:
-        return False
-    db.execute(
-        "INSERT INTO imessage_admission VALUES (?,?,?)", (message, sender, _iso(now))
-    )
-    return True
-
-
-def _reserve_limit_notice(db, message, sender, now):
-    stamp = _iso(now)
-    # Mark every refusal terminal, even when its text is suppressed. Reserve
-    # before sending so a lost response or restart cannot choose a second text.
-    if not db.execute(
-        "INSERT OR IGNORE INTO imessage_notices VALUES (?,'limit',?)", (message, stamp)
-    ).rowcount:
-        return False
-    return bool(
-        db.execute(
-            """INSERT INTO imessage_limit_notice VALUES (?,?)
-        ON CONFLICT(sender_digest) DO UPDATE SET reserved_at=excluded.reserved_at
-        WHERE imessage_limit_notice.reserved_at<=?""",
-            (sender, stamp, _iso(now - timedelta(hours=1))),
-        ).rowcount
     )
 
 
@@ -2128,8 +2066,6 @@ class IMessageAdapter:
         elif kind == "conversational_stop":
             stopped = await self._stop(chat)
             await self._notice(chat, digest, "stop" if stopped else "nothing_running")
-        elif utf16_units(message.text) > MAX_INBOUND_UNITS:
-            await self._notice(chat, digest, "too_long")
         else:
             await self._admit(chat, digest, message)
 
@@ -2144,7 +2080,7 @@ class IMessageAdapter:
         if (
             notice is not None
             and notice["sent_at"] is None
-            and notice["kind"] != "limit"
+            and notice["kind"] in NOTICES
         ):
             await self._send_notice(chat, digest, notice["kind"])
         return notice is not None
@@ -2195,7 +2131,6 @@ class IMessageAdapter:
         message = Inbound(
             f"{tapback.EVENT_PREFIX}{digest}",
             chat,
-            tap.sender,
             now,
             None,
             tap.text(),
@@ -2205,17 +2140,11 @@ class IMessageAdapter:
 
     async def _admit(self, chat, digest, message, closing=False):
         """Admit one message. `closing` (shutdown, Linq closed) sends nothing:
-        no reply line, limit notice, or queued notice."""
+        no reply line or read receipt."""
         route = ("imessage", chat, message.message_id)
         thread = self.service.thread
         if await thread._db(lambda db: _receipt(db, route)):
             return  # decided in an earlier pass
-        sender = sender_digest(message.sender, self._key)
-        if not await self._db(lambda db: _admit(db, digest, sender, self._now()), True):
-            self._counts["limited"] += 1
-            if not closing:
-                await self._limit_notice(chat, digest, sender)
-            return
         text = message.text
         if message.media:
             lines = await self._media_lines(chat, digest, message)
@@ -2235,30 +2164,16 @@ class IMessageAdapter:
             presentation=PRESENTATION,
         )
         try:
-            receipt = await self.service.enqueue(event)
+            await self.service.enqueue(event)
         except Unavailable:
             raise _Halt("engine_unavailable") from None
         except ThreadInvariant:
             raise _Halt("admission_invalid") from None
         self._voices.pop(digest, None)
-        if receipt.state != "accepted":
-            _LOG.info("imessage refused by core reason=%s", receipt.reason)
-            self._counts["refused"] += 1
-            if not closing:
-                await self._limit_notice(chat, digest, sender)
-            return
         self._counts["accepted"] += 1
         if closing:
             return
         self._cosmetics.put(chat, "read")
-        state = await thread.queue()
-        waiting = next((i for i in state["queue"] if i["event_id"] == receipt.id), None)
-        if (
-            waiting
-            and (waiting["position"] > 1 or state["active"] is not None)
-            or (waiting is None and await thread.is_steer(receipt.id))
-        ) and not await thread.will_join(receipt.id):
-            await self._notice(chat, digest, "queued")
 
     async def _media_lines(self, chat, digest, message) -> list[str]:
         """Save or vault a message's media; one event line per part.
@@ -2344,12 +2259,6 @@ class IMessageAdapter:
         return bool(result.cancelled_queued or result.stopped_heads)
 
     # notices and outbound
-
-    async def _limit_notice(self, chat, digest, sender):
-        if await self._db(
-            lambda db: _reserve_limit_notice(db, digest, sender, self._now()), True
-        ):
-            await self._send_notice(chat, digest, "limit")
 
     async def _notice(self, chat, digest, kind):
         await self._db(

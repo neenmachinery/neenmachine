@@ -48,7 +48,7 @@ async function verify(browser, name, width, colorScheme) {
   const status = { engine: 'ready', zeta_revision: '0123456789abcdef', protocol_version: '1.2',
     capabilities: ['account_list_idle_v1', 'send_host_context'], last_reconnect_at: now, degraded_cause: null,
     resident: { controllers: 1, controller_limit: 1, sessions: 1, session_limit: 1 },
-    limits: { rate: { used: 3, limit: 20 }, daily: { requests: 200, request_limit: 200, tokens: 184200, token_limit: 1000000, reset_at: now, blocked: true } } }
+    }
   const accounts = () => [
     ...(!removed ? [{ id: 'codex:main', label: 'primary', available: true, current: !selected, default: true, usage: { freshness: 'now',
       snapshot: { captured_at: now, windows: [{ kind: 'primary', used_percent: 22, window_minutes: 10080, resets_at: now }], model_windows: [] } } }] : []),
@@ -89,7 +89,7 @@ async function verify(browser, name, width, colorScheme) {
         if (error) return reply({ code: error, detail: callback }, error === 'login_not_pending' ? 409 : 422)
         login = 'succeeded'; return reply({ state: 'pending' }, 202)
       case '/agent/api/main/messages':
-        sends++; return reply({ code: 'rate_limited' }, 429)
+        sends++; return reply({ code: 'engine_unavailable' }, 503)
       default: return reply({ items: [], events: [], sources: [], services: [], next: null })
     }
   })
@@ -133,19 +133,18 @@ async function verify(browser, name, width, colorScheme) {
     const message = page.getByRole('textbox', { name: 'message to the main agent', exact: true })
     await message.fill('preserve this draft')
     await press(button(page, 'send message'))
-    await page.getByText(/too many messages in a minute/).waitFor()
+    await page.getByText(/sending is off: the engine is unavailable/).waitFor()
     assert.equal(await message.inputValue(), 'preserve this draft')
     const opener = page.getByRole('button', { name: /^accounts and limits/ })
     async function openAccounts() { await press(opener) }
     await openAccounts()
-    await dialog.getByText('3 of 20 this minute', { exact: true }).waitFor()
     await dialog.getByRole('button', { name: 'sign in again to work', exact: true }).waitFor()
     await dialog.getByText('7-day usage window', { exact: true }).first().waitFor()
     assert.doesNotMatch(await dialog.innerText(), /168 hr/)
     const meters = dialog.locator('[role=meter]')
     await dialog.getByText('Sonnet 7-day usage window', { exact: true }).waitFor()
     for (const [i, percent, token] of [[0, 22, '--color-positive'], [1, 80, '--color-orange'], [2, 95, '--color-danger'],
-      [3, 100, '--color-danger'], [4, 100, '--color-danger'], [5, 18.42, '--color-positive'], [6, 15, '--color-positive']]) {
+      [3, 100, '--color-danger']]) {
       await checkMeter(meters.nth(i), percent, token)
     }
     const diagnostics = dialog.locator('summary').filter({ hasText: 'Engine diagnostics' })
