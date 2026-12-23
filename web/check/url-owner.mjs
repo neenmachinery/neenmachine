@@ -6,8 +6,9 @@
 // - L: a sidebar link clicked while a write is pending lands on the link; Back returns to the page, not overwritten.
 // - R: a row clicked 80 or 200 ms after typing (0 or +220 ms latency) keeps both the search and the opened row,
 //   in one new entry; Back shows the list as it was. Pages opens its reader, and Back keeps the search.
-// - F: opening an artifact folder does not carry the top-level query. On desktop test a pending query; on the phone,
-//   where the modal covers the folder until dismissal, clear the disclosed search and then open the folder.
+// - F: opening an artifact folder does not carry the top-level query. On desktop test a pending query (flushed to the
+//   left entry and restored on Back); on the phone, where the modal covers the folder until dismissal, clear the
+//   disclosed search and then open the folder.
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
@@ -384,7 +385,9 @@ try {
           await back()
           await wait(latency + 800)
           const box2 = await (await box('artifacts')).inputValue().catch(() => 'no box')
-          if (here() !== entries.at(-1) || box2 !== '') problems.push(`Back showed ${here()} with box "${box2}", not ${entries.at(-1)}`)
+          const expectedBack = touch ? entries.at(-1) : `${entries.at(-1)}?q=ticket`
+          const expectedBox = touch ? '' : 'ticket'
+          if (here() !== expectedBack || box2 !== expectedBox) problems.push(`Back showed ${here()} with box "${box2}", not ${expectedBack} with "${expectedBox}"`)
           return problems.join('; ') || 'ok'
         }
         const rowOf = {

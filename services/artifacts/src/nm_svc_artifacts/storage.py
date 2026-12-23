@@ -953,6 +953,67 @@ class Storage:
             )
         return folder
 
+    def _list_folders(
+        self,
+        q: str,
+        folder_id: str | None,
+        everywhere: bool,
+        exclude: str | None,
+        publishable: bool,
+    ) -> list[dict]:
+        if not q:
+            if everywhere:
+                return []
+            return [
+                dict(row)
+                for row in self.db.execute(
+                    f"SELECT {_FOLDER_COLUMNS} FROM folders WHERE parent_id IS ? AND deleted_at IS NULL ORDER BY casefold(name), name",
+                    (folder_id,),
+                )
+            ]
+        if publishable:
+            return []
+        clauses, params = ["deleted_at IS NULL"], []
+        if not everywhere:
+            clauses.append("parent_id IS ?")
+            params.append(folder_id)
+        if exclude is not None:
+            clauses.append(
+                "id NOT IN (WITH RECURSIVE tree(id) AS ("
+                "SELECT ? UNION ALL SELECT f.id FROM folders f JOIN tree ON f.parent_id = tree.id"
+                ") SELECT id FROM tree)"
+            )
+            params.append(exclude)
+        clauses.append("casefold(name) LIKE ? ESCAPE '\\'")
+        params.append(_like(q))
+        where = "WHERE " + " AND ".join(clauses)
+        return [
+            dict(row)
+            for row in self.db.execute(
+                f"SELECT {_FOLDER_COLUMNS} FROM folders {where} ORDER BY casefold(name), name",
+                params,
+            )
+        ]
+
+    def _attach_folder_paths(
+        self,
+        folders: list[dict],
+        files: list[dict],
+        folder_id: str | None,
+        path: list[dict],
+    ) -> None:
+        paths = {folder_id: path}
+
+        def path_for(target_id: str | None):
+            if target_id not in paths:
+                paths[target_id] = self._folder_path(target_id)
+            return paths[target_id]
+
+        for row in folders:
+            row["folder_path"] = path_for(row["parent_id"])
+        for row in files:
+            row["folder_path"] = path_for(row["folder_id"])
+
     def list(
         self,
         q: str,
@@ -967,19 +1028,9 @@ class Storage:
         path = self._folder_path(folder_id)
         if exclude is not None:
             self.get_folder(exclude)
-        folders = (
-            []
-            if everywhere
-            else [
-                dict(row)
-                for row in self.db.execute(
-                    f"SELECT {_FOLDER_COLUMNS} FROM folders WHERE parent_id IS ? AND deleted_at IS NULL ORDER BY casefold(name), name",
-                    (folder_id,),
-                )
-            ]
-        )
         if "\0" in q:
-            return [], 0, folders, path
+            return [], 0, [], path
+        folders = self._list_folders(q, folder_id, everywhere, exclude, publishable)
         clauses, params = ["deleted_at IS NULL"], []
         # An omitted folder keeps the flat feed used by activity and older clients.
         scoped = folder is not None and not everywhere
@@ -1015,12 +1066,7 @@ class Storage:
             )
         ]
         if everywhere:
-            paths = {folder_id: path}
-            for row in rows:
-                id = row["folder_id"]
-                if id not in paths:
-                    paths[id] = self._folder_path(id)
-                row["folder_path"] = paths[id]
+            self._attach_folder_paths(folders, rows, folder_id, path)
         return rows, total, folders, path
 
     def move_file(self, id: str, folder_id: str | None):

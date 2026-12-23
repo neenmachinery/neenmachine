@@ -45,11 +45,15 @@ type Page = [ListingKey, Read<ListingPayload>]
 function projection(client: QueryClient) {
   const { ledger, moves } = domain(client)
   const crumb = <T extends Crumb>(value: T, fence: number) => ledger.overlay(keyOf('folder', value.id), value, fence)
+  const folder = (value: Folder, fence: number) => {
+    const row = crumb(value, fence)
+    return row.folder_path ? { ...row, folder_path: row.folder_path.map((part) => crumb(part, fence)) } : row
+  }
   const file = (value: Artifact, fence: number) => {
     const row = ledger.overlay(keyOf('file', value.id), value, fence)
     return row.folder_path ? { ...row, folder_path: row.folder_path.map((part) => crumb(part, fence)) } : row
   }
-  return { crumb, file, ledger, moves }
+  return { crumb, folder, file, ledger, moves }
 }
 
 function matchesSearch(client: QueryClient, file: Artifact, q: string) {
@@ -62,7 +66,7 @@ function matchesSearch(client: QueryClient, file: Artifact, q: string) {
 }
 
 function projectFamily(client: QueryClient, pages: Page[]): Page[] {
-  const { crumb, file, ledger, moves } = projection(client)
+  const { crumb, folder: projectFolder, file, ledger, moves } = projection(client)
   const anchor = pages.reduce((a, b) => a[1].fence > b[1].fence ? a : b)[1]
   const [, , folder, q, everywhere] = pages[0][0]
   let total = anchor.raw.value?.total ?? 0
@@ -105,7 +109,7 @@ function projectFamily(client: QueryClient, pages: Page[]): Page[] {
       return true
     })
     return [key, { ...read, shown: { kind: 'listing', value: { ...value, total, items,
-      path: value.path.map((part) => crumb(part, read.fence)), folders: value.folders.map((part) => crumb(part, read.fence)) } } }]
+      path: value.path.map((part) => crumb(part, read.fence)), folders: value.folders.map((part) => projectFolder(part, read.fence)) } } }]
   })
 }
 
@@ -205,6 +209,7 @@ function affects(change: Change, move: Move | undefined, key: readonly unknown[]
   if (key[1] === 'file') return raw?.kind === 'file' && !!contains(raw.value?.folder_path)
   // A listing still loading can show the folder, so its read restarts after the change.
   return !raw || (raw.kind === 'listing' && (contains(raw.value?.path) || contains(raw.value?.folders) ||
+    !!raw.value?.folders.some((item) => contains(item.folder_path)) ||
     !!raw.value?.items.some((file) => contains(file.folder_path))))
 }
 
