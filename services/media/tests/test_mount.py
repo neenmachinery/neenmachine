@@ -240,6 +240,163 @@ def test_allows_external_distinct_device_with_bootable_flag(tmp_path: Path):
     assert check_res.layout_verified
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing_root_init",
+        "nested_missing_root_init",
+        "existing_root_init",
+        "existing_root_verify_only",
+        "runtime_open_verified",
+    ],
+)
+def test_mount_point_only_diskutil_probe_public_flows(tmp_path: Path, case: str):
+    mount_point, media_root = _make_volume_env(tmp_path)
+    if case == "nested_missing_root_init":
+        nested_parent = mount_point / "nested"
+        nested_parent.mkdir()
+        media_root = nested_parent / "media"
+    elif case in {
+        "existing_root_init",
+        "existing_root_verify_only",
+        "runtime_open_verified",
+    }:
+        media_root.mkdir()
+        for name in LAYOUT_DIRS:
+            (media_root / name).mkdir()
+
+    calls: list[str] = []
+
+    def mount_point_only_reader(target: str) -> dict | None:
+        calls.append(target)
+        if target == str(mount_point):
+            return _valid_plist(mount_point)
+        return None
+
+    cfg = load_config(
+        {
+            ENV_MEDIA_ROOT: str(media_root),
+            ENV_MEDIA_VOLUME_UUID: TEST_UUID,
+        }
+    )
+    guard = MountGuard(
+        cfg,
+        disk_info_reader=mount_point_only_reader,
+        boot_facts_reader=lambda: _non_boot_facts(mount_point),
+        free_bytes_reader=lambda _fd: 500_000_000_000,
+        platform_name="darwin",
+    )
+
+    if case == "missing_root_init":
+        res = guard.init_layout(verify_only=False)
+        assert res.ok
+        assert res.action == "initialized"
+        assert res.error_code is None
+        assert set(res.created_dirs) == {".", *LAYOUT_DIRS}
+        assert calls == [str(mount_point), str(media_root), str(mount_point)]
+    elif case == "nested_missing_root_init":
+        res = guard.init_layout(verify_only=False)
+        assert res.ok
+        assert res.action == "initialized"
+        assert res.error_code is None
+        assert set(res.created_dirs) == {".", *LAYOUT_DIRS}
+        assert calls == [
+            str(media_root.parent),
+            str(mount_point),
+            str(media_root),
+            str(media_root.parent),
+            str(mount_point),
+        ]
+    elif case == "existing_root_init":
+        res = guard.init_layout(verify_only=False)
+        assert res.ok
+        assert res.action == "verified"
+        assert res.error_code is None
+        assert res.created_dirs == ()
+        assert calls == [
+            str(media_root),
+            str(mount_point),
+            str(media_root),
+            str(mount_point),
+        ]
+    elif case == "existing_root_verify_only":
+        res = guard.init_layout(verify_only=True)
+        assert res.ok
+        assert res.action == "verified"
+        assert res.error_code is None
+        assert res.created_dirs == ()
+        assert calls == [str(media_root), str(mount_point)]
+    else:
+        res, mount = guard.open_verified()
+        assert res.ok
+        assert res.reason is None
+        assert res.layout_verified
+        assert res.free_bytes == 500_000_000_000
+        assert mount is not None
+        assert calls == [str(media_root), str(mount_point)]
+        opened_fds = [mount.root_fd, *mount.child_fds.values()]
+        assert len(opened_fds) == 5
+        mount.close()
+        for fd in opened_fds:
+            with pytest.raises(OSError) as exc:
+                os.fstat(fd)
+            assert exc.value.errno == errno.EBADF
+
+
+def test_diskutil_probe_stops_at_device_boundary_and_preserves_unavailable(
+    tmp_path: Path, monkeypatch
+):
+    mount_point, media_root = _make_volume_env(tmp_path)
+    media_root.mkdir()
+    for name in LAYOUT_DIRS:
+        (media_root / name).mkdir()
+
+    real_lstat = os.lstat
+    mount_dev = real_lstat(mount_point).st_dev
+    boot_dev = mount_dev + 999
+
+    def fake_lstat(path, *args, **kwargs):
+        st = real_lstat(path, *args, **kwargs)
+        if kwargs.get("dir_fd") is None and str(path) == str(mount_point.parent):
+            fields = list(st)
+            fields[2] = boot_dev
+            return os.stat_result(fields)
+        return st
+
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+
+    calls: list[str] = []
+
+    def unavailable_on_volume_reader(target: str) -> dict | None:
+        calls.append(target)
+        if target == str(mount_point.parent) or target == "/":
+            return _valid_plist(Path("/"), OSInternalMedia=True)
+        return None
+
+    cfg = load_config(
+        {
+            ENV_MEDIA_ROOT: str(media_root),
+            ENV_MEDIA_VOLUME_UUID: TEST_UUID,
+        }
+    )
+    guard = MountGuard(
+        cfg,
+        disk_info_reader=unavailable_on_volume_reader,
+        boot_facts_reader=lambda: BootVolumeFacts(
+            boot_devs=frozenset({boot_dev}),
+            volume_group_id=BOOT_GROUP_ID,
+        ),
+        free_bytes_reader=lambda _fd: 500_000_000_000,
+        platform_name="darwin",
+    )
+
+    res, mount = guard.open_verified()
+    assert not res.ok
+    assert res.reason == "diskutil_unavailable"
+    assert mount is None
+    assert calls == [str(media_root), str(mount_point)]
+
+
 def test_refuses_root_outside_mount_point(tmp_path: Path):
     mount_point, media_root = _make_volume_env(tmp_path)
     other_mount = (tmp_path / "other_vol").resolve()
