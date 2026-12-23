@@ -330,6 +330,7 @@ def test_failed_linear_poll_keeps_cursor_and_stored_events(
 ):
     data, _ = responses
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(runner.detail, "warm", lambda events, root: None)
     store.initialize()
     runner.poll_linear()
     runner.poll_linear()
