@@ -17,6 +17,7 @@ from nm_core.web import install_guard, request_author
 from . import storage
 from .model import (
     ARC_STATUSES,
+    IDEMPOTENCY_KEY_RE,
     MAX_INTEGER,
     PAGE_LIMIT,
     PRIORITIES,
@@ -110,7 +111,21 @@ def _choices(field, value, accepted):
     return choices
 
 
+def _idempotency_key(request: Request) -> str | None:
+    headers = request.headers.getlist("idempotency-key")
+    if not headers:
+        return None
+    if len(headers) != 1 or not IDEMPOTENCY_KEY_RE.fullmatch(headers[0]):
+        raise TaskError(
+            422,
+            "invalid_request",
+            "idempotency-key must be a single value of 1 to 128 ASCII letters, digits, underscores, or hyphens.",
+        )
+    return headers[0]
+
+
 Actor = Annotated[Author, Depends(_author)]
+IdempotencyKey = Annotated[str | None, Depends(_idempotency_key)]
 Search = Annotated[str, Query(max_length=256)]
 Limit = Annotated[int, Query(ge=1, le=MAX_INTEGER)]
 Offset = Annotated[int, Query(ge=0, le=MAX_INTEGER)]
@@ -272,8 +287,18 @@ def comments(key: str, limit: Limit = 50, offset: Offset = 0):
 
 
 @api.post("/tickets/{key}/comments", status_code=201)
-def add_comment(key: str, payload: CommentCreate, author: Actor):
-    return storage.add_comment(key.strip().upper(), payload.body, author)
+def add_comment(
+    key: str,
+    payload: CommentCreate,
+    author: Actor,
+    idempotency_key: IdempotencyKey,
+):
+    return storage.add_comment(
+        key.strip().upper(),
+        payload.body,
+        author,
+        idempotency_key=idempotency_key,
+    )
 
 
 @api.get("/projects/{project_key}/docs")

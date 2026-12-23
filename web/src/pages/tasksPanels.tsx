@@ -14,8 +14,8 @@ import { Button, focusLanding, Glyph, Meter, Note, Select, StatusBadge, metaStyl
 import { ApiError, type Arc, arcPath, type Author, type Comment, type Doc, docPath, failure, get, isArc, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, type Page, type Priority, type Project, projectPath, query, request, type Status, statuses, type Ticket, ticketPath, type TrashEntry, writeFailure } from './tasksApi'
 import { focusIn, moveToTrash, offerUndo } from './tasksTrashQuery'
 import { pageSize, NEW, statusName, arcValue, StatusGlyph, ArcStatusGlyph, statusOptions, priorityOptions, plural } from './tasksFilters'
-import { pageLeaving, unconfirmed, useCommentDraft } from './commentDraft'
-import { useWrites, RestoreFromTrash, InTrashOrWrongLink, submitKey, ArcForm, DeleteProject, ProjectForm, useProjectArcs, hasTaskDraft, requireSaved, type TicketFields, TicketForm, DocForm, useNotifyTaskDraftScope } from './tasksForms'
+import { isOrphanSend, pageLeaving, sendStatus, type Sent, type SentHandle, unconfirmed, useCommentDraft } from './commentDraft'
+import { useWrites, RestoreFromTrash, InTrashOrWrongLink, submitKey, ArcForm, DeleteProject, ProjectForm, useProjectArcs, hasTaskDraft, requireSaved, type TicketFields, TicketForm, DocForm, useNotifyTaskDraftScope, useRegisterCommentOutbox } from './tasksForms'
 
 import { by, TicketComment, TicketDescription, TicketIdentity } from './ticketContext'
 const panelStyle = 'tasks-panel min-w-0 [&_h2]:wrap-anywhere [&_h3]:wrap-anywhere [&_.event-kind]:flex-wrap [&_.event-kind_a]:min-w-0 [&_.event-kind_a]:wrap-anywhere [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-(length:--text-xs) pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]'
@@ -517,12 +517,118 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
   )
 }
 
+const inFlightComments = new Set<string>()
+const commentRefreshers = new Map<string, (comment: Comment, version: number) => void>()
+const commentRetryMessage = 'could not confirm whether this comment was saved. check the connection and retry.'
+
+type CommentPostOutcome =
+  | { kind: 'confirmed'; comment: Comment; ticketVersion: number }
+  | { kind: 'refused'; error: string }
+  | { kind: 'uncertain' }
+
+async function postCommentOnce(ticketKey: string, item: Pick<Sent, 'key' | 'body'>): Promise<CommentPostOutcome> {
+  try {
+    const added = await request<{ comment: Comment; ticket_version: number }>(
+      'POST',
+      `${ticketPath(ticketKey)}/comments`,
+      isCommentAdded,
+      { body: item.body },
+      undefined,
+      { 'Idempotency-Key': item.key },
+    )
+    requireSaved(!!added?.comment.id && added.ticket_version > 0 && added.comment.body === item.body)
+    return { kind: 'confirmed', comment: added.comment, ticketVersion: added.ticket_version }
+  } catch (error) {
+    if (error instanceof ApiError && isWriteRefusal(error.status)) {
+      return {
+        kind: 'refused',
+        error: error.status === 404
+          ? `${ticketKey} was moved to trash. copy your comment, or restore it from trash to add it.`
+          : failure(error),
+      }
+    }
+    return { kind: 'uncertain' }
+  }
+}
+
+function settleCommentOutcome(
+  ticketKey: string,
+  outcome: CommentPostOutcome,
+  handle: SentHandle,
+  notify: () => void,
+): 'settled' | 'uncertain' {
+  if (outcome.kind === 'confirmed') {
+    // Reload the complete thread; never publish a one-comment prefix after a failed read.
+    handle.confirm(outcome.comment.id)
+    notify()
+    commentRefreshers.get(ticketKey)?.(outcome.comment, outcome.ticketVersion)
+    return 'settled'
+  }
+  if (outcome.kind === 'refused') {
+    handle.fail(outcome.error)
+    notify()
+    return 'settled'
+  }
+  if (pageLeaving()) {
+    handle.unknown()
+    return 'settled'
+  }
+  return 'uncertain'
+}
+
 function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: number) => void }) {
   const [comments, setComments] = useState<Comment[] | { error: string }>()
+  // Comments already confirmed by a 201 POST response, held briefly until the server list read includes them.
+  const [confirmed, setConfirmed] = useState<Comment[]>([])
   const textarea = useRef<HTMLTextAreaElement>(null)
   // The draft owns the field text and every sent comment the server has not confirmed yet.
   const draft = useCommentDraft(ticket.key)
+  const notifyDraftScope = useNotifyTaskDraftScope()
+  const currentTicket = useRef({ key: ticket.key, version: ticket.version, onAdded })
+  currentTicket.current = { key: ticket.key, version: ticket.version, onAdded }
   const [refresh, setRefresh] = useState(0)
+
+  useEffect(() => {
+    setConfirmed([])
+    const key = ticket.key
+    const onConfirmed = (comment: Comment, version: number) => {
+      setConfirmed((current) => current.some(({ id }) => id === comment.id) ? current : [...current, comment])
+      if (version <= currentTicket.current.version) setRefresh(count => count + 1)
+      currentTicket.current.onAdded(version)
+    }
+    commentRefreshers.set(key, onConfirmed)
+    return () => {
+      if (commentRefreshers.get(key) === onConfirmed) commentRefreshers.delete(key)
+    }
+  }, [ticket.key])
+
+  useRegisterCommentOutbox(draft.slotDirty, {
+    hasPendingSends: () => draft.outbox.length > 0,
+    hasEditableDraft: () => !!draft.body,
+    discardEditable: () => { draft.discardText(); notifyDraftScope() },
+  })
+
+  function dispatch(item: Pick<Sent, 'id' | 'key' | 'body'>, handle: SentHandle, autoReplay: boolean) {
+    const ticketKey = ticket.key
+    const flightKey = `${ticketKey}:${item.key}`
+    if (inFlightComments.has(flightKey)) return
+    inFlightComments.add(flightKey)
+    const run = async () => {
+      const first = await postCommentOnce(ticketKey, item)
+      if (settleCommentOutcome(ticketKey, first, handle, notifyDraftScope) === 'settled') return
+      if (autoReplay) {
+        handle.checking()
+        notifyDraftScope()
+        if (commentRefreshers.has(ticketKey)) setRefresh(count => count + 1)
+        const replay = await postCommentOnce(ticketKey, item)
+        if (settleCommentOutcome(ticketKey, replay, handle, notifyDraftScope) === 'settled') return
+      }
+      handle.retryLater(commentRetryMessage)
+      notifyDraftScope()
+    }
+    void run().finally(() => { inFlightComments.delete(flightKey) })
+  }
+
   useEffect(() => {
     const controller = new AbortController()
     async function load() {
@@ -550,7 +656,10 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
       }
     }
     void load().then(items => {
-      if (!controller.signal.aborted) { setComments(items); draft.reconcile(items) }
+      if (!controller.signal.aborted) {
+        setComments(items)
+        setConfirmed(current => current.filter(({ id }) => !items.some(item => item.id === id)))
+      }
     }, error => {
       if (!controller.signal.aborted) setComments({ error: failure(error) })
     })
@@ -558,45 +667,61 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
     // A new version (a save, a comment, "reload current") can come with comments from elsewhere.
   }, [ticket.key, ticket.version, refresh])
 
-  async function add(event: FormEvent) {
+  // Settle any sends restored from an earlier page load by replaying their exact Idempotency-Key.
+  useEffect(() => {
+    for (const item of draft.outbox) {
+      if (!inFlightComments.has(`${ticket.key}:${item.key}`) && isOrphanSend(item)) {
+        dispatch(item, draft.beginCheck(item.id), false)
+      }
+    }
+  }, [ticket.key, draft.outbox])
+
+  function add(event: FormEvent) {
     event.preventDefault()
     const body = draft.body
     if (!body.trim()) return
     const sent = draft.send(Array.isArray(comments) ? comments.map(({ id }) => id) : [])
     // The textarea keeps focus, ready for the next comment, also when the button was clicked.
     textarea.current?.focus()
-    try {
-      const added = await request<{ comment: Comment; ticket_version: number }>('POST', `${ticketPath(ticket.key)}/comments`, isCommentAdded, { body })
-      requireSaved(!!added?.comment.id && added.ticket_version > ticket.version)
-      // Reload the complete thread; never publish a one-comment prefix after a failed read.
-      sent.confirm(added.comment.id)
-      onAdded(added.ticket_version)
-    } catch (error) {
-      if (!(error instanceof ApiError) || !isWriteRefusal(error.status)) {
-        sent.unknown(writeFailure(`comment on ${ticket.key}`, error))
-        if (!pageLeaving()) setRefresh(count => count + 1)
-      } else sent.fail(error.status === 404 ? `${ticket.key} was moved to trash. copy your comment, or restore it from trash to add it.` : failure(error))
-    }
+    if (!sent) return
+    dispatch(sent, sent, true)
   }
+
+  const activePending = draft.outbox.filter((item) => item.state !== 'retry')
+  const retryPending = draft.outbox.filter((item) => item.state === 'retry')
+  const listedComments = Array.isArray(comments)
+    ? [...comments, ...confirmed.filter(({ id }) => !comments.some(item => item.id === id))]
+    : null
+  const visiblePending = [
+    ...(Array.isArray(comments) ? unconfirmed(activePending, comments) : activePending),
+    ...retryPending,
+  ].sort((a, b) => a.id - b.id)
 
   return (
     <section className="tasks-comments mt-[2rem]" aria-label="comments">
       <h3>comments</h3>
       {comments === undefined ? <p className="text-muted" role="status">loading…</p>
         : 'error' in comments ? <Note tone="danger" role="alert">{comments.error}</Note>
-        : comments.map((comment) => <TicketComment key={comment.id} comment={comment} className="max-w-reading border-l-2 border-line-strong pl-3" />)}
-      {(Array.isArray(comments) ? unconfirmed(draft.outbox, comments) : draft.outbox).map((comment) => (
+        : listedComments!.map((comment) => <TicketComment key={comment.id} comment={comment} className="max-w-reading border-l-2 border-line-strong pl-3" />)}
+      {visiblePending.map((comment) => (
         <article key={comment.id} className="comment sending mt-4 max-w-reading border-l-2 border-line-strong pl-3">
-          <p className={`${metaStyle} m-0 text-[.9em]`} role="status">sending…</p>
+          <p className={`${metaStyle} m-0 text-[.9em] flex flex-wrap items-center gap-2`} role="status">
+            <span>{sendStatus(comment)}</span>
+            {comment.state === 'retry' && (
+              <Button type="button" className="ghost" onClick={() => dispatch(comment, draft.beginCheck(comment.id), false)}>
+                retry
+              </Button>
+            )}
+          </p>
           <Markdown text={comment.body} />
         </article>
       ))}
-      <form className="relative grid gap-[8px] mt-[16px] [&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" onSubmit={(event) => void add(event)} onKeyDown={submitKey}>
+      <form className="relative grid gap-[8px] mt-[16px] [&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" onSubmit={add} onKeyDown={submitKey}>
         <label className="sr-only" htmlFor={`comment-${ticket.id}`}>comment</label>
         <textarea ref={textarea} id={`comment-${ticket.id}`} data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-base text-fg placeholder:text-muted [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" rows={3} required placeholder="add a comment (markdown)" value={draft.body} onChange={(event) => draft.change(event.target.value)} />
         <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{draft.error}</p>
         <div className="flex items-center gap-3"><Button type="submit" disabled={!draft.body.trim()}>comment</Button>
-          {draft.body && <Button type="button" className="ghost" onClick={() => draft.change('')}>discard draft</Button>}</div>
+          {draft.body && <Button type="button" className="ghost" onClick={() => { draft.discardText(); notifyDraftScope() }}>discard draft</Button>}</div>
       </form>
     </section>
   )

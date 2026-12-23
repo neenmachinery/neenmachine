@@ -99,6 +99,10 @@ OWNERS = {
         "json_array(id, ticket_id)",
         f"{_own('comment')} OR {_own('ticket', ['purge'], 1)}",
     ),
+    "comment_idempotency": (
+        "json_array(comment_id, ticket_id)",
+        f"{_own('comment')} OR {_own('ticket', ['purge'], 1)}",
+    ),
     **dict.fromkeys(
         ["ticket_labels", "ticket_links"],
         (

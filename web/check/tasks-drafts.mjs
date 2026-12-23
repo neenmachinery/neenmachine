@@ -19,7 +19,8 @@ const queue = { items: tickets, has_more: false, next_cursor: null }
 
 const proceedOnly = only === 'proceed'
 const saveGuardOnly = only === 'save-guard'
-const dual = proceedOnly || saveGuardOnly
+const commentsOnly = only === 'comments'
+const dual = proceedOnly || saveGuardOnly || commentsOnly
 for (const [engine, type] of Object.entries(only && !dual ? { chromium } : { chromium, webkit })) {
   const browser = await type.launch()
   try {
@@ -29,36 +30,68 @@ for (const [engine, type] of Object.entries(only && !dual ? { chromium } : { chr
       const page = await browser.newPage({ viewport: { width, height: 850 }, isMobile: phone, hasTouch: phone, colorScheme, serviceWorkers: 'block' })
       page.setDefaultTimeout(5000)
       const errors = []
-      page.on('pageerror', error => errors.push(error.message))
+      page.on('pageerror', error => {
+        // WebKit emits a native resource error when page.reload() cancels an in-flight POST with a custom header.
+        if (engine === 'webkit' && error.message.endsWith('/tasks/api/tickets/NM-1/comments due to access control checks.')) return
+        errors.push(error.message)
+      })
       page.on('dialog', dialog => dialog.accept())
       let first = { ...tickets[0] }, currentDoc = { ...doc }, response = 'failed'
       const comments = [], held = [], heldLists = [], heldSaves = [], heldDocSaves = []
+      const idempotencyReceipts = new Map(), postedKeys = []
+      let postWaiters = []
+      const notifyPost = () => {
+        const pending = postWaiters
+        postWaiters = []
+        pending.forEach(wake => wake())
+      }
       let holdLists = false, watchGets = null
       await page.route('**/api/**', async route => {
-        const req = route.request(), { pathname } = new URL(req.url())
+        const req = route.request(), url = new URL(req.url()), { pathname } = url
         const path = pathname.replace('/tasks/api', '')
         if (req.method() !== 'GET') {
-          // A held comment's reply waits until the check settles it as 'ok' or 'fail'. An early one is saved (and listed) at once.
+          // A held comment's reply waits until the check settles it as 'ok', 'lost', 'lost-before-save', or 'fail'.
+          // An early one is saved (and listed) at once. Idempotency-Key deduplicates replays like the real server.
           if (path === '/tickets/NM-1/comments' && (response === 'held' || response === 'early')) {
+            const payload = req.postDataJSON()
+            const idemKey = req.headers()['idempotency-key']
+            assert.match(idemKey ?? '', /^[A-Za-z0-9_-]{1,128}$/, `${mode}: comment POST must carry valid Idempotency-Key`)
+            postedKeys.push({ body: payload.body, key: idemKey })
             const save = () => {
+              const existing = idempotencyReceipts.get(idemKey)
+              if (existing) {
+                assert.equal(existing.comment.body, payload.body, `${mode}: duplicate Idempotency-Key body must match`)
+                return existing
+              }
               first = { ...first, version: first.version + 1 }
-              const comment = { id: `held-${first.version}`, body: req.postDataJSON().body, author, created_at: when }
+              const comment = { id: `held-${first.version}`, body: payload.body, author, created_at: when }
               comments.push(comment)
-              return { comment, ticket_version: first.version }
+              const created = { comment, ticket_version: first.version }
+              idempotencyReceipts.set(idemKey, created)
+              return created
             }
             const early = response === 'early' && save()
             // A post cut off by a reload has no page left to answer.
-            const outcome = await new Promise(settle => held.push(settle))
-            if (outcome === 'ok') return route.fulfill({ json: early || save() }).catch(() => {})
+            const outcome = await new Promise(settle => { held.push(settle); notifyPost() })
+            if (outcome === 'ok') return route.fulfill({ status: 201, json: early || save() }).catch(() => {})
             // Saved, but the reply is lost on the way back.
             if (outcome === 'lost') { if (!early) save(); return route.abort('failed').catch(() => {}) }
+            // Network drop without saving on the server.
+            if (outcome === 'lost-before-save') return route.abort('failed').catch(() => {})
             return route.fulfill({ status: 422, json: { detail: 'fixture refused the save' } }).catch(() => {})
           }
           if (path === '/tickets/NM-1/comments' && response === 'commented') {
+            const payload = req.postDataJSON()
+            const idemKey = req.headers()['idempotency-key']
+            assert.match(idemKey ?? '', /^[A-Za-z0-9_-]{1,128}$/, `${mode}: comment POST must carry valid Idempotency-Key`)
+            const existing = idempotencyReceipts.get(idemKey)
+            if (existing) return route.fulfill({ status: 201, json: existing })
             first = { ...first, version: first.version + 1 }
-            const comment = { id: 'fixture-comment', body: req.postDataJSON().body, author, created_at: when }
+            const comment = { id: 'fixture-comment', body: payload.body, author, created_at: when }
             comments.push(comment)
-            return route.fulfill({ json: { comment, ticket_version: first.version } })
+            const created = { comment, ticket_version: first.version }
+            idempotencyReceipts.set(idemKey, created)
+            return route.fulfill({ status: 201, json: created })
           }
           if (path === '/tickets/NM-1' && response === 'conflict') {
             first = { ...first, version: 2, body: 'new server text' }
@@ -91,9 +124,14 @@ for (const [engine, type] of Object.entries(only && !dual ? { chromium } : { chr
         if (watchGets) watchGets.push(path)
         // A held list read answers with the comments saved by the time it is released.
         if (path === '/tickets/NM-1/comments' && holdLists) await new Promise(release => heldLists.push(release))
+        const commentsPage = () => {
+          const limit = Number(url.searchParams.get('limit') || 50)
+          const offset = Number(url.searchParams.get('offset') || 0)
+          return { items: comments.slice(offset, offset + limit), total: comments.length, limit, offset }
+        }
         const json = ({ '/changes': { items: [], has_more: false, next_cursor: 0, reset_required: false }, '/tickets': queue,
           '/projects': collection([project]), '/projects/NM': project, '/projects/NM/arcs': collection([arc]), '/projects/NM/docs': collection([currentDoc]),
-          [`/arcs/${arc.id}`]: arc, [`/docs/${doc.id}`]: currentDoc, '/tickets/NM-1': first, '/tickets/NM-2': tickets[1], '/tickets/NM-1/comments': collection(comments), '/api/services': { services: [] } })[path] ?? collection([])
+          [`/arcs/${arc.id}`]: arc, [`/docs/${doc.id}`]: currentDoc, '/tickets/NM-1': first, '/tickets/NM-2': tickets[1], '/tickets/NM-1/comments': commentsPage(), '/api/services': { services: [] } })[path] ?? collection([])
         return route.fulfill({ json })
       })
       const button = (name, root = page) => root.getByRole('button', { name, exact: true })
@@ -107,7 +145,22 @@ for (const [engine, type] of Object.entries(only && !dual ? { chromium } : { chr
         await field.waitFor({ state: 'attached' }).catch(() => {})
         assert.equal(await field.count() ? await field.inputValue() : '(not editing)', expected, `${mode}: ${message}`)
       }
+      const eventually = async (check, timeout = 8000) => {
+        const deadline = Date.now() + timeout
+        let lastError
+        for (;;) {
+          try {
+            return await check()
+          } catch (error) {
+            if (error?.name !== 'AssertionError' && error?.code !== 'ERR_ASSERTION') throw error
+            lastError = error
+            if (Date.now() >= deadline) throw lastError
+            await page.evaluate(() => new Promise(done => requestAnimationFrame(done)))
+          }
+        }
+      }
       const dialog = page.getByRole('dialog', { name: 'leave this draft?' })
+      const sendingDialog = page.getByRole('dialog', { name: 'leave while sending?' })
       const sizes = []
       const target = async locator => {
         await locator.scrollIntoViewIfNeeded()
@@ -116,13 +169,13 @@ for (const [engine, type] of Object.entries(only && !dual ? { chromium } : { chr
         sizes.push(h)
       }
       const overflow = async () => assert.equal(await page.evaluate(() => Math.max(document.body.scrollWidth, document.documentElement.scrollWidth)), width, `${mode}: horizontal overflow`)
-      const choose = async (choice, measure = true) => {
-        await dialog.waitFor()
-        assert.deepEqual(await dialog.getByRole('button').allTextContents(), ['keep editing', 'discard', 'leave and keep draft'])
-        if (measure) for (const control of await dialog.getByRole('button').all()) await target(control)
+      const choose = async (choice, measure = true, expectedButtons = ['keep editing', 'discard', 'leave and keep draft'], activeDialog = dialog) => {
+        await activeDialog.waitFor()
+        assert.deepEqual(await activeDialog.getByRole('button').allTextContents(), expectedButtons)
+        if (measure) for (const control of await activeDialog.getByRole('button').all()) await target(control)
         await overflow()
-        const popup = await dialog.elementHandle()
-        await button(choice, dialog).click()
+        const popup = await activeDialog.elementHandle()
+        await button(choice, activeDialog).click()
         await settledExit(page, popup)
       }
       const back = () => page.evaluate(() => history.back())
@@ -188,102 +241,200 @@ for (const [engine, type] of Object.entries(only && !dual ? { chromium } : { chr
           await field.waitFor()
         }
         await openFirst()
-        const frames = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
-        // Settle the oldest held post; a success waits for the ticket reload it causes.
-        const settle = async outcome => {
-          const reloaded = outcome === 'ok' && page.waitForResponse(r => new URL(r.url()).pathname === '/tasks/api/tickets/NM-1' && r.request().method() === 'GET')
-          held.shift()(outcome)
-          if (reloaded) await reloaded
-          await page.waitForTimeout(50)
-          await frames()
+        const commentStorageKey = 'nm:task:["/tasks","comment:NM-1"]'
+        const readCommentStorage = () => page.evaluate(storageKey => {
+          const raw = sessionStorage.getItem(storageKey)
+          return raw ? JSON.parse(raw) : null
+        }, commentStorageKey)
+        const settle = outcome => {
+          const next = held.shift()
+          assert.ok(next, `${mode}: expected a held comment post`)
+          next(outcome)
+        }
+        const waitForPosts = async (targetCount, label, timeout = 5000) => {
+          const deadline = Date.now() + timeout
+          while (held.length < targetCount) {
+            const remaining = deadline - Date.now()
+            assert.ok(remaining > 0, `${mode}: timed out waiting for ${label} (have ${held.length}, want ${targetCount})`)
+            await new Promise(resolve => {
+              const timer = setTimeout(resolve, remaining)
+              postWaiters.push(() => { clearTimeout(timer); resolve() })
+            })
+          }
         }
         const send = async body => {
           const count = held.length
           await field.fill(body)
           await field.press('ControlOrMeta+Enter')
-          for (let tries = 0; held.length === count; tries++) {
-            assert.ok(tries < 500, `${mode}: ${body} was not posted`)
-            await page.waitForTimeout(10)
-          }
+          await waitForPosts(count + 1, `${body} post`)
         }
         const reload = async () => {
           await page.reload()
           await page.locator('.comment:not(.sending)').first().waitFor()
-          await frames()
+          await field.waitFor()
         }
         // The confirmed list, the pending list, the field and its focus, compared to one row of the table.
         const expect = async (row, { listed, sending = [], value, focused, error }) => {
-          await page.locator('.markdown[aria-busy=true]').first().waitFor({ state: 'detached' })
-          const shown = selector => page.locator(selector).evaluateAll(nodes => nodes.map(node => node.querySelector('.markdown').textContent.trim()))
-          const state = {
-            listed: (await shown('.comment:not(.sending)')).filter(body => listed.includes(body) || mine.includes(body)),
-            sending: await shown('.comment.sending'),
-            ...await field.evaluate(node => ({ value: node.value, disabled: node.disabled, focused: node === document.activeElement })),
-            error: error === undefined ? undefined : await page.getByText(error, { exact: true }).count() > 0,
-          }
-          assert.deepEqual(state, { listed, sending, value, disabled: false, focused, error: error === undefined ? undefined : true }, `${mode}: comments, ${row}`)
+          const shown = selector => page.locator(selector).evaluateAll(nodes => nodes.map(node => (node.querySelector('.markdown')?.textContent ?? '').trim()))
+          await eventually(async () => {
+            assert.equal(await page.locator('.markdown[aria-busy=true]').count(), 0, `${mode}: comments, ${row} (markdown still busy)`)
+            const formError = (await page.locator('.tasks-comments .form-error').textContent() ?? '').trim()
+            const state = {
+              listed: (await shown('.comment:not(.sending)')).filter(body => listed.includes(body) || mine.includes(body)),
+              sending: await shown('.comment.sending'),
+              ...await field.evaluate(node => ({ value: node.value, disabled: node.disabled, focused: node === document.activeElement })),
+              error: error === undefined ? formError : (formError === error ? error : formError),
+            }
+            assert.deepEqual(state, { listed, sending, value, disabled: false, focused, error: error ?? '' }, `${mode}: comments, ${row}`)
+          })
         }
         const refused = 'fixture refused the save'
-        const lost = 'a comment was not saved. its text is back in the box.'
-        const mine = ['ok one', 'fail one', 'reload fail', 'reload ok', 'away fail', 'A fails', 'B sends', 'A ok', 'B fails', 'same', 'held one', 'lost reply', 'lands first']
+        const checkingText = 'checking whether this comment was saved…'
+        const retryText = 'could not confirm whether this comment was saved. check the connection and retry.'
+        const mine = ['ok one', 'fail one', 'reload fail', 'reload ok', 'late commit', 'away fail', 'mixed flight', 'A fails', 'B sends', 'A ok', 'B fails', 'same', 'held one', 'lost reply', 'lands first', 'offline retry', 'same by other']
         const clear = async () => { await field.fill(''); await field.focus() }
 
+        // NM-89: sessionStorage persistence failure must refuse dispatch, preserve editable text, expose honest storage error, and leave no outbox ghost.
+        const postsBeforeStorageFail = postedKeys.length
+        await page.evaluate(() => {
+          window.__origSetItem = Storage.prototype.setItem
+          Storage.prototype.setItem = function () {
+            throw new DOMException('QuotaExceededError', 'QuotaExceededError')
+          }
+        })
+        try {
+          await field.fill('storage blocked draft')
+          await button('comment').click()
+          await eventually(async () => {
+            const err = (await page.locator('.tasks-comments .form-error').textContent() ?? '').trim()
+            assert.match(err, /storage/i, `${mode}: storage failure must show honest form error`)
+            assert.equal(await field.inputValue(), 'storage blocked draft', `${mode}: storage failure must preserve editable text`)
+            assert.equal(await page.locator('.comment.sending').count(), 0, `${mode}: storage failure must leave no outbox ghost`)
+          })
+          assert.equal(postedKeys.length, postsBeforeStorageFail, `${mode}: storage failure must not dispatch POST`)
+        } finally {
+          await page.evaluate(() => {
+            if (window.__origSetItem) {
+              Storage.prototype.setItem = window.__origSetItem
+              delete window.__origSetItem
+            }
+          })
+        }
+        await clear()
+
         await send('ok one')
-        await settle('ok')
+        settle('ok')
         await expect('success', { listed: ['ok one'], value: '', focused: true })
 
         await send('fail one')
-        await settle('fail')
+        settle('fail')
         await expect('failure', { listed: ['ok one'], value: 'fail one', focused: true, error: refused })
         await clear()
 
+        // Reload mid-send where server refuses the replay: shows honest checking status until refusal, reuses exact Idempotency-Key.
+        const keysBeforeReloadFail = postedKeys.length
         await send('reload fail')
+        const reloadFailKey = postedKeys[keysBeforeReloadFail].key
         assert.equal(await page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))), true, `${mode}: comments, an unconfirmed comment guards reload`)
         await reload()
-        await expect('failure after reload mid-send', { listed: ['ok one'], value: 'reload fail', focused: false, error: lost })
-        held.shift()('fail')
+        await waitForPosts(2, 'reload fail replay')
+        assert.equal(postedKeys.at(-1).key, reloadFailKey, `${mode}: reload replay must reuse exact Idempotency-Key`)
+        await expect('checking after reload before replay settles', { listed: ['ok one'], sending: ['reload fail'], value: '', focused: false })
+        await eventually(async () => {
+          assert.equal((await page.locator('.comment.sending [role="status"]').first().textContent()).trim(), checkingText)
+        })
+        settle('fail')
+        settle('fail')
+        await expect('refusal after reload mid-send replay', { listed: ['ok one'], value: 'reload fail', focused: false, error: refused })
         await clear()
 
+        // Reload mid-send where server committed early: replay deduplicates via Idempotency-Key -> listed once.
         response = 'early'
+        const keysBeforeReloadOk = postedKeys.length
         await send('reload ok')
+        const reloadOkKey = postedKeys[keysBeforeReloadOk].key
         await reload()
+        await waitForPosts(2, 'reload ok replay')
+        assert.equal(postedKeys.at(-1).key, reloadOkKey, `${mode}: early-commit reload replay must reuse exact Idempotency-Key`)
+        settle('ok')
+        settle('ok')
         await expect('success after reload mid-send', { listed: ['ok one', 'reload ok'], value: '', focused: false })
-        held.shift()('ok')
         response = 'held'
 
+        // NM-89: Reload during send + late server commit must NOT show false "not saved" or duplicate.
+        const keysBeforeLate = postedKeys.length
+        await send('late commit')
+        const lateKey = postedKeys[keysBeforeLate].key
+        await reload()
+        await waitForPosts(2, 'late commit replay')
+        assert.equal(postedKeys.at(-1).key, lateKey, `${mode}: late-commit replay must reuse exact Idempotency-Key`)
+        // Comments list already finished without 'late commit'; UI must still say checking, NEVER 'not saved'.
+        await expect('late commit checking before server commits', { listed: ['ok one', 'reload ok'], sending: ['late commit'], value: '', focused: false })
+        await eventually(async () => {
+          assert.equal((await page.locator('.comment.sending [role="status"]').first().textContent()).trim(), checkingText)
+        })
+        // Original POST commits late on server, then replay returns the exact same committed comment.
+        settle('ok')
+        settle('ok')
+        await expect('late commit settled once without false not-saved', { listed: ['ok one', 'reload ok', 'late commit'], value: '', focused: false })
+
+        // NM-89: Leaving while only a comment is sending shows honest wording with NO discard button.
         await field.focus()
         await send('away fail')
         await back()
-        await choose('leave and keep draft', false)
+        await choose('leave anyway', true, ['stay here', 'leave anyway'], sendingDialog)
         await wait('/tasks')
         await page.getByRole('link', { name: /NM-2.*ticket 2/ }).click()
         await wait(panel('id=NM-2'))
-        await settle('fail')
+        settle('fail')
+        await eventually(async () => {
+          const stored = await readCommentStorage()
+          assert.equal(stored?.outbox.length, 0, `${mode}: away fail must clear outbox while on another ticket`)
+          assert.equal(stored?.values.body, 'away fail', `${mode}: away fail must restore body while on another ticket`)
+        })
         await back()
         await wait('/tasks')
         await openFirst()
-        await expect('failure after opening another ticket and returning', { listed: ['ok one', 'reload ok'], value: 'away fail', focused: false, error: refused })
+        await expect('failure after opening another ticket and returning', { listed: ['ok one', 'reload ok', 'late commit'], value: 'away fail', focused: false, error: refused })
         await clear()
+
+        // NM-89: Leaving with BOTH an in-flight comment and unsaved typed text discards ONLY editable text and preserves the outbox.
+        await send('mixed flight')
+        await field.fill('discardable text')
+        await back()
+        await choose('discard unsaved draft', false, ['keep editing', 'discard unsaved draft', 'leave and keep draft'], dialog)
+        await wait('/tasks')
+        settle('ok')
+        await eventually(async () => {
+          assert.equal(await readCommentStorage(), null, `${mode}: mixed flight confirmation must clear persisted outbox`)
+        })
+        await openFirst()
+        await expect('mixed discard clears typed text but keeps in-flight send', { listed: ['ok one', 'reload ok', 'late commit', 'mixed flight'], value: '', focused: false })
 
         await send('A fails')
         await send('B sends')
-        await settle('fail')
-        await expect('A fails while B sends', { listed: ['ok one', 'reload ok'], sending: ['B sends'], value: 'A fails', focused: true, error: refused })
-        await settle('ok')
-        await expect('B lands after A failed', { listed: ['ok one', 'reload ok', 'B sends'], value: 'A fails', focused: true, error: refused })
+        settle('fail')
+        await expect('A fails while B sends', { listed: ['ok one', 'reload ok', 'late commit', 'mixed flight'], sending: ['B sends'], value: 'A fails', focused: true, error: refused })
+        settle('ok')
+        await expect('B lands after A failed', { listed: ['ok one', 'reload ok', 'late commit', 'mixed flight', 'B sends'], value: 'A fails', focused: true, error: refused })
         await clear()
 
         await send('A ok')
         await send('B fails')
-        await settle('ok')
-        await settle('fail')
-        await expect('A ok + B fails', { listed: ['ok one', 'reload ok', 'B sends', 'A ok'], value: 'B fails', focused: true, error: refused })
+        settle('ok')
+        settle('fail')
+        await expect('A ok + B fails', { listed: ['ok one', 'reload ok', 'late commit', 'mixed flight', 'B sends', 'A ok'], value: 'B fails', focused: true, error: refused })
         await clear()
 
         // The reload after the first reply lists the first one while the second still sends; every frame shows both.
         const before = await page.locator('.comment').count()
+        const keysBeforeSame = postedKeys.length
         await send('same')
         await send('same')
+        assert.notEqual(postedKeys[keysBeforeSame].key, postedKeys[keysBeforeSame + 1].key, `${mode}: two intentional identical sends must use distinct Idempotency-Keys`)
+        await eventually(async () => {
+          assert.equal(await page.locator('.comment').count(), before + 2, `${mode}: both pending sends visible before sampling`)
+        })
         await page.evaluate(() => {
           window.fewest = Infinity
           const sample = () => {
@@ -292,30 +443,99 @@ for (const [engine, type] of Object.entries(only && !dual ? { chromium } : { chr
           }
           sample()
         })
-        await settle('ok')
-        await settle('ok')
+        settle('ok')
+        await expect('first same settled while second still sending', {
+          listed: ['ok one', 'reload ok', 'late commit', 'mixed flight', 'B sends', 'A ok', 'same'],
+          sending: ['same'],
+          value: '',
+          focused: true,
+        })
+        settle('ok')
+        await expect('same text twice', { listed: ['ok one', 'reload ok', 'late commit', 'mixed flight', 'B sends', 'A ok', 'same', 'same'], value: '', focused: true })
         assert.equal(await page.evaluate(() => { cancelAnimationFrame(window.sampling); return window.fewest }), before + 2, `${mode}: comments, same text twice never hides one`)
-        await expect('same text twice', { listed: ['ok one', 'reload ok', 'B sends', 'A ok', 'same', 'same'], value: '', focused: true })
 
         await send('held one')
         await page.keyboard.type('typed during send')
-        await settle('ok')
-        await expect('typing during send', { listed: ['ok one', 'reload ok', 'B sends', 'A ok', 'same', 'same', 'held one'], value: 'typed during send', focused: true })
+        settle('ok')
+        await expect('typing during send', { listed: ['ok one', 'reload ok', 'late commit', 'mixed flight', 'B sends', 'A ok', 'same', 'same', 'held one'], value: 'typed during send', focused: true })
         await field.fill('')
 
-        // A lost reply, then another send that lands before the list read: only the server list settles the lost one.
+        // NM-89: A lost reply while the comments list loads shows honest checking status, never "cannot reach service" under a saved comment.
         holdLists = true
+        const keysBeforeLost = postedKeys.length
         await send('lost reply')
+        const lostReplyKey = postedKeys[keysBeforeLost].key
         await send('lands first')
-        await settle('lost')
-        await settle('ok')
-        const saved = ['ok one', 'reload ok', 'B sends', 'A ok', 'same', 'same', 'held one']
-        await expect('lost reply while the list loads', { listed: [...saved, 'lands first'], sending: ['lost reply'], value: '', focused: true })
+        // First settle drops the reply after saving, triggering an automatic idempotent replay (queued behind 'lands first').
+        settle('lost')
+        await waitForPosts(2, 'lost reply auto-replay')
+        assert.equal(postedKeys.at(-1).key, lostReplyKey, `${mode}: auto-replay must reuse exact Idempotency-Key`)
+        // Settle 'lands first' while list read and 'lost reply' replay are still pending.
+        settle('ok')
+        const saved = ['ok one', 'reload ok', 'late commit', 'mixed flight', 'B sends', 'A ok', 'same', 'same', 'held one']
+        await expect('lost reply checking while lands first confirmed', {
+          listed: [...saved, 'lands first'],
+          sending: ['lost reply'],
+          value: '',
+          focused: true,
+        })
+        await eventually(async () => {
+          assert.equal((await page.locator('.comment.sending [role="status"]').first().textContent()).trim(), checkingText)
+        })
+        // Settle 'lost reply' replay (server deduplicates via Idempotency-Key) and release list reads.
+        settle('ok')
         holdLists = false
         heldLists.splice(0).forEach(release => release())
-        await page.waitForTimeout(50)
-        await frames()
-        await expect('lost reply saved', { listed: [...saved, 'lost reply', 'lands first'], value: '', focused: true })
+        await expect('lost reply saved once with no stale error', { listed: [...saved, 'lost reply', 'lands first'], value: '', focused: true })
+
+        // NM-89: Offline replay enters honest retry state with same Idempotency-Key; clicking retry deduplicates without error.
+        const countBeforeOffline = comments.length
+        const keysBeforeOffline = postedKeys.length
+        await send('offline retry')
+        const offlineKey = postedKeys[keysBeforeOffline].key
+        settle('lost')
+        await waitForPosts(1, 'offline auto-replay')
+        assert.equal(postedKeys.at(-1).key, offlineKey)
+        settle('lost-before-save')
+        await expect('offline retry waiting', { listed: [...saved, 'lost reply', 'lands first', 'offline retry'], sending: ['offline retry'], value: '', focused: true })
+        const pendingStatus = page.locator('.comment.sending [role="status"]').first()
+        await eventually(async () => {
+          assert.ok((await pendingStatus.textContent()).includes(retryText), `${mode}: expected honest retry status`)
+        })
+        const retryBtn = button('retry', pendingStatus)
+        await retryBtn.click()
+        await waitForPosts(1, 'manual retry replay')
+        assert.equal(postedKeys.at(-1).key, offlineKey, `${mode}: manual retry must reuse exact Idempotency-Key`)
+        settle('ok')
+        await expect('offline retry confirmed once', { listed: [...saved, 'lost reply', 'lands first', 'offline retry'], value: '', focused: false })
+        assert.equal(comments.length, countBeforeOffline + 1, `${mode}: manual retry must not duplicate comment`)
+
+        // NM-89: >500 comments + identical text posted by another author still deduplicates cleanly via Idempotency-Key.
+        const otherAuthor = { name: 'other', login: 'other@example.org' }
+        const countBeforeBulk = comments.length
+        for (let i = 0; i < 505; i++) {
+          comments.push({
+            id: `bulk-${i}`,
+            body: i === 504 ? 'same by other' : `bulk note ${i}`,
+            author: otherAuthor,
+            created_at: when,
+          })
+        }
+        const keysBeforeBulk = postedKeys.length
+        await send('same by other')
+        const bulkKey = postedKeys[keysBeforeBulk].key
+        settle('lost')
+        await waitForPosts(1, 'bulk replay')
+        assert.equal(postedKeys.at(-1).key, bulkKey, `${mode}: >500 comment replay must reuse exact Idempotency-Key`)
+        settle('ok')
+        await expect('>500 comments same text by other settled', {
+          listed: [...saved, 'lost reply', 'lands first', 'offline retry', 'same by other', 'same by other'],
+          value: '',
+          focused: true,
+        })
+        assert.equal(comments.length, countBeforeBulk + 505 + 1, `${mode}: >500 comments + same text by other must create exactly one comment`)
+        comments.length = countBeforeBulk + 1 // trim bulk filler before subsequent runs
+        comments.pop()
       }
       // NM-153: Escape, Back, and route navigation while a ticket edit save is in flight.
       const inFlightSave = async () => {
@@ -513,13 +733,14 @@ for (const [engine, type] of Object.entries(only && !dual ? { chromium } : { chr
             await page.waitForTimeout(10)
           }
           await page.keyboard.press('Escape')
-          await dialog.waitFor()
+          await sendingDialog.waitFor()
           held.shift()('ok')
           await wait('/tasks')
-          await frames()
-          assert.equal(await dialog.count(), 0, `${mode}: open leave-draft dialog must close once the last draft save succeeds`)
-          assert.equal(await page.getByRole('link', { name: /NM-1.*ticket 1/ }).evaluate(node => node === document.activeElement), true,
-            `${mode}: settling an open leave-draft dialog on save success must return focus to NM-1 row`)
+          await eventually(async () => {
+            assert.equal(await sendingDialog.count(), 0, `${mode}: open leave-while-sending dialog must close once the last comment send succeeds`)
+            assert.equal(await page.getByRole('link', { name: /NM-1.*ticket 1/ }).evaluate(node => node === document.activeElement), true,
+              `${mode}: settling an open leave-draft dialog on save success must return focus to NM-1 row`)
+          })
 
           // 8. DocPanel unmount during an in-flight doc save:
           // late save settlement must not invoke post-response UI callbacks / revalidate the route after unmount.
@@ -585,7 +806,13 @@ for (const [engine, type] of Object.entries(only && !dual ? { chromium } : { chr
       }
       if (only === 'nm25') { await nm25(); continue }
       if (only === 'nm26') { await nm26(); continue }
-      if (only === 'comments') { await commentRows(); continue }
+      if (commentsOnly) {
+        await commentRows()
+        assert.deepEqual(errors, [])
+        console.log(`${mode}: comment idempotency and outbox checks passed`)
+        await page.close()
+        continue
+      }
       await nm25()
       await nm26()
       await page.getByRole('link', { name: 'test project', exact: true }).click()
