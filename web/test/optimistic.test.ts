@@ -2,7 +2,7 @@ import { expect, spyOn, test } from 'bun:test'
 import { InfiniteQueryObserver, MutationObserver, QueryClient, QueryObserver } from '@tanstack/react-query'
 import { UnknownWrite } from '../src/api'
 import { notice } from '../src/notice'
-import { artifactChange, artifactQuery, listingQuery, moveToTrash, restoreFromTrash, trashQuery, uploadLimits } from '../src/pages/artifactsQuery'
+import { artifactChange, artifactQuery, clearRenameDraft, getRenameDraft, isFolderRenaming, listingQuery, moveToTrash, renameFolder, restoreFromTrash, trashQuery, uploadLimits } from '../src/pages/artifactsQuery'
 import { ticketListQuery, ticketQuery, ticketChange } from '../src/pages/tasksQuery'
 import type { Artifact, Folder } from '../src/pages/artifactsApi'
 import type { Ticket } from '../src/pages/tasksApi'
@@ -747,6 +747,139 @@ test('artifact trash and restore report HTTP 503 as a service failure, not a mis
   } finally {
     errorSpy.mockRestore()
     loadingSpy.mockRestore()
+    cache.clear()
+  }
+})
+
+test('folder rename accepts locally before PATCH, blocks duplicate submit, reconciles once, and clears draft on delayed success', async () => {
+  const cache = client()
+  const target = folder('a')
+  const query = listingQuery(cache, '')
+  let stored = [target]
+  let patchCount = 0
+  let reconcileReads = 0
+  let countReads = false
+  const patchGate = gate<Response>()
+  const dismissSpy = spyOn(notice, 'dismiss').mockImplementation(() => {})
+  transport((_url, init) => {
+    if (init.method === 'PATCH') {
+      patchCount++
+      return patchGate.promise
+    }
+    if (countReads) reconcileReads++
+    return json({ folders: stored, items: [], path: [], total: 0 })
+  })
+  await cache.fetchQuery(query)
+  let accepted = 0
+  const first = renameFolder(cache, target, 'renamed', { onAccepted: () => { accepted++ } })
+  try {
+    expect(accepted).toBe(1)
+    expect(isFolderRenaming(cache, target.id)).toBe(true)
+    expect(cache.getQueryData(query.queryKey)?.shown.value?.folders[0].name).toBe('renamed')
+    expect(getRenameDraft(cache, target.id)?.name).toBe('renamed')
+    await until(() => patchCount === 1)
+
+    // Duplicate submit for the same folder while in flight is blocked.
+    let duplicateAccepted = 0
+    const duplicate = await renameFolder(cache, target, 'duplicate', { onAccepted: () => { duplicateAccepted++ } })
+    expect(duplicate).toBeNull()
+    expect(duplicateAccepted).toBe(0)
+    expect(patchCount).toBe(1)
+    expect(getRenameDraft(cache, target.id)?.name).toBe('renamed')
+
+    countReads = true
+    stored = [{ ...target, name: 'renamed' }]
+    patchGate.resolve(json(stored[0]))
+    expect((await first)?.name).toBe('renamed')
+    expect(patchCount).toBe(1)
+    expect(reconcileReads).toBe(1)
+    expect(isFolderRenaming(cache, target.id)).toBe(false)
+    expect(getRenameDraft(cache, target.id)).toBeUndefined()
+    expect(cache.getQueryData(query.queryKey)?.shown.value?.folders[0].name).toBe('renamed')
+  } finally {
+    patchGate.resolve(json({}, 500))
+    await first.catch(() => {})
+    dismissSpy.mockRestore()
+    cache.clear()
+  }
+})
+
+test('delayed folder rename refusal rolls back once, reconciles once, preserves draft, and reopens via actionable notice', async () => {
+  const cache = client()
+  const target = folder('a')
+  const other = folder('b')
+  const query = listingQuery(cache, '')
+  let stored = [target, other]
+  let patchCount = 0
+  let reconcileReads = 0
+  let countReads = false
+  const gates = new Map<string, ReturnType<typeof gate<Response>>>()
+  const notices: Array<{ message: string; id?: string; action?: { label: 'retry'; run: () => void } }> = []
+  const dismissed: string[] = []
+  const errorSpy = spyOn(notice, 'error').mockImplementation((message, options) => {
+    notices.push({ message, id: options?.id, action: options?.action })
+  })
+  const dismissSpy = spyOn(notice, 'dismiss').mockImplementation((id: string) => { dismissed.push(id) })
+  transport((url, init) => {
+    if (init.method === 'PATCH') {
+      patchCount++
+      const id = url.pathname.split('/').pop()!
+      const reply = gate<Response>()
+      gates.set(id, reply)
+      return reply.promise
+    }
+    if (countReads) reconcileReads++
+    return json({ folders: stored, items: [], path: [], total: 0 })
+  })
+  const observer = new QueryObserver(cache, query)
+  const seenNames: string[] = []
+  const stop = observer.subscribe((result) => {
+    const name = result.data?.folders[0]?.name
+    if (name && seenNames.at(-1) !== name) seenNames.push(name)
+  })
+  await cache.fetchQuery(query)
+  seenNames.length = 0
+  const reopened: Array<{ id: string; name: string }> = []
+  let accepted = 0
+  const runA = observe(renameFolder(cache, target, 'bad name', {
+    onAccepted: () => { accepted++ },
+    onReopen: (item) => { reopened.push(item) },
+  }))
+  // A different folder can rename concurrently while folder A is in flight.
+  const runB = renameFolder(cache, other, 'good b')
+  try {
+    expect(accepted).toBe(1)
+    await until(() => gates.has('a') && gates.has('b'))
+    expect(patchCount).toBe(2)
+    stored = [target, { ...other, name: 'good b' }]
+    gates.get('b')!.resolve(json(stored[1]))
+    expect((await runB)?.name).toBe('good b')
+
+    countReads = true
+    gates.get('a')!.resolve(json({ detail: 'rename refused' }, 400))
+    const err = await runA
+    expect(err?.message).toBe('rename refused')
+    expect(reconcileReads).toBe(1)
+    expect(seenNames).toEqual(['bad name', 'a'])
+    expect(cache.getQueryData(query.queryKey)?.shown.value?.folders.map(({ name }) => name)).toEqual(['a', 'good b'])
+    expect(getRenameDraft(cache, target.id)).toMatchObject({ name: 'bad name', error: 'rename refused' })
+    expect(notices).toHaveLength(1)
+    expect(notices[0].message).toBe('could not rename a. rename refused')
+    expect(notices[0].action?.label).toBe('retry')
+
+    notices[0].action!.run()
+    expect(reopened).toEqual([{ id: 'a', name: 'a' }])
+    expect(dismissed).toContain(notices[0].id!)
+    expect(getRenameDraft(cache, target.id)?.name).toBe('bad name')
+
+    clearRenameDraft(cache, target.id)
+    expect(getRenameDraft(cache, target.id)).toBeUndefined()
+  } finally {
+    gates.forEach((reply) => reply.resolve(json({}, 500)))
+    await Promise.allSettled([runA, runB])
+    stop()
+    errorSpy.mockRestore()
+    dismissSpy.mockRestore()
     cache.clear()
   }
 })

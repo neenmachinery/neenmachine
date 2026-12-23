@@ -1,8 +1,11 @@
 // Local browser regression check against Vite preview (see header-width.mjs for Playwright setup).
 import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
+import { preview } from 'vite'
 
 const { chromium, webkit } = (await import(process.env.PLAYWRIGHT ?? 'playwright')).default
-const base = process.argv[2]
+const server = process.argv[2] ? null : await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 0, strictPort: true } })
+const base = process.argv[2] ?? `http://127.0.0.1:${server.httpServer.address().port}`
 const created_at = '2026-12-02T06:00:00Z'
 const folders = [
   { id: 'parent', name: 'parent', parent_id: null, created_at },
@@ -16,6 +19,7 @@ const file = {
 const focusFailures = []
 // Files a fulfilled DELETE moved to Trash: the listing leaves them out, as the server would.
 const gone = new Set()
+try {
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
   try {
@@ -335,7 +339,123 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     }
     await page.setViewportSize({ width: 1440, height: 900 })
     folders.splice(2)
+
+    // NM-157 item 3: folder rename closes promptly after optimistic acceptance, rolls back once with
+    // draft recovery on delayed refusal, reconciles once, and blocks duplicate submits.
+    {
+      let storedNested = { ...folders[1] }
+      let renameGate = null
+      let patchCount = 0
+      const reconcileReads = { parent: 0, nested: 0 }
+      let countReconciles = false
+      const renameRoute = async (route) => {
+        const request = route.request()
+        const url = new URL(request.url())
+        if (url.pathname === '/artifacts/api/folders/nested' && request.method() === 'PATCH') {
+          patchCount++
+          const reply = await renameGate.promise
+          return route.fulfill(reply)
+        }
+        if (url.pathname === '/artifacts/api/files' && request.method() === 'GET') {
+          const folder = url.searchParams.get('folder') || null
+          if (countReconciles && (folder === 'parent' || folder === 'nested')) reconcileReads[folder]++
+          const currentFolders = [folders[0], storedNested]
+          const depth = currentFolders.findIndex(({ id }) => id === folder) + 1
+          const items = folder === file.folder_id ? [file] : []
+          return route.fulfill({ json: { path: currentFolders.slice(0, depth), folders: currentFolders.filter(({ parent_id }) => parent_id === folder), items, total: items.length } })
+        }
+        return route.fallback()
+      }
+      await page.route('**/artifacts/api/**', renameRoute)
+      try {
+        // 1. Delayed refusal: closes promptly before PATCH resolves, rolls back once, reconciles once,
+        //    and shows one actionable notice that reopens the same preserved draft.
+        await page.goto(`${base}/artifacts?folder=nested`)
+        const crumb = page.locator('.crumbs [aria-current=page]')
+        await crumb.getByText('nested', { exact: true }).waitFor()
+        await folderActions.click()
+        await rename.click()
+        const dialog = page.getByRole('dialog', { name: 'rename nested', exact: true })
+        const input = dialog.getByRole('textbox', { name: 'folder name' })
+        await input.fill('draft nested')
+        patchCount = 0
+        reconcileReads.parent = 0
+        reconcileReads.nested = 0
+        countReconciles = false
+        renameGate = Promise.withResolvers()
+        await dialog.getByRole('button', { name: 'save', exact: true }).click()
+        await crumb.getByText('draft nested', { exact: true }).waitFor({ timeout: 1000 })
+        await dialog.waitFor({ state: 'detached', timeout: 800 })
+        assert.equal(patchCount, 1, `${engine}: delayed refusal sends one PATCH`)
+        countReconciles = true
+        const refusedParent = page.waitForResponse(res => res.request().method() === 'GET' && res.url().includes('/artifacts/api/files?folder=parent'))
+        const refusedNested = page.waitForResponse(res => res.request().method() === 'GET' && res.url().includes('/artifacts/api/files?folder=nested'))
+        renameGate.resolve({ status: 400, json: { detail: 'rename refused' } })
+        await Promise.all([refusedParent, refusedNested])
+        await crumb.getByText('nested', { exact: true }).waitFor()
+        const refusalNotice = page.locator('[data-sonner-toast]:visible').filter({ hasText: 'rename refused' })
+        await refusalNotice.waitFor()
+        assert.equal(await refusalNotice.count(), 1, `${engine}: delayed refusal shows one actionable notice`)
+        await page.waitForTimeout(100)
+        assert.deepEqual(reconcileReads, { parent: 1, nested: 1 }, `${engine}: delayed refusal reconciles each affected listing once`)
+        await refusalNotice.getByRole('button', { name: 'retry', exact: true }).click()
+        await dialog.waitFor()
+        await input.and(page.locator(':focus')).waitFor({ timeout: 2000 })
+        await dialog.getByText('rename refused').waitFor()
+        assert.equal(await input.inputValue(), 'draft nested', `${engine}: retry notice reopens the preserved draft`)
+        console.log(`ok ${engine}: delayed folder rename refusal closes promptly, rolls back once, reconciles once, and recovers draft`)
+
+        // 2. Delayed success + duplicate submit blocked + one reconciliation + draft cleared.
+        await input.fill('renamed nested')
+        patchCount = 0
+        reconcileReads.parent = 0
+        reconcileReads.nested = 0
+        countReconciles = false
+        renameGate = Promise.withResolvers()
+        await dialog.getByRole('button', { name: 'save', exact: true }).evaluate((button) => {
+          for (const detail of [1, 2]) {
+            button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, composed: true, isPrimary: true }))
+            button.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, composed: true, isPrimary: true }))
+            button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, detail }))
+          }
+        })
+        await crumb.getByText('renamed nested', { exact: true }).waitFor({ timeout: 1000 })
+        await dialog.waitFor({ state: 'detached', timeout: 800 })
+        assert.equal(patchCount, 1, `${engine}: duplicate submit remains blocked (one PATCH)`)
+        const renamedActions = page.getByRole('button', { name: 'renamed nested folder actions', exact: true })
+        await renamedActions.click()
+        await page.getByRole('menu', { name: 'renamed nested folder actions', exact: true }).getByRole('menuitem', { name: 'rename', exact: true }).click()
+        const inFlightDialog = page.getByRole('dialog', { name: 'rename renamed nested', exact: true })
+        await inFlightDialog.waitFor()
+        assert.equal(await inFlightDialog.getByRole('button', { name: 'save', exact: true }).isDisabled(), true, `${engine}: save stays disabled while folder rename is in flight`)
+        await page.keyboard.press('Escape')
+        await inFlightDialog.waitFor({ state: 'detached' })
+        assert.equal(patchCount, 1, `${engine}: in-flight reopen sends no duplicate PATCH`)
+
+        countReconciles = true
+        const savedParent = page.waitForResponse(res => res.request().method() === 'GET' && res.url().includes('/artifacts/api/files?folder=parent'))
+        const savedNested = page.waitForResponse(res => res.request().method() === 'GET' && res.url().includes('/artifacts/api/files?folder=nested'))
+        storedNested = { ...storedNested, name: 'renamed nested' }
+        renameGate.resolve({ status: 200, json: storedNested })
+        await Promise.all([savedParent, savedNested])
+        await page.waitForTimeout(100)
+        assert.equal(patchCount, 1, `${engine}: delayed success sends one PATCH`)
+        assert.deepEqual(reconcileReads, { parent: 1, nested: 1 }, `${engine}: delayed success reconciles each affected listing once`)
+        await crumb.getByText('renamed nested', { exact: true }).waitFor()
+        await renamedActions.click()
+        await page.getByRole('menu', { name: 'renamed nested folder actions', exact: true }).getByRole('menuitem', { name: 'rename', exact: true }).click()
+        await inFlightDialog.waitFor()
+        assert.equal(await inFlightDialog.getByRole('textbox', { name: 'folder name' }).inputValue(), 'renamed nested', `${engine}: draft cleared on success`)
+        await page.keyboard.press('Escape')
+        await inFlightDialog.waitFor({ state: 'detached' })
+        console.log(`ok ${engine}: delayed folder rename success closes promptly, blocks duplicate submit, reconciles once, and clears draft`)
+      } finally {
+        renameGate?.resolve({ status: 500, json: {} })
+        await page.unroute('**/artifacts/api/**', renameRoute)
+      }
+    }
   } finally { await browser.close() }
 }
+} finally { await server?.close() }
 
 assert.deepEqual(focusFailures, [], 'Menu focus entry must move document.activeElement to the expected target')

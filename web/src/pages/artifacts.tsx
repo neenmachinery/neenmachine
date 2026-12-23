@@ -1,6 +1,6 @@
 import { SkeletonDetail } from '../Skeleton'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { artifactQuery, artifactWrite, moveToTrash, refreshListings, uploadLimits, useArtifactBrowser, useArtifactChange, useArtifactsOnline } from './artifactsQuery'
+import { artifactQuery, artifactWrite, clearRenameDraft, currentFolder, getRenameDraft, isFolderRenaming, moveToTrash, refreshListings, renameFolder, requestRenameReopen, setRenameDraft, takePendingRenameReopen, uploadLimits, useArtifactBrowser, useArtifactChange, useArtifactsOnline, useIsFolderRenaming } from './artifactsQuery'
 import { Dialog } from '../Dialog'
 import { FilterDisclosure } from '../FilterDisclosure'
 import { Publication } from './pagePublication'
@@ -146,6 +146,21 @@ function Browser() {
   }
   const [publishFolder, setPublishFolder] = useState<Crumb>()
   const [folderCommand, setFolderCommand] = useState<FolderCommand | null>(null)
+  const change = useArtifactChange()
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    const pending = takePendingRenameReopen(client)
+    if (pending) setFolderCommand({ folder: currentFolder(client, pending), mode: 'rename' })
+    return () => { mounted.current = false }
+  }, [client])
+  const reopenRename = (target: Crumb) => {
+    if (mounted.current) setFolderCommand({ folder: currentFolder(client, target), mode: 'rename' })
+    else {
+      requestRenameReopen(client, target)
+      void navigate(folderUrl(target.id))
+    }
+  }
   const focusRow = useRef<string | null>(params.get('id') ?? '')
   const previousFolder = useRef(folder)
   if (previousFolder.current !== folder) {
@@ -419,7 +434,8 @@ function Browser() {
         }} />{cancel}</>}
       </Dialog>}
 
-      {folderCommand && <RenameFolderDialog key={folderCommand.folder.id} folder={folderCommand.folder} onClose={() => setFolderCommand(null)} />}
+      {folderCommand && <RenameFolderDialog key={folderCommand.folder.id} folder={currentFolder(client, folderCommand.folder)}
+        mutateAsync={change.mutateAsync} onReopen={reopenRename} onClose={() => setFolderCommand(null)} />}
       {publishFolder && <Publication command={{ action: 'publish', kind: 'folder', source: publishFolder }} onClose={() => setPublishFolder(undefined)} />}
       {dragging && <div className="drop-target fixed inset-[12px] z-20 grid place-items-center pointer-events-none border border-dashed border-fg rounded-control bg-[color-mix(in_srgb,var(--color-canvas)_88%,transparent)] text-fg text-(length:--text-base)" aria-hidden="true">drop to upload{current ? ` into ${current.name}` : ''}</div>}
     </main>
@@ -468,37 +484,57 @@ function NameInput({ id, defaultValue, invalid, describedBy, label, readOnly }: 
   )
 }
 
-const renameDrafts = new Map<string, string>()
-
-function RenameFolderDialog({ folder, onClose }: { folder: Crumb; onClose: () => void }) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+function RenameFolderDialog({ folder, mutateAsync, onReopen, onClose }: {
+  folder: Crumb
+  mutateAsync: ReturnType<typeof useArtifactChange>['mutateAsync']
+  onReopen: (folder: Crumb) => void
+  onClose: () => void
+}) {
+  const client = useQueryClient()
+  const [initialDraft] = useState(() => getRenameDraft(client, folder.id))
+  const [error, setError] = useState(initialDraft?.error ?? '')
   const online = useArtifactsOnline()
-  const change = useArtifactChange()
-  return <Dialog open title={`rename ${folder.name}`} busy={busy} onOpenChange={() => { renameDrafts.delete(folder.id); onClose() }}>
+  const renaming = useIsFolderRenaming(folder.id)
+  const submitted = useRef(false)
+  const accepted = useRef(false)
+  const wasRenaming = useRef(renaming)
+  useEffect(() => {
+    if (wasRenaming.current && !renaming) {
+      const refused = getRenameDraft(client, folder.id)?.error
+      if (refused) setError(refused)
+    }
+    wasRenaming.current = renaming
+  }, [client, folder.id, renaming])
+  return <Dialog open title={`rename ${folder.name}`} busy={false} onOpenChange={() => {
+    if (!accepted.current && !isFolderRenaming(client, folder.id)) clearRenameDraft(client, folder.id)
+    onClose()
+  }}>
     {(cancel, complete) => <form onInput={(event) => {
-      renameDrafts.set(folder.id, String(new FormData(event.currentTarget).get('name') ?? ''))
-    }} onSubmit={async (event) => {
+      setRenameDraft(client, folder.id, String(new FormData(event.currentTarget).get('name') ?? ''))
+      if (error) setError('')
+    }} onSubmit={(event) => {
       event.preventDefault()
-      if (busy || !online) return
+      if (submitted.current || !online || renaming || isFolderRenaming(client, folder.id)) return
       const name = String(new FormData(event.currentTarget).get('name') ?? '')
-      setBusy(true)
+      submitted.current = true
       setError('')
-      try {
-        if (name !== folder.name) await change.mutateAsync({ entity: { kind: 'folder', ...folder }, name })
-        renameDrafts.delete(folder.id)
-        complete()
-      } catch (error) {
-        setError(failure(error))
-      } finally {
-        setBusy(false)
-      }
+      let wasAccepted = false
+      void renameFolder(client, folder, name, {
+        mutateAsync,
+        onAccepted: () => {
+          wasAccepted = true
+          accepted.current = true
+          complete()
+        },
+        onReopen,
+      }).catch(() => {})
+      if (!wasAccepted) submitted.current = false
     }}>
-      <NameInput label="folder name" defaultValue={renameDrafts.get(folder.id) ?? folder.name} invalid={!!error} readOnly={busy} />
-      {error && <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error}</p>}
+      <NameInput label="folder name" defaultValue={initialDraft?.name ?? folder.name} invalid={!!error} describedBy={error ? 'rename-folder-error' : undefined} readOnly={renaming} />
+      {error && <p id="rename-folder-error" className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error}</p>}
       <div className="actions flex flex-wrap items-center gap-1.5 dialog-actions mt-2.5">
         {cancel}
-        <Button type="submit" className="primary" busy={busy} failed={!!error} disabled={!online}>{busy ? 'saving…' : 'save'}</Button>
+        <Button type="submit" className="primary" failed={!!error} disabled={!online || renaming}>save</Button>
       </div>
     </form>}
   </Dialog>
