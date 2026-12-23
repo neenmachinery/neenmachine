@@ -683,6 +683,55 @@ def list_activity_events(
     )
 
 
+def _resolve_idempotent_post(
+    db: sqlite3.Connection,
+    payload: PostCreateRequest,
+    author: Author,
+) -> PostResponse | None:
+    """Return a matching existing keyed post, None if absent, or raise 409 on conflict."""
+    key = payload.idempotency_key
+    if key is None:
+        return None
+    existing = db.execute(
+        "SELECT profile_handle, body, reply_to_id, created_by, created_login "
+        "FROM posts WHERE id = ?",
+        (key,),
+    ).fetchone()
+    if existing is None:
+        return None
+    links_by_post = _links_for(db, [key])
+    media_by_post = _media_for(db, [key])
+    stored_fingerprint = (
+        existing["profile_handle"],
+        existing["body"],
+        existing["reply_to_id"],
+        links_by_post.get(key, []),
+        [(item.artifact_id, item.alt) for item in media_by_post.get(key, [])],
+        existing["created_by"],
+        existing["created_login"],
+    )
+    request_fingerprint = (
+        payload.profile,
+        payload.body,
+        payload.reply_to,
+        payload.links,
+        [(item.artifact_id, item.alt) for item in payload.media],
+        author.name,
+        author.login,
+    )
+    if stored_fingerprint != request_fingerprint:
+        raise TimelineError(
+            409,
+            "idempotency_conflict",
+            "idempotency_key was already used with a different post request.",
+        )
+    post_row = db.execute(
+        f"{_POST_SELECT} WHERE p.id = ?",
+        (key,),
+    ).fetchone()
+    return _post_response(post_row, links_by_post, media_by_post)
+
+
 def create_post(
     payload: PostCreateRequest, author: Author
 ) -> tuple[PostResponse, bool]:
@@ -695,40 +744,9 @@ def create_post(
     author_name, author_login = validate_activity_author(author)
     validated_author = Author(author_name, author_login)
     with _transaction(write=True) as db:
-        if payload.idempotency_key is not None:
-            existing = db.execute(
-                "SELECT profile_handle, body, reply_to_id, created_by, created_login "
-                "FROM posts WHERE id = ?",
-                (payload.idempotency_key,),
-            ).fetchone()
-            if existing is not None:
-                links_by_post = _links_for(db, [payload.idempotency_key])
-                media_by_post = _media_for(db, [payload.idempotency_key])
-                stored_links = links_by_post.get(payload.idempotency_key, [])
-                stored_media = [
-                    (item.artifact_id, item.alt)
-                    for item in media_by_post.get(payload.idempotency_key, [])
-                ]
-                request_media = [(item.artifact_id, item.alt) for item in payload.media]
-                if (
-                    existing["profile_handle"] != payload.profile
-                    or existing["body"] != payload.body
-                    or existing["reply_to_id"] != payload.reply_to
-                    or stored_links != payload.links
-                    or stored_media != request_media
-                    or existing["created_by"] != author_name
-                    or existing["created_login"] != author_login
-                ):
-                    raise TimelineError(
-                        409,
-                        "idempotency_conflict",
-                        "idempotency_key was already used with a different post request.",
-                    )
-                post_row = db.execute(
-                    f"{_POST_SELECT} WHERE p.id = ?",
-                    (payload.idempotency_key,),
-                ).fetchone()
-                return _post_response(post_row, links_by_post, media_by_post), False
+        replayed = _resolve_idempotent_post(db, payload, validated_author)
+        if replayed is not None:
+            return replayed, False
 
         profile_exists = db.execute(
             "SELECT 1 FROM profiles WHERE handle = ?",

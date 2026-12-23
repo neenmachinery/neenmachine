@@ -1,8 +1,10 @@
 """Focused tests for NM-289 slice 1 timeline schema, read models, pagination, and permalink."""
 
 import sqlite3
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -2578,3 +2580,61 @@ def test_post_create_idempotency_validation_and_unkeyed_behavior_unchanged():
     with closing(connect("timeline")) as db:
         assert db.execute("SELECT count(1) FROM posts").fetchone()[0] == 3
         assert db.execute("SELECT count(1) FROM activity_events").fetchone()[0] == 3
+
+
+def test_post_create_idempotency_concurrent_same_key_creates_once_and_replays_once(
+    monkeypatch,
+):
+    key = _hex32(9401)
+    media_id = _hex32(9402)
+    headers = {
+        "X-Neenmachine-Author": "media",
+        "Tailscale-User-Login": "operator@example.invalid",
+    }
+    payload = {
+        "profile": "alpha",
+        "body": "concurrent keyed post",
+        "links": ["https://example.invalid/concurrent"],
+        "media": [{"artifact_id": media_id, "alt": "concurrent poster"}],
+        "idempotency_key": key,
+    }
+
+    with TestClient(app) as client:
+        assert (
+            client.put(
+                "/timeline/api/profiles/alpha",
+                json={"display_name": "Alpha"},
+            ).status_code
+            == 201
+        )
+
+    barrier = Barrier(2, timeout=5)
+    real_transaction = storage._transaction
+
+    @contextmanager
+    def synchronized_transaction(*, write: bool = False):
+        if write:
+            barrier.wait()
+        with real_transaction(write=write) as db:
+            yield db
+
+    def submit(_index: int) -> tuple[int, dict]:
+        worker_client = TestClient(app)
+        resp = worker_client.post("/timeline/api/posts", json=payload, headers=headers)
+        assert resp.headers["cache-control"] == "no-store"
+        return resp.status_code, resp.json()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_transaction", synchronized_transaction)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(submit, range(2)))
+
+    assert sorted(status for status, _ in results) == [200, 201]
+    assert results[0][1] == results[1][1]
+    assert results[0][1]["id"] == key
+
+    with closing(connect("timeline")) as db:
+        assert db.execute("SELECT count(1) FROM posts").fetchone()[0] == 1
+        assert db.execute("SELECT count(1) FROM post_links").fetchone()[0] == 1
+        assert db.execute("SELECT count(1) FROM post_media").fetchone()[0] == 1
+        assert db.execute("SELECT count(1) FROM activity_events").fetchone()[0] == 1
