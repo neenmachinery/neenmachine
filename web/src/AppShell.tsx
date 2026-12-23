@@ -119,6 +119,7 @@ const navPaths: Record<string, string> = {
   '/board': 'M3 4h18v16H3zM9 4v16m6-16v16',
   '/documents': 'M4 5h6l2 2h8v12H4zm5 8h6v4H9zm1.5 0v-1.5a1.5 1.5 0 0 1 3 0V13',
   '/health': 'M4 18V6h16v12zM8 22h8m-4-4v4M7 14l3-4 3 4 4-5',
+  '/media': 'M3 6h14v12H3zM17 10l4-2.5v9L17 14',
   '/pages': 'M6 3h9l4 4v14H6zm8 0v5h5M9 12h7m-7 4h7',
   '/relay': 'm3 7 18-3-6 17-4-8-8-6zm8 6 10-9',
   '/tasks': 'M8 5h13M8 12h13M8 19h13M3 5h1m-1 7h1m-1 7h1',

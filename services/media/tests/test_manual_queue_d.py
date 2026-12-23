@@ -769,10 +769,8 @@ def test_http_manual_import_route_202_no_fs_work_guards_and_privacy(
         runtime_calls["config"] = 0
         runtime_calls["mount"] = 0
 
-        # Unowned routes (E / later web slice / forbidden endpoints) must not exist.
+        # Forbidden / unimplemented routes must not exist.
         for method, path in (
-            ("GET", "/media/api/candidates"),
-            ("GET", f"/media/api/candidates/{cand.id}"),
             ("POST", "/media/api/reconcile"),
             ("DELETE", f"/media/api/candidates/{cand.id}"),
             ("GET", "/media/api/search"),
