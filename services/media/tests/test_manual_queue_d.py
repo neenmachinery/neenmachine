@@ -315,6 +315,9 @@ def test_queue_review_import_reuses_c1_naming_and_rejects_invalid_inputs(
         ({"title": ".hidden"}, "invalid_title"),
         ({"title": "Bad\x00Title"}, "invalid_title"),
         ({"title": "Bad\u200bTitle"}, "invalid_title"),
+        ({"title": "bad\ud800title"}, "invalid_title"),
+        ({"title": "bad\udffftitle"}, "invalid_title"),
+        ({"title": "bad\udc00\ud800title"}, "invalid_title"),
         ({"title": "A" * 256}, "invalid_title"),
         ({"year": 1887}, "invalid_year"),
         ({"year": 2028}, "invalid_year"),
@@ -611,31 +614,45 @@ def test_concurrent_queue_attempts_serialize_same_candidate_and_shared_target(
     workers = 6
     barrier1 = threading.Barrier(workers)
     outcomes1: list[str] = []
+    errors1: list[BaseException] = []
     lock1 = threading.Lock()
 
     def _race_same(idx: int) -> None:
-        barrier1.wait()
         try:
-            storage.queue_review_import(
-                same_cand.id,
-                expected_version=same_cand.version,
-                title=f"Race Winner {idx}",
-                year=2021,
-                current_year=2026,
-                database=db_path,
-            )
-            tag = "ok"
-        except ConflictError as exc:
-            tag = exc.code
-        with lock1:
-            outcomes1.append(tag)
+            barrier1.wait(timeout=10)
+            try:
+                storage.queue_review_import(
+                    same_cand.id,
+                    expected_version=same_cand.version,
+                    title=f"Race Winner {idx}",
+                    year=2021,
+                    current_year=2026,
+                    database=db_path,
+                )
+                tag = "ok"
+            except ConflictError as exc:
+                tag = exc.code
+            with lock1:
+                outcomes1.append(tag)
+        except Exception as exc:  # noqa: BLE001 - capture worker failures and unblock siblings
+            barrier1.abort()
+            with lock1:
+                errors1.append(exc)
 
     threads1 = [threading.Thread(target=_race_same, args=(i,)) for i in range(workers)]
-    for t in threads1:
-        t.start()
-    for t in threads1:
-        t.join(timeout=10)
-        assert not t.is_alive()
+    started1: list[threading.Thread] = []
+    try:
+        for t in threads1:
+            t.start()
+            started1.append(t)
+    except BaseException:
+        barrier1.abort()
+        raise
+    finally:
+        for t in started1:
+            t.join(timeout=10)
+    assert not any(t.is_alive() for t in started1)
+    assert not errors1
 
     assert outcomes1.count("ok") == 1
     assert outcomes1.count("version_conflict") == workers - 1
@@ -656,34 +673,48 @@ def test_concurrent_queue_attempts_serialize_same_candidate_and_shared_target(
     ]
     barrier2 = threading.Barrier(len(cands))
     outcomes2: list[tuple[str, str]] = []
+    errors2: list[BaseException] = []
     lock2 = threading.Lock()
 
     def _race_target(cand: CandidateRecord, idx: int) -> None:
-        barrier2.wait()
-        title = "Shared Target" if idx % 2 == 0 else "shared target"
         try:
-            storage.queue_review_import(
-                cand.id,
-                expected_version=cand.version,
-                title=title,
-                year=2022,
-                current_year=2026,
-                database=db_path,
-            )
-            tag = "ok"
-        except ConflictError as exc:
-            tag = exc.code
-        with lock2:
-            outcomes2.append((cand.id, tag))
+            barrier2.wait(timeout=10)
+            title = "Shared Target" if idx % 2 == 0 else "shared target"
+            try:
+                storage.queue_review_import(
+                    cand.id,
+                    expected_version=cand.version,
+                    title=title,
+                    year=2022,
+                    current_year=2026,
+                    database=db_path,
+                )
+                tag = "ok"
+            except ConflictError as exc:
+                tag = exc.code
+            with lock2:
+                outcomes2.append((cand.id, tag))
+        except Exception as exc:  # noqa: BLE001 - capture worker failures and unblock siblings
+            barrier2.abort()
+            with lock2:
+                errors2.append(exc)
 
     threads2 = [
         threading.Thread(target=_race_target, args=(c, i)) for i, c in enumerate(cands)
     ]
-    for t in threads2:
-        t.start()
-    for t in threads2:
-        t.join(timeout=10)
-        assert not t.is_alive()
+    started2: list[threading.Thread] = []
+    try:
+        for t in threads2:
+            t.start()
+            started2.append(t)
+    except BaseException:
+        barrier2.abort()
+        raise
+    finally:
+        for t in started2:
+            t.join(timeout=10)
+    assert not any(t.is_alive() for t in started2)
+    assert not errors2
 
     winners = [cid for cid, tag in outcomes2 if tag == "ok"]
     losers = [cid for cid, tag in outcomes2 if tag == "name_collision"]
@@ -860,6 +891,94 @@ def test_http_manual_import_route_202_no_fs_work_guards_and_privacy(
 
     assert bad_canary not in caplog.text
     assert secret_title not in caplog.text
+    assert cand.id not in caplog.text
+
+
+def test_unpaired_surrogate_title_rejected_without_leaks_or_mutations(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+):
+    """Unpaired Unicode surrogates yield 422 invalid_title with no canary leak or DB/FS changes."""
+    media_root, db_path, cfg, ctl = _setup_env(tmp_path)
+    cand, _facts, _clock = _place_incoming_into_review(
+        media_root,
+        db_path,
+        cfg,
+        ctl,
+        {"surrogate_case.mkv": b"synthetic-surrogate-video" * 32},
+    )
+    before_cand = storage.get_candidate(cand.id, database=db_path)
+    before_files = _all_regular_files_under(media_root)
+    canary = "canary-surrogate-secret-77"
+
+    # Storage layer rejects unpaired surrogates via shared C1 validator with typed invalid_title.
+    for bad_title in (
+        f"{canary}\ud800title",
+        f"{canary}\udffftitle",
+        f"{canary}\udc00\ud800title",
+    ):
+        with pytest.raises(ValidationError) as exc:
+            storage.queue_review_import(
+                cand.id,
+                expected_version=cand.version,
+                title=bad_title,
+                year=2020,
+                current_year=2026,
+                database=db_path,
+            )
+        assert exc.value.code == "invalid_title"
+        assert canary not in exc.value.detail
+
+    assert storage.get_candidate(cand.id, database=db_path) == before_cand
+    assert storage.get_import_plan(cand.id, database=db_path) is None
+    assert _all_regular_files_under(media_root) == before_files
+
+    app = create_app(
+        config_loader=lambda: cfg,
+        mount_checker=lambda c: ctl.factory(c).check(),
+        jellyfin_prober=lambda _c: JellyfinProbeResult(state="reachable", reason=None),
+        database=db_path,
+        enable_scheduler=False,
+    )
+    with (
+        caplog.at_level(logging.DEBUG, logger="nm_core.media"),
+        TestClient(app) as client,
+    ):
+        for raw_escape in (r"\ud800", r"\udfff", r"\udc00\ud800"):
+            raw_body = (
+                f'{{"expected_version": {cand.version}, '
+                f'"title": "{canary}{raw_escape}title", "year": 2020}}'
+            ).encode("ascii")
+            resp = client.post(
+                f"/media/api/candidates/{cand.id}/import",
+                content=raw_body,
+                headers={"Content-Type": "application/json"},
+            )
+            assert resp.status_code == 422
+            assert resp.headers["cache-control"] == "no-store"
+            assert resp.json()["code"] == "invalid_title"
+            assert canary not in resp.text
+            assert raw_escape not in resp.text
+
+        assert storage.get_candidate(cand.id, database=db_path) == before_cand
+        assert storage.get_import_plan(cand.id, database=db_path) is None
+        assert _all_regular_files_under(media_root) == before_files
+
+        # Valid Unicode (including NFD and supplementary-plane JSON surrogate pair -> U+1F3AC) stays accepted.
+        valid_body = (
+            f'{{"expected_version": {cand.version}, '
+            r'"title": "Cafe\u0301 \ud83c\udfac Noir", "year": 2020}'
+        ).encode("ascii")
+        ok = client.post(
+            f"/media/api/candidates/{cand.id}/import",
+            content=valid_body,
+            headers={"Content-Type": "application/json"},
+        )
+        assert ok.status_code == 202
+        assert ok.headers["cache-control"] == "no-store"
+        assert ok.json()["proposed_title"] == "Café \U0001f3ac Noir"
+
+    assert canary not in caplog.text
     assert cand.id not in caplog.text
 
 

@@ -238,7 +238,10 @@ def is_owned_staging_dir_name(name: str) -> bool:
 
 def _has_unsafe_unicode_char(text: str) -> bool:
     return any(
-        ord(ch) < 32 or ord(ch) == 127 or unicodedata.category(ch) in ("Cc", "Cf")
+        ord(ch) < 32
+        or ord(ch) == 127
+        or 0xD800 <= ord(ch) <= 0xDFFF
+        or unicodedata.category(ch) in ("Cc", "Cf", "Cs")
         for ch in text
     )
 
