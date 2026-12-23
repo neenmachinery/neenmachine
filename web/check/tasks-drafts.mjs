@@ -145,6 +145,10 @@ for (const [engine, type] of Object.entries(only && !dual ? { chromium } : { chr
         await field.waitFor({ state: 'attached' }).catch(() => {})
         assert.equal(await field.count() ? await field.inputValue() : '(not editing)', expected, `${mode}: ${message}`)
       }
+      const isAssertionError = error => error?.name === 'AssertionError' || error?.code === 'ERR_ASSERTION'
+      const isNavigationContextError = error =>
+        typeof error?.message === 'string' &&
+        error.message.includes('Execution context was destroyed, most likely because of a navigation')
       const eventually = async (check, timeout = 8000) => {
         const deadline = Date.now() + timeout
         let lastError
@@ -152,10 +156,17 @@ for (const [engine, type] of Object.entries(only && !dual ? { chromium } : { chr
           try {
             return await check()
           } catch (error) {
-            if (error?.name !== 'AssertionError' && error?.code !== 'ERR_ASSERTION') throw error
+            if (!isAssertionError(error) && (page.isClosed() || !isNavigationContextError(error))) throw error
             lastError = error
             if (Date.now() >= deadline) throw lastError
+          }
+          try {
             await page.evaluate(() => new Promise(done => requestAnimationFrame(done)))
+          } catch (error) {
+            if (page.isClosed() || !isNavigationContextError(error)) throw error
+            lastError = error
+            if (Date.now() >= deadline) throw lastError
+            await new Promise(done => setTimeout(done, 16))
           }
         }
       }
@@ -238,6 +249,11 @@ for (const [engine, type] of Object.entries(only && !dual ? { chromium } : { chr
         const openFirst = async () => {
           await page.getByRole('link', { name: /NM-1.*ticket 1/ }).click()
           await wait(ticket)
+          await field.waitFor()
+          // Wait for lazy markdown deps (and any cold Vite dep-optimization reload) to settle before asserting focus.
+          await eventually(async () => {
+            assert.equal(await page.locator('.markdown[aria-busy=true]').count(), 0, `${mode}: ticket markdown still busy`)
+          })
           await field.waitFor()
         }
         await openFirst()
