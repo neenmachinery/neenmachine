@@ -1,0 +1,352 @@
+"""Focused tests for MountGuard, diskutil plist variants, and media-init layout safety."""
+
+from __future__ import annotations
+
+import errno
+import os
+import plistlib
+import subprocess
+from pathlib import Path
+
+import pytest
+from nm_svc_media.config import (
+    ENV_MEDIA_ROOT,
+    ENV_MEDIA_VOLUME_UUID,
+    load_config,
+)
+from nm_svc_media.mount import (
+    LAYOUT_DIRS,
+    BootVolumeFacts,
+    MountGuard,
+    read_diskutil_plist,
+)
+
+TEST_UUID = "11111111-2222-4333-8444-555555555555"
+OTHER_UUID = "99999999-8888-4777-8666-555555555555"
+BOOT_GROUP_ID = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"
+
+
+def _make_volume_env(tmp_path: Path) -> tuple[Path, Path]:
+    mount_point = (tmp_path / "ext_vol").resolve()
+    mount_point.mkdir()
+    media_root = mount_point / "media"
+    return mount_point, media_root
+
+
+def _valid_plist(mount_point: Path, *, uuid: str = TEST_UUID, **overrides) -> dict:
+    payload: dict = {
+        "MountPoint": str(mount_point),
+        "VolumeUUID": uuid,
+        "Bootable": False,
+        "SystemImage": False,
+        "OSInternalMedia": False,
+        "Locked": False,
+        "WritableVolume": True,
+        "APFSVolumeGroupID": "12345678-1234-4123-8123-1234567890AB",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _non_boot_facts(mount_point: Path) -> BootVolumeFacts:
+    # Ensure test mount_point st_dev is distinct from simulated boot st_dev.
+    mount_dev = os.lstat(mount_point).st_dev
+    return BootVolumeFacts(
+        boot_devs=frozenset({mount_dev + 999}),
+        volume_group_id=BOOT_GROUP_ID,
+    )
+
+
+def _make_guard(
+    media_root: Path,
+    mount_point: Path,
+    *,
+    uuid: str | None = TEST_UUID,
+    plist_data: dict | None = None,
+    boot_facts: BootVolumeFacts | None = None,
+    free_bytes: int | None = 500_000_000_000,
+) -> MountGuard:
+    env: dict[str, str] = {ENV_MEDIA_ROOT: str(media_root)}
+    if uuid is not None:
+        env[ENV_MEDIA_VOLUME_UUID] = uuid
+    cfg = load_config(env)
+    info = _valid_plist(mount_point) if plist_data is None else plist_data
+    facts = _non_boot_facts(mount_point) if boot_facts is None else boot_facts
+    return MountGuard(
+        cfg,
+        disk_info_reader=lambda _target: info,
+        boot_facts_reader=lambda: facts,
+        free_bytes_reader=lambda _fd: free_bytes,
+        platform_name="darwin",
+    )
+
+
+def test_check_never_creates_missing_root(tmp_path: Path):
+    mount_point, media_root = _make_volume_env(tmp_path)
+    guard = _make_guard(media_root, mount_point)
+    result = guard.check()
+    assert not result.ok
+    assert result.reason == "root_missing"
+    assert not media_root.exists()
+
+
+def test_check_requires_volume_uuid_before_touching_disk(tmp_path: Path):
+    mount_point, media_root = _make_volume_env(tmp_path)
+    called = False
+
+    def fail_diskutil(_target: str):
+        nonlocal called
+        called = True
+        return _valid_plist(mount_point)
+
+    cfg = load_config({ENV_MEDIA_ROOT: str(media_root)})
+    guard = MountGuard(
+        cfg,
+        disk_info_reader=fail_diskutil,
+        boot_facts_reader=lambda: _non_boot_facts(mount_point),
+        platform_name="darwin",
+    )
+    result = guard.check()
+    assert not result.ok
+    assert result.reason == "volume_uuid_missing"
+    assert not called
+    assert not media_root.exists()
+
+
+def test_init_and_check_happy_path_idempotent_and_closes_fds(tmp_path: Path):
+    mount_point, media_root = _make_volume_env(tmp_path)
+    guard = _make_guard(media_root, mount_point, free_bytes=400_000_000_000)
+
+    # verify-only fails before init and creates nothing.
+    pre_verify = guard.init_layout(verify_only=True)
+    assert not pre_verify.ok
+    assert pre_verify.error_code == "root_missing"
+    assert not media_root.exists()
+
+    # First init creates root and 4 fixed directories.
+    first = guard.init_layout(verify_only=False)
+    assert first.ok
+    assert first.action == "initialized"
+    assert set(first.created_dirs) == {".", *LAYOUT_DIRS}
+    for name in LAYOUT_DIRS:
+        assert (media_root / name).is_dir()
+    assert (os.lstat(media_root / ".staging").st_mode & 0o777) == 0o700
+
+    # Place a synthetic fixture inside Movies/ and confirm idempotency + verify-only.
+    (media_root / "Movies" / "Sample (2001)").mkdir()
+    second = guard.init_layout(verify_only=False)
+    assert second.ok
+    assert second.action == "verified"
+    assert second.created_dirs == ()
+
+    verify_after = guard.init_layout(verify_only=True)
+    assert verify_after.ok
+    assert verify_after.action == "verified"
+
+    # open_verified returns usable dir_fds and closes them cleanly.
+    res, mount = guard.open_verified()
+    assert res.ok
+    assert res.layout_verified
+    assert res.free_bytes == 400_000_000_000
+    assert mount is not None
+    opened_fds = [mount.root_fd, *mount.child_fds.values()]
+    assert len(opened_fds) == 5
+    mount.close()
+    for fd in opened_fds:
+        with pytest.raises(OSError) as exc:
+            os.fstat(fd)
+        assert exc.value.errno == errno.EBADF
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_reason"),
+    [
+        ({"VolumeUUID": OTHER_UUID}, "volume_uuid_mismatch"),
+        ({"VolumeUUID": ""}, "volume_uuid_unavailable"),
+        ({"VolumeUUID": "not-a-uuid"}, "volume_uuid_unavailable"),
+        ({"MountPoint": ""}, "volume_unmounted"),
+        ({"MountPoint": None}, "volume_unmounted"),
+        ({"Mounted": False}, "volume_unmounted"),
+        ({"MountPoint": "/"}, "boot_volume"),
+        ({"MountPoint": "/System/Volumes/Data"}, "boot_volume"),
+        ({"Bootable": True}, "boot_volume"),
+        ({"SystemImage": True}, "boot_volume"),
+        ({"OSInternalMedia": True}, "boot_volume"),
+        ({"APFSVolumeGroupID": BOOT_GROUP_ID}, "boot_volume"),
+        ({"Locked": True}, "volume_locked"),
+        ({"WritableVolume": False}, "volume_read_only"),
+        ({"Writable": False}, "volume_read_only"),
+    ],
+)
+def test_diskutil_plist_variants_refused(
+    tmp_path: Path, overrides: dict, expected_reason: str
+):
+    mount_point, media_root = _make_volume_env(tmp_path)
+    media_root.mkdir()
+    for name in LAYOUT_DIRS:
+        (media_root / name).mkdir()
+
+    guard = _make_guard(
+        media_root,
+        mount_point,
+        plist_data=_valid_plist(mount_point, **overrides),
+    )
+    res = guard.check()
+    assert not res.ok
+    assert res.reason == expected_reason
+
+    init_res = guard.init_layout(verify_only=False)
+    assert not init_res.ok
+    assert init_res.error_code == expected_reason
+
+
+def test_refuses_boot_volume_by_st_dev(tmp_path: Path):
+    mount_point, media_root = _make_volume_env(tmp_path)
+    same_dev = os.lstat(mount_point).st_dev
+    boot_facts = BootVolumeFacts(boot_devs=frozenset({same_dev}))
+    guard = _make_guard(media_root, mount_point, boot_facts=boot_facts)
+
+    init_res = guard.init_layout(verify_only=False)
+    assert not init_res.ok
+    assert init_res.error_code == "boot_volume"
+    assert not media_root.exists()
+
+
+def test_refuses_root_outside_mount_point(tmp_path: Path):
+    mount_point, media_root = _make_volume_env(tmp_path)
+    other_mount = (tmp_path / "other_vol").resolve()
+    other_mount.mkdir()
+    guard = _make_guard(
+        media_root,
+        mount_point,
+        plist_data=_valid_plist(other_mount),
+    )
+    init_res = guard.init_layout(verify_only=False)
+    assert not init_res.ok
+    assert init_res.error_code == "root_outside_mount"
+    assert not media_root.exists()
+
+
+def test_refuses_symlinks_in_parent_root_and_children(tmp_path: Path):
+    mount_point, _ = _make_volume_env(tmp_path)
+    real_target = (tmp_path / "real_target").resolve()
+    real_target.mkdir()
+
+    # 1. Symlink parent component.
+    link_parent = mount_point / "linked_parent"
+    link_parent.symlink_to(real_target)
+    guard_parent = _make_guard(link_parent / "media", mount_point)
+    assert guard_parent.init_layout().error_code == "root_symlink"
+    assert not (real_target / "media").exists()
+
+    # 2. Symlink at media_root.
+    link_root = mount_point / "media_link"
+    link_root.symlink_to(real_target)
+    guard_root = _make_guard(link_root, mount_point)
+    assert guard_root.init_layout().error_code == "root_symlink"
+    assert guard_root.check().reason == "root_symlink"
+
+    # 3. Symlink child directory.
+    media_root = mount_point / "media_child_link"
+    media_root.mkdir()
+    for name in LAYOUT_DIRS:
+        if name == "Movies":
+            (media_root / name).symlink_to(real_target)
+        else:
+            (media_root / name).mkdir()
+    guard_child = _make_guard(media_root, mount_point)
+    assert guard_child.check().reason == "layout_symlink"
+    assert guard_child.init_layout().error_code == "layout_symlink"
+
+
+def test_refuses_populated_unknown_layout_without_mutating(tmp_path: Path):
+    mount_point, media_root = _make_volume_env(tmp_path)
+    media_root.mkdir()
+    (media_root / "incoming").mkdir()
+    (media_root / "unexpected_dir").mkdir()
+
+    guard = _make_guard(media_root, mount_point)
+    res = guard.init_layout(verify_only=False)
+    assert not res.ok
+    assert res.error_code == "populated_unknown_layout"
+    # Must NOT have created missing layout directories after detecting unknown entry.
+    assert not (media_root / "Movies").exists()
+    assert not (media_root / ".staging").exists()
+    assert not (media_root / "review").exists()
+
+
+def test_refuses_missing_parent_without_mkdir_p(tmp_path: Path):
+    mount_point, _ = _make_volume_env(tmp_path)
+    deep_root = mount_point / "missing_parent" / "media"
+    guard = _make_guard(deep_root, mount_point)
+    res = guard.init_layout(verify_only=False)
+    assert not res.ok
+    assert res.error_code == "parent_missing"
+    assert not (mount_point / "missing_parent").exists()
+
+
+def test_refuses_split_device_child_directory(tmp_path: Path, monkeypatch):
+    mount_point, media_root = _make_volume_env(tmp_path)
+    media_root.mkdir()
+    for name in LAYOUT_DIRS:
+        (media_root / name).mkdir()
+
+    guard = _make_guard(media_root, mount_point)
+    real_lstat = os.lstat
+
+    def fake_lstat(path, *args, **kwargs):
+        st = real_lstat(path, *args, **kwargs)
+        if path == "Movies" and kwargs.get("dir_fd") is not None:
+            fields = list(st)
+            fields[2] = st.st_dev + 42
+            return os.stat_result(fields)
+        return st
+
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+    res = guard.check()
+    assert not res.ok
+    assert res.reason == "layout_device_mismatch"
+
+
+def test_read_diskutil_plist_bounds_and_errors(monkeypatch):
+    monkeypatch.setattr("nm_svc_media.mount.sys.platform", "darwin")
+
+    valid_bytes = plistlib.dumps(
+        {"MountPoint": "/Volumes/fake", "VolumeUUID": TEST_UUID}
+    )
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, valid_bytes, b""),
+    )
+    parsed = read_diskutil_plist("/Volumes/fake")
+    assert parsed == {"MountPoint": "/Volumes/fake", "VolumeUUID": TEST_UUID}
+
+    # Oversized output fails closed.
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(
+            a[0], 0, b"x" * (2 * 1024 * 1024 + 1), b""
+        ),
+    )
+    assert read_diskutil_plist("/Volumes/fake") is None
+
+    # Invalid plist fails closed.
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, b"not xml", b""),
+    )
+    assert read_diskutil_plist("/Volumes/fake") is None
+
+    # Timeout fails closed.
+    def raise_timeout(*a, **kw):
+        raise subprocess.TimeoutExpired(a[0], 10)
+
+    monkeypatch.setattr(subprocess, "run", raise_timeout)
+    assert read_diskutil_plist("/Volumes/fake") is None
+
+    # Non-darwin fails closed.
+    monkeypatch.setattr("nm_svc_media.mount.sys.platform", "linux")
+    assert read_diskutil_plist("/Volumes/fake") is None

@@ -1,0 +1,621 @@
+"""SQLite v1 foundation for media candidates, plans, imports, and delivery outboxes.
+
+All stored paths are normalized root-relative POSIX strings. Candidate and import IDs
+are random 32-hex values (`uuid4().hex`), never derived from filesystem identity.
+Active-only observation dedupe constraints prevent duplicate active rows for the same
+current path/observation tuple while allowing unlimited terminal history and inode reuse.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator, Sequence
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+from nm_core.db import BUSY_TIMEOUT, connect, transaction
+
+from .model import (
+    ACTIVE_CANDIDATE_STATES,
+    CANDIDATE_FILE_KINDS,
+    CANDIDATE_LOCATIONS,
+    CANDIDATE_STATES,
+    CAPTURE_PHASES,
+    REVIEW_REASONS,
+    CandidateFileInput,
+    CandidateFileRecord,
+    CandidateRecord,
+    ConflictError,
+    NotFoundError,
+    SchemaError,
+    StorageStatusSummary,
+    ValidationError,
+    validate_basename,
+    validate_hex32_id,
+    validate_relpath,
+    validate_sha256,
+)
+
+V1_TABLES: frozenset[str] = frozenset(
+    {
+        "candidates",
+        "candidate_files",
+        "import_plans",
+        "imports",
+        "delivery_outbox",
+    }
+)
+
+_ACTIVE_STATES_SQL = (
+    "('observing', 'matching', 'review', 'queued', "
+    "'staging', 'publishing', 'blocked_space')"
+)
+
+V1_STATEMENTS: tuple[str, ...] = (
+    """
+CREATE TABLE IF NOT EXISTS candidates (
+  id TEXT PRIMARY KEY
+    CHECK (length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
+  state TEXT NOT NULL
+    CHECK (state IN (
+      'observing', 'matching', 'review', 'queued',
+      'staging', 'publishing', 'imported',
+      'blocked_space', 'conflict', 'failed'
+    )),
+  location TEXT NOT NULL
+    CHECK (location IN ('incoming', 'staging', 'review', 'movies')),
+  source_relpath TEXT NOT NULL
+    CHECK (length(source_relpath) > 0 AND substr(source_relpath, 1, 1) != '/'),
+  parsed_title TEXT,
+  parsed_year INTEGER
+    CHECK (parsed_year IS NULL OR parsed_year BETWEEN 1888 AND 9999),
+  proposed_title TEXT,
+  proposed_year INTEGER
+    CHECK (proposed_year IS NULL OR proposed_year BETWEEN 1888 AND 9999),
+  review_reason TEXT
+    CHECK (review_reason IS NULL OR review_reason IN (
+      'title_missing', 'year_missing', 'no_match', 'ambiguous_match',
+      'metadata_unavailable', 'name_collision', 'space_reserve',
+      'source_changed', 'move_failed'
+    )),
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+  first_seen_at TEXT NOT NULL,
+  stable_since TEXT,
+  updated_at TEXT NOT NULL
+)
+""",
+    """
+CREATE INDEX IF NOT EXISTS candidates_state_updated_idx
+  ON candidates(state, updated_at DESC)
+""",
+    """
+CREATE TABLE IF NOT EXISTS candidate_files (
+  candidate_id TEXT NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('video', 'subtitle')),
+  current_relpath TEXT NOT NULL
+    CHECK (length(current_relpath) > 0 AND substr(current_relpath, 1, 1) != '/'),
+  source_dev INTEGER NOT NULL CHECK (source_dev >= 0),
+  source_ino INTEGER NOT NULL CHECK (source_ino >= 0),
+  size INTEGER NOT NULL CHECK (size >= 0),
+  mtime_ns INTEGER NOT NULL CHECK (mtime_ns >= 0),
+  sha256 TEXT
+    CHECK (sha256 IS NULL OR (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*')),
+  capture_phase TEXT NOT NULL DEFAULT 'source'
+    CHECK (capture_phase IN ('source', 'captured')),
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+  source_relpath TEXT
+    CHECK (source_relpath IS NULL OR (length(source_relpath) > 0 AND substr(source_relpath, 1, 1) != '/')),
+  dest_basename TEXT
+    CHECK (dest_basename IS NULL OR (length(dest_basename) > 0 AND instr(dest_basename, '/') = 0)),
+  PRIMARY KEY (candidate_id, current_relpath)
+)
+""",
+    """
+CREATE UNIQUE INDEX IF NOT EXISTS candidate_files_active_relpath_uq
+  ON candidate_files(current_relpath)
+  WHERE is_active = 1
+""",
+    """
+CREATE UNIQUE INDEX IF NOT EXISTS candidate_files_active_observation_uq
+  ON candidate_files(
+    current_relpath,
+    source_dev,
+    source_ino,
+    size,
+    mtime_ns,
+    COALESCE(sha256, '')
+  )
+  WHERE is_active = 1
+""",
+    """
+CREATE INDEX IF NOT EXISTS candidate_files_active_lookup_idx
+  ON candidate_files(source_dev, source_ino, size, mtime_ns)
+  WHERE is_active = 1
+""",
+    f"""
+CREATE TRIGGER IF NOT EXISTS candidate_files_insert_active_guard
+BEFORE INSERT ON candidate_files
+BEGIN
+  SELECT CASE
+    WHEN (
+      SELECT CASE WHEN state IN {_ACTIVE_STATES_SQL} THEN 1 ELSE 0 END
+      FROM candidates
+      WHERE id = NEW.candidate_id
+    ) != NEW.is_active
+    THEN RAISE(ABORT, 'candidate_files.is_active must match candidate active state')
+  END;
+END
+""",
+    f"""
+CREATE TRIGGER IF NOT EXISTS candidate_files_update_active_guard
+BEFORE UPDATE OF is_active ON candidate_files
+BEGIN
+  SELECT CASE
+    WHEN (
+      SELECT CASE WHEN state IN {_ACTIVE_STATES_SQL} THEN 1 ELSE 0 END
+      FROM candidates
+      WHERE id = NEW.candidate_id
+    ) != NEW.is_active
+    THEN RAISE(ABORT, 'candidate_files.is_active must match candidate active state')
+  END;
+END
+""",
+    f"""
+CREATE TRIGGER IF NOT EXISTS candidates_sync_files_active
+AFTER UPDATE OF state ON candidates
+BEGIN
+  UPDATE candidate_files
+  SET is_active = CASE WHEN NEW.state IN {_ACTIVE_STATES_SQL} THEN 1 ELSE 0 END
+  WHERE candidate_id = NEW.id;
+END
+""",
+    """
+CREATE TABLE IF NOT EXISTS import_plans (
+  candidate_id TEXT PRIMARY KEY REFERENCES candidates(id) ON DELETE CASCADE,
+  staging_relpath TEXT NOT NULL UNIQUE
+    CHECK (length(staging_relpath) > 0 AND substr(staging_relpath, 1, 1) != '/'),
+  target_relpath TEXT NOT NULL UNIQUE
+    CHECK (length(target_relpath) > 0 AND substr(target_relpath, 1, 1) != '/'),
+  normalized_title TEXT NOT NULL
+    CHECK (length(normalized_title) BETWEEN 1 AND 255),
+  year INTEGER NOT NULL CHECK (year BETWEEN 1888 AND 9999),
+  provider_kind TEXT,
+  provider_id TEXT,
+  phase TEXT NOT NULL
+    CHECK (phase IN ('planned', 'capturing', 'captured', 'prepared', 'published')),
+  created_at TEXT NOT NULL
+)
+""",
+    """
+CREATE TABLE IF NOT EXISTS imports (
+  id TEXT PRIMARY KEY
+    CHECK (length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
+  candidate_id TEXT NOT NULL UNIQUE REFERENCES candidates(id),
+  target_relpath TEXT NOT NULL UNIQUE
+    CHECK (length(target_relpath) > 0 AND substr(target_relpath, 1, 1) != '/'),
+  title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 255),
+  year INTEGER NOT NULL CHECK (year BETWEEN 1888 AND 9999),
+  imported_at TEXT NOT NULL
+)
+""",
+    """
+CREATE TABLE IF NOT EXISTS delivery_outbox (
+  import_id TEXT NOT NULL REFERENCES imports(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('jellyfin_refresh', 'timeline_post')),
+  state TEXT NOT NULL DEFAULT 'pending'
+    CHECK (state IN ('pending', 'delivered')),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  next_attempt_at TEXT NOT NULL,
+  last_error_code TEXT,
+  delivered_at TEXT,
+  PRIMARY KEY (import_id, kind)
+)
+""",
+    """
+CREATE INDEX IF NOT EXISTS delivery_outbox_pending_idx
+  ON delivery_outbox(state, next_attempt_at)
+""",
+)
+
+
+def new_id() -> str:
+    """Generate a random durable 32-hex identifier (never derived from filesystem identity)."""
+    return uuid4().hex
+
+
+def utc_now() -> str:
+    return datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _open_db(database: Path | None = None) -> sqlite3.Connection:
+    if database is None:
+        return connect("media")
+    database.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(database, timeout=BUSY_TIMEOUT)
+    try:
+        if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+            raise sqlite3.OperationalError("could not enable WAL mode")
+        db.execute("PRAGMA foreign_keys = ON")
+        if db.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+            raise sqlite3.OperationalError("could not enable foreign keys")
+        db.row_factory = sqlite3.Row
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
+@contextmanager
+def _tx(
+    database: Path | None = None, *, write: bool = False
+) -> Iterator[sqlite3.Connection]:
+    with closing(_open_db(database)) as db, transaction(db, write=write):
+        yield db
+
+
+def initialize(database: Path | None = None) -> None:
+    """Create the additive media v1 SQLite tables, indexes, and active-dedupe triggers."""
+    try:
+        with closing(_open_db(database)) as db:
+            with transaction(db, write=True):
+                for statement in V1_STATEMENTS:
+                    db.execute(statement)
+            tables = {
+                row["name"]
+                for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            missing = V1_TABLES - tables
+            if missing:
+                raise SchemaError("media schema missing expected tables.")
+    except SchemaError:
+        raise
+    except sqlite3.Error as exc:
+        raise SchemaError("media schema initialization failed.") from exc
+
+
+def _row_to_file(row: sqlite3.Row) -> CandidateFileRecord:
+    return CandidateFileRecord(
+        candidate_id=row["candidate_id"],
+        kind=row["kind"],
+        current_relpath=row["current_relpath"],
+        source_dev=row["source_dev"],
+        source_ino=row["source_ino"],
+        size=row["size"],
+        mtime_ns=row["mtime_ns"],
+        sha256=row["sha256"],
+        capture_phase=row["capture_phase"],
+        is_active=bool(row["is_active"]),
+        source_relpath=row["source_relpath"],
+        dest_basename=row["dest_basename"],
+    )
+
+
+def _load_candidate_with_files(
+    db: sqlite3.Connection, candidate_id: str
+) -> CandidateRecord | None:
+    row = db.execute(
+        "SELECT * FROM candidates WHERE id = ?",
+        (candidate_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    file_rows = db.execute(
+        "SELECT * FROM candidate_files WHERE candidate_id = ? ORDER BY current_relpath ASC",
+        (candidate_id,),
+    ).fetchall()
+    return CandidateRecord(
+        id=row["id"],
+        state=row["state"],
+        location=row["location"],
+        source_relpath=row["source_relpath"],
+        parsed_title=row["parsed_title"],
+        parsed_year=row["parsed_year"],
+        proposed_title=row["proposed_title"],
+        proposed_year=row["proposed_year"],
+        review_reason=row["review_reason"],
+        version=row["version"],
+        first_seen_at=row["first_seen_at"],
+        stable_since=row["stable_since"],
+        updated_at=row["updated_at"],
+        files=tuple(_row_to_file(f) for f in file_rows),
+    )
+
+
+def _validate_candidate_file_input(item: CandidateFileInput) -> CandidateFileInput:
+    if item.kind not in CANDIDATE_FILE_KINDS:
+        raise ValidationError("invalid_file_kind", "Invalid candidate file kind.")
+    if item.capture_phase not in CAPTURE_PHASES:
+        raise ValidationError("invalid_capture_phase", "Invalid capture phase.")
+    relpath = validate_relpath(item.current_relpath)
+    source_relpath = (
+        validate_relpath(item.source_relpath)
+        if item.source_relpath is not None
+        else None
+    )
+    dest_basename = validate_basename(item.dest_basename)
+    sha256 = validate_sha256(item.sha256)
+    for field_val, code in (
+        (item.source_dev, "invalid_dev"),
+        (item.source_ino, "invalid_ino"),
+        (item.size, "invalid_size"),
+        (item.mtime_ns, "invalid_mtime"),
+    ):
+        if type(field_val) is not int or field_val < 0:
+            raise ValidationError(
+                code, "Filesystem stat value must be a non-negative integer."
+            )
+    return CandidateFileInput(
+        kind=item.kind,
+        current_relpath=relpath,
+        source_dev=item.source_dev,
+        source_ino=item.source_ino,
+        size=item.size,
+        mtime_ns=item.mtime_ns,
+        sha256=sha256,
+        capture_phase=item.capture_phase,
+        source_relpath=source_relpath,
+        dest_basename=dest_basename,
+    )
+
+
+def create_observed_candidate(
+    *,
+    source_relpath: str,
+    files: Sequence[CandidateFileInput],
+    state: str = "observing",
+    location: str = "incoming",
+    parsed_title: str | None = None,
+    parsed_year: int | None = None,
+    proposed_title: str | None = None,
+    proposed_year: int | None = None,
+    review_reason: str | None = None,
+    stable_since: str | None = None,
+    now: str | None = None,
+    database: Path | None = None,
+) -> CandidateRecord:
+    """Insert a new candidate with a fresh random 32-hex ID and observed files."""
+    if state not in CANDIDATE_STATES:
+        raise ValidationError("invalid_state", "Invalid candidate state.")
+    if location not in CANDIDATE_LOCATIONS:
+        raise ValidationError("invalid_location", "Invalid candidate location.")
+    if review_reason is not None and review_reason not in REVIEW_REASONS:
+        raise ValidationError("invalid_review_reason", "Invalid review reason.")
+    if not files:
+        raise ValidationError("empty_files", "At least one observed file is required.")
+
+    clean_source = validate_relpath(source_relpath)
+    clean_files = [_validate_candidate_file_input(item) for item in files]
+    candidate_id = new_id()
+    ts = utc_now() if now is None else now
+    is_active = 1 if state in ACTIVE_CANDIDATE_STATES else 0
+
+    try:
+        with _tx(database, write=True) as db:
+            db.execute(
+                """
+                INSERT INTO candidates (
+                  id, state, location, source_relpath,
+                  parsed_title, parsed_year, proposed_title, proposed_year,
+                  review_reason, version, first_seen_at, stable_since, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                """,
+                (
+                    candidate_id,
+                    state,
+                    location,
+                    clean_source,
+                    parsed_title,
+                    parsed_year,
+                    proposed_title,
+                    proposed_year,
+                    review_reason,
+                    ts,
+                    stable_since,
+                    ts,
+                ),
+            )
+            for item in clean_files:
+                db.execute(
+                    """
+                    INSERT INTO candidate_files (
+                      candidate_id, kind, current_relpath,
+                      source_dev, source_ino, size, mtime_ns,
+                      sha256, capture_phase, is_active,
+                      source_relpath, dest_basename
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        candidate_id,
+                        item.kind,
+                        item.current_relpath,
+                        item.source_dev,
+                        item.source_ino,
+                        item.size,
+                        item.mtime_ns,
+                        item.sha256,
+                        item.capture_phase,
+                        is_active,
+                        item.source_relpath,
+                        item.dest_basename,
+                    ),
+                )
+            record = _load_candidate_with_files(db, candidate_id)
+    except sqlite3.IntegrityError as exc:
+        raise ConflictError(
+            "active_observation_conflict",
+            "An active candidate already owns this observed path or file.",
+        ) from exc
+
+    assert record is not None
+    return record
+
+
+def get_candidate(
+    candidate_id: str, *, database: Path | None = None
+) -> CandidateRecord:
+    """Fetch a candidate and its files by random 32-hex ID."""
+    clean_id = validate_hex32_id(candidate_id)
+    with _tx(database, write=False) as db:
+        record = _load_candidate_with_files(db, clean_id)
+    if record is None:
+        raise NotFoundError("candidate_not_found", "Candidate not found.")
+    return record
+
+
+def find_active_observation(
+    *,
+    current_relpath: str,
+    source_dev: int,
+    source_ino: int,
+    size: int,
+    mtime_ns: int,
+    sha256: str | None = None,
+    database: Path | None = None,
+) -> CandidateRecord | None:
+    """Correlate an active candidate matching current relpath, (dev, ino), and fingerprint."""
+    clean_path = validate_relpath(current_relpath)
+    clean_sha = validate_sha256(sha256)
+    with _tx(database, write=False) as db:
+        row = db.execute(
+            """
+            SELECT cf.candidate_id
+            FROM candidate_files cf
+            JOIN candidates c ON c.id = cf.candidate_id
+            WHERE cf.is_active = 1
+              AND cf.current_relpath = ?
+              AND cf.source_dev = ?
+              AND cf.source_ino = ?
+              AND cf.size = ?
+              AND cf.mtime_ns = ?
+              AND (
+                (? IS NULL AND cf.sha256 IS NULL)
+                OR cf.sha256 = ?
+              )
+            """,
+            (
+                clean_path,
+                source_dev,
+                source_ino,
+                size,
+                mtime_ns,
+                clean_sha,
+                clean_sha,
+            ),
+        ).fetchone()
+        if row is None:
+            return None
+        return _load_candidate_with_files(db, row["candidate_id"])
+
+
+def find_active_by_relpath(
+    current_relpath: str, *, database: Path | None = None
+) -> CandidateRecord | None:
+    """Return the active candidate currently owning `current_relpath`, if any."""
+    clean_path = validate_relpath(current_relpath)
+    with _tx(database, write=False) as db:
+        row = db.execute(
+            """
+            SELECT candidate_id
+            FROM candidate_files
+            WHERE is_active = 1 AND current_relpath = ?
+            """,
+            (clean_path,),
+        ).fetchone()
+        if row is None:
+            return None
+        return _load_candidate_with_files(db, row["candidate_id"])
+
+
+def transition_candidate_state(
+    candidate_id: str,
+    *,
+    expected_version: int,
+    new_state: str,
+    location: str | None = None,
+    review_reason: str | None = None,
+    now: str | None = None,
+    database: Path | None = None,
+) -> CandidateRecord:
+    """Compare-and-set candidate state transition; syncs active dedupe flag via trigger."""
+    clean_id = validate_hex32_id(candidate_id)
+    if new_state not in CANDIDATE_STATES:
+        raise ValidationError("invalid_state", "Invalid candidate state.")
+    if location is not None and location not in CANDIDATE_LOCATIONS:
+        raise ValidationError("invalid_location", "Invalid candidate location.")
+    if review_reason is not None and review_reason not in REVIEW_REASONS:
+        raise ValidationError("invalid_review_reason", "Invalid review reason.")
+    ts = utc_now() if now is None else now
+
+    try:
+        with _tx(database, write=True) as db:
+            current = db.execute(
+                "SELECT version, location, review_reason FROM candidates WHERE id = ?",
+                (clean_id,),
+            ).fetchone()
+            if current is None:
+                raise NotFoundError("candidate_not_found", "Candidate not found.")
+            if current["version"] != expected_version:
+                raise ConflictError("version_conflict", "Candidate version mismatch.")
+            next_location = current["location"] if location is None else location
+            next_reason = (
+                current["review_reason"] if review_reason is None else review_reason
+            )
+            cursor = db.execute(
+                """
+                UPDATE candidates
+                SET state = ?,
+                    location = ?,
+                    review_reason = ?,
+                    version = version + 1,
+                    updated_at = ?
+                WHERE id = ? AND version = ?
+                """,
+                (
+                    new_state,
+                    next_location,
+                    next_reason,
+                    ts,
+                    clean_id,
+                    expected_version,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise ConflictError("version_conflict", "Candidate version mismatch.")
+            record = _load_candidate_with_files(db, clean_id)
+    except sqlite3.IntegrityError as exc:
+        raise ConflictError(
+            "active_observation_conflict",
+            "Cannot reactivate a candidate whose current path is owned by another active row.",
+        ) from exc
+
+    assert record is not None
+    return record
+
+
+def status_summary(*, database: Path | None = None) -> StorageStatusSummary:
+    """Read bounded candidate state counts and oldest pending delivery timestamp."""
+    counts = {state: 0 for state in CANDIDATE_STATES}
+    with _tx(database, write=False) as db:
+        for row in db.execute(
+            "SELECT state, COUNT(*) AS count FROM candidates GROUP BY state"
+        ).fetchall():
+            if row["state"] in counts:
+                counts[row["state"]] = int(row["count"])
+        outbox_row = db.execute(
+            """
+            SELECT COUNT(*) AS pending_count, MIN(next_attempt_at) AS oldest_pending_at
+            FROM delivery_outbox
+            WHERE state = 'pending'
+            """
+        ).fetchone()
+    pending_count = int(outbox_row["pending_count"]) if outbox_row is not None else 0
+    oldest = outbox_row["oldest_pending_at"] if outbox_row is not None else None
+    return StorageStatusSummary(
+        candidate_counts=counts,
+        pending_deliveries=pending_count,
+        oldest_pending_delivery_at=oldest,
+    )
