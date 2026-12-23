@@ -24,17 +24,22 @@ from .model import (
     CANDIDATE_LOCATIONS,
     CANDIDATE_STATES,
     CAPTURE_PHASES,
+    OUTBOX_KINDS,
+    PLAN_PHASES,
     REVIEW_REASONS,
     CandidateFileInput,
     CandidateFileRecord,
     CandidateRecord,
     ConflictError,
+    DeliveryOutboxRecord,
     ImportPlanRecord,
+    ImportRecord,
     NotFoundError,
     SchemaError,
     StorageStatusSummary,
     ValidationError,
     import_staging_relpath,
+    review_target_relpath,
     validate_basename,
     validate_hex32_id,
     validate_relpath,
@@ -1118,6 +1123,650 @@ def commit_import_plan(
     assert record is not None
     assert plan_row is not None
     return record, _row_to_import_plan(plan_row)
+
+
+_PLAN_PHASE_ORDER: dict[str, int] = {
+    phase: idx for idx, phase in enumerate(PLAN_PHASES)
+}
+
+
+def _row_to_import(row: sqlite3.Row) -> ImportRecord:
+    return ImportRecord(
+        id=row["id"],
+        candidate_id=row["candidate_id"],
+        target_relpath=row["target_relpath"],
+        title=row["title"],
+        year=row["year"],
+        imported_at=row["imported_at"],
+    )
+
+
+def _row_to_outbox(row: sqlite3.Row) -> DeliveryOutboxRecord:
+    return DeliveryOutboxRecord(
+        import_id=row["import_id"],
+        kind=row["kind"],
+        state=row["state"],
+        attempts=int(row["attempts"]),
+        next_attempt_at=row["next_attempt_at"],
+        last_error_code=row["last_error_code"],
+        delivered_at=row["delivered_at"],
+    )
+
+
+def list_c2_candidates(
+    *, database: Path | None = None
+) -> tuple[tuple[CandidateRecord, ImportPlanRecord | None], ...]:
+    """List active candidates awaiting C2 execution or recovery in deterministic priority order."""
+    with _tx(database, write=False) as db:
+        rows = db.execute(
+            """
+            SELECT id
+            FROM candidates
+            WHERE state IN ('publishing', 'staging', 'queued', 'blocked_space')
+            ORDER BY
+              CASE state
+                WHEN 'publishing' THEN 0
+                WHEN 'staging' THEN 1
+                WHEN 'queued' THEN 2
+                WHEN 'blocked_space' THEN 3
+                ELSE 4
+              END ASC,
+              first_seen_at ASC,
+              id ASC
+            """
+        ).fetchall()
+        results: list[tuple[CandidateRecord, ImportPlanRecord | None]] = []
+        for row in rows:
+            cand = _load_candidate_with_files(db, row["id"])
+            if cand is None:
+                continue
+            plan_row = db.execute(
+                "SELECT * FROM import_plans WHERE candidate_id = ?",
+                (cand.id,),
+            ).fetchone()
+            plan = _row_to_import_plan(plan_row) if plan_row is not None else None
+            results.append((cand, plan))
+        return tuple(results)
+
+
+def list_active_staging_incoming_relpaths(*, database: Path | None = None) -> set[str]:
+    """Return active `incoming/*` relpaths owned by candidates currently in `location='staging'`."""
+    with _tx(database, write=False) as db:
+        rows = db.execute(
+            f"""
+            SELECT cf.current_relpath
+            FROM candidate_files cf
+            JOIN candidates c ON c.id = cf.candidate_id
+            WHERE cf.is_active = 1
+              AND c.state IN {_ACTIVE_STATES_SQL}
+              AND c.location = 'staging'
+              AND cf.current_relpath LIKE 'incoming/%'
+            """
+        ).fetchall()
+        return {str(row["current_relpath"]) for row in rows}
+
+
+def record_member_captured(
+    candidate_id: str,
+    *,
+    expected_version: int,
+    source_relpath: str,
+    staging_member_relpath: str,
+    has_import_plan: bool,
+    now: str | None = None,
+    database: Path | None = None,
+) -> CandidateRecord:
+    """Persist durable per-member capture progress after an atomic rename into owned staging."""
+    clean_id = validate_hex32_id(candidate_id)
+    clean_source = validate_relpath(source_relpath)
+    clean_staging = validate_relpath(staging_member_relpath)
+    if not clean_staging.startswith(".staging/"):
+        raise ValidationError(
+            "invalid_staging_relpath",
+            "Captured member path must reside under .staging/.",
+        )
+    ts = utc_now() if now is None else now
+
+    try:
+        with _tx(database, write=True) as db:
+            current = db.execute(
+                "SELECT version, state, review_reason FROM candidates WHERE id = ?",
+                (clean_id,),
+            ).fetchone()
+            if current is None:
+                raise NotFoundError("candidate_not_found", "Candidate not found.")
+            if current["version"] != expected_version:
+                raise ConflictError("version_conflict", "Candidate version mismatch.")
+            if current["state"] not in ("queued", "staging", "blocked_space"):
+                raise ConflictError(
+                    "invalid_state_transition",
+                    "Candidate state does not permit recording member capture.",
+                )
+            next_reason = None if has_import_plan else current["review_reason"]
+            file_cursor = db.execute(
+                """
+                UPDATE candidate_files
+                SET current_relpath = ?,
+                    capture_phase = 'captured'
+                WHERE candidate_id = ? AND source_relpath = ?
+                """,
+                (clean_staging, clean_id, clean_source),
+            )
+            if file_cursor.rowcount != 1:
+                raise NotFoundError(
+                    "member_not_found", "Planned candidate member not found."
+                )
+            cand_cursor = db.execute(
+                """
+                UPDATE candidates
+                SET state = 'staging',
+                    location = 'staging',
+                    review_reason = ?,
+                    version = version + 1,
+                    updated_at = ?
+                WHERE id = ? AND version = ?
+                """,
+                (next_reason, ts, clean_id, expected_version),
+            )
+            if cand_cursor.rowcount != 1:
+                raise ConflictError("version_conflict", "Candidate version mismatch.")
+            if has_import_plan:
+                db.execute(
+                    """
+                    UPDATE import_plans
+                    SET phase = 'capturing'
+                    WHERE candidate_id = ? AND phase = 'planned'
+                    """,
+                    (clean_id,),
+                )
+            record = _load_candidate_with_files(db, clean_id)
+    except sqlite3.IntegrityError as exc:
+        raise ConflictError(
+            "active_observation_conflict",
+            "Staging member path conflicts with an active candidate row.",
+        ) from exc
+
+    assert record is not None
+    return record
+
+
+def advance_import_plan_phase(
+    candidate_id: str,
+    *,
+    expected_version: int,
+    new_phase: str,
+    new_state: str | None = None,
+    now: str | None = None,
+    database: Path | None = None,
+) -> tuple[CandidateRecord, ImportPlanRecord]:
+    """Advance an import plan monotonically (`capturing` -> `captured` -> `prepared`)."""
+    clean_id = validate_hex32_id(candidate_id)
+    if new_phase not in ("capturing", "captured", "prepared"):
+        raise ValidationError("invalid_plan_phase", "Unsupported import plan phase.")
+    if new_state is not None and new_state not in ("staging", "publishing"):
+        raise ValidationError("invalid_state", "Unsupported C2 candidate state.")
+    ts = utc_now() if now is None else now
+
+    with _tx(database, write=True) as db:
+        current = db.execute(
+            "SELECT version, state FROM candidates WHERE id = ?",
+            (clean_id,),
+        ).fetchone()
+        if current is None:
+            raise NotFoundError("candidate_not_found", "Candidate not found.")
+        if current["version"] != expected_version:
+            raise ConflictError("version_conflict", "Candidate version mismatch.")
+        plan_row = db.execute(
+            "SELECT phase FROM import_plans WHERE candidate_id = ?",
+            (clean_id,),
+        ).fetchone()
+        if plan_row is None:
+            raise NotFoundError("plan_not_found", "Import plan not found.")
+        cur_phase = str(plan_row["phase"])
+        if _PLAN_PHASE_ORDER[new_phase] < _PLAN_PHASE_ORDER[cur_phase]:
+            raise ConflictError(
+                "invalid_phase_transition",
+                "Import plan phase cannot move backward.",
+            )
+        target_state = current["state"] if new_state is None else new_state
+        db.execute(
+            "UPDATE import_plans SET phase = ? WHERE candidate_id = ?",
+            (new_phase, clean_id),
+        )
+        cursor = db.execute(
+            """
+            UPDATE candidates
+            SET state = ?,
+                location = 'staging',
+                review_reason = NULL,
+                version = version + 1,
+                updated_at = ?
+            WHERE id = ? AND version = ?
+            """,
+            (target_state, ts, clean_id, expected_version),
+        )
+        if cursor.rowcount != 1:
+            raise ConflictError("version_conflict", "Candidate version mismatch.")
+        record = _load_candidate_with_files(db, clean_id)
+        updated_plan = db.execute(
+            "SELECT * FROM import_plans WHERE candidate_id = ?",
+            (clean_id,),
+        ).fetchone()
+
+    assert record is not None
+    assert updated_plan is not None
+    return record, _row_to_import_plan(updated_plan)
+
+
+def mark_review_plan_publishing(
+    candidate_id: str,
+    *,
+    expected_version: int,
+    now: str | None = None,
+    database: Path | None = None,
+) -> CandidateRecord:
+    """Record durable `publishing` state right before exclusive rename to `review/<id>`."""
+    clean_id = validate_hex32_id(candidate_id)
+    ts = utc_now() if now is None else now
+    with _tx(database, write=True) as db:
+        current = db.execute(
+            "SELECT version FROM candidates WHERE id = ?",
+            (clean_id,),
+        ).fetchone()
+        if current is None:
+            raise NotFoundError("candidate_not_found", "Candidate not found.")
+        if current["version"] != expected_version:
+            raise ConflictError("version_conflict", "Candidate version mismatch.")
+        plan_row = db.execute(
+            "SELECT 1 FROM import_plans WHERE candidate_id = ?",
+            (clean_id,),
+        ).fetchone()
+        if plan_row is not None:
+            raise ConflictError(
+                "plan_kind_mismatch",
+                "Cannot mark an import-plan candidate as review publishing.",
+            )
+        cursor = db.execute(
+            """
+            UPDATE candidates
+            SET state = 'publishing',
+                location = 'staging',
+                version = version + 1,
+                updated_at = ?
+            WHERE id = ? AND version = ?
+            """,
+            (ts, clean_id, expected_version),
+        )
+        if cursor.rowcount != 1:
+            raise ConflictError("version_conflict", "Candidate version mismatch.")
+        record = _load_candidate_with_files(db, clean_id)
+
+    assert record is not None
+    return record
+
+
+def mark_candidate_blocked_space(
+    candidate_id: str,
+    *,
+    expected_version: int,
+    location: str,
+    has_import_plan: bool,
+    now: str | None = None,
+    database: Path | None = None,
+) -> CandidateRecord:
+    """Transition a candidate to `blocked_space`, preserving C1 review_reason on review plans."""
+    clean_id = validate_hex32_id(candidate_id)
+    if location not in ("incoming", "staging"):
+        raise ValidationError("invalid_location", "Invalid blocked_space location.")
+    ts = utc_now() if now is None else now
+
+    with _tx(database, write=True) as db:
+        current = db.execute(
+            "SELECT version, state, location, review_reason FROM candidates WHERE id = ?",
+            (clean_id,),
+        ).fetchone()
+        if current is None:
+            raise NotFoundError("candidate_not_found", "Candidate not found.")
+        if current["version"] != expected_version:
+            raise ConflictError("version_conflict", "Candidate version mismatch.")
+        next_reason = (
+            "space_reserve"
+            if has_import_plan or current["review_reason"] is None
+            else current["review_reason"]
+        )
+        if (
+            current["state"] == "blocked_space"
+            and current["location"] == location
+            and current["review_reason"] == next_reason
+        ):
+            record = _load_candidate_with_files(db, clean_id)
+            assert record is not None
+            return record
+        cursor = db.execute(
+            """
+            UPDATE candidates
+            SET state = 'blocked_space',
+                location = ?,
+                review_reason = ?,
+                version = version + 1,
+                updated_at = ?
+            WHERE id = ? AND version = ?
+            """,
+            (location, next_reason, ts, clean_id, expected_version),
+        )
+        if cursor.rowcount != 1:
+            raise ConflictError("version_conflict", "Candidate version mismatch.")
+        record = _load_candidate_with_files(db, clean_id)
+
+    assert record is not None
+    return record
+
+
+def mark_c2_conflict(
+    candidate_id: str,
+    *,
+    expected_version: int,
+    location: str,
+    review_reason: str,
+    cancel_unstarted_plan: bool = False,
+    now: str | None = None,
+    database: Path | None = None,
+) -> CandidateRecord:
+    """C2 authoritative conflict transition; retains owned staging and optionally cancels unstarted plan."""
+    clean_id = validate_hex32_id(candidate_id)
+    if location not in CANDIDATE_LOCATIONS:
+        raise ValidationError("invalid_location", "Invalid candidate location.")
+    if review_reason not in REVIEW_REASONS:
+        raise ValidationError("invalid_review_reason", "Invalid review reason.")
+    ts = utc_now() if now is None else now
+
+    with _tx(database, write=True) as db:
+        current = db.execute(
+            "SELECT version FROM candidates WHERE id = ?",
+            (clean_id,),
+        ).fetchone()
+        if current is None:
+            raise NotFoundError("candidate_not_found", "Candidate not found.")
+        if current["version"] != expected_version:
+            raise ConflictError("version_conflict", "Candidate version mismatch.")
+
+        if cancel_unstarted_plan:
+            captured = db.execute(
+                """
+                SELECT 1 FROM candidate_files
+                WHERE candidate_id = ? AND capture_phase = 'captured'
+                LIMIT 1
+                """,
+                (clean_id,),
+            ).fetchone()
+            plan = db.execute(
+                "SELECT phase FROM import_plans WHERE candidate_id = ?",
+                (clean_id,),
+            ).fetchone()
+            if captured is None and plan is not None and plan["phase"] == "planned":
+                db.execute(
+                    "DELETE FROM import_plans WHERE candidate_id = ?",
+                    (clean_id,),
+                )
+
+        cursor = db.execute(
+            """
+            UPDATE candidates
+            SET state = 'conflict',
+                location = ?,
+                review_reason = ?,
+                version = version + 1,
+                updated_at = ?
+            WHERE id = ? AND version = ?
+            """,
+            (location, review_reason, ts, clean_id, expected_version),
+        )
+        if cursor.rowcount != 1:
+            raise ConflictError("version_conflict", "Candidate version mismatch.")
+        record = _load_candidate_with_files(db, clean_id)
+
+    assert record is not None
+    return record
+
+
+def commit_import_published(
+    candidate_id: str,
+    *,
+    expected_version: int,
+    target_dir_relpath: str,
+    now: str | None = None,
+    database: Path | None = None,
+) -> tuple[CandidateRecord, ImportRecord]:
+    """Atomically commit a verified Movies publication: candidate, files, plan, import, and 2 outboxes."""
+    clean_id = validate_hex32_id(candidate_id)
+    clean_dir = validate_relpath(target_dir_relpath)
+    ts = utc_now() if now is None else now
+
+    try:
+        with _tx(database, write=True) as db:
+            current = db.execute(
+                "SELECT version FROM candidates WHERE id = ?",
+                (clean_id,),
+            ).fetchone()
+            if current is None:
+                raise NotFoundError("candidate_not_found", "Candidate not found.")
+            if current["version"] != expected_version:
+                raise ConflictError("version_conflict", "Candidate version mismatch.")
+
+            plan_row = db.execute(
+                "SELECT * FROM import_plans WHERE candidate_id = ?",
+                (clean_id,),
+            ).fetchone()
+            if plan_row is None:
+                raise NotFoundError("plan_not_found", "Import plan not found.")
+            expected_dir = posixpath.dirname(str(plan_row["target_relpath"]))
+            if expected_dir != clean_dir:
+                raise ValidationError(
+                    "target_mismatch",
+                    "Published directory does not match durable import plan.",
+                )
+
+            db.execute(
+                "UPDATE import_plans SET phase = 'published' WHERE candidate_id = ?",
+                (clean_id,),
+            )
+            cursor = db.execute(
+                """
+                UPDATE candidates
+                SET state = 'imported',
+                    location = 'movies',
+                    review_reason = NULL,
+                    version = version + 1,
+                    updated_at = ?
+                WHERE id = ? AND version = ?
+                """,
+                (ts, clean_id, expected_version),
+            )
+            if cursor.rowcount != 1:
+                raise ConflictError("version_conflict", "Candidate version mismatch.")
+
+            file_rows = db.execute(
+                """
+                SELECT current_relpath, dest_basename
+                FROM candidate_files
+                WHERE candidate_id = ?
+                ORDER BY current_relpath ASC
+                """,
+                (clean_id,),
+            ).fetchall()
+            for frow in file_rows:
+                dest_name = frow["dest_basename"]
+                if not dest_name:
+                    raise ValidationError(
+                        "incomplete_plan_member",
+                        "Import plan member missing destination basename.",
+                    )
+                final_rel = validate_relpath(f"{clean_dir}/{dest_name}")
+                db.execute(
+                    """
+                    UPDATE candidate_files
+                    SET current_relpath = ?,
+                        capture_phase = 'captured'
+                    WHERE candidate_id = ? AND current_relpath = ?
+                    """,
+                    (final_rel, clean_id, frow["current_relpath"]),
+                )
+
+            import_id = new_id()
+            db.execute(
+                """
+                INSERT INTO imports (
+                  id, candidate_id, target_relpath, title, year, imported_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    import_id,
+                    clean_id,
+                    plan_row["target_relpath"],
+                    plan_row["normalized_title"],
+                    plan_row["year"],
+                    ts,
+                ),
+            )
+            for outbox_kind in OUTBOX_KINDS:
+                db.execute(
+                    """
+                    INSERT INTO delivery_outbox (
+                      import_id, kind, state, attempts, next_attempt_at
+                    ) VALUES (?, ?, 'pending', 0, ?)
+                    """,
+                    (import_id, outbox_kind, ts),
+                )
+
+            record = _load_candidate_with_files(db, clean_id)
+            imp_row = db.execute(
+                "SELECT * FROM imports WHERE id = ?",
+                (import_id,),
+            ).fetchone()
+    except sqlite3.IntegrityError as exc:
+        raise ConflictError(
+            "import_commit_conflict",
+            "Could not commit published import due to uniqueness constraint.",
+        ) from exc
+
+    assert record is not None
+    assert imp_row is not None
+    return record, _row_to_import(imp_row)
+
+
+def commit_review_placed(
+    candidate_id: str,
+    *,
+    expected_version: int,
+    review_dir_relpath: str,
+    now: str | None = None,
+    database: Path | None = None,
+) -> CandidateRecord:
+    """Atomically commit a verified `review/<candidate-id>` placement (`state=review, location=review`)."""
+    clean_id = validate_hex32_id(candidate_id)
+    clean_dir = validate_relpath(review_dir_relpath)
+    if clean_dir != review_target_relpath(clean_id):
+        raise ValidationError(
+            "review_target_mismatch",
+            "Review directory must equal review/<candidate-id>.",
+        )
+    ts = utc_now() if now is None else now
+
+    try:
+        with _tx(database, write=True) as db:
+            current = db.execute(
+                "SELECT version FROM candidates WHERE id = ?",
+                (clean_id,),
+            ).fetchone()
+            if current is None:
+                raise NotFoundError("candidate_not_found", "Candidate not found.")
+            if current["version"] != expected_version:
+                raise ConflictError("version_conflict", "Candidate version mismatch.")
+            plan_row = db.execute(
+                "SELECT 1 FROM import_plans WHERE candidate_id = ?",
+                (clean_id,),
+            ).fetchone()
+            if plan_row is not None:
+                raise ConflictError(
+                    "plan_kind_mismatch",
+                    "Candidate with import plan cannot commit review placement.",
+                )
+
+            file_rows = db.execute(
+                """
+                SELECT current_relpath, dest_basename
+                FROM candidate_files
+                WHERE candidate_id = ?
+                ORDER BY current_relpath ASC
+                """,
+                (clean_id,),
+            ).fetchall()
+            for frow in file_rows:
+                dest_name = frow["dest_basename"]
+                if not dest_name:
+                    raise ValidationError(
+                        "incomplete_plan_member",
+                        "Review plan member missing destination basename.",
+                    )
+                final_rel = validate_relpath(f"{clean_dir}/{dest_name}")
+                db.execute(
+                    """
+                    UPDATE candidate_files
+                    SET current_relpath = ?,
+                        capture_phase = 'captured'
+                    WHERE candidate_id = ? AND current_relpath = ?
+                    """,
+                    (final_rel, clean_id, frow["current_relpath"]),
+                )
+
+            cursor = db.execute(
+                """
+                UPDATE candidates
+                SET state = 'review',
+                    location = 'review',
+                    version = version + 1,
+                    updated_at = ?
+                WHERE id = ? AND version = ?
+                """,
+                (ts, clean_id, expected_version),
+            )
+            if cursor.rowcount != 1:
+                raise ConflictError("version_conflict", "Candidate version mismatch.")
+            record = _load_candidate_with_files(db, clean_id)
+    except sqlite3.IntegrityError as exc:
+        raise ConflictError(
+            "active_observation_conflict",
+            "Review placement paths conflict with an active candidate row.",
+        ) from exc
+
+    assert record is not None
+    return record
+
+
+def get_import_by_candidate(
+    candidate_id: str, *, database: Path | None = None
+) -> ImportRecord | None:
+    """Fetch the completed import record for a candidate, if any."""
+    clean_id = validate_hex32_id(candidate_id)
+    with _tx(database, write=False) as db:
+        row = db.execute(
+            "SELECT * FROM imports WHERE candidate_id = ?",
+            (clean_id,),
+        ).fetchone()
+        return _row_to_import(row) if row is not None else None
+
+
+def list_delivery_outbox(
+    import_id: str, *, database: Path | None = None
+) -> tuple[DeliveryOutboxRecord, ...]:
+    """Fetch all delivery outbox rows for a completed import ordered by kind."""
+    clean_id = validate_hex32_id(import_id)
+    with _tx(database, write=False) as db:
+        rows = db.execute(
+            "SELECT * FROM delivery_outbox WHERE import_id = ? ORDER BY kind ASC",
+            (clean_id,),
+        ).fetchall()
+        return tuple(_row_to_outbox(row) for row in rows)
 
 
 def status_summary(*, database: Path | None = None) -> StorageStatusSummary:

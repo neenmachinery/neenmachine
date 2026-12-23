@@ -1,9 +1,8 @@
-"""Serialized C1 media reconciler: discovery, stability, hashing, parsing, matching, and planning.
+"""Serialized media reconciler combining C1 discovery/planning and C2 staged moves/recovery.
 
 C1 has strictly read-only filesystem access via verified `MountGuard` directory descriptors.
-It never renames, moves, unlinks, creates directories, publishes movies, triggers Jellyfin
-refreshes, or posts to timeline. Unmatched, ambiguous, colliding, or metadata-unavailable
-groups commit a complete immutable C2 review placement plan (`state=staging, location=incoming`).
+C2 (`importer.py`) is the single owner of staged same-volume moves, exclusive publication,
+capacity enforcement, and crash recovery for durable C1 import plans and review placement plans.
 """
 
 from __future__ import annotations
@@ -28,6 +27,8 @@ from .discovery import (
     scan_incoming,
     scan_review_directories,
 )
+from .fs import MediaFilesystem
+from .importer import C2Summary, TransitionHook, execute_c2_plans
 from .jellyfin import JellyfinClient
 from .matching import (
     ParsedFilename,
@@ -48,7 +49,7 @@ ClockFn = Callable[[], datetime]
 
 @dataclass(frozen=True, slots=True)
 class ReconcileSummary:
-    """Metadata-only summary of one C1 reconciler pass (no paths, titles, or secrets)."""
+    """Metadata-only summary of one reconciler pass (no paths, titles, or secrets)."""
 
     skipped_reason: str | None = None
     capacity_state: CapacityState = "unknown"
@@ -56,6 +57,9 @@ class ReconcileSummary:
     observing: int = 0
     planned_imports: int = 0
     planned_reviews: int = 0
+    imported: int = 0
+    review_placed: int = 0
+    blocked_space: int = 0
     conflicts: int = 0
     review_verified: int = 0
 
@@ -571,7 +575,9 @@ def _reconcile_planned_incoming(
     database: Path | None,
 ) -> tuple[set[str], list[CandidateRecord], int]:
     """Verify planned/captured incoming rows and collect observing rows for stability checks."""
-    planned_owned_relpaths: set[str] = set()
+    planned_owned_relpaths: set[str] = storage.list_active_staging_incoming_relpaths(
+        database=database
+    )
     observing_candidates: list[CandidateRecord] = []
     conflicts = 0
 
@@ -589,7 +595,7 @@ def _reconcile_planned_incoming(
                     cand.id,
                     expected_version=cand.version,
                     review_reason="source_changed",
-                    cancel_unstarted_plan=(cand.state == "queued"),
+                    cancel_unstarted_plan=(cand.state in ("queued", "blocked_space")),
                     now=now_iso,
                     database=database,
                 )
@@ -735,12 +741,13 @@ def _plan_ready_candidates(
     now_iso: str,
     database: Path | None,
     on_hash_chunk: HashChunkHook | None,
-) -> tuple[int, int, int, int]:
+) -> tuple[int, int, int, int, list[str]]:
     """Hash, match, re-verify, and commit plans for every stable candidate."""
     observing = 0
     planned_imports = 0
     planned_reviews = 0
     conflicts = 0
+    newly_planned_ids: list[str] = []
     for cand, group in ready_to_plan:
         obs_d, imp_d, rev_d, conf_d = _plan_stable_candidate(
             cfg,
@@ -757,7 +764,9 @@ def _plan_ready_candidates(
         planned_imports += imp_d
         planned_reviews += rev_d
         conflicts += conf_d
-    return observing, planned_imports, planned_reviews, conflicts
+        if imp_d > 0 or rev_d > 0:
+            newly_planned_ids.append(cand.id)
+    return observing, planned_imports, planned_reviews, conflicts, newly_planned_ids
 
 
 def reconcile_once(
@@ -765,12 +774,15 @@ def reconcile_once(
     config_loader: ConfigLoader = load_config,
     mount_guard_factory: MountGuardFactory = MountGuard,
     jellyfin_client: JellyfinClient | None = None,
+    fs: MediaFilesystem | None = None,
     database: Path | None = None,
     now_fn: ClockFn | None = None,
     on_hash_chunk: HashChunkHook | None = None,
+    on_transition: TransitionHook | None = None,
+    execute_plans: bool = True,
     lock: threading.Lock | None = None,
 ) -> ReconcileSummary:
-    """Run one serialized read-only C1 discovery, stability, matching, and planning pass."""
+    """Run one serialized media reconciler pass (C2 recovery/moves + C1 discovery/planning)."""
     active_lock = _RECONCILE_LOCK if lock is None else lock
     clock = (lambda: datetime.now(UTC)) if now_fn is None else now_fn
     jf = JellyfinClient() if jellyfin_client is None else jellyfin_client
@@ -782,19 +794,47 @@ def reconcile_once(
                 skipped_reason="config_invalid", capacity_state="unknown"
             )
 
+        now_dt = clock()
+        now_iso = _format_utc(now_dt)
+
+        # Phase 0: recover and execute any already-durable C2 plans before scanning incoming/review.
+        c2_pre = (
+            execute_c2_plans(
+                cfg,
+                mount_guard_factory=mount_guard_factory,
+                fs=fs,
+                now_iso=now_iso,
+                database=database,
+                on_transition=on_transition,
+            )
+            if execute_plans
+            else C2Summary()
+        )
+        if c2_pre.mount_blocked:
+            return ReconcileSummary(
+                skipped_reason=c2_pre.mount_reason or "mount_blocked",
+                capacity_state="unknown",
+                imported=c2_pre.imported,
+                review_placed=c2_pre.review_placed,
+                blocked_space=c2_pre.blocked_space,
+                conflicts=c2_pre.conflicts,
+            )
+
         mount_result, mount = mount_guard_factory(cfg).open_verified()
         if not mount_result.ok or mount is None:
             return ReconcileSummary(
                 skipped_reason=mount_result.reason or "mount_blocked",
                 capacity_state="unknown",
+                imported=c2_pre.imported,
+                review_placed=c2_pre.review_placed,
+                blocked_space=c2_pre.blocked_space,
+                conflicts=c2_pre.conflicts,
             )
 
         with mount:
             capacity = evaluate_capacity(
                 mount.free_bytes, cfg.reserve_bytes, cfg.warning_bytes
             )
-            now_dt = clock()
-            now_iso = _format_utc(now_dt)
 
             # Phase 1: verify importer-owned `review/<id>/` directories.
             review_verified, review_conflicts = _reconcile_review_dirs(
@@ -846,43 +886,76 @@ def reconcile_once(
             )
 
             # Phase 5: hash, match, re-verify, and commit plans for stable groups.
-            plan_observing, planned_imports, planned_reviews, plan_conflicts = (
-                _plan_ready_candidates(
-                    cfg,
-                    mount,
-                    jf,
-                    ready_to_plan,
-                    now_dt=now_dt,
-                    now_iso=now_iso,
-                    database=database,
-                    on_hash_chunk=on_hash_chunk,
-                )
+            (
+                plan_observing,
+                planned_imports,
+                planned_reviews,
+                plan_conflicts,
+                newly_planned_ids,
+            ) = _plan_ready_candidates(
+                cfg,
+                mount,
+                jf,
+                ready_to_plan,
+                now_dt=now_dt,
+                now_iso=now_iso,
+                database=database,
+                on_hash_chunk=on_hash_chunk,
             )
 
-            summary = ReconcileSummary(
-                skipped_reason=None,
-                capacity_state=capacity.state,
-                discovered_groups=len(incoming_scan.groups),
-                observing=stable_observing + new_observing + plan_observing,
-                planned_imports=planned_imports,
-                planned_reviews=planned_reviews,
-                conflicts=review_conflicts
+        # Phase 6: execute newly committed durable C1 plans via C2 (with fresh MountGuard/capacity).
+        c2_post = (
+            execute_c2_plans(
+                cfg,
+                mount_guard_factory=mount_guard_factory,
+                fs=fs,
+                now_iso=now_iso,
+                database=database,
+                on_transition=on_transition,
+                only_candidate_ids=newly_planned_ids,
+            )
+            if execute_plans and newly_planned_ids
+            else C2Summary()
+        )
+
+        summary = ReconcileSummary(
+            skipped_reason=(
+                (c2_post.mount_reason or "mount_blocked")
+                if c2_post.mount_blocked
+                else None
+            ),
+            capacity_state=capacity.state,
+            discovered_groups=len(incoming_scan.groups),
+            observing=stable_observing + new_observing + plan_observing,
+            planned_imports=planned_imports,
+            planned_reviews=planned_reviews,
+            imported=c2_pre.imported + c2_post.imported,
+            review_placed=c2_pre.review_placed + c2_post.review_placed,
+            blocked_space=c2_pre.blocked_space + c2_post.blocked_space,
+            conflicts=(
+                c2_pre.conflicts
+                + review_conflicts
                 + planned_conflicts
                 + observing_conflicts
-                + plan_conflicts,
-                review_verified=review_verified,
-            )
-            logger.info(
-                "media reconcile: capacity=%s discovered=%d observing=%d planned_imports=%d planned_reviews=%d conflicts=%d review_verified=%d",
-                summary.capacity_state,
-                summary.discovered_groups,
-                summary.observing,
-                summary.planned_imports,
-                summary.planned_reviews,
-                summary.conflicts,
-                summary.review_verified,
-            )
-            return summary
+                + plan_conflicts
+                + c2_post.conflicts
+            ),
+            review_verified=review_verified,
+        )
+        logger.info(
+            "media reconcile: capacity=%s discovered=%d observing=%d planned_imports=%d planned_reviews=%d imported=%d review_placed=%d blocked_space=%d conflicts=%d review_verified=%d",
+            summary.capacity_state,
+            summary.discovered_groups,
+            summary.observing,
+            summary.planned_imports,
+            summary.planned_reviews,
+            summary.imported,
+            summary.review_placed,
+            summary.blocked_space,
+            summary.conflicts,
+            summary.review_verified,
+        )
+        return summary
 
 
 def reconcile_scheduled() -> None:

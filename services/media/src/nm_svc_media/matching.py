@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 
 from .discovery import SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS
 from .jellyfin import JellyfinMovieMatch, JellyfinSearchResult
+from .model import is_safe_library_component
 
 MIN_MOVIE_YEAR = 1888
 MAX_TITLE_CHARS = 255
@@ -555,10 +556,14 @@ def build_library_target(
             return None, "name_collision"
 
     folder_name = f"{capped_title}{year_tag}"
-    if len(folder_name.encode("utf-8")) > MAX_COMPONENT_BYTES:
+    if len(
+        folder_name.encode("utf-8")
+    ) > MAX_COMPONENT_BYTES or not is_safe_library_component(folder_name):
         return None, "name_collision"
 
     video_dest = f"{folder_name}{video_ext}"
+    if not is_safe_library_component(video_dest):
+        return None, "name_collision"
     members: list[LibraryMemberTarget] = [
         LibraryMemberTarget(source_basename=video_basename, dest_basename=video_dest)
     ]
@@ -566,7 +571,9 @@ def build_library_target(
 
     for sub_name, suffix, sub_ext in sub_specs:
         sub_dest = f"{folder_name}{suffix}{sub_ext}"
-        if len(sub_dest.encode("utf-8")) > MAX_COMPONENT_BYTES:
+        if len(
+            sub_dest.encode("utf-8")
+        ) > MAX_COMPONENT_BYTES or not is_safe_library_component(sub_dest):
             return None, "name_collision"
         dest_key = sub_dest.casefold()
         if dest_key in seen_dests:

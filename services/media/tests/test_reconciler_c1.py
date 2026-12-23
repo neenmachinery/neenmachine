@@ -8,6 +8,7 @@ import os
 import re
 import stat
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -34,7 +35,10 @@ from nm_svc_media.model import (
     review_target_relpath,
 )
 from nm_svc_media.mount import BootVolumeFacts, MountGuard
-from nm_svc_media.reconciler import reconcile_once
+from nm_svc_media.reconciler import reconcile_once as _reconcile_once
+
+# C1 isolation tests prove discovery/stability/matching/planning never mutates the filesystem.
+reconcile_once = partial(_reconcile_once, execute_plans=False)
 
 TEST_UUID = "11111111-2222-4333-8444-555555555555"
 BOOT_GROUP_ID = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"
