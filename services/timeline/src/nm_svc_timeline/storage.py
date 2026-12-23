@@ -1,7 +1,9 @@
 """SQLite persistence, exact v1 schema verification, and read/write operations for timeline."""
 
+import json
 import re
 import sqlite3
+import unicodedata
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
@@ -13,11 +15,22 @@ from nm_core import runs
 from nm_core.db import connect, connect_file, transaction
 
 from .model import (
+    ACTIVITY_EVENT_KIND_POST_CREATED,
+    DEFAULT_EVENT_LIMIT,
     DEFAULT_POST_LIMIT,
+    MAX_ACTIVITY_EVENT_TITLE_BYTES,
+    MAX_ACTIVITY_EVENT_TITLE_CHARS,
+    MAX_ACTIVITY_METADATA_BYTES,
+    MAX_EVENT_LIMIT,
+    MAX_INTEGER,
     MAX_POST_LIMIT,
     MAX_PROFILES,
     MAX_REPLIES,
+    ActivityEventAuthorResponse,
+    ActivityEventPageResponse,
+    ActivityEventResponse,
     Author,
+    PostCreatedMetadataResponse,
     PostCreateRequest,
     PostDetailResponse,
     PostMediaResponse,
@@ -33,7 +46,9 @@ from .model import (
     artifact_raw_url,
     decode_post_cursor,
     encode_post_cursor,
+    validate_activity_author,
     validate_handle,
+    validate_occurred_at,
     validate_post_id,
 )
 
@@ -519,8 +534,159 @@ def upsert_profile(
         return _profile_response(updated_row), False
 
 
+_DISALLOWED_TITLE_UNICODE = frozenset(("Cc", "Cf", "Cs", "Zl", "Zp"))
+
+
+def _encode_activity_metadata(metadata: dict[str, str]) -> str:
+    raw = json.dumps(
+        metadata,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+        allow_nan=False,
+    ).encode("utf-8")
+    if len(raw) > MAX_ACTIVITY_METADATA_BYTES:
+        raise ValueError("activity event metadata exceeds UTF-8 byte limit")
+    return raw.decode("utf-8")
+
+
+def _prepare_post_created_event(
+    *,
+    post_id: str,
+    profile_handle: str,
+    occurred_at: str,
+    author: Author,
+) -> dict[str, object]:
+    validated_post_id = validate_post_id(post_id)
+    validated_handle = validate_handle(profile_handle)
+    author_name, author_login = validate_activity_author(author)
+    stamp = validate_occurred_at(occurred_at)
+    event_title = f"@{validated_handle} posted an update"
+    if (
+        not 1 <= len(event_title) <= MAX_ACTIVITY_EVENT_TITLE_CHARS
+        or any(
+            unicodedata.category(ch) in _DISALLOWED_TITLE_UNICODE for ch in event_title
+        )
+        or len(event_title.encode("utf-8")) > MAX_ACTIVITY_EVENT_TITLE_BYTES
+    ):
+        raise ValueError("activity event title violates wire bounds")
+    metadata = {
+        "profile_handle": validated_handle,
+        "post_id": validated_post_id,
+    }
+    return {
+        "kind": ACTIVITY_EVENT_KIND_POST_CREATED,
+        "object_id": validated_post_id,
+        "event_title": event_title,
+        "author_name": author_name,
+        "author_login": author_login,
+        "occurred_at": stamp,
+        "metadata_json": _encode_activity_metadata(metadata),
+    }
+
+
+def _append_post_created_event(
+    db: sqlite3.Connection,
+    *,
+    post_id: str,
+    profile_handle: str,
+    occurred_at: str,
+    author: Author,
+) -> int:
+    """Validate and insert one canonical post_created receipt in the caller's transaction."""
+    values = _prepare_post_created_event(
+        post_id=post_id,
+        profile_handle=profile_handle,
+        occurred_at=occurred_at,
+        author=author,
+    )
+    cursor = db.execute(
+        """INSERT INTO activity_events (
+             kind, object_id, event_title, author_name, author_login,
+             occurred_at, metadata_json
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (
+            values["kind"],
+            values["object_id"],
+            values["event_title"],
+            values["author_name"],
+            values["author_login"],
+            values["occurred_at"],
+            values["metadata_json"],
+        ),
+    )
+    assert cursor.lastrowid is not None
+    return int(cursor.lastrowid)
+
+
+def _activity_event_response(row: sqlite3.Row) -> ActivityEventResponse:
+    raw_metadata = row["metadata_json"]
+    if (
+        not isinstance(raw_metadata, str)
+        or len(raw_metadata.encode("utf-8")) > MAX_ACTIVITY_METADATA_BYTES
+    ):
+        raise ValueError("stored activity event metadata exceeds limit")
+    metadata = json.loads(raw_metadata)
+    if not isinstance(metadata, dict):
+        raise TypeError("stored activity event metadata must be an object")
+    author_name, author_login = validate_activity_author(
+        Author(row["author_name"], row["author_login"]),
+        internal=True,
+    )
+    occurred_at = validate_occurred_at(row["occurred_at"], internal=True)
+    return ActivityEventResponse(
+        id=row["id"],
+        kind=row["kind"],
+        object_id=row["object_id"],
+        event_title=row["event_title"],
+        author=ActivityEventAuthorResponse(name=author_name, login=author_login),
+        occurred_at=occurred_at,
+        metadata=PostCreatedMetadataResponse.model_validate(metadata),
+    )
+
+
+def list_activity_events(
+    *,
+    after: int = 0,
+    limit: int = DEFAULT_EVENT_LIMIT,
+) -> ActivityEventPageResponse:
+    """Return one ascending bounded page of producer-owned activity events."""
+    if type(after) is not int or not 0 <= after <= MAX_INTEGER:
+        raise TimelineError(
+            422,
+            "invalid_cursor",
+            f"after must be a canonical decimal integer from 0 to {MAX_INTEGER}.",
+        )
+    if type(limit) is not int or not 1 <= limit <= MAX_EVENT_LIMIT:
+        raise TimelineError(
+            422,
+            "invalid_request",
+            f"limit must be a canonical decimal integer from 1 to {MAX_EVENT_LIMIT}.",
+        )
+    with _transaction() as db:
+        rows = db.execute(
+            """SELECT id, kind, object_id, event_title, author_name, author_login,
+                      occurred_at, metadata_json
+               FROM activity_events
+               WHERE id > ?
+               ORDER BY id ASC
+               LIMIT ?""",
+            (after, limit + 1),
+        ).fetchall()
+    page_rows = rows[:limit]
+    events = [_activity_event_response(row) for row in page_rows]
+    next_after = events[-1].id if events else after
+    return ActivityEventPageResponse(
+        events=events,
+        next_after=next_after,
+        has_more=len(rows) > limit,
+    )
+
+
 def create_post(payload: PostCreateRequest, author: Author) -> PostResponse:
-    """Atomically insert an immutable post and its explicit links in one transaction."""
+    """Atomically insert an immutable post, its links, and its post_created outbox receipt."""
+    author_name, author_login = validate_activity_author(author)
+    validated_author = Author(author_name, author_login)
     with _transaction(write=True) as db:
         profile_exists = db.execute(
             "SELECT 1 FROM profiles WHERE handle = ?",
@@ -550,8 +716,8 @@ def create_post(payload: PostCreateRequest, author: Author) -> PostResponse:
                 payload.body,
                 payload.reply_to,
                 created_at,
-                author.name,
-                author.login,
+                author_name,
+                author_login,
             ),
         )
         for position, url in enumerate(payload.links):
@@ -559,6 +725,13 @@ def create_post(payload: PostCreateRequest, author: Author) -> PostResponse:
                 "INSERT INTO post_links (post_id, position, url) VALUES (?, ?, ?)",
                 (post_id, position, url),
             )
+        _append_post_created_event(
+            db,
+            post_id=post_id,
+            profile_handle=payload.profile,
+            occurred_at=created_at,
+            author=validated_author,
+        )
         post_row = db.execute(
             f"{_POST_SELECT} WHERE p.id = ?",
             (post_id,),

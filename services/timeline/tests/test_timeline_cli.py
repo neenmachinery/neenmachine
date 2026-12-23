@@ -747,7 +747,7 @@ def test_end_to_end_cli_against_scratch_timeline_service(tmp_path):
         thread.join(10)
         sock.close()
 
-    # Verify stored provenance, untouched dormant outbox, and data-free logs.
+    # Verify stored provenance, atomic outbox receipts, and data-free logs.
     with closing(connect("timeline")) as db:
         rows = db.execute(
             "SELECT id, created_by, created_login FROM posts ORDER BY seq ASC"
@@ -756,7 +756,38 @@ def test_end_to_end_cli_against_scratch_timeline_service(tmp_path):
             ("agent_alpha", None),
             ("local", None),
         ]
-        assert db.execute("SELECT count(1) FROM activity_events").fetchone()[0] == 0
+        event_rows = db.execute(
+            "SELECT kind, object_id, event_title, author_name, author_login, metadata_json "
+            "FROM activity_events ORDER BY id ASC"
+        ).fetchall()
+        assert [
+            (
+                r["kind"],
+                r["object_id"],
+                r["event_title"],
+                r["author_name"],
+                r["author_login"],
+            )
+            for r in event_rows
+        ] == [
+            (
+                "post_created",
+                rows[0]["id"],
+                "@zeta_bot posted an update",
+                "agent_alpha",
+                None,
+            ),
+            (
+                "post_created",
+                rows[1]["id"],
+                "@zeta_bot posted an update",
+                "local",
+                None,
+            ),
+        ]
+        for r in event_rows:
+            assert "slice 2 canary post body" not in r["metadata_json"]
+            assert "release tracker updated" not in r["metadata_json"]
 
     log_text = (log_dir() / "timeline.log").read_text(encoding="utf-8")
     assert "slice 2 canary post body" not in log_text
