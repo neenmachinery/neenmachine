@@ -1,8 +1,10 @@
-"""Serialized media reconciler combining C1 discovery/planning and C2 staged moves/recovery.
+"""Serialized media reconciler combining C1 discovery/planning, C2 staged moves, and C3 outboxes.
 
 C1 has strictly read-only filesystem access via verified `MountGuard` directory descriptors.
 C2 (`importer.py`) is the single owner of staged same-volume moves, exclusive publication,
 capacity enforcement, and crash recovery for durable C1 import plans and review placement plans.
+C3 (`outbox.py`) delivers pending Jellyfin refresh and timeline outboxes strictly after import
+commit without ever mutating media files or reversing committed imports.
 """
 
 from __future__ import annotations
@@ -38,6 +40,8 @@ from .matching import (
 )
 from .model import CandidateFileInput, CandidateRecord, ConflictError
 from .mount import MountGuard, VerifiedMount
+from .outbox import C3Summary, DeliveryHook, RandomFn, deliver_pending_outboxes
+from .timeline_client import TimelineClient
 
 logger = logging.getLogger("nm_core.media")
 _RECONCILE_LOCK = threading.Lock()
@@ -62,6 +66,8 @@ class ReconcileSummary:
     blocked_space: int = 0
     conflicts: int = 0
     review_verified: int = 0
+    deliveries_succeeded: int = 0
+    deliveries_retried: int = 0
 
 
 def _format_utc(dt: datetime) -> str:
@@ -769,20 +775,52 @@ def _plan_ready_candidates(
     return observing, planned_imports, planned_reviews, conflicts, newly_planned_ids
 
 
+def _run_outbox_delivery(
+    cfg: MediaConfig,
+    *,
+    enabled: bool,
+    now_dt: datetime,
+    mount_guard_factory: MountGuardFactory,
+    fs: MediaFilesystem | None,
+    jellyfin_client: JellyfinClient,
+    timeline_client: TimelineClient | None,
+    random_fn: RandomFn | None,
+    database: Path | None,
+    on_delivery: DeliveryHook | None,
+) -> C3Summary:
+    if not enabled:
+        return C3Summary()
+    return deliver_pending_outboxes(
+        cfg,
+        now_dt=now_dt,
+        mount_guard_factory=mount_guard_factory,
+        fs=fs,
+        jellyfin_client=jellyfin_client,
+        timeline_client=timeline_client,
+        random_fn=random_fn,
+        database=database,
+        on_delivery=on_delivery,
+    )
+
+
 def reconcile_once(
     *,
     config_loader: ConfigLoader = load_config,
     mount_guard_factory: MountGuardFactory = MountGuard,
     jellyfin_client: JellyfinClient | None = None,
+    timeline_client: TimelineClient | None = None,
     fs: MediaFilesystem | None = None,
     database: Path | None = None,
     now_fn: ClockFn | None = None,
+    random_fn: RandomFn | None = None,
     on_hash_chunk: HashChunkHook | None = None,
     on_transition: TransitionHook | None = None,
+    on_delivery: DeliveryHook | None = None,
     execute_plans: bool = True,
+    deliver_outboxes: bool = True,
     lock: threading.Lock | None = None,
 ) -> ReconcileSummary:
-    """Run one serialized media reconciler pass (C2 recovery/moves + C1 discovery/planning)."""
+    """Run one serialized media reconciler pass (C2 recovery/moves + C1 discovery/planning + C3 delivery)."""
     active_lock = _RECONCILE_LOCK if lock is None else lock
     clock = (lambda: datetime.now(UTC)) if now_fn is None else now_fn
     jf = JellyfinClient() if jellyfin_client is None else jellyfin_client
@@ -811,6 +849,18 @@ def reconcile_once(
             else C2Summary()
         )
         if c2_pre.mount_blocked:
+            c3_blocked = _run_outbox_delivery(
+                cfg,
+                enabled=deliver_outboxes,
+                now_dt=now_dt,
+                mount_guard_factory=mount_guard_factory,
+                fs=fs,
+                jellyfin_client=jf,
+                timeline_client=timeline_client,
+                random_fn=random_fn,
+                database=database,
+                on_delivery=on_delivery,
+            )
             return ReconcileSummary(
                 skipped_reason=c2_pre.mount_reason or "mount_blocked",
                 capacity_state="unknown",
@@ -818,10 +868,24 @@ def reconcile_once(
                 review_placed=c2_pre.review_placed,
                 blocked_space=c2_pre.blocked_space,
                 conflicts=c2_pre.conflicts,
+                deliveries_succeeded=c3_blocked.delivered,
+                deliveries_retried=c3_blocked.retried,
             )
 
         mount_result, mount = mount_guard_factory(cfg).open_verified()
         if not mount_result.ok or mount is None:
+            c3_unmounted = _run_outbox_delivery(
+                cfg,
+                enabled=deliver_outboxes,
+                now_dt=now_dt,
+                mount_guard_factory=mount_guard_factory,
+                fs=fs,
+                jellyfin_client=jf,
+                timeline_client=timeline_client,
+                random_fn=random_fn,
+                database=database,
+                on_delivery=on_delivery,
+            )
             return ReconcileSummary(
                 skipped_reason=mount_result.reason or "mount_blocked",
                 capacity_state="unknown",
@@ -829,6 +893,8 @@ def reconcile_once(
                 review_placed=c2_pre.review_placed,
                 blocked_space=c2_pre.blocked_space,
                 conflicts=c2_pre.conflicts,
+                deliveries_succeeded=c3_unmounted.delivered,
+                deliveries_retried=c3_unmounted.retried,
             )
 
         with mount:
@@ -918,6 +984,20 @@ def reconcile_once(
             else C2Summary()
         )
 
+        # Phase 7: deliver due pending C3 outboxes strictly after import commits.
+        c3 = _run_outbox_delivery(
+            cfg,
+            enabled=deliver_outboxes,
+            now_dt=now_dt,
+            mount_guard_factory=mount_guard_factory,
+            fs=fs,
+            jellyfin_client=jf,
+            timeline_client=timeline_client,
+            random_fn=random_fn,
+            database=database,
+            on_delivery=on_delivery,
+        )
+
         summary = ReconcileSummary(
             skipped_reason=(
                 (c2_post.mount_reason or "mount_blocked")
@@ -941,9 +1021,11 @@ def reconcile_once(
                 + c2_post.conflicts
             ),
             review_verified=review_verified,
+            deliveries_succeeded=c3.delivered,
+            deliveries_retried=c3.retried,
         )
         logger.info(
-            "media reconcile: capacity=%s discovered=%d observing=%d planned_imports=%d planned_reviews=%d imported=%d review_placed=%d blocked_space=%d conflicts=%d review_verified=%d",
+            "media reconcile: capacity=%s discovered=%d observing=%d planned_imports=%d planned_reviews=%d imported=%d review_placed=%d blocked_space=%d conflicts=%d review_verified=%d deliveries_succeeded=%d deliveries_retried=%d",
             summary.capacity_state,
             summary.discovered_groups,
             summary.observing,
@@ -954,6 +1036,8 @@ def reconcile_once(
             summary.blocked_space,
             summary.conflicts,
             summary.review_verified,
+            summary.deliveries_succeeded,
+            summary.deliveries_retried,
         )
         return summary
 

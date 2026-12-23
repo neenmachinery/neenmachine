@@ -121,6 +121,8 @@ def _evaluate_runtime(
     config_loader: ConfigLoader,
     mount_checker: MountChecker,
     jellyfin_prober: JellyfinProber,
+    *,
+    pending_deliveries: int = 0,
 ) -> _EvaluatedState:
     cfg = config_loader()
     mount = mount_checker(cfg)
@@ -156,6 +158,9 @@ def _evaluate_runtime(
     elif cfg.jellyfin_web_url_state == "invalid":
         _add("jellyfin_web_url_invalid")
 
+    if pending_deliveries > 0:
+        _add("delivery_pending")
+
     if (
         not mount.ok
         or not cfg.capacity_config_valid
@@ -164,7 +169,11 @@ def _evaluate_runtime(
         readiness: ReadinessState = "blocked"
     elif capacity.state == "warning":
         readiness = "warning"
-    elif jellyfin.state != "reachable" or cfg.jellyfin_web_url_state != "configured":
+    elif (
+        jellyfin.state != "reachable"
+        or cfg.jellyfin_web_url_state != "configured"
+        or pending_deliveries > 0
+    ):
         readiness = "degraded"
     else:
         readiness = "ready"
@@ -197,8 +206,13 @@ def create_app(
             raise
         except Exception:  # noqa: BLE001 - avoid logging raw storage/path exceptions
             raise SchemaError("media schema initialization failed.") from None
+        summary = await to_thread(storage.status_summary, database=database)
         state = await to_thread(
-            _evaluate_runtime, config_loader, mount_checker, jellyfin_prober
+            _evaluate_runtime,
+            config_loader,
+            mount_checker,
+            jellyfin_prober,
+            pending_deliveries=summary.pending_deliveries,
         )
         logger.info(
             "media startup: schema=v1 readiness=%s capacity=%s reasons=%s",
@@ -247,8 +261,13 @@ def create_app(
 
     @application.get(f"{manifest.route}/healthz", response_model=HealthResponse)
     async def healthz() -> HealthResponse:
+        summary = await to_thread(storage.status_summary, database=database)
         state = await to_thread(
-            _evaluate_runtime, config_loader, mount_checker, jellyfin_prober
+            _evaluate_runtime,
+            config_loader,
+            mount_checker,
+            jellyfin_prober,
+            pending_deliveries=summary.pending_deliveries,
         )
         return HealthResponse(
             status="ok",
@@ -259,10 +278,14 @@ def create_app(
 
     @api.get("/status", response_model=StatusResponse)
     async def status() -> StatusResponse:
-        state = await to_thread(
-            _evaluate_runtime, config_loader, mount_checker, jellyfin_prober
-        )
         summary = await to_thread(storage.status_summary, database=database)
+        state = await to_thread(
+            _evaluate_runtime,
+            config_loader,
+            mount_checker,
+            jellyfin_prober,
+            pending_deliveries=summary.pending_deliveries,
+        )
         return StatusResponse(
             status="ok",
             readiness=state.readiness,

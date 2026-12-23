@@ -65,6 +65,33 @@ REVIEW_REASONS: tuple[str, ...] = (
 )
 OUTBOX_KINDS: tuple[str, ...] = ("jellyfin_refresh", "timeline_post")
 OUTBOX_STATES: tuple[str, ...] = ("pending", "delivered")
+OUTBOX_ERROR_CODES: frozenset[str] = frozenset(
+    {
+        "destination_mount_unavailable",
+        "destination_mismatch",
+        "jellyfin_api_origin_invalid",
+        "jellyfin_api_key_missing",
+        "jellyfin_api_key_invalid",
+        "jellyfin_auth_failed",
+        "jellyfin_redirect_rejected",
+        "jellyfin_timeout",
+        "jellyfin_unreachable",
+        "jellyfin_http_error",
+        "timeline_not_configured",
+        "timeline_invalid_host",
+        "timeline_auth_failed",
+        "timeline_not_found",
+        "timeline_idempotency_conflict",
+        "timeline_rejected",
+        "timeline_redirect_rejected",
+        "timeline_timeout",
+        "timeline_unreachable",
+        "timeline_http_error",
+        "timeline_response_too_large",
+        "timeline_invalid_response",
+        "delivery_error",
+    }
+)
 
 EXTERNAL_COPY_NOTICE = (
     "The importer stops below the reserve. "
@@ -154,6 +181,15 @@ def validate_sha256(value: str | None) -> str | None:
     if not isinstance(value, str) or _SHA256_RE.fullmatch(value) is None:
         raise ValidationError(
             "invalid_sha256", "SHA-256 must be 64 lowercase hex chars."
+        )
+    return value
+
+
+def validate_outbox_error_code(value: str) -> str:
+    if not isinstance(value, str) or value not in OUTBOX_ERROR_CODES:
+        raise ValidationError(
+            "invalid_outbox_error_code",
+            "Outbox error code must be a recognized bounded code.",
         )
     return value
 
@@ -331,6 +367,15 @@ class DeliveryOutboxRecord:
     next_attempt_at: str
     last_error_code: str | None
     delivered_at: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class PendingOutboxItem:
+    """One pending delivery outbox joined with its committed import and candidate files."""
+
+    outbox: DeliveryOutboxRecord
+    import_record: ImportRecord
+    candidate: CandidateRecord
 
 
 def import_staging_relpath(candidate_id: str) -> str:

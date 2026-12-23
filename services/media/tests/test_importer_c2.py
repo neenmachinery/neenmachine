@@ -18,6 +18,7 @@ import shutil
 import stat
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -48,7 +49,10 @@ from nm_svc_media.model import (
     review_target_relpath,
 )
 from nm_svc_media.mount import BootVolumeFacts, MountGuard, VerifiedMount
-from nm_svc_media.reconciler import reconcile_once
+from nm_svc_media.reconciler import reconcile_once as _reconcile_once
+
+# C2 isolation tests prove staged moves/recovery create pending outboxes without remote delivery.
+reconcile_once = partial(_reconcile_once, deliver_outboxes=False)
 
 TEST_UUID = "11111111-2222-4333-8444-555555555555"
 BOOT_GROUP_ID = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"
