@@ -408,7 +408,78 @@ try {
             const quick = await runSequence(90, false)
             assert.deepEqual(quick, slow, `${engine.name()} 90ms burst under +220ms must match slow reference`)
 
-            // Repeat / Back safety: Back while a loading column has a queued key must not replay on the previous entry.
+            // Repeat safety: repeated vertical keydowns while a column is loading must not enqueue or replay.
+            let releaseMachine = () => {}
+            let markMachineRequested = () => {}
+            const machineRequested = new Promise((resolve) => { markMachineRequested = resolve })
+            const machineGate = new Promise((resolve) => { releaseMachine = resolve })
+            state.onRequest = async ({ method, pathname, searchParams }) => {
+              if (method === 'GET' && pathname === '/artifacts/api/files' && searchParams.get('folder') === 'machine') {
+                markMachineRequested()
+                await machineGate
+              }
+            }
+            try {
+              await page.goto(`${base}/artifacts?folder=scratch`)
+              const repeatScratchCol = page.getByRole('listbox', { name: 'scratch', exact: true })
+              await repeatScratchCol.getByRole('option', { name: 'machine', exact: true }).waitFor()
+              await repeatScratchCol.getByRole('option', { name: 'machine', exact: true }).click()
+              await page.waitForURL((url) => url.search === '?folder=machine')
+              const machineCol = page.getByRole('listbox', { name: 'machine', exact: true })
+              await machineCol.waitFor({ state: 'visible' })
+              await machineRequested
+              assert.equal(
+                await page.locator('.finder-col', { has: machineCol }).getByRole('status').innerText(),
+                'loading…',
+                `${engine.name()}: machine column must be loading before repeated vertical keydowns`,
+              )
+              await page.keyboard.press('ArrowRight')
+              assert.equal(
+                await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+                'machine',
+                `${engine.name()}: ArrowRight must focus loading machine column`,
+              )
+              const repeatPrevented = await page.evaluate(() => {
+                const active = document.activeElement
+                if (!active) return []
+                return ['ArrowDown', 'ArrowDown', 'ArrowUp', 'Home', 'End'].map((key) => {
+                  const event = new KeyboardEvent('keydown', { key, repeat: true, bubbles: true, cancelable: true })
+                  active.dispatchEvent(event)
+                  return event.defaultPrevented
+                })
+              })
+              assert.deepEqual(
+                repeatPrevented,
+                [true, true, true, true, true],
+                `${engine.name()}: repeated vertical keys on loading column should prevent default without enqueueing`,
+              )
+              state.onRequest = null
+              releaseMachine()
+              const achillesOption = machineCol.getByRole('option', { name: 'achilles', exact: true })
+              await achillesOption.waitFor({ state: 'visible' })
+              await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+              await page.waitForTimeout(300)
+              assert.equal(
+                new URL(page.url()).search,
+                '?folder=machine',
+                `${engine.name()}: repeated vertical keydown while loading must not enqueue or replay`,
+              )
+              assert.equal(
+                await machineCol.getAttribute('aria-activedescendant'),
+                null,
+                `${engine.name()}: repeated vertical keydown while loading must not select a row`,
+              )
+              assert.equal(
+                await achillesOption.getAttribute('aria-selected'),
+                'false',
+                `${engine.name()}: achilles must remain unselected after repeated vertical keydowns`,
+              )
+            } finally {
+              state.onRequest = null
+              releaseMachine()
+            }
+
+            // Back safety: Back while a loading column has a queued key must not replay on the previous entry.
             await page.goto(`${base}/artifacts?folder=scratch`)
             const scratchCol = page.getByRole('listbox', { name: 'scratch', exact: true })
             await scratchCol.getByRole('option', { name: 'machine', exact: true }).waitFor()
