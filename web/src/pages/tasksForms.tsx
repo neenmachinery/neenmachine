@@ -1,8 +1,8 @@
 import { Dialog } from '../Dialog'
 import { holdFocusForWrite } from '../formWrite'
-import { type FormEvent, type KeyboardEvent as KeyEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createContext, type FormEvent, type KeyboardEvent as KeyEvent, type ReactNode, type RefObject, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
-import { draftKey, hasSessionDraft, readSessionDraft, useDraftScope, useDraftUnload, useSessionDraft } from '../sessionDraft'
+import { draftKey, hasSessionDraft, readSessionDraft, SessionDraftScope, useDraftScope, useDraftUnload, useSessionDraft } from '../sessionDraft'
 import { Time } from '../Time'
 import { Markdown } from '../Markdown'
 import { NameField, Input, Button, Note, buttonStyle, composing } from '../ui'
@@ -110,10 +110,60 @@ export function hasTaskDraft(kind: DraftKind, entity: string, route = '/tasks') 
   return hasSessionDraft(taskKey(route, kind, entity)) || !!readTaskDraft(route, kind, entity)
 }
 
+type SaveRegistry = {
+  begin: (slot: () => boolean, token: symbol) => void
+  end: (slot: () => boolean, token: symbol) => void
+  clear: (slot: () => boolean) => void
+  saving: (slot: () => boolean) => boolean
+  notify: () => void
+}
+const taskSaves = createContext<SaveRegistry | null>(null)
+
+export function useTaskDraftScope() {
+  const drafts = useDraftScope()
+  const [activeSaves] = useState(() => new Map<() => boolean, Set<symbol>>())
+  const [, bump] = useState(0)
+  const [saves] = useState<SaveRegistry>(() => ({
+    begin(slot, token) {
+      let tokens = activeSaves.get(slot)
+      if (!tokens) activeSaves.set(slot, (tokens = new Set()))
+      tokens.add(token)
+      bump((count) => count + 1)
+    },
+    end(slot, token) {
+      const tokens = activeSaves.get(slot)
+      if (!tokens?.delete(token)) return
+      if (!tokens.size) activeSaves.delete(slot)
+      bump((count) => count + 1)
+    },
+    clear(slot) {
+      if (activeSaves.delete(slot)) bump((count) => count + 1)
+    },
+    saving: (slot) => (activeSaves.get(slot)?.size ?? 0) > 0,
+    notify: () => bump((count) => count + 1),
+  }))
+  return { ...drafts, saves }
+}
+
+export function TaskDraftScope({ scope, children }: { scope: ReturnType<typeof useTaskDraftScope>; children: ReactNode }) {
+  return (
+    <SessionDraftScope value={scope.slots}>
+      <taskSaves.Provider value={scope.saves}>{children}</taskSaves.Provider>
+    </SessionDraftScope>
+  )
+}
+
+export function useNotifyTaskDraftScope() {
+  const saves = useContext(taskSaves)
+  return () => saves?.notify()
+}
+
 export function useTaskDraft(kind: DraftKind, entity: string, version: string | number, initial: Record<string, string>) {
   const { pathname } = useLocation()
   const base = String(version)
+  const saves = useContext(taskSaves)
   const slot = useSessionDraft(taskKey(pathname, kind, entity), () => readTaskDraft(pathname, kind, entity))
+  useLayoutEffect(() => () => { saves?.clear(slot.dirty) }, [saves, slot.dirty])
   const stale = slot.record && slot.record.version !== base ? slot.record : undefined
   const values = stale ? initial : slot.record?.values ?? initial
   useDraftUnload(!!slot.record, slot.flush)
@@ -126,7 +176,18 @@ export function useTaskDraft(kind: DraftKind, entity: string, version: string | 
     const field = event.currentTarget as HTMLInputElement
     if (Object.hasOwn(initial, field.name)) change({ [field.name]: field.value })
   }
-  return { record: slot.record, clear: slot.clear, submitted: slot.submitted, values, stale, input, change, apply: () => { if (stale) slot.save({ values: stale.values }, base) } }
+  async function save(action: (confirmed: () => void) => Promise<void> | void) {
+    if (saves?.saving(slot.dirty)) return
+    const confirmed = slot.submitted()
+    const token = Symbol()
+    saves?.begin(slot.dirty, token)
+    try {
+      await action(confirmed)
+    } finally {
+      saves?.end(slot.dirty, token)
+    }
+  }
+  return { record: slot.record, clear: slot.clear, submitted: slot.submitted, save, values, stale, input, change, apply: () => { if (stale) slot.save({ values: stale.values }, base) } }
 }
 
 type TaskDraft = ReturnType<typeof useTaskDraft>
@@ -153,7 +214,7 @@ export function requireSaved(expected: boolean) {
 type ArcFields = { title: string; description: string; status: ArcStatus }
 export function ArcForm({ arc, project, busy, gone, error, formRef, onSubmit, onCancel, onSaved }: {
   arc?: Arc; project: Project; busy?: boolean; gone?: boolean; error?: ReactNode; formRef?: RefObject<HTMLFormElement | null>
-  onSubmit?: (fields: ArcFields, clear: () => void) => void; onCancel?: () => void; onSaved?: (arc: Arc) => void
+  onSubmit?: (fields: ArcFields, clear: () => void) => Promise<void> | void; onCancel?: () => void; onSaved?: (arc: Arc) => void
 }) {
   const writes = useWrites('arc', () => {}, project.key)
   const draft = useTaskDraft('arc', arc?.id ?? `new:${project.key}`, arc?.version ?? 'new',
@@ -165,14 +226,12 @@ export function ArcForm({ arc, project, busy, gone, error, formRef, onSubmit, on
     const form = new FormData(event.currentTarget)
     const fields = { title: form.get('title') as string, description, status: form.get('status') as ArcStatus }
     if (gone || pending || draft.stale) return
-    const confirmed = draft.submitted()
-    if (onSubmit) return onSubmit(fields, confirmed)
-    void writes.run(async () => {
+    void draft.save((confirmed) => onSubmit ? onSubmit(fields, confirmed) : writes.run(async () => {
       const saved = await request<Arc>('POST', `${projectPath(project.key)}/arcs`, isArc, fields)
       requireSaved(saved?.project.key === project.key && !!saved.id)
       confirmed()
       onSaved?.(saved)
-    }, fields.title.trim() ? `create arc “${fields.title.trim()}” in ${project.key}` : `create an arc in ${project.key}`)
+    }, fields.title.trim() ? `create arc “${fields.title.trim()}” in ${project.key}` : `create an arc in ${project.key}`))
   }
   const pending = busy ?? writes.busy
   const activeError = error ?? writes.error
@@ -240,7 +299,7 @@ export function DeleteProject({ project, onClose, onDeleted, onChanged }: { proj
 // Create (no `project`) or edit a project. The key is fixed once created.
 export function ProjectForm({ project, busy, gone, error, formRef, onSubmit, onCancel, onSaved }: {
   project?: Project; busy?: boolean; gone?: boolean; error?: ReactNode; formRef?: RefObject<HTMLFormElement | null>
-  onSubmit?: (fields: { name: string; description: string }, clear: () => void) => void; onCancel?: () => void; onSaved?: (project: Project) => void
+  onSubmit?: (fields: { name: string; description: string }, clear: () => void) => Promise<void> | void; onCancel?: () => void; onSaved?: (project: Project) => void
 }) {
   // Create runs its own request; edit hands the fields to the panel, which owns the version.
   const writes = useWrites('project', () => {}, project?.key ?? '')
@@ -251,15 +310,13 @@ export function ProjectForm({ project, busy, gone, error, formRef, onSubmit, onC
     const form = new FormData(event.currentTarget)
     const fields = { name: form.get('name') as string, description: form.get('description') as string }
     if (gone || pending || draft.stale) return
-    const confirmed = draft.submitted()
-    if (onSubmit) return onSubmit(fields, confirmed)
-    void writes.run(async () => {
+    void draft.save((confirmed) => onSubmit ? onSubmit(fields, confirmed) : writes.run(async () => {
       const key = draft.values.key
       const saved = await request<Project>('POST', '/projects', isProject, { key, ...fields })
       requireSaved(saved?.key === key && !!saved.id)
       confirmed()
       onSaved?.(saved)
-    }, draft.values.key ? `create project ${draft.values.key}` : 'create the project')
+    }, draft.values.key ? `create project ${draft.values.key}` : 'create the project'))
   }
   const pending = busy ?? writes.busy
   const activeError = error ?? writes.error
@@ -316,7 +373,7 @@ export type TicketFields = { title: string; body: string; status: Status; priori
 // Create (with a project choice) or edit a ticket.
 export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, arcError, busy, gone, error, formRef, onSubmit, onCancel, onSaved }: {
   ticket?: Ticket; projects?: Project[]; project?: string; arcs?: Arc[]; arc?: string; arcError?: string; busy?: boolean; gone?: boolean; error?: ReactNode; formRef?: RefObject<HTMLFormElement | null>
-  onSubmit?: (fields: TicketFields, clear: () => void) => void; onCancel?: () => void; onSaved?: (ticket: Ticket) => void
+  onSubmit?: (fields: TicketFields, clear: () => void) => Promise<void> | void; onCancel?: () => void; onSaved?: (ticket: Ticket) => void
 }) {
   const writes = useWrites('ticket', () => {}, project ?? '')
   const firstProject = projects?.some(({ key }) => key === project) ? project! : projects?.[0]?.key
@@ -349,14 +406,12 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
       title: form.get('title') as string, body: form.get('body') as string, status: form.get('status') as Status, priority: form.get('priority') as Priority,
       arc_id: chosenArc || null, labels: parseLabels(form.get('labels') as string), links: parseLinks(form.get('links') as string),
     }
-    const confirmed = draft.submitted()
-    if (onSubmit) return onSubmit(fields, confirmed)
-    void writes.run(async () => {
+    void draft.save((confirmed) => onSubmit ? onSubmit(fields, confirmed) : writes.run(async () => {
       const saved = await request<Ticket>('POST', `${projectPath(chosenProject)}/tickets`, isTicket, fields)
       requireSaved(saved?.project.key === chosenProject && !!saved.id)
       confirmed()
       onSaved?.(saved)
-    }, chosenProject ? `create a ticket in ${chosenProject}` : 'create the ticket')
+    }, chosenProject ? `create a ticket in ${chosenProject}` : 'create the ticket'))
   }
   const listedArcs = Array.isArray(availableArcs) ? availableArcs : []
   return (
@@ -431,7 +486,7 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
 // Create (in `project`) or edit a doc: a title and a markdown body with a preview.
 export function DocForm({ doc, project, busy, gone, error, formRef, onSubmit, onCancel, onSaved }: {
   doc?: Doc; project?: string; busy?: boolean; gone?: boolean; error?: ReactNode; formRef?: RefObject<HTMLFormElement | null>
-  onSubmit?: (fields: { title: string; body: string }, clear: () => void) => void; onCancel?: () => void; onSaved?: (doc: Doc) => void
+  onSubmit?: (fields: { title: string; body: string }, clear: () => void) => Promise<void> | void; onCancel?: () => void; onSaved?: (doc: Doc) => void
 }) {
   const writes = useWrites('doc', () => {}, project ?? '')
   const draft = useTaskDraft('doc', doc?.id ?? `new:${project}`, doc?.updated_at ?? 'new', { title: doc?.title ?? '', body: doc?.body ?? '' })
@@ -441,14 +496,12 @@ export function DocForm({ doc, project, busy, gone, error, formRef, onSubmit, on
     event.preventDefault()
     const fields = { title: new FormData(event.currentTarget).get('title') as string, body }
     if (gone || pending || draft.stale) return
-    const confirmed = draft.submitted()
-    if (onSubmit) return onSubmit(fields, confirmed)
-    void writes.run(async () => {
+    void draft.save((confirmed) => onSubmit ? onSubmit(fields, confirmed) : writes.run(async () => {
       const saved = await request<Doc>('POST', `${projectPath(project!)}/docs`, isDoc, fields)
       requireSaved(saved?.project.key === project && !!saved.id)
       confirmed()
       onSaved?.(saved)
-    }, fields.title.trim() ? `create doc “${fields.title.trim()}” in ${project}` : `create a doc in ${project}`)
+    }, fields.title.trim() ? `create doc “${fields.title.trim()}” in ${project}` : `create a doc in ${project}`))
   }
   const pending = busy ?? writes.busy
   const activeError = error ?? writes.error
@@ -485,12 +538,58 @@ export function DocForm({ doc, project, busy, gone, error, formRef, onSubmit, on
   )
 }
 
-type DraftGuard = Pick<ReturnType<typeof useDraftScope>, 'navigation' | 'clear' | 'flush'>
-export function TaskDraftGuard({ navigation, clear, flush }: DraftGuard) {
-  if (navigation.state !== 'blocked') return null
+type DraftGuard = ReturnType<typeof useTaskDraftScope>
+type DraftSlot = { dirty: () => boolean }
+
+export type TaskDraftGuardAttempt<S extends DraftSlot = DraftSlot> =
+  | { kind: 'idle' }
+  | { kind: 'held'; owners: readonly S[] }
+  | { kind: 'dialog' }
+  | { kind: 'closing' }
+  | { kind: 'settle'; action: 'proceed' | 'cancel' }
+
+export function nextTaskDraftGuardAttempt<S extends DraftSlot>(
+  previous: TaskDraftGuardAttempt<S>,
+  blocked: boolean,
+  slots: ReadonlySet<S>,
+  saving: (dirty: () => boolean) => boolean,
+): TaskDraftGuardAttempt<S> {
+  if (!blocked) return { kind: 'idle' }
+  if (previous.kind === 'closing' || previous.kind === 'settle') return previous
+
+  const dirty = [...slots].filter((slot) => slot.dirty())
+  if (previous.kind === 'idle') {
+    if (!dirty.length) return { kind: 'settle', action: 'proceed' }
+    const savingDirty = dirty.filter((slot) => saving(slot.dirty))
+    return savingDirty.length === dirty.length ? { kind: 'held', owners: savingDirty } : { kind: 'dialog' }
+  }
+  if (previous.kind === 'held') {
+    if (previous.owners.some((owner) => slots.has(owner) && saving(owner.dirty))) return previous
+    if (!dirty.length) return { kind: 'settle', action: 'proceed' }
+    return previous.owners.some((owner) => slots.has(owner) && owner.dirty())
+      ? { kind: 'settle', action: 'cancel' }
+      : { kind: 'dialog' }
+  }
+  return dirty.length ? previous : { kind: 'settle', action: 'proceed' }
+}
+
+export function TaskDraftGuard({ slots, saves, navigation, clear, flush }: DraftGuard) {
+  type Slot = DraftGuard['slots'] extends Set<infer Entry> ? Entry : never
+  const attempt = useRef<TaskDraftGuardAttempt<Slot>>({ kind: 'idle' })
+  const state = nextTaskDraftGuardAttempt(attempt.current, navigation.state === 'blocked', slots, saves.saving)
+  attempt.current = state
+  const action = state.kind === 'settle' ? state.action : null
+
+  useLayoutEffect(() => {
+    if (action === 'proceed') navigation.proceed(() => {})?.()
+    else if (action === 'cancel') navigation.cancel()
+  }, [action, navigation])
+
+  if (state.kind !== 'dialog' && state.kind !== 'closing') return null
   return <Dialog open title="leave this draft?" className="[&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" description="keep editing here, discard unsaved changes, or keep them in this tab for later." closeLabel="keep editing"
     initialFocus="cancel" onOpenChange={navigation.cancel} finalFocus={navigation.finalFocus}>
-    {(cancel, complete) => <div className="actions flex flex-wrap items-center gap-1.5 gap-[6px] mt-[16px] mb-0 mx-0">
+    {(cancel, complete) => <div className="actions flex flex-wrap items-center gap-1.5 gap-[6px] mt-[16px] mb-0 mx-0"
+      onClickCapture={(event) => { if ((event.target as Element).closest('button')) attempt.current = { kind: 'closing' } }}>
       {cancel}
       <Button type="button" className="ghost" onClick={() => complete(navigation.proceed(clear))}>discard</Button>
       <Button type="button" className="primary" onClick={() => complete(navigation.proceed(flush))}>leave and keep draft</Button>

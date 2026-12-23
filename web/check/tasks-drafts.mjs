@@ -18,10 +18,12 @@ const collection = items => ({ items, total: items.length, limit: 50, offset: 0 
 const queue = { items: tickets, has_more: false, next_cursor: null }
 
 const proceedOnly = only === 'proceed'
-for (const [engine, type] of Object.entries(only && !proceedOnly ? { chromium } : { chromium, webkit })) {
+const saveGuardOnly = only === 'save-guard'
+const dual = proceedOnly || saveGuardOnly
+for (const [engine, type] of Object.entries(only && !dual ? { chromium } : { chromium, webkit })) {
   const browser = await type.launch()
   try {
-    for (const width of proceedOnly ? [1440, 390] : only ? [390] : [1440, 390, 320]) for (const colorScheme of only ? ['light'] : ['light', 'dark']) {
+    for (const width of dual ? [1440, 390] : only ? [390] : [1440, 390, 320]) for (const colorScheme of only ? ['light'] : ['light', 'dark']) {
       const phone = width < 500
       const mode = `${engine}/${width}/${colorScheme}`
       const page = await browser.newPage({ viewport: { width, height: 850 }, isMobile: phone, hasTouch: phone, colorScheme, serviceWorkers: 'block' })
@@ -29,9 +31,9 @@ for (const [engine, type] of Object.entries(only && !proceedOnly ? { chromium } 
       const errors = []
       page.on('pageerror', error => errors.push(error.message))
       page.on('dialog', dialog => dialog.accept())
-      let first = { ...tickets[0] }, response = 'failed'
-      const comments = [], held = [], heldLists = []
-      let holdLists = false
+      let first = { ...tickets[0] }, currentDoc = { ...doc }, response = 'failed'
+      const comments = [], held = [], heldLists = [], heldSaves = [], heldDocSaves = []
+      let holdLists = false, watchGets = null
       await page.route('**/api/**', async route => {
         const req = route.request(), { pathname } = new URL(req.url())
         const path = pathname.replace('/tasks/api', '')
@@ -63,6 +65,22 @@ for (const [engine, type] of Object.entries(only && !proceedOnly ? { chromium } 
             return route.fulfill({ status: 409, json: { code: 'stale_update', detail: 'ticket changed', current: first } })
           }
           if (path === '/tickets/NM-1' && response === 'wrong') return route.fulfill({ json: tickets[1] })
+          if (path === '/tickets/NM-1' && response === 'held-save') {
+            const outcome = await new Promise(settle => heldSaves.push(settle))
+            if (outcome === 'ok') {
+              first = { ...first, ...req.postDataJSON(), version: first.version + 1 }
+              return route.fulfill({ json: first }).catch(() => {})
+            }
+            return route.fulfill({ status: 422, json: { detail: 'fixture refused the save' } }).catch(() => {})
+          }
+          if (path === `/docs/${doc.id}` && response === 'held-save') {
+            const outcome = await new Promise(settle => heldDocSaves.push(settle))
+            if (outcome === 'ok') {
+              currentDoc = { ...currentDoc, ...req.postDataJSON(), updated_at: '2026-01-02T00:00:00Z' }
+              return route.fulfill({ json: currentDoc }).catch(() => {})
+            }
+            return route.fulfill({ status: 422, json: { detail: 'fixture refused the save' } }).catch(() => {})
+          }
           if (path === '/tickets/NM-1' && response === 'saved') {
             assert.equal(req.postDataJSON().version, 2)
             first = { ...first, ...req.postDataJSON(), version: 3 }
@@ -70,11 +88,12 @@ for (const [engine, type] of Object.entries(only && !proceedOnly ? { chromium } 
           }
           return route.fulfill({ status: 422, json: { detail: 'fixture refused the save' } })
         }
+        if (watchGets) watchGets.push(path)
         // A held list read answers with the comments saved by the time it is released.
         if (path === '/tickets/NM-1/comments' && holdLists) await new Promise(release => heldLists.push(release))
         const json = ({ '/changes': { items: [], has_more: false, next_cursor: 0, reset_required: false }, '/tickets': queue,
-          '/projects': collection([project]), '/projects/NM': project, '/projects/NM/arcs': collection([arc]), '/projects/NM/docs': collection([doc]),
-          [`/arcs/${arc.id}`]: arc, [`/docs/${doc.id}`]: doc, '/tickets/NM-1': first, '/tickets/NM-2': tickets[1], '/tickets/NM-1/comments': collection(comments), '/api/services': { services: [] } })[path] ?? collection([])
+          '/projects': collection([project]), '/projects/NM': project, '/projects/NM/arcs': collection([arc]), '/projects/NM/docs': collection([currentDoc]),
+          [`/arcs/${arc.id}`]: arc, [`/docs/${doc.id}`]: currentDoc, '/tickets/NM-1': first, '/tickets/NM-2': tickets[1], '/tickets/NM-1/comments': collection(comments), '/api/services': { services: [] } })[path] ?? collection([])
         return route.fulfill({ json })
       })
       const button = (name, root = page) => root.getByRole('button', { name, exact: true })
@@ -298,6 +317,249 @@ for (const [engine, type] of Object.entries(only && !proceedOnly ? { chromium } 
         await frames()
         await expect('lost reply saved', { listed: [...saved, 'lost reply', 'lands first'], value: '', focused: true })
       }
+      // NM-153: Escape, Back, and route navigation while a ticket edit save is in flight.
+      const inFlightSave = async () => {
+        const previousResponse = response
+        const frames = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+        const waitForHeldSave = async (beforeCount, label) => {
+          const deadline = Date.now() + 5000
+          while (heldSaves.length === beforeCount) {
+            assert.ok(Date.now() < deadline, `${mode}: timed out waiting for deferred save (${label})`)
+            await page.waitForTimeout(10)
+          }
+        }
+        const settleSave = async (outcome) => {
+          const settle = heldSaves.shift()
+          assert.ok(settle, `${mode}: expected a deferred ticket save`)
+          settle(outcome)
+          await page.waitForTimeout(50)
+          await frames()
+        }
+        const openEdit = async () => {
+          await visit('/tasks')
+          await page.getByRole('link', { name: /NM-1.*ticket 1/ }).click()
+          await wait(ticket)
+          await button('edit').click()
+          await text('ticket-body').waitFor()
+        }
+        const submitSave = async (body, label, viaKeyboard = false) => {
+          const count = heldSaves.length
+          await text('ticket-body').fill(body)
+          if (viaKeyboard) await text('ticket-body').press('ControlOrMeta+Enter')
+          else await button('save').click()
+          await waitForHeldSave(count, label)
+          await frames()
+        }
+        const savedCommentsLength = comments.length
+        response = 'held-save'
+        try {
+          // 1. Repeated Escape during an in-flight ticket edit save -> save succeeds:
+          // must not open "leave this draft?", must apply Escape once saved, and restore focus to the NM-1 row.
+          await openEdit()
+          await submitSave('saved during escape', 'escape-ok')
+          await page.keyboard.press('Escape')
+          await frames()
+          assert.equal(await dialog.count(), 0, `${mode}: Escape during in-flight save must not open leave-draft dialog`)
+          await page.keyboard.press('Escape')
+          await frames()
+          assert.equal(await dialog.count(), 0, `${mode}: repeated Escape during in-flight save must not open leave-draft dialog`)
+          await settleSave('ok')
+          assert.equal(await dialog.count(), 0, `${mode}: leave-draft dialog must not remain after save succeeds`)
+          await wait('/tasks')
+          assert.equal(await page.getByRole('link', { name: /NM-1.*ticket 1/ }).evaluate(node => node === document.activeElement), true,
+            `${mode}: Escape during save must return focus to NM-1 row after save settles`)
+          await page.getByRole('link', { name: /NM-1.*ticket 1/ }).click()
+          await wait(ticket)
+          await button('edit').waitFor()
+          await page.getByText('saved during escape', { exact: true }).waitFor()
+          assert.equal(await page.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))), true,
+            `${mode}: clean beforeunload after in-flight save succeeds`)
+
+          // 2. Route navigation during an in-flight ticket edit save -> save succeeds:
+          // must not open "leave this draft?", and must complete the requested route navigation once saved.
+          await openEdit()
+          await submitSave('saved during route nav', 'route-ok')
+          await page.getByRole('link', { name: 'test project', exact: true }).click()
+          await frames()
+          assert.equal(await dialog.count(), 0, `${mode}: route link during in-flight save must not open leave-draft dialog`)
+          await settleSave('ok')
+          assert.equal(await dialog.count(), 0, `${mode}: leave-draft dialog must not open after route-nav save succeeds`)
+          await wait('/tasks?view=tickets&project=NM')
+          await back()
+          await wait(ticket)
+          await button('edit').waitFor()
+          await page.getByText('saved during route nav', { exact: true }).waitFor()
+
+          // 3. Escape during an in-flight ticket edit save -> save fails (422):
+          // must preserve draft, show error without popping leave-draft over it, keep focus, and keep guard working after failure.
+          await openEdit()
+          await submitSave('unsaved after escape fail', 'escape-fail', true)
+          await page.keyboard.press('Escape')
+          await frames()
+          assert.equal(await dialog.count(), 0, `${mode}: Escape during failing save must not open leave-draft dialog while pending`)
+          await settleSave('fail')
+          assert.equal(await dialog.count(), 0, `${mode}: save failure must not open leave-draft dialog over the error`)
+          assert.equal(new URL(page.url()).pathname + new URL(page.url()).search, ticket, `${mode}: save failure must stay on ticket`)
+          await page.getByText('could not save NM-1: fixture refused the save.', { exact: true }).waitFor()
+          await equals(text('ticket-body'), 'unsaved after escape fail', 'save failure after Escape must preserve draft')
+          assert.equal(await button('save').evaluate(node => node === document.activeElement), true,
+            `${mode}: save failure after Escape must preserve focus on save button`)
+          await page.keyboard.press('Escape')
+          await choose('keep editing', false)
+          assert.equal(await button('save').evaluate(node => node === document.activeElement), true,
+            `${mode}: keep editing after failed save must return focus to save button`)
+          await equals(text('ticket-body'), 'unsaved after escape fail', 'keep editing after failed save must preserve draft')
+          await button('discard draft').click()
+          await button('edit').waitFor()
+
+          // 4. Browser Back during an in-flight ticket edit save -> save fails (422):
+          // must preserve draft and allow subsequent Back to prompt normally.
+          await openEdit()
+          await submitSave('unsaved after back fail', 'back-fail')
+          await back()
+          await frames()
+          assert.equal(await dialog.count(), 0, `${mode}: Back during failing save must not open leave-draft dialog while pending`)
+          await settleSave('fail')
+          assert.equal(await dialog.count(), 0, `${mode}: Back during failing save must not leave dialog open on error`)
+          await page.getByText('could not save NM-1: fixture refused the save.', { exact: true }).waitFor()
+          await equals(text('ticket-body'), 'unsaved after back fail', 'save failure after Back must preserve draft')
+          await back()
+          await choose('discard', false)
+          await wait('/tasks')
+
+          // 5. Coexisting idle comment draft + in-flight ticket save:
+          // leave-draft must still open for the idle comment draft, stay open when ticket save succeeds, and clean up on unmount completion.
+          await openEdit()
+          const commentBox = page.getByRole('textbox', { name: 'comment', exact: true })
+          await commentBox.fill('kept comment during save')
+          await submitSave('saved with idle comment', 'coexisting-ok')
+          await page.keyboard.press('Escape')
+          await dialog.waitFor()
+          await settleSave('ok')
+          assert.equal(await dialog.count(), 1, `${mode}: leave-draft dialog must stay open while an unrelated comment draft is still dirty`)
+          await choose('keep editing', false)
+          await button('edit').waitFor()
+          await page.getByText('saved with idle comment', { exact: true }).waitFor()
+          await equals(commentBox, 'kept comment during save', 'idle comment draft must survive ticket save')
+
+          // 6. Unmount while ticket save is in flight (via leaving with the coexisting comment draft):
+          // late completion must clear the matching ticket draft without losing the comment draft.
+          await button('edit').click()
+          await submitSave('saved after unmount', 'unmount-ok')
+          await page.getByRole('link', { name: 'test project', exact: true }).click()
+          await choose('leave and keep draft', false)
+          await wait('/tasks?view=tickets&project=NM')
+          await settleSave('ok')
+          await back()
+          await wait(ticket)
+          await button('edit').waitFor()
+          await page.getByText('saved after unmount', { exact: true }).waitFor()
+          await equals(commentBox, 'kept comment during save', 'unmount save completion must keep unrelated comment draft')
+          await page.getByRole('region', { name: 'comments' }).getByRole('button', { name: 'discard draft' }).click()
+          await equals(commentBox, '', 'comment draft discarded cleanly')
+
+          // 6b. Comment draft becomes dirty AFTER navigation is silently held for an in-flight ticket save -> save succeeds:
+          // must NOT silently discard requested navigation; must open "leave this draft?" and apply requested navigation when chosen.
+          await openEdit()
+          await submitSave('saved before comment dialog', 'held-then-comment-ok')
+          await page.keyboard.press('Escape')
+          await frames()
+          assert.equal(await dialog.count(), 0, `${mode}: Escape during save must hold silently before comment becomes dirty`)
+          await commentBox.fill('comment typed after hold')
+          await frames()
+          await settleSave('ok')
+          await dialog.waitFor()
+          await choose('leave and keep draft', false)
+          await wait('/tasks')
+          assert.equal(await page.getByRole('link', { name: /NM-1.*ticket 1/ }).evaluate(node => node === document.activeElement), true,
+            `${mode}: completing held navigation through leave-draft dialog must return focus to NM-1 row`)
+          await page.getByRole('link', { name: /NM-1.*ticket 1/ }).click()
+          await wait(ticket)
+          await button('edit').waitFor()
+          await page.getByText('saved before comment dialog', { exact: true }).waitFor()
+          await equals(commentBox, 'comment typed after hold', 'comment draft typed after hold must survive ticket save and leave')
+          await page.getByRole('region', { name: 'comments' }).getByRole('button', { name: 'discard draft' }).click()
+          await equals(commentBox, '', 'comment draft discarded after held-then-comment-ok')
+
+          // 6c. Comment draft becomes dirty AFTER navigation is silently held for an in-flight ticket save -> save fails:
+          // save-owned ticket draft remains dirty, so held navigation cancels without popping dialog over the error and preserves both drafts.
+          await openEdit()
+          await submitSave('unsaved after held comment fail', 'held-then-comment-fail')
+          await page.keyboard.press('Escape')
+          await frames()
+          assert.equal(await dialog.count(), 0, `${mode}: Escape during failing save must hold silently before comment becomes dirty`)
+          await commentBox.fill('comment kept on save failure')
+          await frames()
+          await settleSave('fail')
+          assert.equal(await dialog.count(), 0, `${mode}: failed save owner must cancel held navigation without popping dialog over error`)
+          assert.equal(new URL(page.url()).pathname + new URL(page.url()).search, ticket, `${mode}: failed save with comment must stay on ticket`)
+          await page.getByText('could not save NM-1: fixture refused the save.', { exact: true }).waitFor()
+          await equals(text('ticket-body'), 'unsaved after held comment fail', 'ticket draft must survive save failure with comment')
+          await equals(commentBox, 'comment kept on save failure', 'comment draft must survive ticket save failure')
+          await page.getByRole('region', { name: 'comments' }).getByRole('button', { name: 'discard draft' }).click()
+          await equals(commentBox, '', 'comment draft discarded after held-then-comment-fail')
+          await button('discard draft').click()
+          await button('edit').waitFor()
+
+          // 7. Already-open leave-draft dialog when the last in-flight save (a sending comment) succeeds:
+          // must close/settle the dialog and apply the already-requested navigation cleanly.
+          response = 'held'
+          const heldBefore = held.length
+          await commentBox.fill('comment settles open guard')
+          await commentBox.press('ControlOrMeta+Enter')
+          const commentDeadline = Date.now() + 5000
+          while (held.length === heldBefore) {
+            assert.ok(Date.now() < commentDeadline, `${mode}: timed out waiting for deferred comment save`)
+            await page.waitForTimeout(10)
+          }
+          await page.keyboard.press('Escape')
+          await dialog.waitFor()
+          held.shift()('ok')
+          await wait('/tasks')
+          await frames()
+          assert.equal(await dialog.count(), 0, `${mode}: open leave-draft dialog must close once the last draft save succeeds`)
+          assert.equal(await page.getByRole('link', { name: /NM-1.*ticket 1/ }).evaluate(node => node === document.activeElement), true,
+            `${mode}: settling an open leave-draft dialog on save success must return focus to NM-1 row`)
+
+          // 8. DocPanel unmount during an in-flight doc save:
+          // late save settlement must not invoke post-response UI callbacks / revalidate the route after unmount.
+          response = 'held-save'
+          await visit(panel(`view=docs&project=NM&id=${doc.id}`))
+          await button('edit').click()
+          await text('doc-body').waitFor()
+          const docSavesBefore = heldDocSaves.length
+          await button('save').click()
+          const docDeadline = Date.now() + 5000
+          while (heldDocSaves.length === docSavesBefore) {
+            assert.ok(Date.now() < docDeadline, `${mode}: timed out waiting for deferred doc save`)
+            await page.waitForTimeout(10)
+          }
+          await page.getByRole('link', { name: 'test project', exact: true }).click()
+          await wait(panel('view=docs&project=NM'))
+          await frames()
+          watchGets = []
+          heldDocSaves.shift()('ok')
+          await page.waitForTimeout(50)
+          await frames()
+          assert.deepEqual(watchGets, [], `${mode}: unmounted DocPanel save must not revalidate route after unmount`)
+          watchGets = null
+        } finally {
+          response = previousResponse
+          watchGets = null
+          currentDoc = { ...doc }
+          while (heldSaves.length) heldSaves.shift()('fail')
+          while (heldDocSaves.length) heldDocSaves.shift()('fail')
+          while (held.length) held.shift()('fail')
+          comments.length = savedCommentsLength
+        }
+      }
+      if (saveGuardOnly) {
+        await inFlightSave()
+        assert.deepEqual(errors, [])
+        console.log(`${mode}: in-flight save draft guard checks passed`)
+        await page.close()
+        continue
+      }
       if (!only || proceedOnly) {
         for (const [choice, expected] of [['discard', ''], ['leave and keep draft', 'scratch proceed']]) {
           await visit('/tasks')
@@ -405,6 +667,7 @@ for (const [engine, type] of Object.entries(only && !proceedOnly ? { chromium } 
           await equals(text(field), '', 'new ticket drafts include arc context')
         }
       }
+      await inFlightSave()
       await commentRows()
       assert.deepEqual(errors, [])
       console.log(`${mode}: minimum action height ${Math.min(...sizes)}px; document width ${width}px; NM-25/NM-26 and draft flows passed`)
