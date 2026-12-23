@@ -104,6 +104,15 @@ function Audit({ value }: { value: { created_at: string; updated_at: string; cre
   )
 }
 
+function useMounted() {
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  return mounted
+}
+
 // A panel's mode. Closing its edit form (save or cancel) unmounts the field that had focus, and `reload current` in
 // view mode unmounts its own button: focus lands on the edit button that the returned ref marks, not on the page body.
 function useEditMode<M extends string>(initial: () => M) {
@@ -414,11 +423,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
   const ticket = deleted ? last.current! : loaded
   const writes = useWrites('ticket', () => { void reload() }, ticketKey)
   const notifyDraftScope = useNotifyTaskDraftScope()
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => { mounted.current = false }
-  }, [])
+  const mounted = useMounted()
   const arcs = useProjectArcs(ready(ticket) ? ticket.project.key : '')
   const currentWrite = useRef<Record<string, number>>({})
   const serverVersion = useServerVersion(ready(ticket) ? ticket.id : '')
@@ -610,7 +615,8 @@ export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string;
   const title = useRef(item?.title)
   if (ready(doc)) title.current = doc.title
   const trashQuery = title.current ?? params.get('project') ?? ''
-  const writes = useWrites('doc', () => setDoc('gone'), trashQuery)
+  const mounted = useMounted()
+  const writes = useWrites('doc', () => { if (mounted.current) setDoc('gone') }, trashQuery)
   useTaskChangeListener((event) => {
     if (event.kind === 'reset') {
       if (mode === 'edit' && loadedDoc !== 'gone') void checkGone()
@@ -651,6 +657,7 @@ export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string;
             const saved = await request<Doc>('PATCH', docPath(doc.id), isDoc, { updated_at: doc.updated_at, ...fields })
             requireSaved(saved?.id === doc.id)
             clear()
+            if (!mounted.current) return
             setDoc(saved)
             setMode('view')
             onChanged()

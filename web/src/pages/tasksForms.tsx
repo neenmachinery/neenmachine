@@ -539,39 +539,57 @@ export function DocForm({ doc, project, busy, gone, error, formRef, onSubmit, on
 }
 
 type DraftGuard = ReturnType<typeof useTaskDraftScope>
-export function TaskDraftGuard({ slots, saves, navigation, clear, flush }: DraftGuard) {
-  const held = useRef(false)
-  const closing = useRef(false)
-  const blocked = navigation.state === 'blocked'
-  const entries = [...slots]
-  const savingDirty = entries.some((slot) => slot.dirty() && saves.saving(slot.dirty))
-  const idleDirty = entries.some((slot) => slot.dirty() && !saves.saving(slot.dirty))
+type DraftSlot = { dirty: () => boolean }
 
-  if (!blocked) {
-    held.current = false
-    closing.current = false
-  } else if (savingDirty && !idleDirty && !closing.current) {
-    held.current = true
+export type TaskDraftGuardAttempt<S extends DraftSlot = DraftSlot> =
+  | { kind: 'idle' }
+  | { kind: 'held'; owners: readonly S[] }
+  | { kind: 'dialog' }
+  | { kind: 'closing' }
+  | { kind: 'settle'; action: 'proceed' | 'cancel' }
+
+export function nextTaskDraftGuardAttempt<S extends DraftSlot>(
+  previous: TaskDraftGuardAttempt<S>,
+  blocked: boolean,
+  slots: ReadonlySet<S>,
+  saving: (dirty: () => boolean) => boolean,
+): TaskDraftGuardAttempt<S> {
+  if (!blocked) return { kind: 'idle' }
+  if (previous.kind === 'closing' || previous.kind === 'settle') return previous
+
+  const dirty = [...slots].filter((slot) => slot.dirty())
+  if (previous.kind === 'idle') {
+    if (!dirty.length) return { kind: 'settle', action: 'proceed' }
+    const savingDirty = dirty.filter((slot) => saving(slot.dirty))
+    return savingDirty.length === dirty.length ? { kind: 'held', owners: savingDirty } : { kind: 'dialog' }
   }
+  if (previous.kind === 'held') {
+    if (previous.owners.some((owner) => slots.has(owner) && saving(owner.dirty))) return previous
+    if (!dirty.length) return { kind: 'settle', action: 'proceed' }
+    return previous.owners.some((owner) => slots.has(owner) && owner.dirty())
+      ? { kind: 'settle', action: 'cancel' }
+      : { kind: 'dialog' }
+  }
+  return dirty.length ? previous : { kind: 'settle', action: 'proceed' }
+}
 
-  const settleProceed = blocked && !closing.current && !savingDirty && !idleDirty
-  const settleCancel = blocked && !closing.current && !savingDirty && idleDirty && held.current
+export function TaskDraftGuard({ slots, saves, navigation, clear, flush }: DraftGuard) {
+  type Slot = DraftGuard['slots'] extends Set<infer Entry> ? Entry : never
+  const attempt = useRef<TaskDraftGuardAttempt<Slot>>({ kind: 'idle' })
+  const state = nextTaskDraftGuardAttempt(attempt.current, navigation.state === 'blocked', slots, saves.saving)
+  attempt.current = state
+  const action = state.kind === 'settle' ? state.action : null
 
   useLayoutEffect(() => {
-    if (settleProceed) {
-      held.current = false
-      navigation.proceed(() => {})?.()
-    } else if (settleCancel) {
-      held.current = false
-      navigation.cancel()
-    }
-  }, [settleProceed, settleCancel, navigation])
+    if (action === 'proceed') navigation.proceed(() => {})?.()
+    else if (action === 'cancel') navigation.cancel()
+  }, [action, navigation])
 
-  if (!blocked || (!closing.current && ((savingDirty && !idleDirty) || settleProceed || settleCancel))) return null
+  if (state.kind !== 'dialog' && state.kind !== 'closing') return null
   return <Dialog open title="leave this draft?" className="[&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" description="keep editing here, discard unsaved changes, or keep them in this tab for later." closeLabel="keep editing"
     initialFocus="cancel" onOpenChange={navigation.cancel} finalFocus={navigation.finalFocus}>
     {(cancel, complete) => <div className="actions flex flex-wrap items-center gap-1.5 gap-[6px] mt-[16px] mb-0 mx-0"
-      onClickCapture={(event) => { if ((event.target as Element).closest('button')) closing.current = true }}>
+      onClickCapture={(event) => { if ((event.target as Element).closest('button')) attempt.current = { kind: 'closing' } }}>
       {cancel}
       <Button type="button" className="ghost" onClick={() => complete(navigation.proceed(clear))}>discard</Button>
       <Button type="button" className="primary" onClick={() => complete(navigation.proceed(flush))}>leave and keep draft</Button>
