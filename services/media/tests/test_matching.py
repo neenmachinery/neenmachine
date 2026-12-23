@@ -291,6 +291,9 @@ def test_build_library_target_normalization_unsafe_rejection_and_capping():
         "Bad\x00Title",
         "Bad\nTitle",
         "Bad\u202eTitle",
+        "bad\ud800title",
+        "bad\udffftitle",
+        "bad\udc00\ud800title",
     ):
         bad_plan, bad_err = build_library_target(
             title=bad_title,

@@ -18,6 +18,13 @@ from uuid import uuid4
 
 from nm_core.db import BUSY_TIMEOUT, connect, transaction
 
+from .matching import (
+    MAX_TITLE_CHARS,
+    MIN_MOVIE_YEAR,
+    LibraryTargetPlan,
+    build_library_target,
+    validate_and_normalize_library_title,
+)
 from .model import (
     ACTIVE_CANDIDATE_STATES,
     CANDIDATE_FILE_KINDS,
@@ -1127,6 +1134,260 @@ def commit_import_plan(
     return record, _row_to_import_plan(plan_row)
 
 
+def _validate_manual_import_inputs(
+    candidate_id: str,
+    *,
+    expected_version: int,
+    title: str,
+    year: int,
+    current_year: int | None,
+    now: str | None,
+) -> tuple[str, str, int, int, str]:
+    clean_id = validate_hex32_id(candidate_id)
+    if type(expected_version) is not int or expected_version < 1:
+        raise ValidationError(
+            "invalid_version", "Expected version must be a positive integer."
+        )
+    if not isinstance(title, str) or len(title) > MAX_TITLE_CHARS:
+        raise ValidationError(
+            "invalid_title", "Title must be a valid non-empty movie title."
+        )
+    clean_title = validate_and_normalize_library_title(title)
+    if clean_title is None or len(clean_title) > MAX_TITLE_CHARS:
+        raise ValidationError(
+            "invalid_title", "Title must be a valid non-empty movie title."
+        )
+    ref_year = datetime.now(UTC).year if current_year is None else current_year
+    if type(year) is not int or not (MIN_MOVIE_YEAR <= year <= ref_year + 1):
+        raise ValidationError(
+            "invalid_year", "Year must be between 1888 and next calendar year."
+        )
+    ts = utc_now() if now is None else _validate_utc_timestamp(now)
+    return clean_id, clean_title, year, ref_year, ts
+
+
+def _extract_review_import_members(
+    candidate_id: str,
+    files: Sequence[CandidateFileRecord],
+) -> tuple[str, list[str]]:
+    if not files:
+        raise ConflictError(
+            "candidate_not_importable",
+            "Review candidate has no placed files to import.",
+        )
+    videos: list[str] = []
+    subtitles: list[str] = []
+    for item in files:
+        parts = item.current_relpath.split("/")
+        if (
+            len(parts) != 3
+            or parts[0] != "review"
+            or parts[1] != candidate_id
+            or item.sha256 is None
+            or item.capture_phase != "captured"
+        ):
+            raise ConflictError(
+                "candidate_not_importable",
+                "Review candidate files are not placed in review.",
+            )
+        basename = validate_basename(parts[2])
+        assert basename is not None
+        if item.kind == "video":
+            videos.append(basename)
+        else:
+            subtitles.append(basename)
+    if len(videos) != 1:
+        raise ConflictError(
+            "candidate_not_importable",
+            "Review candidate must contain exactly one video file to import.",
+        )
+    return videos[0], subtitles
+
+
+def _build_manual_import_plan(
+    candidate_id: str,
+    files: Sequence[CandidateFileRecord],
+    *,
+    clean_title: str,
+    year: int,
+    ref_year: int,
+) -> tuple[LibraryTargetPlan, list[CandidateFileInput]]:
+    video_basename, subtitle_basenames = _extract_review_import_members(
+        candidate_id, files
+    )
+    target_plan, naming_err = build_library_target(
+        title=clean_title,
+        year=year,
+        video_basename=video_basename,
+        subtitle_basenames=subtitle_basenames,
+        current_year=ref_year,
+    )
+    if target_plan is None:
+        if naming_err == "title_missing":
+            raise ValidationError(
+                "invalid_title", "Title must be a valid non-empty movie title."
+            )
+        if naming_err == "year_missing":
+            raise ValidationError(
+                "invalid_year", "Year must be between 1888 and next calendar year."
+            )
+        raise ValidationError(
+            "invalid_target_name",
+            "Title and year cannot produce a safe library target.",
+        )
+    dest_by_source = {m.source_basename: m.dest_basename for m in target_plan.members}
+    planned_inputs = [
+        CandidateFileInput(
+            kind="video" if item.kind == "video" else "subtitle",
+            current_relpath=item.current_relpath,
+            source_dev=item.source_dev,
+            source_ino=item.source_ino,
+            size=item.size,
+            mtime_ns=item.mtime_ns,
+            sha256=item.sha256,
+            capture_phase="source",
+            source_relpath=item.current_relpath,
+            dest_basename=dest_by_source[posixpath.basename(item.current_relpath)],
+        )
+        for item in files
+    ]
+    return target_plan, _validate_planned_files(planned_inputs)
+
+
+def _check_review_queue_preconditions(
+    db: sqlite3.Connection,
+    candidate_id: str,
+    expected_version: int,
+) -> None:
+    current = db.execute(
+        "SELECT version, state, location FROM candidates WHERE id = ?",
+        (candidate_id,),
+    ).fetchone()
+    if current is None:
+        raise NotFoundError("candidate_not_found", "Candidate not found.")
+    if current["version"] != expected_version:
+        raise ConflictError("version_conflict", "Candidate version mismatch.")
+    if current["state"] == "queued":
+        raise ConflictError("already_queued", "Candidate is already queued for import.")
+    if current["state"] != "review" or current["location"] != "review":
+        raise ConflictError(
+            "invalid_state_transition",
+            "Manual import requires a candidate placed in review.",
+        )
+    existing_plan = db.execute(
+        "SELECT 1 FROM import_plans WHERE candidate_id = ?",
+        (candidate_id,),
+    ).fetchone()
+    if existing_plan is not None:
+        raise ConflictError(
+            "plan_already_exists", "Candidate already has an import plan."
+        )
+
+
+def queue_review_import(
+    candidate_id: str,
+    *,
+    expected_version: int,
+    title: str,
+    year: int,
+    current_year: int | None = None,
+    now: str | None = None,
+    database: Path | None = None,
+) -> tuple[CandidateRecord, ImportPlanRecord]:
+    """Atomically CAS-queue a placed review candidate with a complete immutable import plan.
+
+    Performs zero filesystem work. Reuses C1's exact safe title/year validation and
+    `build_library_target` naming logic; C2 remains the sole move owner.
+    """
+    clean_id, clean_title, clean_year, ref_year, ts = _validate_manual_import_inputs(
+        candidate_id,
+        expected_version=expected_version,
+        title=title,
+        year=year,
+        current_year=current_year,
+        now=now,
+    )
+    staging_relpath = import_staging_relpath(clean_id)
+
+    try:
+        with _tx(database, write=True) as db:
+            _check_review_queue_preconditions(db, clean_id, expected_version)
+            file_rows = db.execute(
+                "SELECT * FROM candidate_files WHERE candidate_id = ? ORDER BY current_relpath ASC",
+                (clean_id,),
+            ).fetchall()
+            files = tuple(_row_to_file(row) for row in file_rows)
+            target_plan, planned_files = _build_manual_import_plan(
+                clean_id,
+                files,
+                clean_title=clean_title,
+                year=clean_year,
+                ref_year=ref_year,
+            )
+            if _target_dir_claimed_in_tx(db, target_plan.target_dir_relpath):
+                raise ConflictError(
+                    "name_collision",
+                    "Target movie directory is already claimed by an existing plan or import.",
+                )
+            cursor = db.execute(
+                """
+                UPDATE candidates
+                SET state = 'queued',
+                    location = 'review',
+                    proposed_title = ?,
+                    proposed_year = ?,
+                    review_reason = NULL,
+                    version = version + 1,
+                    updated_at = ?
+                WHERE id = ?
+                  AND version = ?
+                  AND state = 'review'
+                  AND location = 'review'
+                """,
+                (
+                    target_plan.normalized_title,
+                    target_plan.year,
+                    ts,
+                    clean_id,
+                    expected_version,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise ConflictError("version_conflict", "Candidate version mismatch.")
+            _replace_candidate_files_in_tx(db, clean_id, planned_files, is_active=1)
+            db.execute(
+                """
+                INSERT INTO import_plans (
+                  candidate_id, staging_relpath, target_relpath,
+                  normalized_title, year, provider_kind, provider_id,
+                  phase, created_at
+                ) VALUES (?, ?, ?, ?, ?, 'manual', NULL, 'planned', ?)
+                """,
+                (
+                    clean_id,
+                    staging_relpath,
+                    target_plan.target_relpath,
+                    target_plan.normalized_title,
+                    target_plan.year,
+                    ts,
+                ),
+            )
+            record = _load_candidate_with_files(db, clean_id)
+            plan_row = db.execute(
+                "SELECT * FROM import_plans WHERE candidate_id = ?",
+                (clean_id,),
+            ).fetchone()
+    except sqlite3.IntegrityError as exc:
+        raise ConflictError(
+            "name_collision",
+            "Target or staging path conflicts with an existing plan or import.",
+        ) from exc
+
+    assert record is not None
+    assert plan_row is not None
+    return record, _row_to_import_plan(plan_row)
+
+
 _PLAN_PHASE_ORDER: dict[str, int] = {
     phase: idx for idx, phase in enumerate(PLAN_PHASES)
 }
@@ -1418,7 +1679,7 @@ def mark_candidate_blocked_space(
 ) -> CandidateRecord:
     """Transition a candidate to `blocked_space`, preserving C1 review_reason on review plans."""
     clean_id = validate_hex32_id(candidate_id)
-    if location not in ("incoming", "staging"):
+    if location not in ("incoming", "review", "staging"):
         raise ValidationError("invalid_location", "Invalid blocked_space location.")
     ts = utc_now() if now is None else now
 

@@ -34,6 +34,8 @@ from .model import (
     DeliveryStatusResponse,
     HealthResponse,
     JellyfinStatusResponse,
+    ManualImportRequest,
+    ManualImportResponse,
     MediaError,
     ReadinessState,
     RootStatusResponse,
@@ -315,6 +317,40 @@ def create_app(
                 pending_count=summary.pending_deliveries,
                 oldest_pending_at=summary.oldest_pending_delivery_at,
             ),
+        )
+
+    @api.post(
+        "/candidates/{candidate_id}/import",
+        response_model=ManualImportResponse,
+        status_code=202,
+    )
+    async def queue_candidate_import(
+        candidate_id: str,
+        payload: ManualImportRequest,
+    ) -> ManualImportResponse:
+        cand, plan = await to_thread(
+            storage.queue_review_import,
+            candidate_id,
+            expected_version=payload.expected_version,
+            title=payload.title,
+            year=payload.year,
+            database=database,
+        )
+        logger.info("media: manual_import_queued version=%d", cand.version)
+        return ManualImportResponse(
+            status="queued",
+            id=cand.id,
+            state="queued",
+            location="review",
+            version=cand.version,
+            parsed_title=cand.parsed_title,
+            parsed_year=cand.parsed_year,
+            proposed_title=plan.normalized_title,
+            proposed_year=plan.year,
+            review_reason=cand.review_reason,
+            target_relpath=plan.target_relpath,
+            plan_phase="planned",
+            updated_at=cand.updated_at,
         )
 
     application.include_router(api)

@@ -199,9 +199,9 @@ def _strip_known_extension(filename: str) -> str:
 
 def _is_unsafe_char(ch: str) -> bool:
     code = ord(ch)
-    if code < 32 or code == 127:
+    if code < 32 or code == 127 or 0xD800 <= code <= 0xDFFF:
         return True
-    return unicodedata.category(ch) in ("Cc", "Cf")
+    return unicodedata.category(ch) in ("Cc", "Cf", "Cs")
 
 
 def _strip_trailing_bracket_tags(text: str) -> str:
@@ -443,9 +443,9 @@ def extract_subtitle_suffix(video_stem: str, subtitle_stem: str) -> str | None:
     else:
         return None
 
-    if len(raw_suffix.encode("utf-8")) > MAX_SUBTITLE_SUFFIX_BYTES:
-        return None
     if any(_is_unsafe_char(ch) for ch in raw_suffix):
+        return None
+    if len(raw_suffix.encode("utf-8")) > MAX_SUBTITLE_SUFFIX_BYTES:
         return None
     if "/" in raw_suffix or "\\" in raw_suffix:
         return None
