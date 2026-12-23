@@ -3,7 +3,133 @@ import assert from 'node:assert/strict'
 import { settledExit } from './settled-overlay.mjs'
 import { chromium, webkit } from 'playwright'
 
+const isAssertionError = error => error?.name === 'AssertionError' || error?.code === 'ERR_ASSERTION'
+const isNavigationContextError = error =>
+  typeof error?.message === 'string' &&
+  error.message.includes('Execution context was destroyed, most likely because of a navigation')
+
+const eventuallyOn = async (page, check, timeout = 8000, sleep = ms => new Promise(done => setTimeout(done, ms))) => {
+  const deadline = Date.now() + timeout
+  let lastError
+  for (;;) {
+    try {
+      return await check()
+    } catch (error) {
+      const retryable = isAssertionError(error) || (!page.isClosed?.() && isNavigationContextError(error))
+      if (!retryable) throw error
+      lastError = error
+      if (Date.now() >= deadline) throw lastError
+    }
+    try {
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(done)))
+    } catch (error) {
+      if (page.isClosed?.() || !isNavigationContextError(error)) throw error
+      lastError = error
+      if (Date.now() >= deadline) throw lastError
+      await sleep(16)
+    }
+  }
+}
+
+const runEventuallySelfTest = async () => {
+  const navError = () => new Error('page.evaluate: Execution context was destroyed, most likely because of a navigation')
+  const shortSleep = () => new Promise(done => setTimeout(done, 5))
+
+  // 1. Observed race: check throws AssertionError, then rAF wait hits navigation context destruction; retries and passes.
+  {
+    let attempts = 0
+    let waits = 0
+    const fakePage = {
+      isClosed: () => false,
+      evaluate: async () => {
+        waits++
+        if (waits === 1) throw navError()
+      },
+    }
+    const result = await eventuallyOn(fakePage, async () => {
+      attempts++
+      if (attempts < 2) assert.equal(attempts, 2, 'not ready yet')
+      return 'ok'
+    }, 500, shortSleep)
+    assert.equal(result, 'ok')
+    assert.equal(attempts, 2)
+    assert.equal(waits, 1)
+  }
+
+  // 2. Transient navigation context destruction inside check() itself retries and succeeds.
+  {
+    let attempts = 0
+    const fakePage = { isClosed: () => false, evaluate: shortSleep }
+    const result = await eventuallyOn(fakePage, async () => {
+      attempts++
+      if (attempts === 1) throw new Error('locator.evaluate: Execution context was destroyed, most likely because of a navigation.')
+      return 'recovered'
+    }, 500, shortSleep)
+    assert.equal(result, 'recovered')
+    assert.equal(attempts, 2)
+  }
+
+  // 3. Real AssertionError is preserved and surfaced at deadline.
+  {
+    const fakePage = { isClosed: () => false, evaluate: shortSleep }
+    await assert.rejects(
+      eventuallyOn(fakePage, async () => { assert.equal(1, 2, 'real assertion failure') }, 25, shortSleep),
+      error => error?.code === 'ERR_ASSERTION' && /real assertion failure/.test(error.message),
+    )
+  }
+
+  // 4. Persistent navigation context destruction surfaces the last error at deadline.
+  {
+    const fakePage = { isClosed: () => false, evaluate: async () => { throw navError() } }
+    await assert.rejects(
+      eventuallyOn(fakePage, async () => { throw navError() }, 25, shortSleep),
+      error => isNavigationContextError(error),
+    )
+  }
+
+  // 5. Non-retryable errors (page closed, crash, timeout, unexpected) are never swallowed in check() or wait.
+  for (const fatal of [
+    new Error('Target page, context or browser has been closed'),
+    new Error('Page crashed'),
+    new Error('Timeout 5000ms exceeded.'),
+    new TypeError('unexpected bug'),
+  ]) {
+    let checkCalls = 0
+    const fakePage = { isClosed: () => false, evaluate: shortSleep }
+    await assert.rejects(
+      eventuallyOn(fakePage, async () => { checkCalls++; throw fatal }, 500, shortSleep),
+      error => error === fatal,
+    )
+    assert.equal(checkCalls, 1)
+
+    let waitCheckCalls = 0
+    const waitFailPage = { isClosed: () => false, evaluate: async () => { throw fatal } }
+    await assert.rejects(
+      eventuallyOn(waitFailPage, async () => { waitCheckCalls++; assert.fail('retry me') }, 500, shortSleep),
+      error => error === fatal,
+    )
+    assert.equal(waitCheckCalls, 1)
+  }
+
+  // 6. Closed page does not retry even if error text mentions navigation.
+  {
+    let attempts = 0
+    const closedPage = { isClosed: () => true, evaluate: async () => { throw navError() } }
+    await assert.rejects(
+      eventuallyOn(closedPage, async () => { attempts++; throw navError() }, 500, shortSleep),
+      error => isNavigationContextError(error),
+    )
+    assert.equal(attempts, 1)
+  }
+
+  console.log('eventually: navigation-retry self-test passed')
+}
+
 const [base, only, evidence] = process.argv.slice(2)
+if (base === '--test-eventually') {
+  await runEventuallySelfTest()
+  process.exit(0)
+}
 assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/)
 const when = '2026-01-01T00:00:00Z'
 const author = { name: 'fixture', login: null }
@@ -145,20 +271,7 @@ for (const [engine, type] of Object.entries(only && !dual ? { chromium } : { chr
         await field.waitFor({ state: 'attached' }).catch(() => {})
         assert.equal(await field.count() ? await field.inputValue() : '(not editing)', expected, `${mode}: ${message}`)
       }
-      const eventually = async (check, timeout = 8000) => {
-        const deadline = Date.now() + timeout
-        let lastError
-        for (;;) {
-          try {
-            return await check()
-          } catch (error) {
-            if (error?.name !== 'AssertionError' && error?.code !== 'ERR_ASSERTION') throw error
-            lastError = error
-            if (Date.now() >= deadline) throw lastError
-            await page.evaluate(() => new Promise(done => requestAnimationFrame(done)))
-          }
-        }
-      }
+      const eventually = (check, timeout = 8000) => eventuallyOn(page, check, timeout)
       const dialog = page.getByRole('dialog', { name: 'leave this draft?' })
       const sendingDialog = page.getByRole('dialog', { name: 'leave while sending?' })
       const sizes = []
@@ -238,6 +351,11 @@ for (const [engine, type] of Object.entries(only && !dual ? { chromium } : { chr
         const openFirst = async () => {
           await page.getByRole('link', { name: /NM-1.*ticket 1/ }).click()
           await wait(ticket)
+          await field.waitFor()
+          // Wait for lazy markdown deps (and any cold Vite dep-optimization reload) to settle before asserting focus.
+          await eventually(async () => {
+            assert.equal(await page.locator('.markdown[aria-busy=true]').count(), 0, `${mode}: ticket markdown still busy`)
+          })
           await field.waitFor()
         }
         await openFirst()
