@@ -1,0 +1,641 @@
+#!/usr/bin/env python3
+"""nm-timeline: the neenmachine timeline client (Python 3.11+)."""
+
+import argparse
+import http.client
+import ipaddress
+import json
+import math
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote as urlquote
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+TIMEOUT = 15
+MAX_CONFIG_BYTES = 65_536
+MAX_TEXT_FILE_BYTES = 65_536
+MAX_REQUEST_BYTES = 65_536
+MAX_RESPONSE_BYTES = 1_048_576
+MAX_ERROR_BYTES = 65_536
+MAX_INTEGER = 2**63 - 1
+MAX_ERROR_CODE_LEN = 80
+MAX_ERROR_DETAIL_LEN = 500
+COMMANDS = """commands:
+  configure SERVER_URL
+  profile put HANDLE --display-name NAME [--bio TEXT] [--avatar-artifact ID] [--expected-version N]
+  post --profile HANDLE (--text TEXT | --text-file PATH) [--link URL ...] [--reply-to POST_ID]
+  show POST_ID
+  list [--profile HANDLE] [--before CURSOR] [--limit N]
+
+--text-file - reads UTF-8 post text from stdin.
+server precedence: --server, NM_TIMELINE_SERVER, ~/.config/nm-timeline/config.json.
+author precedence: --as, NM_TIMELINE_AUTHOR, otherwise omitted so Serve login wins."""
+
+
+class Failure(Exception):
+    def __init__(self, exit_code, code, detail, fix, *, status=None, extra=None):
+        self.exit_code = exit_code
+        self.fix = fix
+        self.error = {"ok": False, "status": status, "code": code, "detail": detail}
+        self.error.update(extra or {})
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Failure(2, "usage", message, f"run '{self.prog} --help'.")
+
+
+def positive_int_arg(value):
+    if not re.fullmatch(r"[0-9]+", value):
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    digits = value.lstrip("0")
+    if not digits or len(digits) > 19 or int(digits) > MAX_INTEGER:
+        raise argparse.ArgumentTypeError("expected a positive 64-bit integer")
+    return int(digits)
+
+
+def limit_arg(value):
+    parsed = positive_int_arg(value)
+    if parsed > 50:
+        raise argparse.ArgumentTypeError("expected an integer from 1 to 50")
+    return parsed
+
+
+def parser():
+    root = Parser(
+        prog="nm-timeline",
+        description=__doc__,
+        epilog=COMMANDS,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    root.add_argument(
+        "--server", metavar="ORIGIN", help="override NM_TIMELINE_SERVER and config"
+    )
+    root.add_argument(
+        "--as", dest="author", metavar="NAME", help="override NM_TIMELINE_AUTHOR"
+    )
+    root.add_argument("--json", action="store_true", help="write one JSON value")
+    commands = root.add_subparsers(dest="command", required=True)
+
+    cfg = commands.add_parser("configure", allow_abbrev=False)
+    cfg.add_argument("origin", metavar="SERVER_URL")
+
+    profile = commands.add_parser("profile", allow_abbrev=False)
+    profile_actions = profile.add_subparsers(dest="action", required=True)
+    profile_put = profile_actions.add_parser("put", allow_abbrev=False)
+    profile_put.add_argument("handle", metavar="HANDLE")
+    profile_put.add_argument("--display-name", required=True, metavar="NAME")
+    profile_put.add_argument("--bio", metavar="TEXT")
+    profile_put.add_argument("--avatar-artifact", metavar="ID")
+    profile_put.add_argument("--expected-version", type=positive_int_arg, metavar="N")
+
+    post = commands.add_parser("post", allow_abbrev=False)
+    post.add_argument("--profile", required=True, metavar="HANDLE")
+    body = post.add_mutually_exclusive_group(required=True)
+    body.add_argument("--text", metavar="TEXT")
+    body.add_argument(
+        "--text-file", metavar="PATH", help="read UTF-8 text; - reads stdin"
+    )
+    post.add_argument("--link", action="append", default=[], metavar="URL")
+    post.add_argument("--reply-to", metavar="POST_ID")
+
+    show = commands.add_parser("show", allow_abbrev=False)
+    show.add_argument("post_id", metavar="POST_ID")
+
+    listing = commands.add_parser("list", allow_abbrev=False)
+    listing.add_argument("--profile", metavar="HANDLE")
+    listing.add_argument("--before", metavar="CURSOR")
+    listing.add_argument("--limit", type=limit_arg, metavar="N")
+    return root
+
+
+def is_loopback(host):
+    host = (host or "").lower().rstrip(".")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def origin(value):
+    if not isinstance(value, str) or not value:
+        raise Failure(
+            2,
+            "invalid_server",
+            "invalid server origin.",
+            "use an HTTPS origin without a path, or HTTP on loopback.",
+        )
+    try:
+        url = urlsplit(value)
+        port = url.port
+        if (
+            url.hostname
+            and (port is None or 1 <= port <= 65535)
+            and url.username is None
+            and url.password is None
+            and "@" not in url.netloc
+            and url.path in {"", "/"}
+            and not any(character in value for character in "?#\\")
+            and not any(
+                character.isspace() or not character.isprintable()
+                for character in value
+            )
+            and (
+                url.scheme == "https"
+                or (url.scheme == "http" and is_loopback(url.hostname))
+            )
+        ):
+            return value.rstrip("/")
+    except ValueError:
+        pass
+    raise Failure(
+        2,
+        "invalid_server",
+        "invalid server origin.",
+        "use an HTTPS origin without a path, or HTTP on loopback.",
+    )
+
+
+def unique_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+def validate_json_values(value):
+    if isinstance(value, str):
+        if any(0xD800 <= ord(character) <= 0xDFFF for character in value):
+            raise ValueError
+    elif (
+        type(value) is float
+        and not math.isfinite(value)
+        or type(value) is int
+        and abs(value) > MAX_INTEGER
+    ):
+        raise ValueError
+    elif isinstance(value, list):
+        for item in value:
+            validate_json_values(item)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            validate_json_values(key)
+            validate_json_values(item)
+
+
+def json_line(value):
+    validate_json_values(value)
+    return (json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def invalid_response(status=None, detail="invalid response from timeline."):
+    return Failure(
+        6,
+        "invalid_response",
+        detail,
+        "check NM_TIMELINE_SERVER and confirm the timeline API is running.",
+        status=status,
+    )
+
+
+def json_object(raw, *, status=None, max_bytes=MAX_RESPONSE_BYTES):
+    if len(raw) > max_bytes:
+        raise invalid_response(status, "timeline JSON response exceeds the size limit.")
+    try:
+        result = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys)
+        validate_json_values(result)
+    except (UnicodeError, ValueError, RecursionError):
+        raise invalid_response(status) from None
+    if not isinstance(result, dict):
+        raise invalid_response(status)
+    return result
+
+
+def config_values(config):
+    try:
+        with config.open("rb") as stream:
+            values = json_object(
+                stream.read(MAX_CONFIG_BYTES + 1), max_bytes=MAX_CONFIG_BYTES
+            )
+    except FileNotFoundError:
+        return {}
+    except (Failure, OSError, UnicodeError, ValueError):
+        raise Failure(
+            2,
+            "invalid_config",
+            "cannot read the timeline config.",
+            "run 'nm-timeline configure SERVER_URL' or fix ~/.config/nm-timeline/config.json.",
+        ) from None
+    if set(values) - {"server"} or (
+        "server" in values and not isinstance(values["server"], str)
+    ):
+        raise Failure(
+            2,
+            "invalid_config",
+            "cannot read the timeline config.",
+            "run 'nm-timeline configure SERVER_URL' or fix ~/.config/nm-timeline/config.json.",
+        )
+    return values
+
+
+def resolve_server(override, values):
+    value = override if override is not None else os.environ.get("NM_TIMELINE_SERVER")
+    if value is None:
+        value = values.get("server")
+    if value is None:
+        raise Failure(
+            2,
+            "missing_server",
+            "no server configured.",
+            "run 'nm-timeline configure https://<machine>.<tailnet>.ts.net' or set NM_TIMELINE_SERVER.",
+        )
+    return origin(value)
+
+
+def resolve_author(override):
+    if override is not None:
+        value = override
+    else:
+        env_value = os.environ.get("NM_TIMELINE_AUTHOR")
+        if env_value is None or env_value == "":
+            return None
+        value = env_value
+    if not (
+        isinstance(value, str)
+        and value.isprintable()
+        and 1 <= len(value.strip()) <= 100
+        and all(ord(character) <= 255 for character in value)
+    ):
+        raise Failure(
+            2,
+            "invalid_author",
+            "invalid author name.",
+            "set --as or NM_TIMELINE_AUTHOR to 1–100 printable Latin-1 characters.",
+        )
+    return value.strip()
+
+
+def configure(config, value):
+    value = origin(value)
+    try:
+        config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Replace atomically with owner-only mode 0600, even if an old file was wider.
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=config.parent, delete=False
+        ) as temporary:
+            staged = Path(temporary.name)
+            try:
+                json.dump({"server": value}, temporary)
+                temporary.write("\n")
+                temporary.flush()
+                os.fsync(temporary.fileno())
+                temporary.close()
+                staged.chmod(0o600)
+                staged.replace(config)
+            finally:
+                staged.unlink(missing_ok=True)
+    except OSError:
+        raise Failure(
+            2,
+            "invalid_config",
+            "cannot write the timeline config.",
+            "check permissions on ~/.config/nm-timeline or set NM_TIMELINE_SERVER.",
+        ) from None
+    return {"configured": value}
+
+
+def read_text_file(path):
+    try:
+        if path == "-":
+            raw = sys.stdin.buffer.read(MAX_TEXT_FILE_BYTES + 1)
+        else:
+            with Path(path).expanduser().open("rb") as stream:
+                raw = stream.read(MAX_TEXT_FILE_BYTES + 1)
+    except OSError:
+        raise Failure(
+            2,
+            "invalid_text_file",
+            "cannot read the post text file.",
+            "check the --text-file path or stdin.",
+        ) from None
+    if len(raw) > MAX_TEXT_FILE_BYTES:
+        raise Failure(
+            2,
+            "invalid_text_file",
+            "post text file exceeds the 64 KiB limit.",
+            "keep post text to at most 280 characters.",
+        )
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Failure(
+            2,
+            "invalid_text_file",
+            "post text file must be valid UTF-8.",
+            "encode the --text-file input as UTF-8.",
+        ) from None
+
+
+def safe_text(value, limit):
+    if isinstance(value, str) and value and len(value) <= limit and value.isprintable():
+        return value
+    return None
+
+
+def api_error(response):
+    status = response.code
+    if 300 <= status < 400:
+        return Failure(
+            6,
+            "redirect_rejected",
+            "server redirect rejected.",
+            "check NM_TIMELINE_SERVER and use the direct server origin.",
+            status=status,
+        )
+    try:
+        raw = response.read(MAX_ERROR_BYTES + 1)
+    except (OSError, http.client.HTTPException):
+        raw = b""
+    try:
+        body = json_object(raw, status=status, max_bytes=MAX_ERROR_BYTES) if raw else {}
+    except Failure:
+        body = {}
+    code = safe_text(body.get("code"), MAX_ERROR_CODE_LEN) or "http_error"
+    detail = (
+        safe_text(body.get("detail"), MAX_ERROR_DETAIL_LEN)
+        or f"timeline returned HTTP {status}."
+    )
+    exit_code, fix = {
+        403: (5, "check your tailnet login and write access."),
+        404: (3, "check the profile handle or post identifier."),
+        409: (4, "inspect the current profile version and retry if still applicable."),
+        422: (1, "correct the reported fields and retry."),
+    }.get(status, (1, "check the server origin and command arguments."))
+    if status >= 500:
+        exit_code, fix = (
+            6,
+            "check the timeline service and verify current state before retrying.",
+        )
+    if code == "profile_limit_reached":
+        fix = "reuse an existing profile handle; the 200-profile cap is reached."
+    elif code == "database_busy":
+        fix = "wait at least one second, then retry."
+    extra = {}
+    if status == 409 and isinstance(body.get("current"), dict):
+        extra["current"] = body["current"]
+    return Failure(exit_code, code, detail, fix, status=status, extra=extra)
+
+
+class NoRedirect(HTTPRedirectHandler):
+    # Never follow redirects or forward author headers to another origin.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class LoopbackDirectProxyHandler(ProxyHandler):
+    # Plain HTTP is permitted only on loopback; never route loopback through a proxy.
+    def proxy_open(self, req, proxy, type):
+        if is_loopback(urlsplit(req.full_url).hostname):
+            return None
+        return super().proxy_open(req, proxy, type)
+
+
+class TimelineClient:
+    def __init__(self, server_url, author, *, timeout=TIMEOUT):
+        self.server = server_url
+        self.author = author
+        self.timeout = timeout
+        self.opener = build_opener(NoRedirect(), LoopbackDirectProxyHandler())
+
+    def request(self, method, path, *, payload=None, query=None):
+        url = f"{self.server}/timeline/api{path}"
+        if query:
+            url += "?" + urlencode(query)
+        headers = {"Accept": "application/json"}
+        if method != "GET" and self.author is not None:
+            headers["X-Neenmachine-Author"] = self.author
+        body = None
+        if payload is not None:
+            try:
+                validate_json_values(payload)
+                body = json.dumps(
+                    payload, separators=(",", ":"), ensure_ascii=False
+                ).encode("utf-8")
+            except (TypeError, ValueError, UnicodeError):
+                raise Failure(
+                    2,
+                    "invalid_request",
+                    "request contains invalid text or values.",
+                    "check command arguments for valid UTF-8 text.",
+                ) from None
+            if len(body) > MAX_REQUEST_BYTES:
+                raise Failure(
+                    2,
+                    "request_too_large",
+                    "request exceeds the 64 KiB limit.",
+                    "shorten the text or reduce the number of links.",
+                )
+            headers["Content-Type"] = "application/json"
+        request = Request(url, data=body, headers=headers, method=method)
+        try:
+            with self.opener.open(request, timeout=self.timeout) as response:
+                return json_object(
+                    response.read(MAX_RESPONSE_BYTES + 1),
+                    status=response.status,
+                    max_bytes=MAX_RESPONSE_BYTES,
+                )
+        except HTTPError as exc:
+            with exc:
+                raise api_error(exc) from None
+        except (URLError, TimeoutError, OSError, http.client.HTTPException, ValueError):
+            raise Failure(
+                6,
+                "unreachable",
+                f"cannot reach {self.server}.",
+                "connect to the tailnet, check NM_TIMELINE_SERVER, and retry.",
+            ) from None
+
+
+def valid_profile(value):
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("handle"), str)
+        and isinstance(value.get("display_name"), str)
+        and isinstance(value.get("bio"), str)
+        and type(value.get("version")) is int
+        and value["version"] >= 1
+    )
+
+
+def valid_post(value):
+    profile = value.get("profile") if isinstance(value, dict) else None
+    links = value.get("links") if isinstance(value, dict) else None
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("id"), str)
+        and isinstance(profile, dict)
+        and isinstance(profile.get("handle"), str)
+        and isinstance(profile.get("display_name"), str)
+        and isinstance(value.get("body"), str)
+        and isinstance(links, list)
+        and all(isinstance(link, str) for link in links)
+        and isinstance(value.get("created_at"), str)
+    )
+
+
+def execute(args, config):
+    if args.command == "configure":
+        return configure(config, args.origin)
+    values = config_values(config)
+    server_url = resolve_server(args.server, values)
+    actor = resolve_author(args.author)
+    client = TimelineClient(server_url, actor)
+
+    if args.command == "profile" and args.action == "put":
+        payload = {"display_name": args.display_name}
+        if args.bio is not None:
+            payload["bio"] = args.bio
+        if args.avatar_artifact is not None:
+            payload["avatar_artifact_id"] = args.avatar_artifact
+        if args.expected_version is not None:
+            payload["expected_version"] = args.expected_version
+        result = client.request(
+            "PUT",
+            "/profiles/" + urlquote(args.handle, safe=""),
+            payload=payload,
+        )
+        if not valid_profile(result):
+            raise invalid_response(200)
+        return result
+
+    if args.command == "post":
+        text = args.text if args.text is not None else read_text_file(args.text_file)
+        payload = {"profile": args.profile, "body": text}
+        if args.link:
+            payload["links"] = args.link
+        if args.reply_to is not None:
+            payload["reply_to"] = args.reply_to
+        result = client.request("POST", "/posts", payload=payload)
+        if not valid_post(result):
+            raise invalid_response(201)
+        return result
+
+    if args.command == "show":
+        result = client.request("GET", "/posts/" + urlquote(args.post_id, safe=""))
+        parent = result.get("parent")
+        replies = result.get("replies")
+        reply_count = result.get("reply_count")
+        if (
+            not valid_post(result.get("post"))
+            or (parent is not None and not valid_post(parent))
+            or not isinstance(replies, list)
+            or not all(valid_post(item) for item in replies)
+            or type(reply_count) is not int
+            or reply_count < 0
+        ):
+            raise invalid_response(200)
+        return result
+
+    if args.command == "list":
+        query = {}
+        if args.profile is not None:
+            query["profile"] = args.profile
+        if args.before is not None:
+            query["before"] = args.before
+        if args.limit is not None:
+            query["limit"] = args.limit
+        result = client.request("GET", "/posts", query=query or None)
+        posts = result.get("posts")
+        next_cursor = result.get("next_cursor")
+        if (
+            not isinstance(posts, list)
+            or not all(valid_post(item) for item in posts)
+            or (next_cursor is not None and not isinstance(next_cursor, str))
+        ):
+            raise invalid_response(200)
+        return result
+
+    raise Failure(2, "usage", "unknown command.", "run 'nm-timeline --help'.")
+
+
+def format_post(post):
+    header = (
+        f"{post['id']}  {post['profile']['display_name']} "
+        f"@{post['profile']['handle']}  {post['created_at']}"
+    )
+    lines = [header, post["body"]]
+    for link in post["links"]:
+        lines.append(f"  {link}")
+    return "\n".join(lines)
+
+
+def human(args, result):
+    if args.command == "configure":
+        return f"configured {result['configured']}"
+    if args.command == "profile":
+        lines = [f"@{result['handle']}  {result['display_name']}  v{result['version']}"]
+        if result["bio"]:
+            lines.append(result["bio"])
+        return "\n".join(lines)
+    if args.command == "post":
+        return format_post(result)
+    if args.command == "show":
+        blocks = []
+        if result["parent"] is not None:
+            blocks.append("parent:\n" + format_post(result["parent"]))
+        blocks.append(format_post(result["post"]))
+        if result["replies"]:
+            heading = (
+                f"replies ({len(result['replies'])} of {result['reply_count']}):"
+                if result["reply_count"] > len(result["replies"])
+                else f"replies ({result['reply_count']}):"
+            )
+            blocks.append(
+                heading + "\n" + "\n\n".join(format_post(r) for r in result["replies"])
+            )
+        return "\n\n".join(blocks)
+    if args.command == "list":
+        if not result["posts"]:
+            return "no posts yet"
+        output = "\n\n".join(format_post(item) for item in result["posts"])
+        if result["next_cursor"]:
+            output += f"\nmore: repeat with --before {result['next_cursor']}"
+        return output
+    raise invalid_response(200)
+
+
+def main(argv=None):
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    json_mode = "--json" in raw_argv
+    try:
+        args = parser().parse_args(raw_argv)
+        json_mode = args.json
+        result = execute(args, Path.home() / ".config/nm-timeline/config.json")
+        if args.json:
+            sys.stdout.buffer.write(json_line(result))
+            sys.stdout.buffer.flush()
+        else:
+            print(human(args, result))
+        return 0
+    except Failure as exc:
+        if json_mode:
+            sys.stdout.buffer.write(json_line(exc.error))
+            sys.stdout.buffer.flush()
+        else:
+            print(f"nm-timeline: {exc.error['detail']} fix: {exc.fix}", file=sys.stderr)
+        return exc.exit_code
+    except KeyboardInterrupt:
+        print("nm-timeline: interrupted", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

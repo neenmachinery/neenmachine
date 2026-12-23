@@ -574,9 +574,7 @@ def test_guard_read_only_surface_and_database_busy(monkeypatch):
         assert blocked.status_code == 403
         assert blocked.headers["cache-control"] == "no-store"
 
-        # Slice 1 exposes no profile/post mutation or outbox feed routes.
-        assert client.post("/timeline/api/posts").status_code == 405
-        assert client.put("/timeline/api/profiles/alpha").status_code == 405
+        # Slice 2 keeps the outbox feed dormant until slice 5.
         assert client.get("/timeline/api/events").status_code == 404
 
         def busy():
@@ -618,3 +616,613 @@ def test_unexpected_read_error_does_not_log_record_content():
     assert "unexpected timeline request failure" in log_text
     assert canary not in log_text
     assert "Traceback" not in log_text
+
+
+def test_profile_create_update_cas_and_immutable_handle():
+    avatar_1 = _hex32(10)
+    avatar_2 = _hex32(20)
+    with TestClient(app) as client:
+        # Absent profile refuses expected_version without creating a row.
+        bad_absent = client.put(
+            "/timeline/api/profiles/alpha_ops",
+            json={"display_name": "Alpha Ops", "expected_version": 1},
+        )
+        assert bad_absent.status_code == 409
+        assert bad_absent.headers["cache-control"] == "no-store"
+        assert bad_absent.json()["code"] == "stale_update"
+        assert "current" not in bad_absent.json()
+        assert client.get("/timeline/api/profiles/alpha_ops").status_code == 404
+
+        # Create absent profile with normalized text and avatar artifact id.
+        created = client.put(
+            "/timeline/api/profiles/alpha_ops",
+            json={
+                "display_name": "  Alpha Ops  ",
+                "bio": "  line 1\r\nline 2\tinfo  ",
+                "avatar_artifact_id": avatar_1,
+            },
+            headers={
+                "X-Neenmachine-Author": "operator_cli",
+                "Tailscale-User-Login": "secret-login@example.invalid",
+            },
+        )
+        assert created.status_code == 201
+        assert created.headers["cache-control"] == "no-store"
+        v1 = created.json()
+        assert v1["handle"] == "alpha_ops"
+        assert v1["display_name"] == "Alpha Ops"
+        assert v1["bio"] == "line 1\nline 2\tinfo"
+        assert v1["avatar_artifact_id"] == avatar_1
+        assert v1["avatar_url"] == f"/artifacts/api/files/{avatar_1}/raw"
+        assert v1["version"] == 1
+        assert v1["created_at"] == v1["updated_at"]
+        assert "secret-login@example.invalid" not in created.text
+        assert "created_login" not in v1
+        assert "updated_login" not in v1
+
+        # Missing expected_version on existing profile returns 409 with safe current facts.
+        missing_cas = client.put(
+            "/timeline/api/profiles/alpha_ops",
+            json={"display_name": "Overwrite Attempt"},
+        )
+        assert missing_cas.status_code == 409
+        assert missing_cas.headers["cache-control"] == "no-store"
+        assert missing_cas.json()["code"] == "stale_update"
+        assert missing_cas.json()["current"] == v1
+        assert "secret-login@example.invalid" not in missing_cas.text
+
+        # Wrong expected_version returns 409 with safe current facts.
+        stale_cas = client.put(
+            "/timeline/api/profiles/alpha_ops",
+            json={"display_name": "Stale Update", "expected_version": 9},
+        )
+        assert stale_cas.status_code == 409
+        assert stale_cas.json()["code"] == "stale_update"
+        assert stale_cas.json()["current"] == v1
+
+        # Matching expected_version updates metadata, bumps version, preserves created_at.
+        updated = client.put(
+            "/timeline/api/profiles/alpha_ops",
+            json={
+                "display_name": "Alpha Ops v2",
+                "bio": "",
+                "avatar_artifact_id": avatar_2,
+                "expected_version": 1,
+            },
+            headers={"X-Neenmachine-Author": "updater_cli"},
+        )
+        assert updated.status_code == 200
+        assert updated.headers["cache-control"] == "no-store"
+        v2 = updated.json()
+        assert v2["handle"] == "alpha_ops"
+        assert v2["display_name"] == "Alpha Ops v2"
+        assert v2["bio"] == ""
+        assert v2["avatar_artifact_id"] == avatar_2
+        assert v2["avatar_url"] == f"/artifacts/api/files/{avatar_2}/raw"
+        assert v2["version"] == 2
+        assert v2["created_at"] == v1["created_at"]
+        assert v2["updated_at"] > v1["updated_at"]
+
+        # Clearing avatar_artifact_id by omitting it on PUT replaces it with None.
+        cleared = client.put(
+            "/timeline/api/profiles/alpha_ops",
+            json={"display_name": "Alpha Ops v3", "expected_version": 2},
+        )
+        assert cleared.status_code == 200
+        assert cleared.json()["avatar_artifact_id"] is None
+        assert cleared.json()["avatar_url"] is None
+        assert cleared.json()["version"] == 3
+
+        # Handle is immutable and cannot be supplied as a body field.
+        extra_handle = client.put(
+            "/timeline/api/profiles/alpha_ops",
+            json={
+                "handle": "renamed_ops",
+                "display_name": "Renamed",
+                "expected_version": 3,
+            },
+        )
+        assert extra_handle.status_code == 422
+        assert extra_handle.json()["code"] == "invalid_request"
+        assert "renamed_ops" not in extra_handle.text
+
+        # Profile field validation boundaries and fixed data-free errors.
+        for bad_handle in ("UPPER", "bad-dash", "a" * 31):
+            bad_h = client.put(
+                f"/timeline/api/profiles/{bad_handle}",
+                json={"display_name": "Valid"},
+            )
+            assert bad_h.status_code == 422
+            assert bad_h.json()["code"] == "invalid_handle"
+            assert bad_handle not in bad_h.text
+
+        for bad_payload in (
+            {"display_name": ""},
+            {"display_name": "   "},
+            {"display_name": "a" * 81},
+            {"display_name": "line1\nline2"},
+            {"display_name": "bad\x00name"},
+            {"display_name": "bad\u202ename"},
+            {"display_name": "Valid", "bio": "b" * 161},
+            {"display_name": "Valid", "bio": "bad\x07bio"},
+            {"display_name": "Valid", "bio": None},
+            {"display_name": "Valid", "avatar_artifact_id": "not-hex"},
+            {"display_name": "Valid", "avatar_artifact_id": "A" * 32},
+            {"display_name": "Valid", "expected_version": 0},
+            {"display_name": "Valid", "expected_version": True},
+            {"display_name": "Valid", "expected_version": "1"},
+            {"display_name": "Valid", "secret_profile_key": "x"},
+        ):
+            bad_p = client.put(
+                "/timeline/api/profiles/beta_ops",
+                json=bad_payload,
+            )
+            assert bad_p.status_code == 422, f"expected 422 for {bad_payload}"
+            assert bad_p.headers["cache-control"] == "no-store"
+            assert bad_p.json()["code"] == "invalid_request"
+            assert "secret_profile_key" not in bad_p.text
+
+    with closing(connect("timeline")) as db:
+        row = db.execute(
+            "SELECT created_by, created_login, updated_by, updated_login "
+            "FROM profiles WHERE handle = 'alpha_ops'"
+        ).fetchone()
+        assert dict(row) == {
+            "created_by": "operator_cli",
+            "created_login": "secret-login@example.invalid",
+            "updated_by": "local",
+            "updated_login": None,
+        }
+
+
+def test_profile_limit_200_blocks_201st_create_but_allows_existing_update():
+    storage.initialize()
+    with storage._transaction(write=True) as db:
+        for index in range(MAX_PROFILES - 1):
+            _seed_profile(db, f"agent_{index:03d}", offset_seconds=index)
+
+    with TestClient(app) as client:
+        # 200th profile succeeds.
+        ok_200 = client.put(
+            "/timeline/api/profiles/agent_199",
+            json={"display_name": "Agent 199"},
+        )
+        assert ok_200.status_code == 201
+
+        # 201st profile is refused with 409 profile_limit_reached.
+        blocked_201 = client.put(
+            "/timeline/api/profiles/agent_200",
+            json={"display_name": "Agent 200"},
+        )
+        assert blocked_201.status_code == 409
+        assert blocked_201.headers["cache-control"] == "no-store"
+        assert blocked_201.json()["code"] == "profile_limit_reached"
+
+        # Updating an existing profile while at 200 still succeeds.
+        updated = client.put(
+            "/timeline/api/profiles/agent_199",
+            json={"display_name": "Agent 199 Updated", "expected_version": 1},
+        )
+        assert updated.status_code == 200
+        assert updated.json()["version"] == 2
+
+    with closing(connect("timeline")) as db:
+        assert db.execute("SELECT count(1) FROM profiles").fetchone()[0] == MAX_PROFILES
+
+
+def test_author_precedence_validation_and_login_nondisclosure():
+    with TestClient(app) as client:
+        cases = [
+            (
+                "p_claim_and_login",
+                [
+                    ("X-Neenmachine-Author", "  explicit_agent  "),
+                    ("Tailscale-User-Login", "hidden-one@example.invalid"),
+                ],
+                "explicit_agent",
+                "hidden-one@example.invalid",
+            ),
+            (
+                "p_claim_only",
+                [("X-Neenmachine-Author", "claim_only_agent")],
+                "claim_only_agent",
+                None,
+            ),
+            (
+                "p_login_only",
+                [("Tailscale-User-Login", "hidden-two@example.invalid")],
+                "hidden-two@example.invalid",
+                "hidden-two@example.invalid",
+            ),
+            (
+                "p_multi_login_fallback",
+                [
+                    ("Tailscale-User-Login", "hidden-a@example.invalid"),
+                    ("Tailscale-User-Login", "hidden-b@example.invalid"),
+                ],
+                "local",
+                None,
+            ),
+            (
+                "p_local_fallback",
+                [],
+                "local",
+                None,
+            ),
+        ]
+        post_ids: dict[str, str] = {}
+        for handle, headers, _, _ in cases:
+            prof = client.put(
+                f"/timeline/api/profiles/{handle}",
+                json={"display_name": f"Profile {handle}"},
+                headers=headers,
+            )
+            assert prof.status_code == 201, prof.text
+            assert "example.invalid" not in prof.text
+
+            post = client.post(
+                "/timeline/api/posts",
+                json={"profile": handle, "body": f"update for {handle}"},
+                headers=headers,
+            )
+            assert post.status_code == 201, post.text
+            assert "example.invalid" not in post.text
+            post_ids[handle] = post.json()["id"]
+
+        # Read surfaces must never disclose Serve login.
+        for path in (
+            "/timeline/api/profiles",
+            "/timeline/api/profiles/p_login_only",
+            "/timeline/api/posts",
+            f"/timeline/api/posts/{post_ids['p_login_only']}",
+        ):
+            res = client.get(path)
+            assert res.status_code == 200
+            assert "example.invalid" not in res.text
+
+        # Invalid X-Neenmachine-Author headers are rejected with 422.
+        for bad_headers in (
+            [("X-Neenmachine-Author", "   ")],
+            [("X-Neenmachine-Author", "a" * 101)],
+            [("X-Neenmachine-Author", "bad\x07name")],
+            [("X-Neenmachine-Author", "one"), ("X-Neenmachine-Author", "two")],
+        ):
+            bad = client.post(
+                "/timeline/api/posts",
+                json={"profile": "p_local_fallback", "body": "hello"},
+                headers=bad_headers,
+            )
+            assert bad.status_code == 422
+            assert bad.json()["code"] == "invalid_request"
+            assert bad.headers["cache-control"] == "no-store"
+
+    with closing(connect("timeline")) as db:
+        for handle, _, expected_by, expected_login in cases:
+            prow = db.execute(
+                "SELECT created_by, created_login FROM profiles WHERE handle = ?",
+                (handle,),
+            ).fetchone()
+            assert (prow["created_by"], prow["created_login"]) == (
+                expected_by,
+                expected_login,
+            )
+            srow = db.execute(
+                "SELECT created_by, created_login FROM posts WHERE id = ?",
+                (post_ids[handle],),
+            ).fetchone()
+            assert (srow["created_by"], srow["created_login"]) == (
+                expected_by,
+                expected_login,
+            )
+
+
+def test_post_create_validation_boundaries_links_replies_and_dormant_outbox():
+    with TestClient(app) as client:
+        assert (
+            client.put(
+                "/timeline/api/profiles/alpha",
+                json={"display_name": "Alpha"},
+            ).status_code
+            == 201
+        )
+
+        # Boundary lengths: 1 char, 280 chars with surrounding whitespace, 280 emoji scalars.
+        one_char = client.post(
+            "/timeline/api/posts",
+            json={"profile": "alpha", "body": "x"},
+        )
+        assert one_char.status_code == 201
+        assert one_char.headers["cache-control"] == "no-store"
+        root_id = one_char.json()["id"]
+        assert len(root_id) == 32
+        assert one_char.json()["links"] == []
+        assert one_char.json()["media"] == []
+        assert one_char.json()["reply_to"] is None
+
+        exact_280 = "a" * 280
+        padded_280 = client.post(
+            "/timeline/api/posts",
+            json={"profile": "alpha", "body": f"  \r\n{exact_280}\r\n  "},
+        )
+        assert padded_280.status_code == 201
+        assert padded_280.json()["body"] == exact_280
+
+        emoji_280 = "\U0001f680" * 280
+        emoji_resp = client.post(
+            "/timeline/api/posts",
+            json={"profile": "alpha", "body": emoji_280},
+        )
+        assert emoji_resp.status_code == 201
+        assert emoji_resp.json()["body"] == emoji_280
+
+        # Newline normalization, tab preservation, 4 ordered HTTP(S) links, and valid reply_to.
+        links_4 = [
+            "https://example.invalid/pull/1",
+            "http://example.invalid:8080/run/2?tab=log",
+            "https://example.invalid/doc#sec",
+            "https://example.invalid/contact?email=user@example.invalid",
+        ]
+        reply = client.post(
+            "/timeline/api/posts",
+            json={
+                "profile": "alpha",
+                "body": "line 1\r\nline 2\rline 3\tcol",
+                "links": links_4,
+                "reply_to": root_id,
+            },
+        )
+        assert reply.status_code == 201
+        reply_data = reply.json()
+        assert reply_data["body"] == "line 1\nline 2\nline 3\tcol"
+        assert reply_data["links"] == links_4
+        assert reply_data["reply_to"]["id"] == root_id
+
+        detail = client.get(f"/timeline/api/posts/{root_id}").json()
+        assert detail["reply_count"] == 1
+        assert detail["replies"][0]["id"] == reply_data["id"]
+
+        # Missing profile and missing parent return 404.
+        missing_profile = client.post(
+            "/timeline/api/posts",
+            json={"profile": "missing_agent", "body": "hello"},
+        )
+        assert missing_profile.status_code == 404
+        assert missing_profile.json()["code"] == "profile_not_found"
+
+        missing_parent = client.post(
+            "/timeline/api/posts",
+            json={"profile": "alpha", "body": "hello", "reply_to": _hex32(999)},
+        )
+        assert missing_parent.status_code == 404
+        assert missing_parent.json()["code"] == "post_not_found"
+
+        # Reject invalid bodies, Unicode/control/format/surrogate, links, unknown fields.
+        invalid_payloads = [
+            {"profile": "alpha", "body": ""},
+            {"profile": "alpha", "body": "   \n\t  "},
+            {"profile": "alpha", "body": "a" * 281},
+            {"profile": "alpha", "body": "bad\x00null"},
+            {"profile": "alpha", "body": "\x0bleading_vtab"},
+            {"profile": "alpha", "body": "mid\x0cformfeed"},
+            {"profile": "alpha", "body": "ansi\x1b[31m"},
+            {"profile": "alpha", "body": "bidi\u202eoverride"},
+            {"profile": "alpha", "body": "zwsp\u200bchar"},
+            {"profile": "alpha", "body": "linesep\u2028char"},
+            {
+                "profile": "alpha",
+                "body": "ok",
+                "links": ["https://example.invalid/a"] * 2,
+            },
+            {
+                "profile": "alpha",
+                "body": "ok",
+                "links": [f"https://example.invalid/{i}" for i in range(5)],
+            },
+            {"profile": "alpha", "body": "ok", "links": ["javascript:alert(1)"]},
+            {"profile": "alpha", "body": "ok", "links": ["ftp://example.invalid/x"]},
+            {"profile": "alpha", "body": "ok", "links": ["/relative/path"]},
+            {"profile": "alpha", "body": "ok", "links": ["//example.invalid/x"]},
+            {
+                "profile": "alpha",
+                "body": "ok",
+                "links": ["https://user:pass@example.invalid/x"],
+            },
+            {
+                "profile": "alpha",
+                "body": "ok",
+                "links": ["https://user@example.invalid/x"],
+            },
+            {"profile": "alpha", "body": "ok", "links": ["https://@example.invalid/x"]},
+            {
+                "profile": "alpha",
+                "body": "ok",
+                "links": ["https://example.invalid:99999/x"],
+            },
+            {
+                "profile": "alpha",
+                "body": "ok",
+                "links": ["https://example.invalid:0/x"],
+            },
+            {
+                "profile": "alpha",
+                "body": "ok",
+                "links": ["https://example.invalid/a b"],
+            },
+            {
+                "profile": "alpha",
+                "body": "ok",
+                "links": ["https://example.invalid/a\\b"],
+            },
+            {
+                "profile": "alpha",
+                "body": "ok",
+                "links": ["https://example.invalid/" + "a" * 2048],
+            },
+            {"profile": "alpha", "body": "ok", "reply_to": "not-hex"},
+            {"profile": "alpha", "body": "ok", "media": []},
+            {"profile": "alpha", "body": "ok", "secret_canary_field": "val"},
+        ]
+        for payload in invalid_payloads:
+            bad = client.post("/timeline/api/posts", json=payload)
+            assert bad.status_code == 422, f"expected 422 for {payload}"
+            assert bad.headers["cache-control"] == "no-store"
+            assert bad.json()["code"] == "invalid_request"
+            assert "secret_canary_field" not in bad.text
+            assert "user:pass" not in bad.text
+
+        # Unpaired UTF-16 surrogate in JSON, invalid UTF-8 bytes, and malformed JSON.
+        for raw, expected_status in (
+            (b'{"profile":"alpha","body":"bad\\uD800surrogate"}', 422),
+            (b'{"profile":"alpha","body":"\xff"}', 400),
+            (b'{"profile":"alpha",', 422),
+            (b'["not-an-object"]', 422),
+        ):
+            bad = client.post(
+                "/timeline/api/posts",
+                content=raw,
+                headers={"Content-Type": "application/json"},
+            )
+            assert bad.status_code == expected_status
+            assert bad.json()["code"] == "invalid_request"
+            assert bad.headers["cache-control"] == "no-store"
+
+    # Dormant activity outbox must remain untouched and schema identical to v1.
+    with closing(connect("timeline")) as db:
+        assert db.execute("SELECT count(1) FROM activity_events").fetchone()[0] == 0
+        assert storage._schema(db) == storage._expected_v1_schema()
+
+
+def test_post_and_links_insert_is_atomic_on_failure():
+    with TestClient(app, raise_server_exceptions=False) as client:
+        assert (
+            client.put(
+                "/timeline/api/profiles/alpha",
+                json={"display_name": "Alpha"},
+            ).status_code
+            == 201
+        )
+        # Inject a write failure on the second link row after startup schema check.
+        with closing(connect("timeline")) as db:
+            db.execute(
+                "CREATE TRIGGER fail_second_link BEFORE INSERT ON post_links "
+                "WHEN NEW.position = 1 BEGIN SELECT RAISE(ABORT, 'injected link failure'); END"
+            )
+            db.commit()
+
+        failed = client.post(
+            "/timeline/api/posts",
+            json={
+                "profile": "alpha",
+                "body": "must roll back completely",
+                "links": [
+                    "https://example.invalid/one",
+                    "https://example.invalid/two",
+                ],
+            },
+        )
+        assert failed.status_code == 500
+        assert failed.headers["cache-control"] == "no-store"
+
+    with closing(connect("timeline")) as db:
+        assert db.execute("SELECT count(1) FROM posts").fetchone()[0] == 0
+        assert db.execute("SELECT count(1) FROM post_links").fetchone()[0] == 0
+
+
+def test_request_guard_enforces_origin_and_allowed_logins_on_writes(monkeypatch):
+    with TestClient(app) as client:
+        # Cross-origin profile PUT is denied with no-store and writes nothing.
+        blocked_put = client.put(
+            "/timeline/api/profiles/alpha",
+            json={"display_name": "Alpha"},
+            headers={
+                "Origin": "https://evil.example",
+                "Host": "testserver",
+                "Sec-Fetch-Site": "cross-site",
+            },
+        )
+        assert blocked_put.status_code == 403
+        assert blocked_put.headers["cache-control"] == "no-store"
+        assert client.get("/timeline/api/profiles/alpha").status_code == 404
+
+        # Same-origin browser PUT succeeds.
+        same_origin_put = client.put(
+            "/timeline/api/profiles/alpha",
+            json={"display_name": "Alpha"},
+            headers={
+                "Origin": "https://testserver",
+                "Host": "testserver",
+                "Sec-Fetch-Site": "same-origin",
+            },
+        )
+        assert same_origin_put.status_code == 201
+
+        # Cross-origin POST is denied and writes nothing.
+        blocked_post = client.post(
+            "/timeline/api/posts",
+            json={"profile": "alpha", "body": "blocked"},
+            headers={"Origin": "https://evil.example", "Host": "testserver"},
+        )
+        assert blocked_post.status_code == 403
+        assert blocked_post.headers["cache-control"] == "no-store"
+        assert client.get("/timeline/api/posts").json()["posts"] == []
+
+        # NM_ALLOWED_LOGINS denies unlisted Tailscale login and allows listed login.
+        monkeypatch.setenv("NM_ALLOWED_LOGINS", "allowed@example.invalid")
+        denied_login = client.post(
+            "/timeline/api/posts",
+            json={"profile": "alpha", "body": "denied"},
+            headers={"Tailscale-User-Login": "other@example.invalid"},
+        )
+        assert denied_login.status_code == 403
+        assert denied_login.headers["cache-control"] == "no-store"
+
+        allowed_login = client.post(
+            "/timeline/api/posts",
+            json={"profile": "alpha", "body": "allowed"},
+            headers={"Tailscale-User-Login": "allowed@example.invalid"},
+        )
+        assert allowed_login.status_code == 201
+
+
+def test_write_and_error_logs_never_contain_user_content_or_logins():
+    canaries = [
+        "CANARY_DISPLAY_91a2",
+        "CANARY_BIO_77b3",
+        "CANARY_BODY_55c4",
+        "canary-url-88d5.invalid",
+        "canary-author-44e6",
+        "canary-login-33f7@example.invalid",
+    ]
+    with TestClient(app) as client:
+        prof = client.put(
+            "/timeline/api/profiles/alpha",
+            json={
+                "display_name": canaries[0],
+                "bio": canaries[1],
+            },
+            headers={
+                "X-Neenmachine-Author": canaries[4],
+                "Tailscale-User-Login": canaries[5],
+            },
+        )
+        assert prof.status_code == 201
+
+        post = client.post(
+            "/timeline/api/posts",
+            json={
+                "profile": "alpha",
+                "body": canaries[2],
+                "links": [f"https://{canaries[3]}/item"],
+            },
+            headers={
+                "X-Neenmachine-Author": canaries[4],
+                "Tailscale-User-Login": canaries[5],
+            },
+        )
+        assert post.status_code == 201
+
+    log_text = (log_dir() / "timeline.log").read_text(encoding="utf-8")
+    assert "timeline profile write" in log_text
+    assert "timeline post created" in log_text
+    for canary in canaries:
+        assert canary not in log_text

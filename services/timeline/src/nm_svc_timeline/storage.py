@@ -1,4 +1,4 @@
-"""SQLite persistence, exact v1 schema verification, and read queries for timeline."""
+"""SQLite persistence, exact v1 schema verification, and read/write operations for timeline."""
 
 import re
 import sqlite3
@@ -7,6 +7,7 @@ from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
+from uuid import uuid4
 
 from nm_core import runs
 from nm_core.db import connect, connect_file, transaction
@@ -16,6 +17,8 @@ from .model import (
     MAX_POST_LIMIT,
     MAX_PROFILES,
     MAX_REPLIES,
+    Author,
+    PostCreateRequest,
     PostDetailResponse,
     PostMediaResponse,
     PostPageResponse,
@@ -23,6 +26,7 @@ from .model import (
     ProfileListResponse,
     ProfileResponse,
     ProfileSummary,
+    ProfileUpsertRequest,
     ReplySummaryResponse,
     SchemaError,
     TimelineError,
@@ -412,3 +416,153 @@ def get_post(post_id: str) -> PostDetailResponse:
             replies=replies,
             reply_count=reply_count,
         )
+
+
+def upsert_profile(
+    handle: str,
+    payload: ProfileUpsertRequest,
+    author: Author,
+) -> tuple[ProfileResponse, bool]:
+    """Create an absent profile or compare-and-set update an existing profile."""
+    handle = validate_handle(handle)
+    with _transaction(write=True) as db:
+        row = db.execute(
+            "SELECT handle, display_name, bio, avatar_artifact_id, version, "
+            "created_at, updated_at FROM profiles WHERE handle = ?",
+            (handle,),
+        ).fetchone()
+        if row is None:
+            if payload.expected_version is not None:
+                raise TimelineError(
+                    409,
+                    "stale_update",
+                    "profile does not exist; omit expected_version to create it.",
+                )
+            count = int(db.execute("SELECT count(1) FROM profiles").fetchone()[0])
+            if count >= MAX_PROFILES:
+                raise TimelineError(
+                    409,
+                    "profile_limit_reached",
+                    f"maximum number of profiles ({MAX_PROFILES}) has been reached.",
+                )
+            now = _now()
+            db.execute(
+                """INSERT INTO profiles (
+                     handle, display_name, bio, avatar_artifact_id, version,
+                     created_at, updated_at, created_by, created_login,
+                     updated_by, updated_login
+                   ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)""",
+                (
+                    handle,
+                    payload.display_name,
+                    payload.bio,
+                    payload.avatar_artifact_id,
+                    now,
+                    now,
+                    author.name,
+                    author.login,
+                    author.name,
+                    author.login,
+                ),
+            )
+            created_row = db.execute(
+                "SELECT handle, display_name, bio, avatar_artifact_id, version, "
+                "created_at, updated_at FROM profiles WHERE handle = ?",
+                (handle,),
+            ).fetchone()
+            return _profile_response(created_row), True
+
+        current = _profile_response(row)
+        if payload.expected_version is None:
+            raise TimelineError(
+                409,
+                "stale_update",
+                "profile already exists; pass expected_version to update it.",
+                current=current.model_dump(),
+            )
+        if payload.expected_version != row["version"]:
+            raise TimelineError(
+                409,
+                "stale_update",
+                "profile version does not match current version.",
+                current=current.model_dump(),
+            )
+        now = _now(previous=row["updated_at"])
+        next_version = row["version"] + 1
+        db.execute(
+            """UPDATE profiles
+               SET display_name = ?,
+                   bio = ?,
+                   avatar_artifact_id = ?,
+                   version = ?,
+                   updated_at = ?,
+                   updated_by = ?,
+                   updated_login = ?
+               WHERE handle = ? AND version = ?""",
+            (
+                payload.display_name,
+                payload.bio,
+                payload.avatar_artifact_id,
+                next_version,
+                now,
+                author.name,
+                author.login,
+                handle,
+                row["version"],
+            ),
+        )
+        updated_row = db.execute(
+            "SELECT handle, display_name, bio, avatar_artifact_id, version, "
+            "created_at, updated_at FROM profiles WHERE handle = ?",
+            (handle,),
+        ).fetchone()
+        return _profile_response(updated_row), False
+
+
+def create_post(payload: PostCreateRequest, author: Author) -> PostResponse:
+    """Atomically insert an immutable post and its explicit links in one transaction."""
+    with _transaction(write=True) as db:
+        profile_exists = db.execute(
+            "SELECT 1 FROM profiles WHERE handle = ?",
+            (payload.profile,),
+        ).fetchone()
+        if profile_exists is None:
+            raise TimelineError(404, "profile_not_found", "profile was not found.")
+        if payload.reply_to is not None:
+            parent_exists = db.execute(
+                "SELECT 1 FROM posts WHERE id = ?",
+                (payload.reply_to,),
+            ).fetchone()
+            if parent_exists is None:
+                raise TimelineError(
+                    404, "post_not_found", "reply_to post was not found."
+                )
+        post_id = uuid4().hex
+        created_at = _now()
+        db.execute(
+            """INSERT INTO posts (
+                 id, profile_handle, body, reply_to_id,
+                 created_at, created_by, created_login
+               ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                post_id,
+                payload.profile,
+                payload.body,
+                payload.reply_to,
+                created_at,
+                author.name,
+                author.login,
+            ),
+        )
+        for position, url in enumerate(payload.links):
+            db.execute(
+                "INSERT INTO post_links (post_id, position, url) VALUES (?, ?, ?)",
+                (post_id, position, url),
+            )
+        post_row = db.execute(
+            f"{_POST_SELECT} WHERE p.id = ?",
+            (post_id,),
+        ).fetchone()
+        links_by_post = _links_for(db, [post_id])
+        media_by_post = _media_for(db, [post_id])
+        return _post_response(post_row, links_by_post, media_by_post)
