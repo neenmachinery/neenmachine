@@ -122,6 +122,7 @@ def test_readiness_states_ready_warning_blocked_capacity_and_degraded(tmp_path: 
             JellyfinProbeResult(state="reachable", reason=None),
             "ready",
             "ready",
+            [],
         ),
         (
             "warning",
@@ -129,6 +130,7 @@ def test_readiness_states_ready_warning_blocked_capacity_and_degraded(tmp_path: 
             JellyfinProbeResult(state="reachable", reason=None),
             "warning",
             "warning",
+            ["capacity", "below_warning"],
         ),
         (
             "blocked_capacity",
@@ -136,6 +138,15 @@ def test_readiness_states_ready_warning_blocked_capacity_and_degraded(tmp_path: 
             JellyfinProbeResult(state="reachable", reason=None),
             "blocked",
             "blocked",
+            ["capacity", "below_reserve"],
+        ),
+        (
+            "unknown_capacity",
+            None,
+            JellyfinProbeResult(state="reachable", reason=None),
+            "blocked",
+            "unknown",
+            ["capacity", "capacity_unknown"],
         ),
         (
             "degraded_jellyfin",
@@ -143,10 +154,18 @@ def test_readiness_states_ready_warning_blocked_capacity_and_degraded(tmp_path: 
             JellyfinProbeResult(state="unreachable", reason="jellyfin_unreachable"),
             "degraded",
             "ready",
+            ["jellyfin_unreachable"],
         ),
     ]
 
-    for _label, free_bytes, jf_result, expected_readiness, expected_cap in cases:
+    for (
+        _label,
+        free_bytes,
+        jf_result,
+        expected_readiness,
+        expected_cap,
+        expected_reasons,
+    ) in cases:
         app = create_app(
             config_loader=lambda: base_cfg,
             mount_checker=lambda _c, fb=free_bytes: MountCheckResult(
@@ -161,12 +180,14 @@ def test_readiness_states_ready_warning_blocked_capacity_and_degraded(tmp_path: 
             assert h.status_code == 200
             assert h.json()["readiness"] == expected_readiness
             assert h.json()["capacity"] == expected_cap
+            assert h.json()["reasons"] == expected_reasons
 
             s = client.get("/media/api/status")
             assert s.status_code == 200
             assert s.json()["readiness"] == expected_readiness
             assert s.json()["capacity"]["state"] == expected_cap
             assert s.json()["capacity"]["free_bytes"] == free_bytes
+            assert s.json()["reasons"] == expected_reasons
 
 
 def test_privacy_canaries_never_leak_in_healthz_status_or_logs(tmp_path: Path, caplog):

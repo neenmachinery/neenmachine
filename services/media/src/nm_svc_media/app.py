@@ -144,7 +144,7 @@ def _evaluate_runtime(
         _add("root")
         _add(mount.reason)
 
-    if capacity.state in ("blocked", "warning"):
+    if capacity.state in ("blocked", "warning", "unknown"):
         _add("capacity")
         _add(capacity.reason)
 
@@ -156,7 +156,11 @@ def _evaluate_runtime(
     elif cfg.jellyfin_web_url_state == "invalid":
         _add("jellyfin_web_url_invalid")
 
-    if not mount.ok or not cfg.capacity_config_valid or capacity.state == "blocked":
+    if (
+        not mount.ok
+        or not cfg.capacity_config_valid
+        or capacity.state in ("blocked", "unknown")
+    ):
         readiness: ReadinessState = "blocked"
     elif capacity.state == "warning":
         readiness = "warning"
