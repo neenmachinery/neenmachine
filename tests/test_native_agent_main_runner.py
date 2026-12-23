@@ -449,9 +449,16 @@ class MainPeer:
                     if method.endswith("subscribe")
                     else params["before"]
                 )
+                snapshot_end = len(self.history)
+                if method == "session_history":
+                    # Appends do not invalidate pages from the joined history prefix.
+                    snapshot_end = params["history_validator"]["end"]
+                    assert 0 <= end <= snapshot_end <= len(self.history)
                 validator = {
-                    "end": len(self.history),
-                    "entry_id": self.history[-1]["id"] if self.history else None,
+                    "end": snapshot_end,
+                    "entry_id": self.history[snapshot_end - 1]["id"]
+                    if snapshot_end
+                    else None,
                     "repair_generation": None,
                 }
                 if method == "session_history":

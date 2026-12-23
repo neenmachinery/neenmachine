@@ -38,9 +38,11 @@ from nm_platform.render import service_args
 from nm_svc_agent import automations, provision, watchers
 from nm_svc_agent import personal_manager as pm
 from test_doctor import (
+    NETSTAT_HEADER,
     adapted_caddy,
     artifacts_fixture,
     funnel_status,
+    netstat_row,
     serve_env,
 )
 from test_native_agent_main_api import mounted
@@ -1392,6 +1394,13 @@ def test_provisioned_personal_capture_state_fails_closed(
     assert se.provisioned_personal_capture_state(path) == expected
 
 
+@pytest.fixture
+def loopback_listeners(monkeypatch):
+    table = NETSTAT_HEADER + netstat_row("tcp4", "127.0.0.1.8080", "caddy:1")
+    monkeypatch.setattr("nm_platform.doctor._listen_table", lambda: table)
+
+
+@pytest.mark.usefixtures("loopback_listeners")
 @pytest.mark.parametrize(
     ("host_state", "backup_state", "agents_md", "expected_rc", "expected_failed"),
     [
@@ -1622,6 +1631,7 @@ def test_agent_status_reports_safe_personal_capture_state_without_leaks(
     assert CANARY_VOL_NAME not in described
 
 
+@pytest.mark.usefixtures("loopback_listeners")
 def test_doctor_json_reports_only_safe_check_name_without_volume_or_secret_leaks(
     tmp_path, monkeypatch, capsys
 ):
