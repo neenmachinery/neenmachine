@@ -13,6 +13,9 @@ from nm_core.db import DatabaseBusy, connect
 from nm_svc_timeline import storage
 from nm_svc_timeline.app import app
 from nm_svc_timeline.model import (
+    DEFAULT_EVENT_LIMIT,
+    MAX_EVENT_LIMIT,
+    MAX_INTEGER,
     MAX_PROFILES,
     MAX_REPLIES,
     SchemaError,
@@ -574,10 +577,13 @@ def test_guard_read_only_surface_and_database_busy(monkeypatch):
         assert blocked.status_code == 403
         assert blocked.headers["cache-control"] == "no-store"
 
-        # Slice 2 keeps the outbox feed dormant until slice 5.
-        assert client.get("/timeline/api/events").status_code == 404
+        # Slice 5 activates the producer outbox feed with no-store.
+        events_resp = client.get("/timeline/api/events")
+        assert events_resp.status_code == 200
+        assert events_resp.headers["cache-control"] == "no-store"
+        assert events_resp.json() == {"events": [], "next_after": 0, "has_more": False}
 
-        def busy():
+        def busy(*_args, **_kwargs):
             raise DatabaseBusy("database is busy; retry shortly.")
 
         monkeypatch.setattr(storage, "list_profiles", busy)
@@ -586,6 +592,13 @@ def test_guard_read_only_surface_and_database_busy(monkeypatch):
         assert resp.headers["retry-after"] == "1"
         assert resp.headers["cache-control"] == "no-store"
         assert resp.json()["code"] == "database_busy"
+
+        monkeypatch.setattr(storage, "list_activity_events", busy)
+        events_busy = client.get("/timeline/api/events")
+        assert events_busy.status_code == 503
+        assert events_busy.headers["retry-after"] == "1"
+        assert events_busy.headers["cache-control"] == "no-store"
+        assert events_busy.json()["code"] == "database_busy"
 
 
 def test_unexpected_read_error_does_not_log_record_content():
@@ -916,7 +929,7 @@ def test_author_precedence_validation_and_login_nondisclosure():
             )
 
 
-def test_post_create_validation_boundaries_links_replies_and_dormant_outbox():
+def test_post_create_validation_boundaries_links_replies_and_outbox_counts():
     with TestClient(app) as client:
         assert (
             client.put(
@@ -1086,9 +1099,10 @@ def test_post_create_validation_boundaries_links_replies_and_dormant_outbox():
             assert bad.json()["code"] == "invalid_request"
             assert bad.headers["cache-control"] == "no-store"
 
-    # Dormant activity outbox must remain untouched and schema identical to v1.
+    # Exactly the 4 successful posts emit receipts; failed writes emit 0; schema stays exact v1.
     with closing(connect("timeline")) as db:
-        assert db.execute("SELECT count(1) FROM activity_events").fetchone()[0] == 0
+        assert db.execute("SELECT count(1) FROM posts").fetchone()[0] == 4
+        assert db.execute("SELECT count(1) FROM activity_events").fetchone()[0] == 4
         assert storage._schema(db) == storage._expected_v1_schema()
 
 
@@ -1126,6 +1140,7 @@ def test_post_and_links_insert_is_atomic_on_failure():
     with closing(connect("timeline")) as db:
         assert db.execute("SELECT count(1) FROM posts").fetchone()[0] == 0
         assert db.execute("SELECT count(1) FROM post_links").fetchone()[0] == 0
+        assert db.execute("SELECT count(1) FROM activity_events").fetchone()[0] == 0
 
 
 def test_request_guard_enforces_origin_and_allowed_logins_on_writes(monkeypatch):
@@ -1226,6 +1241,623 @@ def test_write_and_error_logs_never_contain_user_content_or_logins():
     assert "timeline post created" in log_text
     for canary in canaries:
         assert canary not in log_text
+
+
+def test_post_created_outbox_exact_canonical_shape_and_nested_author_fallbacks():
+    with TestClient(app) as client:
+        # Profile create and update must emit zero activity events.
+        prof_1 = client.put(
+            "/timeline/api/profiles/alpha_ops",
+            json={
+                "display_name": "Alpha Display Canary",
+                "bio": "Bio Canary Text",
+            },
+            headers={
+                "X-Neenmachine-Author": "operator_cli",
+                "Tailscale-User-Login": "op-login@example.invalid",
+            },
+        )
+        assert prof_1.status_code == 201
+        prof_2 = client.put(
+            "/timeline/api/profiles/alpha_ops",
+            json={
+                "display_name": "Alpha Display Updated",
+                "bio": "Updated Bio Canary",
+                "expected_version": 1,
+            },
+        )
+        assert prof_2.status_code == 200
+        assert client.get("/timeline/api/events").json() == {
+            "events": [],
+            "next_after": 0,
+            "has_more": False,
+        }
+
+        cases = [
+            (
+                "claim_and_login",
+                [
+                    ("X-Neenmachine-Author", "  explicit_agent  "),
+                    ("Tailscale-User-Login", "hidden-one@example.invalid"),
+                ],
+                {"name": "explicit_agent", "login": "hidden-one@example.invalid"},
+            ),
+            (
+                "claim_only",
+                [("X-Neenmachine-Author", "claim_only_agent")],
+                {"name": "claim_only_agent", "login": None},
+            ),
+            (
+                "login_only",
+                [("Tailscale-User-Login", "  hidden-two@example.invalid  ")],
+                {
+                    "name": "hidden-two@example.invalid",
+                    "login": "hidden-two@example.invalid",
+                },
+            ),
+            (
+                "multi_login_fallback",
+                [
+                    ("Tailscale-User-Login", "hidden-a@example.invalid"),
+                    ("Tailscale-User-Login", "hidden-b@example.invalid"),
+                ],
+                {"name": "local", "login": None},
+            ),
+            (
+                "blank_login_fallback",
+                [("Tailscale-User-Login", "   ")],
+                {"name": "local", "login": None},
+            ),
+            (
+                "no_headers_fallback",
+                [],
+                {"name": "local", "login": None},
+            ),
+        ]
+
+        created_posts: list[tuple[dict, dict[str, str | None]]] = []
+        for idx, (label, headers, expected_author) in enumerate(cases):
+            body_canary = f"BODY_CANARY_{label}_{idx}"
+            link_canary = f"https://link-canary-{idx}.example.invalid/item"
+            resp = client.post(
+                "/timeline/api/posts",
+                json={
+                    "profile": "alpha_ops",
+                    "body": body_canary,
+                    "links": [link_canary],
+                    "reply_to": created_posts[0][0]["id"] if idx == 1 else None,
+                },
+                headers=headers,
+            )
+            assert resp.status_code == 201, resp.text
+            created_posts.append((resp.json(), expected_author))
+
+        feed_resp = client.get("/timeline/api/events")
+        assert feed_resp.status_code == 200
+        assert feed_resp.headers["cache-control"] == "no-store"
+        feed = feed_resp.json()
+        assert set(feed.keys()) == {"events", "next_after", "has_more"}
+        assert feed["has_more"] is False
+        assert len(feed["events"]) == len(cases)
+        assert feed["next_after"] == feed["events"][-1]["id"]
+
+        for event, (post, expected_author) in zip(
+            feed["events"], created_posts, strict=True
+        ):
+            assert event == {
+                "id": event["id"],
+                "kind": "post_created",
+                "object_id": post["id"],
+                "event_title": "@alpha_ops posted an update",
+                "author": expected_author,
+                "occurred_at": post["created_at"],
+                "metadata": {
+                    "profile_handle": "alpha_ops",
+                    "post_id": post["id"],
+                },
+            }
+            assert set(event.keys()) == {
+                "id",
+                "kind",
+                "object_id",
+                "event_title",
+                "author",
+                "occurred_at",
+                "metadata",
+            }
+            assert set(event["author"].keys()) == {"name", "login"}
+            assert set(event["metadata"].keys()) == {"profile_handle", "post_id"}
+
+        # Never duplicate post body, links, bio, display_name, or reply_to in outbox wire output.
+        for forbidden in (
+            "BODY_CANARY_",
+            "link-canary-",
+            "Bio Canary",
+            "Alpha Display",
+            "reply_to",
+        ):
+            assert forbidden not in feed_resp.text
+
+        # Public timeline read endpoints still never disclose Serve login.
+        for public_path in (
+            "/timeline/api/profiles",
+            "/timeline/api/profiles/alpha_ops",
+            "/timeline/api/posts",
+            f"/timeline/api/posts/{created_posts[0][0]['id']}",
+        ):
+            pub = client.get(public_path)
+            assert pub.status_code == 200
+            for secret_login in (
+                "op-login@example.invalid",
+                "hidden-one@example.invalid",
+                "hidden-two@example.invalid",
+                "hidden-a@example.invalid",
+                "hidden-b@example.invalid",
+            ):
+                assert secret_login not in pub.text
+
+    # Stored v1 schema remains byte-for-byte unchanged and outbox rows carry no post content.
+    with closing(connect("timeline")) as db:
+        assert storage._schema(db) == storage._expected_v1_schema()
+        raw_rows = db.execute(
+            "SELECT event_title, metadata_json FROM activity_events"
+        ).fetchall()
+        assert len(raw_rows) == len(cases)
+        for row in raw_rows:
+            assert "BODY_CANARY_" not in row["metadata_json"]
+            assert "link-canary-" not in row["metadata_json"]
+            assert row["event_title"] == "@alpha_ops posted an update"
+
+
+def test_post_and_outbox_atomicity_with_failure_injection():
+    with TestClient(app, raise_server_exceptions=False) as client:
+        assert (
+            client.put(
+                "/timeline/api/profiles/alpha",
+                json={"display_name": "Alpha"},
+            ).status_code
+            == 201
+        )
+        # Seed one committed post first to confirm failed transactions never disturb prior state.
+        ok = client.post(
+            "/timeline/api/posts",
+            json={
+                "profile": "alpha",
+                "body": "baseline committed post",
+                "links": ["https://example.invalid/baseline"],
+            },
+        )
+        assert ok.status_code == 201
+        baseline_id = ok.json()["id"]
+
+        # 1. Inject failure BEFORE INSERT on activity_events -> posts and post_links roll back.
+        with closing(connect("timeline")) as db:
+            db.execute(
+                "CREATE TRIGGER abort_outbox BEFORE INSERT ON activity_events "
+                "BEGIN SELECT RAISE(ABORT, 'injected outbox failure'); END"
+            )
+            db.commit()
+
+        failed_outbox = client.post(
+            "/timeline/api/posts",
+            json={
+                "profile": "alpha",
+                "body": "must roll back when outbox fails",
+                "links": ["https://example.invalid/rolled-back-1"],
+            },
+        )
+        assert failed_outbox.status_code == 500
+        assert failed_outbox.headers["cache-control"] == "no-store"
+        assert failed_outbox.json() == {
+            "code": "internal_error",
+            "detail": "timeline could not complete the request.",
+        }
+
+        with closing(connect("timeline")) as db:
+            assert db.execute("SELECT count(1) FROM posts").fetchone()[0] == 1
+            assert db.execute("SELECT count(1) FROM post_links").fetchone()[0] == 1
+            assert db.execute("SELECT count(1) FROM activity_events").fetchone()[0] == 1
+
+        # 2. Inject deferred COMMIT failure AFTER INSERT on activity_events -> all tables roll back.
+        with closing(connect("timeline")) as db:
+            db.executescript(
+                """
+                DROP TRIGGER abort_outbox;
+                CREATE TABLE fail_commit (
+                    post_id TEXT REFERENCES posts(id) DEFERRABLE INITIALLY DEFERRED
+                );
+                CREATE TRIGGER fail_after_outbox AFTER INSERT ON activity_events
+                BEGIN
+                    INSERT INTO fail_commit (post_id) VALUES ('00000000000000000000000000000000');
+                END;
+                """
+            )
+
+        failed_commit = client.post(
+            "/timeline/api/posts",
+            json={
+                "profile": "alpha",
+                "body": "must roll back when commit fails after outbox insert",
+                "links": ["https://example.invalid/rolled-back-2"],
+            },
+        )
+        assert failed_commit.status_code == 500
+        assert failed_commit.headers["cache-control"] == "no-store"
+
+        with closing(connect("timeline")) as db:
+            assert db.execute("SELECT count(1) FROM posts").fetchone()[0] == 1
+            assert db.execute("SELECT count(1) FROM post_links").fetchone()[0] == 1
+            assert db.execute("SELECT count(1) FROM activity_events").fetchone()[0] == 1
+            # Clean up injected test objects so schema returns to exact v1.
+            db.executescript(
+                """
+                DROP TRIGGER fail_after_outbox;
+                DROP TABLE fail_commit;
+                """
+            )
+            assert storage._schema(db) == storage._expected_v1_schema()
+
+        # 3. Subsequent normal post commits both post and outbox receipt cleanly.
+        recovered = client.post(
+            "/timeline/api/posts",
+            json={"profile": "alpha", "body": "post after recovery"},
+        )
+        assert recovered.status_code == 201
+        recovered_id = recovered.json()["id"]
+
+        events = client.get("/timeline/api/events").json()["events"]
+        assert [e["object_id"] for e in events] == [baseline_id, recovered_id]
+        assert events[1]["id"] > events[0]["id"]
+
+
+def test_activity_events_author_bounds_reject_before_write_and_data_free():
+    with TestClient(app) as client:
+        assert (
+            client.put(
+                "/timeline/api/profiles/alpha",
+                json={"display_name": "Alpha"},
+            ).status_code
+            == 201
+        )
+
+        # Login-only fallback > 100 chars fails closed (422) without writing post or outbox row.
+        overlong_login_101 = "u" * 85 + "@example.invalid"
+        assert len(overlong_login_101) == 101
+        too_long_fallback = client.post(
+            "/timeline/api/posts",
+            json={"profile": "alpha", "body": "should reject"},
+            headers={"Tailscale-User-Login": overlong_login_101},
+        )
+        assert too_long_fallback.status_code == 422
+        assert too_long_fallback.headers["cache-control"] == "no-store"
+        assert too_long_fallback.json()["code"] == "invalid_request"
+        assert overlong_login_101 not in too_long_fallback.text
+
+        # Same 101-char login WITH a <=100-char X-Neenmachine-Author succeeds (login max is 320).
+        valid_long_login = client.post(
+            "/timeline/api/posts",
+            json={"profile": "alpha", "body": "claim keeps name within 100 chars"},
+            headers={
+                "X-Neenmachine-Author": "short_agent",
+                "Tailscale-User-Login": overlong_login_101,
+            },
+        )
+        assert valid_long_login.status_code == 201
+
+        # Login > 320 chars fails closed even with a short claim.
+        overlong_login_321 = "x" * 305 + "@example.invalid"
+        assert len(overlong_login_321) == 321
+        too_long_login = client.post(
+            "/timeline/api/posts",
+            json={"profile": "alpha", "body": "should reject login > 320"},
+            headers={
+                "X-Neenmachine-Author": "short_agent",
+                "Tailscale-User-Login": overlong_login_321,
+            },
+        )
+        assert too_long_login.status_code == 422
+        assert too_long_login.json()["code"] == "invalid_request"
+        assert overlong_login_321 not in too_long_login.text
+
+        # Control/non-printable characters in Tailscale-User-Login fail closed without echoing.
+        bad_login = "bad\x07canary@example.invalid"
+        rejected_ctrl = client.post(
+            "/timeline/api/posts",
+            json={"profile": "alpha", "body": "should reject bad login"},
+            headers={
+                "X-Neenmachine-Author": "short_agent",
+                "Tailscale-User-Login": bad_login,
+            },
+        )
+        assert rejected_ctrl.status_code == 422
+        assert rejected_ctrl.json()["code"] == "invalid_request"
+        assert "canary" not in rejected_ctrl.text
+
+        # Verify only the single valid post committed to both posts and activity_events.
+        events = client.get("/timeline/api/events").json()["events"]
+        assert len(events) == 1
+        assert events[0]["author"] == {
+            "name": "short_agent",
+            "login": overlong_login_101,
+        }
+        assert len(client.get("/timeline/api/posts").json()["posts"]) == 1
+
+
+def test_events_feed_ascending_pagination_bounds_duplicate_free_continuation_and_gaps():
+    with TestClient(app, raise_server_exceptions=False) as client:
+        assert (
+            client.put(
+                "/timeline/api/profiles/alpha",
+                json={"display_name": "Alpha"},
+            ).status_code
+            == 201
+        )
+        assert (
+            client.put(
+                "/timeline/api/profiles/beta",
+                json={"display_name": "Beta"},
+            ).status_code
+            == 201
+        )
+
+        # Empty feed preserves input cursor.
+        assert client.get("/timeline/api/events").json() == {
+            "events": [],
+            "next_after": 0,
+            "has_more": False,
+        }
+
+        created_ids: list[str] = []
+        for idx in range(7):
+            handle = "alpha" if idx % 2 == 0 else "beta"
+            if idx == 3:
+                # Inject one failed commit in the middle so AUTOINCREMENT advances across a gap.
+                with closing(connect("timeline")) as db:
+                    db.executescript(
+                        """
+                        CREATE TABLE gap_fail (
+                            post_id TEXT REFERENCES posts(id) DEFERRABLE INITIALLY DEFERRED
+                        );
+                        CREATE TRIGGER gap_after_outbox AFTER INSERT ON activity_events
+                        BEGIN
+                            INSERT INTO gap_fail (post_id) VALUES ('00000000000000000000000000000000');
+                        END;
+                        """
+                    )
+                assert (
+                    client.post(
+                        "/timeline/api/posts",
+                        json={"profile": handle, "body": "rolled back mid-stream"},
+                    ).status_code
+                    == 500
+                )
+                with closing(connect("timeline")) as db:
+                    db.executescript(
+                        "DROP TRIGGER gap_after_outbox; DROP TABLE gap_fail;"
+                    )
+                    # Also advance sqlite_sequence to verify cursor paging bridges sparse id jumps.
+                    db.execute(
+                        "UPDATE sqlite_sequence SET seq = seq + 5 WHERE name = 'activity_events'"
+                    )
+                    db.commit()
+            resp = client.post(
+                "/timeline/api/posts",
+                json={"profile": handle, "body": f"update {idx}"},
+            )
+            assert resp.status_code == 201
+            created_ids.append(resp.json()["id"])
+
+        # Walk all 7 events ascending with limit=3: strictly increasing, no duplicates, no gaps.
+        seen_post_ids: list[str] = []
+        seen_event_ids: list[int] = []
+        after = 0
+        pages_read = 0
+        while True:
+            page_resp = client.get(
+                "/timeline/api/events", params={"after": str(after), "limit": "3"}
+            )
+            assert page_resp.status_code == 200
+            assert page_resp.headers["cache-control"] == "no-store"
+            page = page_resp.json()
+            pages_read += 1
+            ids = [e["id"] for e in page["events"]]
+            assert ids == sorted(ids)
+            assert len(ids) == len(set(ids))
+            assert all(event_id > after for event_id in ids)
+            seen_event_ids.extend(ids)
+            seen_post_ids.extend(e["object_id"] for e in page["events"])
+            assert page["next_after"] == (ids[-1] if ids else after)
+            after = page["next_after"]
+            if not page["has_more"]:
+                break
+
+        assert pages_read == 3
+        assert seen_post_ids == created_ids
+        assert seen_event_ids == sorted(seen_event_ids)
+        # Confirm an AUTOINCREMENT gap was actually bridged seamlessly.
+        assert seen_event_ids[3] > seen_event_ids[2] + 1
+
+        # Exact boundary page where count == limit has has_more=False.
+        exact = client.get(
+            "/timeline/api/events",
+            params={"after": str(seen_event_ids[2]), "limit": "4"},
+        ).json()
+        assert [e["id"] for e in exact["events"]] == seen_event_ids[3:]
+        assert exact["next_after"] == seen_event_ids[-1]
+        assert exact["has_more"] is False
+
+        # Duplicate-free continuation at tip returns empty and preserves cursor.
+        tip = client.get("/timeline/api/events", params={"after": str(after)}).json()
+        assert tip == {"events": [], "next_after": after, "has_more": False}
+
+        # High cursor up to MAX_INTEGER returns empty and preserves cursor.
+        high = client.get(
+            "/timeline/api/events", params={"after": str(MAX_INTEGER)}
+        ).json()
+        assert high == {"events": [], "next_after": MAX_INTEGER, "has_more": False}
+
+        # New posts arriving after catching up continue cleanly with zero duplicates.
+        newer_ids = []
+        for idx in range(2):
+            resp = client.post(
+                "/timeline/api/posts",
+                json={"profile": "alpha", "body": f"newer {idx}"},
+            )
+            assert resp.status_code == 201
+            newer_ids.append(resp.json()["id"])
+
+        cont = client.get("/timeline/api/events", params={"after": str(after)}).json()
+        assert [e["object_id"] for e in cont["events"]] == newer_ids
+        assert all(e["id"] > after for e in cont["events"])
+        assert cont["has_more"] is False
+        assert cont["next_after"] == cont["events"][-1]["id"]
+
+        # Replay from an earlier cursor returns identical immutable events.
+        replay = client.get(
+            "/timeline/api/events",
+            params={"after": str(seen_event_ids[0]), "limit": "2"},
+        ).json()
+        assert [e["id"] for e in replay["events"]] == seen_event_ids[1:3]
+        assert replay["next_after"] == seen_event_ids[2]
+        assert replay["has_more"] is True
+
+        # Malformed cursors fail closed with fixed data-free 422.
+        expected_cursor_error = {
+            "code": "invalid_cursor",
+            "detail": f"after must be a canonical decimal integer from 0 to {MAX_INTEGER}.",
+        }
+        for bad_after in (
+            "",
+            "00",
+            "01",
+            "+1",
+            "-1",
+            " 1",
+            "1 ",
+            "abc_canary",
+            "1.0",
+            str(MAX_INTEGER + 1),
+            "99999999999999999999",
+            created_ids[0],
+            encode_post_cursor(1),
+        ):
+            bad = client.get("/timeline/api/events", params={"after": bad_after})
+            assert bad.status_code == 422, (bad_after, bad.status_code, bad.text)
+            assert bad.headers["cache-control"] == "no-store"
+            assert bad.json() == expected_cursor_error
+
+        # Out-of-bounds and non-canonical limits fail closed with fixed data-free 422.
+        expected_limit_error = {
+            "code": "invalid_request",
+            "detail": f"limit must be a canonical decimal integer from 1 to {MAX_EVENT_LIMIT}.",
+        }
+        for bad_limit in (
+            "",
+            "0",
+            "-1",
+            "01",
+            "+1",
+            " 1",
+            "1 ",
+            str(MAX_EVENT_LIMIT + 1),
+            "abc_canary",
+            "1.5",
+        ):
+            bad = client.get("/timeline/api/events", params={"limit": bad_limit})
+            assert bad.status_code == 422, (bad_limit, bad.status_code, bad.text)
+            assert bad.headers["cache-control"] == "no-store"
+            assert bad.json() == expected_limit_error
+
+        # Repeated query parameters fail closed with fixed data-free 422.
+        for dup_query in (
+            "after=0&after=1",
+            "limit=1&limit=2",
+            "canary_param=1&canary_param=2",
+        ):
+            bad = client.get(f"/timeline/api/events?{dup_query}")
+            assert bad.status_code == 422
+            assert bad.headers["cache-control"] == "no-store"
+            assert bad.json()["code"] == "invalid_request"
+            assert "canary_param" not in bad.text
+
+
+def test_events_feed_default_limit_100_and_max_limit_200():
+    storage.initialize()
+    with storage._transaction(write=True) as db:
+        _seed_profile(db, "alpha")
+        for idx in range(DEFAULT_EVENT_LIMIT + 5):
+            pid = _hex32(1000 + idx)
+            stamp = _stamp(idx)
+            db.execute(
+                """INSERT INTO activity_events (
+                     kind, object_id, event_title, author_name, author_login,
+                     occurred_at, metadata_json
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    "post_created",
+                    pid,
+                    "@alpha posted an update",
+                    "local",
+                    None,
+                    stamp,
+                    f'{{"post_id":"{pid}","profile_handle":"alpha"}}',
+                ),
+            )
+
+    with TestClient(app) as client:
+        default_page = client.get("/timeline/api/events").json()
+        assert len(default_page["events"]) == DEFAULT_EVENT_LIMIT
+        assert default_page["has_more"] is True
+        assert default_page["next_after"] == default_page["events"][-1]["id"]
+
+        tail_page = client.get(
+            "/timeline/api/events", params={"after": str(default_page["next_after"])}
+        ).json()
+        assert len(tail_page["events"]) == 5
+        assert tail_page["has_more"] is False
+
+        max_page = client.get(
+            "/timeline/api/events", params={"limit": str(MAX_EVENT_LIMIT)}
+        ).json()
+        assert len(max_page["events"]) == DEFAULT_EVENT_LIMIT + 5
+        assert max_page["has_more"] is False
+
+
+def test_corrupt_activity_event_row_fails_closed_without_leaking_data():
+    canary = "CORRUPT_CANARY_99a1"
+    storage.initialize()
+    with storage._transaction(write=True) as db:
+        db.execute(
+            """INSERT INTO activity_events (
+                 kind, object_id, event_title, author_name, author_login,
+                 occurred_at, metadata_json
+               ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                "post_created",
+                _hex32(1),
+                "@alpha posted an update",
+                f"bad\x07{canary}",
+                None,
+                _stamp(1),
+                f'{{"post_id":"{_hex32(1)}","profile_handle":"alpha"}}',
+            ),
+        )
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        resp = client.get("/timeline/api/events")
+
+    assert resp.status_code == 500
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.json() == {
+        "code": "internal_error",
+        "detail": "timeline could not complete the request.",
+    }
+    assert canary not in resp.text
+
+    log_text = (log_dir() / "timeline.log").read_text(encoding="utf-8")
+    assert "unexpected timeline request failure" in log_text
+    assert canary not in log_text
+    assert "Traceback" not in log_text
 
 
 _LINK_URL_PREFIX = "https://example.invalid/"

@@ -200,10 +200,43 @@ const writes = [
   { ...publish, name: 'pages publish from title 409', from: /^title/, status: 409, reply: { detail: 'page changed' } },
   // A replace that conflicts while the page list cannot load leaves "retry page refresh"; a refresh that loads removes it.
   // `landing`: the text of the element that must hold focus once the write is done.
-  { ...refresh, landing: /^server conflict: page changed\. your draft is kept\.current published page: ux page,/ },
-  { ...refresh, name: 'pages replace refresh, page gone', reply: [], landing: /^this page is no longer published\./ },
+  // While the modal replace dialog is open, Base UI marks the background reader `aria-hidden`, so check its DOM directly.
+  { ...refresh,
+    beforeRelease: async page => {
+      if (await page.locator('.page-reader-bar a', { hasText: 'open live page' }).count() !== 1) return 'failed refresh hid open live page while cached page existed'
+    },
+    afterDone: async page => {
+      if (await page.locator('.page-reader-bar a', { hasText: 'open live page' }).count() !== 1) return 'still-published page lost open live page after refresh'
+    },
+    landing: /^server conflict: page changed\. your draft is kept\.current published page: ux page,/ },
+  { ...refresh, name: 'pages replace refresh, page gone', reply: [], landing: /^this page is no longer published\./,
+    afterDone: async (page) => {
+      if (await page.locator('.page-reader-bar a', { hasText: 'open live page' }).count() !== 0) return 'gone page still offered open live page'
+      const ring = await page.evaluate(() => {
+        const active = document.activeElement
+        const style = getComputedStyle(active)
+        const root = getComputedStyle(document.documentElement)
+        const minOffset = parseFloat(root.getPropertyValue('--focus-ring-width')) + parseFloat(root.getPropertyValue('--focus-ring-offset'))
+        return { offset: parseFloat(style.outlineOffset), minOffset }
+      })
+      if (!(ring.offset >= ring.minOffset)) return `gone notice focus offset ${ring.offset}px < --focus-space (${ring.minOffset}px)`
+      const failLater = route => route.request().method() === 'GET' ? route.fulfill({ status: 503, json: { detail: 'unavailable' } }) : route.fallback()
+      await page.route('**/artifacts/api/pages', failLater)
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await page.getByRole('button', { name: 'retry page refresh', exact: true }).waitFor()
+      const dialog = page.getByRole('dialog', { name: 'replace page', exact: true })
+      const alertText = (await dialog.locator('[role="alert"]').allTextContents()).join(' ')
+      await page.unroute('**/artifacts/api/pages', failLater)
+      if (!alertText.includes('page list refresh failed. your draft is kept.')) return `gone + refresh failure alert read: "${alertText.trim()}"`
+      if (alertText.includes('server conflict')) return `gone + refresh failure still said server conflict: "${alertText.trim()}"`
+      if (await page.locator('.page-reader-bar a', { hasText: 'open live page' }).count() !== 0) return 'gone + refresh failure restored open live page'
+    } },
   // `pointer`: WebKit only; a click (a tap at 390) focuses the button's nearest focusable ancestor, not the button.
-  { ...refresh, name: 'pages replace refresh, page gone, pointer', reply: [], landing: /^this page is no longer published\./, pointer: true },
+  { ...refresh, name: 'pages replace refresh, page gone, pointer', reply: [], landing: /^this page is no longer published\./, pointer: true,
+    afterDone: async page => {
+      if (await page.locator('.page-reader-bar a', { hasText: 'open live page' }).count() !== 0) return 'gone page (pointer) still offered open live page'
+      if (await page.evaluate(() => document.activeElement.matches(':focus-visible'))) return 'gone notice (pointer) showed focus-visible ring'
+    } },
   revoke,
   { ...revoke, name: 'pages revoke unknown result', status: 503, reply: { detail: 'unavailable' } },
   { name: 'board create', path: '/board', fill: ['create a board', 'ux board'], button: 'create board', write: 'POST /board/api/boards',
@@ -276,6 +309,8 @@ async function pressWrite(browser, engine, viewport, row) {
     const busy = await focus()
     if (!row.pointer && busy !== (row.idle ? 'BUTTON idle' : 'BUTTON busy')) failures.push(`${label} busy: expected the busy button, got ${busy}`)
     if (sent !== 1) failures.push(`${label}: expected 1 request, got ${sent}`)
+    const beforeIssue = await row.beforeRelease?.(page)
+    if (beforeIssue) failures.push(`${label} before release: ${beforeIssue}`)
     release()
     if (row.leaves) return
     await page.waitForFunction(() => document.activeElement?.getAttribute('aria-disabled') !== 'true')
@@ -294,6 +329,8 @@ async function pressWrite(browser, engine, viewport, row) {
       const text = await page.evaluate(() => document.activeElement.textContent.trim())
       if (!row.landing.test(text)) failures.push(`${label} done: expected focus on ${row.landing}, got ${done} "${text.slice(0, 80)}"`)
     }
+    const afterIssue = await row.afterDone?.(page)
+    if (afterIssue) failures.push(`${label} after done: ${afterIssue}`)
     if (row.next) {
       const name = await page.evaluate(() => document.activeElement.getAttribute('aria-label') ?? document.activeElement.textContent.trim())
       if (name !== row.next) failures.push(`${label} done: expected focus on ${row.next}, got ${name}`)
@@ -307,6 +344,138 @@ async function pressWrite(browser, engine, viewport, row) {
   } finally {
     release()
     await page.close()
+  }
+}
+
+async function checkPageGoneAndStale(browser, engine, viewport, colorScheme) {
+  const label = `${engine} ${viewport.width} ${colorScheme}`
+  // 1. Slow held reader removes live-link header action and slow-note live-page sentence once page list proves page gone.
+  const slowPage = await browser.newPage({ viewport, colorScheme, serviceWorkers: 'block' })
+  slowPage.setDefaultTimeout(5000)
+  const pendingFrame = []
+  try {
+    let pagesReply = [published]
+    await slowPage.route('https://pages.invalid/**', route => { pendingFrame.push(route) })
+    await slowPage.route('**/api/**', route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (request.method() === 'PUT' && url.pathname === '/artifacts/api/pages/ux-page') {
+        pagesReply = []
+        return route.fulfill({ status: 409, json: { detail: 'page changed' } })
+      }
+      if (request.method() === 'PATCH' && url.pathname === '/artifacts/api/pages/ux-page') {
+        return route.fulfill({ json: published })
+      }
+      if (request.method() !== 'GET') return route.abort()
+      if (url.pathname === '/artifacts/api/pages') return route.fulfill({ json: pagesReply })
+      return route.fulfill({ json: writeFixtures[url.pathname] ?? {} })
+    })
+    await slowPage.clock.install()
+    await slowPage.goto(base + '/pages/ux-page')
+    await slowPage.locator('.page-reader iframe').waitFor()
+    await slowPage.clock.fastForward(8200)
+    await slowPage.getByRole('button', { name: 'retry reader', exact: true }).waitFor()
+    if (await slowPage.getByRole('link', { name: /open live page/ }).count() !== 1) {
+      failures.push(`${label} slow-live: expected open live page while published`)
+    }
+    if (await slowPage.getByText('you can retry the reader or open the live page above.', { exact: true }).count() !== 1) {
+      failures.push(`${label} slow-live: expected live-page hint while published`)
+    }
+    await menu('page actions', 'replace…')(slowPage)
+    await slowPage.locator('input[type=file]').setInputFiles({ name: 'ux.html', mimeType: 'text/html', buffer: Buffer.from('<title>ux</title>') })
+    await press('replace page')(slowPage)
+    await slowPage.getByRole('alert').filter({ hasText: 'this page is no longer published.' }).waitFor()
+    if (await slowPage.locator('.page-reader-bar a', { hasText: 'open live page' }).count() !== 0) {
+      failures.push(`${label} slow-gone: open live page still rendered after list proved page gone`)
+    }
+    if (await slowPage.locator('.page-reader button', { hasText: 'retry reader' }).count() !== 1) {
+      failures.push(`${label} slow-gone: retry reader button missing while held reader slow`)
+    }
+    if (await slowPage.locator('.page-reader').evaluate(node => node.textContent.includes('open the live page above'))) {
+      failures.push(`${label} slow-gone: slow note still promises open live page above`)
+    }
+    const overflow = await slowPage.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)
+    if (overflow) failures.push(`${label} slow-gone: horizontal overflow`)
+  } catch (error) {
+    failures.push(`${label} slow-gone: ${error.message.split('\n')[0]}`)
+  } finally {
+    for (const route of pendingFrame) await route.abort().catch(() => {})
+    await slowPage.close()
+  }
+
+  // 2. Stale-draft first sentence uses normal wrap (not global pretty) with wrap-anywhere inherited and no horizontal overflow.
+  const stalePage = await browser.newPage({ viewport, colorScheme, serviceWorkers: 'block' })
+  stalePage.setDefaultTimeout(5000)
+  try {
+    const freshPublished = { ...published, updated_at: new Date().toISOString() }
+    await stalePage.route('**/api/**', route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (request.method() === 'PATCH' && url.pathname === '/artifacts/api/pages/ux-page') return route.fulfill({ json: freshPublished })
+      if (request.method() !== 'GET') return route.abort()
+      if (url.pathname === '/artifacts/api/pages') return route.fulfill({ json: [freshPublished] })
+      return route.fulfill({ json: writeFixtures[url.pathname] ?? {} })
+    })
+    await stalePage.addInitScript(() => {
+      sessionStorage.setItem('nm:publication:["/pages/ux-page","replace:ux-page"]', JSON.stringify({
+        kind: 'upload', source: '', name: 'ux.html', title: '', step: 1,
+        version: '2026-12-06T12:00:00Z', savedAt: Date.now() - 60_000,
+      }))
+    })
+    await stalePage.goto(base + '/pages/ux-page')
+    await menu('page actions', 'replace…')(stalePage)
+    const dialog = stalePage.getByRole('dialog', { name: 'replace page', exact: true })
+    await dialog.getByRole('button', { name: 'apply saved draft', exact: true }).waitFor()
+    const wrap = await dialog.evaluate(node => {
+      const p = [...node.querySelectorAll('p')].find(el => el.textContent.includes('its server version differs from the current page.'))
+      const style = getComputedStyle(p)
+      const pRect = p.getBoundingClientRect()
+      const lines = []
+      const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT)
+      for (let textNode; (textNode = walker.nextNode());) {
+        for (let i = 0; i < textNode.length; i++) {
+          const r = document.createRange()
+          r.setStart(textNode, i)
+          r.setEnd(textNode, i + 1)
+          const rect = r.getBoundingClientRect()
+          if (!rect.width) continue
+          let line = lines.find(entry => Math.abs(entry.top - rect.top) < 4)
+          if (!line) { line = { top: rect.top, right: rect.right, left: rect.left, text: '' }; lines.push(line) }
+          line.right = Math.max(line.right, rect.right)
+          line.text += textNode.data[i]
+        }
+      }
+      let earlyBreak = false
+      if (lines.length >= 2) {
+        const firstWord = lines[1].text.trim().split(/\s+/)[0]
+        const probe = document.createElement('span')
+        probe.style.font = style.font
+        probe.style.visibility = 'hidden'
+        probe.style.position = 'absolute'
+        probe.style.whiteSpace = 'pre'
+        probe.textContent = ` ${firstWord}`
+        document.body.append(probe)
+        const nextWidth = probe.getBoundingClientRect().width
+        probe.remove()
+        const line1Fill = lines[0].right - pRect.left
+        if (line1Fill + nextWidth <= pRect.width - 1) earlyBreak = true
+      }
+      return {
+        textWrap: style.textWrap,
+        overflowWrap: style.overflowWrap,
+        earlyBreak,
+        docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        dialogOverflow: node.scrollWidth > node.clientWidth,
+      }
+    })
+    if (wrap.textWrap !== 'wrap') failures.push(`${label} stale-wrap: expected text-wrap: wrap, got ${wrap.textWrap}`)
+    if (wrap.overflowWrap !== 'anywhere') failures.push(`${label} stale-wrap: expected overflow-wrap: anywhere, got ${wrap.overflowWrap}`)
+    if (wrap.earlyBreak) failures.push(`${label} stale-wrap: line 1 broke early before column edge`)
+    if (wrap.docOverflow || wrap.dialogOverflow) failures.push(`${label} stale-wrap: horizontal overflow ${JSON.stringify(wrap)}`)
+  } catch (error) {
+    failures.push(`${label} stale-wrap: ${error.message.split('\n')[0]}`)
+  } finally {
+    await stalePage.close()
   }
 }
 
@@ -389,6 +558,9 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       }
     }
     for (const viewport of viewports) for (const row of writes) await pressWrite(browser, engine, viewport, row)
+    for (const viewport of viewports) for (const colorScheme of ['light', 'dark']) {
+      await checkPageGoneAndStale(browser, engine, viewport, colorScheme)
+    }
   } finally {
     await browser.close()
   }
