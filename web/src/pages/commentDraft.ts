@@ -47,6 +47,8 @@ const isSent = (value: Partial<Sent> | null): value is Sent =>
   typeof value?.id === 'number' && validKey(value.key) && typeof value.page === 'string' &&
   typeof value.body === 'string' && strings(value.listed) && validState(value.state) && typeof value.error === 'string'
 
+const storageError = 'could not save this comment to browser storage before sending. your text was kept; free tab storage or allow session storage and try again.'
+
 function read(key: string) {
   return readSessionDraft<Stored>(key, (input) => {
     const values = input.values as { body?: unknown } | undefined
@@ -87,12 +89,21 @@ function restore(draft: Stored, failed: Sent[], error: string): Stored {
   }
 }
 
+function isPersisted(key: string, sent: Sent) {
+  return read(key)?.outbox.some(
+    item => item.id === sent.id && item.key === sent.key && item.body === sent.body && item.page === sent.page && item.state === sent.state,
+  ) ?? false
+}
+
 export type SentHandle = {
   confirm: (commentId: string) => void
   fail: (error: string) => void
+  checking: () => void
   unknown: () => void
   retryLater: (error: string) => void
 }
+
+export type SentDispatch = Pick<Sent, 'id' | 'key' | 'body'> & SentHandle
 
 export function useCommentDraft(ticket: string) {
   const { pathname } = useLocation()
@@ -120,7 +131,12 @@ export function useCommentDraft(ticket: string) {
       const target = current.outbox.find(item => item.id === id)
       return target ? restore(current, [target], error) : current
     }, true),
-    // No answer (network, 5xx, page unload): keep the exact Idempotency-Key in checking state without polluting draft.error.
+    // Replaying on this page after an uncertain first reply: keep attached to this page in checking state.
+    checking: () => update((current) => ({
+      ...current,
+      outbox: current.outbox.map(item => item.id === id ? { ...item, page, state: 'checking' as const, error: '' } : item),
+    }), true),
+    // Cut off by page unload: mark detached (`page: ''`) so reload or a canceled unload prompt replays it.
     unknown: () => update((current) => ({
       ...current,
       outbox: current.outbox.map(item => item.id === id ? { ...item, page: '', state: 'checking' as const, error: '' } : item),
@@ -141,19 +157,34 @@ export function useCommentDraft(ticket: string) {
     change: (body: string) => { leaving = false; update((current) => ({ ...current, values: { body } })) },
     // Clear only editable draft text and refusal errors; in-flight/pending outbox sends keep their keys and tracking.
     discardText: () => { leaving = false; update((current) => ({ ...current, values: { body: '' }, restored: [], error: '' }), true) },
-    // Move the field into the outbox with a stable Idempotency-Key flushed synchronously before dispatch.
-    send(listed: string[]) {
+    // Move the field into the outbox with a stable Idempotency-Key proven readable from sessionStorage before dispatch.
+    send(listed: string[]): SentDispatch | null {
       leaving = false
-      const sent: Sent = {
-        id: lastId = Math.max(Date.now(), lastId + 1),
-        key: newIdempotencyKey(),
-        page,
-        body: draft.values.body,
-        listed,
-        state: 'sending',
-        error: '',
+      let previous: Stored | undefined
+      let sent: Sent | undefined
+      update((current) => {
+        previous = current
+        sent = {
+          id: lastId = Math.max(Date.now(), lastId + 1),
+          key: newIdempotencyKey(),
+          page,
+          body: current.values.body,
+          listed,
+          state: 'sending',
+          error: '',
+        }
+        return { values: { body: '' }, outbox: [...current.outbox, sent], restored: [], error: '' }
+      }, true)
+      if (!sent || !isPersisted(key, sent)) {
+        const failed = sent
+        update((current) => ({
+          values: { body: previous?.values.body ?? failed?.body ?? '' },
+          outbox: failed ? current.outbox.filter(item => item.id !== failed.id) : current.outbox,
+          restored: previous?.restored ?? [],
+          error: storageError,
+        }), true)
+        return null
       }
-      update((current) => ({ values: { body: '' }, outbox: [...current.outbox, sent], restored: [], error: '' }), true)
       return { id: sent.id, key: sent.key, body: sent.body, ...handle(sent.id) }
     },
     // Re-attach an orphan or retry entry to this page load to replay with its persisted Idempotency-Key.

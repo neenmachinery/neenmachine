@@ -519,6 +519,62 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
 
 const inFlightComments = new Set<string>()
 const commentRefreshers = new Map<string, (comment: Comment, version: number) => void>()
+const commentRetryMessage = 'could not confirm whether this comment was saved. check the connection and retry.'
+
+type CommentPostOutcome =
+  | { kind: 'confirmed'; comment: Comment; ticketVersion: number }
+  | { kind: 'refused'; error: string }
+  | { kind: 'uncertain' }
+
+async function postCommentOnce(ticketKey: string, item: Pick<Sent, 'key' | 'body'>): Promise<CommentPostOutcome> {
+  try {
+    const added = await request<{ comment: Comment; ticket_version: number }>(
+      'POST',
+      `${ticketPath(ticketKey)}/comments`,
+      isCommentAdded,
+      { body: item.body },
+      undefined,
+      { 'Idempotency-Key': item.key },
+    )
+    requireSaved(!!added?.comment.id && added.ticket_version > 0 && added.comment.body === item.body)
+    return { kind: 'confirmed', comment: added.comment, ticketVersion: added.ticket_version }
+  } catch (error) {
+    if (error instanceof ApiError && isWriteRefusal(error.status)) {
+      return {
+        kind: 'refused',
+        error: error.status === 404
+          ? `${ticketKey} was moved to trash. copy your comment, or restore it from trash to add it.`
+          : failure(error),
+      }
+    }
+    return { kind: 'uncertain' }
+  }
+}
+
+function settleCommentOutcome(
+  ticketKey: string,
+  outcome: CommentPostOutcome,
+  handle: SentHandle,
+  notify: () => void,
+): 'settled' | 'uncertain' {
+  if (outcome.kind === 'confirmed') {
+    // Reload the complete thread; never publish a one-comment prefix after a failed read.
+    handle.confirm(outcome.comment.id)
+    notify()
+    commentRefreshers.get(ticketKey)?.(outcome.comment, outcome.ticketVersion)
+    return 'settled'
+  }
+  if (outcome.kind === 'refused') {
+    handle.fail(outcome.error)
+    notify()
+    return 'settled'
+  }
+  if (pageLeaving()) {
+    handle.unknown()
+    return 'settled'
+  }
+  return 'uncertain'
+}
 
 function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: number) => void }) {
   const [comments, setComments] = useState<Comment[] | { error: string }>()
@@ -557,47 +613,20 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
     const flightKey = `${ticketKey}:${item.key}`
     if (inFlightComments.has(flightKey)) return
     inFlightComments.add(flightKey)
-    const run = async (replaying: boolean) => {
-      try {
-        const added = await request<{ comment: Comment; ticket_version: number }>(
-          'POST',
-          `${ticketPath(ticketKey)}/comments`,
-          isCommentAdded,
-          { body: item.body },
-          undefined,
-          { 'Idempotency-Key': item.key },
-        )
-        requireSaved(!!added?.comment.id && added.ticket_version > 0 && added.comment.body === item.body)
-        // Reload the complete thread; never publish a one-comment prefix after a failed read.
-        handle.confirm(added.comment.id)
+    const run = async () => {
+      const first = await postCommentOnce(ticketKey, item)
+      if (settleCommentOutcome(ticketKey, first, handle, notifyDraftScope) === 'settled') return
+      if (autoReplay) {
+        handle.checking()
         notifyDraftScope()
-        commentRefreshers.get(ticketKey)?.(added.comment, added.ticket_version)
-      } catch (error) {
-        if (error instanceof ApiError && isWriteRefusal(error.status)) {
-          handle.fail(
-            error.status === 404
-              ? `${ticketKey} was moved to trash. copy your comment, or restore it from trash to add it.`
-              : failure(error),
-          )
-          notifyDraftScope()
-          return
-        }
-        if (pageLeaving()) {
-          handle.unknown()
-          return
-        }
-        if (!replaying && autoReplay) {
-          handle.unknown()
-          notifyDraftScope()
-          if (commentRefreshers.has(ticketKey)) setRefresh(count => count + 1)
-          await run(true)
-          return
-        }
-        handle.retryLater('could not confirm whether this comment was saved. check the connection and retry.')
-        notifyDraftScope()
+        if (commentRefreshers.has(ticketKey)) setRefresh(count => count + 1)
+        const replay = await postCommentOnce(ticketKey, item)
+        if (settleCommentOutcome(ticketKey, replay, handle, notifyDraftScope) === 'settled') return
       }
+      handle.retryLater(commentRetryMessage)
+      notifyDraftScope()
     }
-    void run(false).finally(() => { inFlightComments.delete(flightKey) })
+    void run().finally(() => { inFlightComments.delete(flightKey) })
   }
 
   useEffect(() => {
@@ -654,6 +683,7 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
     const sent = draft.send(Array.isArray(comments) ? comments.map(({ id }) => id) : [])
     // The textarea keeps focus, ready for the next comment, also when the button was clicked.
     textarea.current?.focus()
+    if (!sent) return
     dispatch(sent, sent, true)
   }
 

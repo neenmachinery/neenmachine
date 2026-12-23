@@ -272,18 +272,27 @@ def test_comment_idempotency_header_validation_does_zero_writes(client):
 
 def test_comment_idempotency_concurrent_duplicate_requests(client):
     seed_ticket(client)
-    key = uuid4().hex
-    workers = 8
-    barrier = Barrier(workers, timeout=5)
 
-    def send_same(_):
-        barrier.wait()
-        return storage.add_comment("NM-1", "concurrent body", Author("local"), key)
+    # Concurrent duplicate HTTP requests with the same Idempotency-Key collapse to one comment.
+    http_key = uuid4().hex
+    http_barrier = Barrier(4, timeout=5)
 
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(send_same, range(workers)))
+    def send_http(_):
+        http_client = TestClient(app)
+        http_barrier.wait()
+        resp = http_client.post(
+            f"{TICKET}/comments",
+            json={"body": "http concurrent body"},
+            headers={"Idempotency-Key": http_key},
+        )
+        return resp.status_code, resp.json()
 
-    assert all(item == results[0] for item in results)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        http_results = list(pool.map(send_http, range(4)))
+
+    assert all(
+        status == 201 and body == http_results[0][1] for status, body in http_results
+    )
     assert result(client.get(f"{TICKET}/comments"))["total"] == 1
     assert result(client.get(TICKET))["version"] == 2
     comment_events = [
@@ -322,28 +331,6 @@ def test_comment_idempotency_concurrent_duplicate_requests(client):
         for item in errs
     )
     assert result(client.get(f"{TICKET}/comments"))["total"] == 2
-
-    # Concurrent duplicate HTTP requests with the same Idempotency-Key also collapse to one comment.
-    http_key = uuid4().hex
-    http_barrier = Barrier(4, timeout=5)
-
-    def send_http(_):
-        http_client = TestClient(app)
-        http_barrier.wait()
-        resp = http_client.post(
-            f"{TICKET}/comments",
-            json={"body": "http concurrent body"},
-            headers={"Idempotency-Key": http_key},
-        )
-        return resp.status_code, resp.json()
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        http_results = list(pool.map(send_http, range(4)))
-
-    assert all(
-        status == 201 and body == http_results[0][1] for status, body in http_results
-    )
-    assert result(client.get(f"{TICKET}/comments"))["total"] == 3
 
 
 def test_comment_idempotency_atomic_rollback_and_trash_purge_lifecycle(
