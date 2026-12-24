@@ -48,8 +48,6 @@ TOOL_TIMING = "tool_timing_v1"
 
 MAIN_FEATURES = (
     "idempotent_new_session_v1",
-    "session_tree_budget_v1",
-    "session_tree_budget_windows_v1",
     "abort_scope",
     "send_host_context",  # send_host_context: the channel envelope (D4)
     "session_history_fidelity",  # tool rows and cards from history (D6)
@@ -75,11 +73,6 @@ REQUESTS_FEATURES = (
     "projects",
     "state_read_v1",
 )
-EVENT_LIMIT = 200
-# Host events (watchers, notices) are admitted only within this share of
-# EVENT_LIMIT, so the rest stays for the operator's web and iMessage events.
-HOST_EVENT_LIMIT = 100
-TOKEN_LIMIT = 5_000_000
 
 
 # NM-260: the engine's MCP servers. `nm` is provisioning's own server: the

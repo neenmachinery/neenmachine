@@ -32,7 +32,7 @@ from nm_svc_agent.steps import Call
 from nm_svc_agent.tools import MCP_PATH, NM_DESCRIBE, NM_WRITE, Tools
 from test_native_agent_imessage import Clock, setup, within
 from test_native_agent_main_thread import inbound as web_event
-from test_native_agent_main_thread import rows, stub_admission
+from test_native_agent_main_thread import rows
 from test_native_agent_media import drain, project, runner_for_writes, running
 
 
@@ -2276,10 +2276,7 @@ def test_watcher_to_batch_trace_stable_dedupe_and_no_recursion(monkeypatch):
     asyncio.run(within(check()))
 
 
-@pytest.mark.parametrize("outcome", ["refused_admission", "delivery_failed"])
-def test_delivery_failure_makes_one_attempt_and_leaves_evidence_pending(
-    monkeypatch, outcome
-):
+def test_delivery_failure_makes_one_attempt_and_leaves_evidence_pending(monkeypatch):
     monkeypatch.setenv("NM_TZ", "America/Toronto")
 
     async def check():
@@ -2295,14 +2292,8 @@ def test_delivery_failure_makes_one_attempt_and_leaves_evidence_pending(
 
         async def reject_enqueue(kind, payload, dedupe_key):
             attempts.append((kind, payload, dedupe_key))
-            if outcome == "delivery_failed":
-                raise ValueError("test enqueue failure")
-            return await main.enqueue_host_event(kind, payload, dedupe_key)
+            raise ValueError("test enqueue failure")
 
-        assert (
-            await main.enqueue_host_event("fixture", {}, "consume-host-share")
-        ).state == "accepted"
-        monkeypatch.setattr("nm_svc_agent.main_thread.HOST_EVENT_LIMIT", 1)
         runner = watch_runner.Runner(
             activity, watch_runner.host_events(reject_enqueue), _fail_if_judge_called
         )
@@ -2322,12 +2313,8 @@ def test_delivery_failure_makes_one_attempt_and_leaves_evidence_pending(
             w for w in watchers.list_watchers() if w["name"] == "improvement-review"
         )
         [hit] = watchers.hits(review_watcher["id"])
-        assert hit["outcome"] == outcome
-        assert hit["detail"] == (
-            "host_event_limit"
-            if outcome == "refused_admission"
-            else "test enqueue failure"
-        )
+        assert hit["outcome"] == "delivery_failed"
+        assert hit["detail"] == "test enqueue failure"
         assert hit["main_event_id"] is None
 
         # Zero batches created; all evidence corrections remain pending for next week.
@@ -2724,7 +2711,6 @@ def test_review_turn_without_message_finalizes_batch_and_restores_selected_evide
         assert improvements.get_batch(batch["id"]) == after_batch
 
         # Next review turn picks up the restored correction cleanly.
-        stub_admission(reopened)
         service.thread = reopened
         ev2 = await reopened.enqueue(web_event(f"reqc-next-{end_mode}"))
         await running(reopened, ev2.id)
@@ -2876,7 +2862,6 @@ def test_cancel_after_review_host_enqueue_replays_one_event_and_one_hit(monkeypa
 
         async def pause_after_enqueue(kind, payload, key):
             receipt = await main.enqueue_host_event(kind, payload, key)
-            assert receipt.state == "accepted"
             enqueued.set()
             await asyncio.wait_for(asyncio.Future(), 3)
             return receipt

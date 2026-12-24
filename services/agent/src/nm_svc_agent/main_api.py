@@ -6,7 +6,6 @@ conversations are read-only history.
 """
 
 import asyncio
-import hashlib
 import json
 import re
 from functools import partial
@@ -105,17 +104,10 @@ def service(request: Request) -> MainThreadService:
     return request.app.state.main_thread
 
 
-def identity(request):
-    """The authenticated Serve login, hashed; None without exactly one header."""
-    values = request.headers.getlist("tailscale-user-login")
-    login = values[0].strip().casefold() if len(values) == 1 else ""
-    return hashlib.sha256(login.encode()).hexdigest() if login else None
-
-
 class MainMessage(BaseModel):
     # The channel, thread and authority are the server's: extra keys are 422.
     model_config = ConfigDict(extra="forbid")
-    text: str = Field(min_length=1, max_length=8000)
+    text: str = Field(min_length=1)
     delivery_id: UUID
     context: ContextRef | None = None
 
@@ -218,7 +210,7 @@ async def events(request: Request):
 @router.post("/main/messages", status_code=202)
 async def submit(body: MainMessage, request: Request):
     return await service(request).submit_web(
-        body.text, str(body.delivery_id), identity(request), body.context
+        body.text, str(body.delivery_id), body.context
     )
 
 
@@ -278,7 +270,7 @@ async def history_audit(id: Id, request: Request):
 
 @router.get("/status")
 async def status(request: Request):
-    return await service(request).status(identity(request))
+    return await service(request).status()
 
 
 @router.get("/accounts")

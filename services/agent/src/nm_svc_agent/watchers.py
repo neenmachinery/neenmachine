@@ -8,12 +8,11 @@ the agent decides.
 
 Hit outcomes:
 - `delivered`: the main thread accepted the event (`main_event_id`).
-- `refused_admission`: the main thread refused it (daily admission; `detail`).
+- `refused_admission`: historical only: old releases refused it at admission.
 - `delivery_failed`: the main thread rejected the event as invalid (its
   kind, key, or payload; `detail`). It is not retried: the same event would
   fail again, and the runner goes on to the next one.
-- `judge_unavailable`: the judge failed, timed out, or is out of its daily
-  calls; recorded and not delivered.
+- `judge_unavailable`: the judge failed or timed out; recorded and not delivered.
 - `judge_rejected`: the judge answered below the watcher's threshold.
 - `gap`: activity ids are missing between two events the runner read
   (deleted or pruned before it read them).
@@ -98,11 +97,12 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS watch_open_keys (
         watcher_id INTEGER NOT NULL, key TEXT NOT NULL, PRIMARY KEY (watcher_id, key)
     )""",
-    # One row: the last activity id the runner finished, and the judge's calls
-    # on `judge_day` (UTC).
+    # One row: the last activity id the runner finished.
     """CREATE TABLE IF NOT EXISTS watch_cursor (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-        activity_id INTEGER NOT NULL, judge_day TEXT, judge_calls INTEGER NOT NULL DEFAULT 0
+        activity_id INTEGER NOT NULL,
+        -- Keep these columns only so older code can read the table after a rollback.
+        judge_day TEXT, judge_calls INTEGER NOT NULL DEFAULT 0
     )""",
     _HITS,
 )
@@ -653,18 +653,3 @@ def commit(hits, activity_id=None) -> None:
                     )
         if activity_id is not None:
             _advance(db, activity_id)
-
-
-def take_judge_call(day: str, limit: int) -> bool:
-    """Count one judge call on UTC `day`; False when `limit` calls are used."""
-    with closing(connect("agent")) as db, transaction(db, write=True):
-        row = db.execute("SELECT judge_day, judge_calls FROM watch_cursor").fetchone()
-        if row is None:
-            return False  # no cursor yet: the runner has not polled
-        calls = row["judge_calls"] if row["judge_day"] == day else 0
-        if calls >= limit:
-            return False
-        db.execute(
-            "UPDATE watch_cursor SET judge_day=?, judge_calls=?", (day, calls + 1)
-        )
-        return True

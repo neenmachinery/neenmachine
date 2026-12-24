@@ -5,7 +5,7 @@ import re
 from datetime import datetime
 from http.client import HTTPConnection, HTTPException
 
-from nm_core.agent import EVENT_LIMIT, FEATURES, MAIN_FEATURES, TOKEN_LIMIT
+from nm_core.agent import FEATURES, MAIN_FEATURES
 from nm_core.manifest import LOOPBACK
 
 CAUSES = {
@@ -106,8 +106,6 @@ def _describe_engine(status):
 
 def checks(status, pin):
     features = status.get("capabilities")
-    limits = status.get("limits")
-    daily = limits.get("daily") if isinstance(limits, dict) else None
     yield "engine ready", status.get("engine") == "ready"
     yield "zeta revision matches pin", bool(pin and status.get("zeta_revision") == pin)
     yield "protocol 1.2", status.get("protocol_version") == "1.2"
@@ -116,9 +114,3 @@ def checks(status, pin):
         isinstance(features, list) and all(feature in features for feature in REQUIRED),
     )
     yield "controller and resident caps", _bounds(status)
-    yield (
-        "daily limits configured",
-        isinstance(daily, dict)
-        and daily.get("request_limit") == EVENT_LIMIT
-        and daily.get("token_limit") == TOKEN_LIMIT,
-    )

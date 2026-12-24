@@ -20,7 +20,6 @@ from time import monotonic
 from typing import Literal
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from nm_core.agent import EVENT_LIMIT, HOST_EVENT_LIMIT, TOKEN_LIMIT
 from nm_core.db import BUSY_TIMEOUT, DatabaseBusy, connect, transaction
 
 from . import improvements
@@ -96,9 +95,7 @@ class ChannelEvent:
 class Receipt:
     id: str
     conversation_id: str
-    delivery_id: str | None
-    state: Literal["accepted", "refused"]
-    reason: str | None = None
+    delivery_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,18 +331,6 @@ _SCHEMA = (
         CHECK ((event_id IS NULL) <> (reason IS NULL)),
         UNIQUE(channel, external_thread, external_message_id)
     )""",
-    """CREATE TABLE IF NOT EXISTS main_thread_daily_admission (
-        day TEXT PRIMARY KEY, accepted_events INTEGER NOT NULL CHECK (accepted_events BETWEEN 1 AND 200)
-    )""",
-    # Host events admitted per UTC day: their share of the daily admission, so
-    # they never use the operator's web and iMessage share. Each also counts in
-    # main_thread_daily_admission.
-    """CREATE TABLE IF NOT EXISTS main_thread_daily_host_admission (
-        day TEXT PRIMARY KEY, accepted_events INTEGER NOT NULL CHECK (accepted_events >= 1)
-    )""",
-    """CREATE TABLE IF NOT EXISTS main_thread_warnings (
-        id TEXT PRIMARY KEY, metric TEXT NOT NULL, day TEXT NOT NULL, percent INTEGER NOT NULL
-    )""",
     # The host's own texts about an iMessage event: stop, interrupt, and
     # account-limit notices, and the event's tapbacks.
     """CREATE TABLE IF NOT EXISTS main_thread_outbound (
@@ -396,7 +381,7 @@ _SCHEMA = (
         phase TEXT NOT NULL DEFAULT 'absent',
         cursor TEXT,
         block TEXT, blocked_at TEXT, blocked_event TEXT REFERENCES main_thread_events(id),
-        status_id TEXT, budget_window TEXT
+        status_id TEXT
     )""",
     """CREATE TABLE IF NOT EXISTS main_thread_terminals (
         event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id), reason TEXT NOT NULL,
@@ -575,7 +560,6 @@ def _migrate(db):
             )
         for table, columns in (
             ("main_thread_events", ("context",)),
-            ("main_thread_runner", ("budget_window",)),
             ("main_thread_terminals", ("requested_by",)),
             ("main_thread_aborts", ("requested_by",)),
             ("main_thread_outbound", ("reaction_id", "created_at")),
@@ -609,89 +593,21 @@ def _migrate(db):
 
 
 def _receipt(db, route):
-    row = db.execute(
-        """SELECT r.id,r.conversation_id,e.delivery_id,
-                  CASE WHEN e.id IS NULL THEN 'refused' ELSE 'accepted' END,r.reason
-           FROM main_thread_receipts r LEFT JOIN main_thread_events e ON r.event_id=e.id
-           WHERE r.channel=? AND r.external_thread=? AND r.external_message_id=?""",
-        route,
-    ).fetchone()
-    if row:
-        return Receipt(*row)
-    # Dormant slice-2 events predate host admission timestamps. Do not
-    # invent a day or charge their retry to today's counter.
+    # Accepted receipts use the event's ID. Reading the event directly also
+    # covers older events that predate receipts, without treating a quota
+    # refusal (no event) as an admission.
     row = db.execute(
         """SELECT id,conversation_id,delivery_id FROM main_thread_events
            WHERE channel=? AND external_thread=? AND external_message_id=?""",
         route,
     ).fetchone()
     if row:
-        return Receipt(*row, "accepted")
-
-
-def _warn(db, metric, day, used, limit):
-    for percent in (70, 90):
-        if used * 100 >= limit * percent:
-            db.execute(
-                "INSERT OR IGNORE INTO main_thread_warnings VALUES (?,?,?,?)",
-                (key("main", metric, day, percent), metric, day, percent),
-            )
+        return Receipt(*row)
 
 
 def _bound_session(db):
     return db.execute("""SELECT zeta_session FROM conversations JOIN main_thread
         ON conversations.id=main_thread.conversation_id""").fetchone()[0]
-
-
-def _observe_window(db, snapshot):
-    if snapshot["root_session_id"] != _bound_session(db):
-        raise ThreadInvariant("tree root mismatch")
-    raw = db.execute("SELECT budget_window FROM main_thread_runner").fetchone()[0]
-    previous = json.loads(raw) if raw else None
-    if previous is None or (
-        snapshot["window_id"] > previous["window_id"]
-        or snapshot["window_id"] == previous["window_id"]
-        and all(snapshot["used"][k] >= n for k, n in previous["used"].items())
-    ):
-        db.execute(
-            "UPDATE main_thread_runner SET budget_window=?", (json.dumps(snapshot),)
-        )
-        previous = snapshot
-    return "tree_budget_exhausted" if previous["state"] == "exhausted" else None
-
-
-def _admission_refusal(db, day, snapshot):
-    if snapshot is not None and (reason := _observe_window(db, snapshot)):
-        return reason
-    count = db.execute(
-        """INSERT INTO main_thread_daily_admission VALUES (?,1)
-           ON CONFLICT(day) DO UPDATE SET accepted_events=accepted_events+1
-           WHERE accepted_events < ? RETURNING accepted_events""",
-        (day, EVENT_LIMIT),
-    ).fetchone()
-    if not count:
-        return "daily_event_limit"
-    _warn(db, "events", day, count[0], EVENT_LIMIT)
-    return None
-
-
-def _host_admission_refusal(db, day):
-    """Admit one host event: at most HOST_EVENT_LIMIT a UTC day, and each one
-    also counts toward the daily event admission."""
-    row = db.execute(
-        "SELECT accepted_events FROM main_thread_daily_host_admission WHERE day=?",
-        (day,),
-    ).fetchone()
-    if row is not None and row[0] >= HOST_EVENT_LIMIT:
-        return "host_event_limit"
-    if reason := _admission_refusal(db, day, None):
-        return reason
-    db.execute(
-        """INSERT INTO main_thread_daily_host_admission VALUES (?,1)
-           ON CONFLICT(day) DO UPDATE SET accepted_events=accepted_events+1""",
-        (day,),
-    )
-    return None
 
 
 def _validate_inbound(event):
@@ -759,23 +675,8 @@ def host_context(delivery: Delivery) -> dict:
     return value
 
 
-def _enqueue(db, event, route, bound, snapshot):
-    if receipt := _receipt(db, route):
-        return receipt
-    _validate_inbound(event)
-    if _bound_session(db) != bound:
-        raise ThreadInvariant("admission session changed")
-    received = now()
-    reason = _admission_refusal(db, received[:10], snapshot)
-    return _write_receipt(db, event, route, received, reason)
-
-
-def _enqueue_host(db, kind, payload, dedupe_key, *, host_share=True):
-    """One host event, admitted within the host share of the daily event
-    count (`_host_admission_refusal`), or only within the daily event count
-    when `host_share` is False, and deduped by `dedupe_key`: a repeat returns
-    the first acceptance and writes nothing. A refusal writes nothing, so a
-    later call can retry."""
+def _enqueue_host(db, kind, payload, dedupe_key):
+    """Queue a host event once per dedupe key."""
     route = ("host", "host", dedupe_key)
     if receipt := _receipt(db, route):
         return receipt
@@ -790,14 +691,6 @@ def _enqueue_host(db, kind, payload, dedupe_key, *, host_share=True):
     context = {"kind": kind, "payload": dict(payload)}
     encoded = _canonical(context).decode()
     received = now()
-    day = received[:10]
-    if host_share:
-        reason = _host_admission_refusal(db, day)
-    else:
-        reason = _admission_refusal(db, day, None)
-    if reason:
-        conversation = db.execute("SELECT conversation_id FROM main_thread").fetchone()
-        return Receipt(uuid4().hex, conversation[0], None, "refused", reason)
     event = ChannelEvent(
         channel="host",
         external_thread="host",
@@ -807,49 +700,55 @@ def _enqueue_host(db, kind, payload, dedupe_key, *, host_share=True):
         presentation=Presentation(format="markdown", verbosity="normal"),
         context=context,
     )
-    return _write_receipt(db, event, route, received, None)
+    return _write_receipt(db, event, route, received)
 
 
-def _write_receipt(db, event, route, received, reason):
-    accepted = reason is None
+def _write_receipt(db, event, route, received):
     conversation = db.execute("SELECT conversation_id FROM main_thread").fetchone()[0]
     identity = uuid4().hex
-    delivery = str(uuid4()) if accepted else None
-    if accepted:
-        policy = event.presentation
-        stored = Delivery(
+    delivery = str(uuid4())
+    policy = event.presentation
+    stored = Delivery(
+        identity,
+        delivery,
+        event.text,
+        "queued",
+        event.channel,
+        event.sent_at.astimezone(UTC).isoformat(timespec="microseconds"),
+        policy.format,
+        policy.verbosity,
+        policy.max_chunk_chars,
+        None if event.context is None else _canonical(event.context).decode(),
+    )
+    host_context(stored)  # refuse an oversized envelope before any send
+    db.execute(
+        """INSERT INTO main_thread_events
+           (id,conversation_id,channel,external_thread,external_message_id,
+            sent_at,text,authority,format,verbosity,max_chunk_chars,delivery_id,
+            context)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
             identity,
-            delivery,
+            conversation,
+            *route,
+            stored.sent_at,
             event.text,
-            "queued",
-            event.channel,
-            event.sent_at.astimezone(UTC).isoformat(timespec="microseconds"),
+            LEGACY_AUTHORITY,
             policy.format,
             policy.verbosity,
             policy.max_chunk_chars,
-            None if event.context is None else _canonical(event.context).decode(),
-        )
-        host_context(stored)  # refuse an oversized envelope before any send
-        db.execute(
-            """INSERT INTO main_thread_events
-               (id,conversation_id,channel,external_thread,external_message_id,
-                sent_at,text,authority,format,verbosity,max_chunk_chars,delivery_id,
-                context)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                identity,
-                conversation,
-                *route,
-                stored.sent_at,
-                event.text,
-                LEGACY_AUTHORITY,
-                policy.format,
-                policy.verbosity,
-                policy.max_chunk_chars,
-                delivery,
-                stored.context,
-            ),
-        )
+            delivery,
+            stored.context,
+        ),
+    )
+    # Replace a pre-upgrade quota refusal in the same write transaction as
+    # the event. If any write fails, neither change survives.
+    db.execute(
+        """DELETE FROM main_thread_receipts
+           WHERE channel=? AND external_thread=? AND external_message_id=?
+             AND event_id IS NULL AND reason IN ('daily_event_limit','tree_budget_exhausted')""",
+        route,
+    )
     db.execute(
         "INSERT INTO main_thread_receipts VALUES (?,?,?,?,?,?,?,?)",
         (
@@ -857,13 +756,11 @@ def _write_receipt(db, event, route, received, reason):
             *route,
             conversation,
             received,
-            identity if accepted else None,
-            reason,
+            identity,
+            None,
         ),
     )
-    return Receipt(
-        identity, conversation, delivery, "accepted" if accepted else "refused", reason
-    )
+    return Receipt(identity, conversation, delivery)
 
 
 def _record_outbound(db, event_id, outbound_id, payload, reaction_id=None):
@@ -1043,55 +940,21 @@ class MainThread:
                     raise
                 await asyncio.sleep(min(0.02, remaining))
 
-    async def enqueue(self, event: ChannelEvent, *, observe=None) -> Receipt:
+    async def enqueue(self, event: ChannelEvent) -> Receipt:
         """First acceptance wins; replay of the same adapter key returns its receipt.
 
-        Adapters supply bounded text and opaque IDs. Replies use the accepted
+        Adapters supply text and opaque IDs. Replies use the accepted
         channel and external thread, never an address supplied by the model.
         """
         route = (event.channel, event.external_thread, event.external_message_id)
-        if receipt := await self._db(lambda db: _receipt(db, route)):
-            return receipt
-        bound = (await self.checkpoint())["session_id"]
-        if bound and observe is None:
-            raise ThreadInvariant("bound admission requires current tree status")
-        snapshot = await observe(bound) if bound else None
-        return await self._db(
-            lambda db: _enqueue(db, event, route, bound, snapshot), write=True
-        )
 
-    async def observe_window(self, snapshot):
-        return await self._db(lambda db: _observe_window(db, snapshot), write=True)
+        def write_event(db):
+            if receipt := _receipt(db, route):
+                return receipt
+            _validate_inbound(event)
+            return _write_receipt(db, event, route, now())
 
-    async def budget_events(self, events):
-        def write(db):
-            for snapshot, warning in events:
-                _observe_window(db, snapshot)
-                if warning:
-                    db.execute(
-                        "INSERT OR IGNORE INTO main_thread_warnings VALUES (?,?,?,?)",
-                        warning,
-                    )
-
-        if events:
-            await self._db(write, write=True)
-
-    async def warnings(self):
-        """Warnings of the current budget window and of today's event admission."""
-
-        def read(db):
-            today = now()[:10]
-            raw = db.execute("SELECT budget_window FROM main_thread_runner").fetchone()
-            window = json.loads(raw[0])["window_id"] if raw and raw[0] else today
-            return [
-                dict(row)
-                for row in db.execute(
-                    "SELECT * FROM main_thread_warnings WHERE day IN (?,?) ORDER BY rowid",
-                    (window, today),
-                )
-            ]
-
-        return await self._db(read)
+        return await self._db(write_event, write=True)
 
     async def next_outbound(self, channel: Channel) -> Outbound | None:
         """Read the channel's oldest unacked item without advancing the outbox.
@@ -1133,12 +996,7 @@ class MainThread:
         """Queue one host event (channel `host`) behind the waiting events.
 
         Committed before return. `dedupe_key` dedupes: a repeat returns the
-        first accepted Receipt and writes nothing. It counts toward the daily
-        event admission, and these host events have their own share of it
-        (HOST_EVENT_LIMIT of EVENT_LIMIT a UTC day), so they never refuse the
-        operator's web and iMessage events. Over either, a Receipt with state
-        "refused" and reason "host_event_limit" or "daily_event_limit" is
-        returned (nothing written), never raised. A
+        first accepted Receipt and writes nothing. A
         host event has no reply route: its turn's text stays on the web
         transcript; the agent texts only through `message`. Its host context
         carries `host_event` ({kind, payload}). An invalid kind, key, or
@@ -1268,40 +1126,6 @@ class MainThread:
             await asyncio.gather(task, return_exceptions=True)
             raise
 
-    async def daily_usage(self):
-        at = datetime.now(UTC)
-        day = at.date().isoformat()
-
-        def read(db):
-            row = db.execute(
-                "SELECT accepted_events FROM main_thread_daily_admission WHERE day=?",
-                (day,),
-            ).fetchone()
-            window = db.execute(
-                "SELECT budget_window FROM main_thread_runner"
-            ).fetchone()[0]
-            budget = json.loads(window) if window else {}
-            return row[0] if row else 0, budget
-
-        events, budget = await self._db(read)
-        tokens = (
-            budget.get("used", {}).get("tokens")
-            if budget.get("window_id") == day
-            else None
-        )
-        return {
-            "requests": events,
-            "request_limit": EVENT_LIMIT,
-            "tokens": tokens,
-            "token_limit": TOKEN_LIMIT,
-            "reset_at": (
-                at.replace(hour=0, minute=0, second=0, microsecond=0)
-                + timedelta(days=1)
-            ).isoformat(),
-            "blocked": events >= EVENT_LIMIT
-            or (tokens is not None and tokens >= TOKEN_LIMIT),
-        }
-
     async def checkpoint(self):
         def read(db):
             return dict(
@@ -1339,7 +1163,7 @@ class MainThread:
     async def unbind_idle(self, session):
         """Release an idle root so the next attachment creates a fresh one.
 
-        One transaction: the binding, the replay cursor, and the budget window
+        One transaction: the binding and the replay cursor
         move to the next root, which new_session creates under a new operation
         id (a crash before the bind retries the same idempotent creation).
         Refuses, changing nothing, while an event is active; queued events go
@@ -1356,7 +1180,7 @@ class MainThread:
             )
             db.execute(
                 """UPDATE main_thread_runner SET operation_id=?,cursor=NULL,
-                phase='absent',budget_window=NULL""",
+                phase='absent'""",
                 (uuid4().hex,),
             )
             return True
@@ -1475,43 +1299,6 @@ class MainThread:
             return _active(db)
 
         return await self._db(write, write=True)
-
-    async def will_join(self, event_id: str) -> bool:
-        """True if `event_id` is already pre-claim joined to a turn, or is queued
-        in the contiguous same-chat non-tapback run behind the oldest queued
-        iMessage text head while no event is active. Read-only, in one transaction."""
-
-        def read(db):
-            if db.execute(
-                """SELECT 1 FROM main_thread_joins j
-                WHERE j.event_id=?
-                  AND NOT EXISTS (
-                      SELECT 1 FROM main_thread_steers s WHERE s.event_id=j.event_id
-                  )""",
-                (event_id,),
-            ).fetchone():
-                return True
-            if _active(db) is not None:
-                return False
-            head = db.execute(
-                """SELECT id FROM main_thread_events WHERE state='queued'
-                ORDER BY sent_at,seq LIMIT 1"""
-            ).fetchone()
-            if head is None or head[0] == event_id:
-                return False
-            return event_id in _join_run(db, head[0])
-
-        return await self._db(read)
-
-    async def is_steer(self, event_id: str) -> bool:
-        """True when `event_id` has a steer mapping row."""
-        return await self._db(
-            lambda db: bool(
-                db.execute(
-                    "SELECT 1 FROM main_thread_steers WHERE event_id=?", (event_id,)
-                ).fetchone()
-            )
-        )
 
     async def steer_text(self, event_id: str) -> str:
         """Timestamped durable source text for a JSON-RPC `steer` call."""
@@ -2899,7 +2686,7 @@ def _project_turn(db, conversation, session, turn):
     if texted and reason in ("completed", "error") and not messaged:
         _transition(db, event["id"], state, reason)
         _finalize_composite_projection(db, event["id"])
-        _remind(db, conversation, event["id"])
+        _remind(db, event["id"])
         return
     if event["channel"] == "host" and not messaged and _is_notice(db, event["id"]):
         # The reminder turn sent nothing either: record it, never remind again.
@@ -2934,29 +2721,14 @@ def _project_turn(db, conversation, session, turn):
     _finalize_composite_projection(db, event["id"])
 
 
-def _remind(db, conversation, event_id):
-    """Queue the one host notice for a text turn that sent no message. Its
-    dedupe key makes a replay or a restart queue nothing more. It is outside
-    the host share (one per operator text event, which passed the operator's
-    admission) and counts toward the daily event count."""
-    receipt = _enqueue_host(
+def _remind(db, event_id):
+    """Queue the one reminder for a text turn that sent no message."""
+    _enqueue_host(
         db,
         NOTICE_KIND,
         {"event_id": event_id, "notice": _notice_text(event_id)},
         f"notice:{event_id}",
-        host_share=False,
     )
-    if receipt.state != "accepted":
-        _LOG.warning("main thread reminder refused reason=%s", receipt.reason)
-        _project_message(
-            db,
-            conversation,
-            message(
-                key("main-reminder-refused", event_id),
-                "notice",
-                f"a text turn ended without a message; no reminder ({receipt.reason})",
-            ),
-        )
 
 
 def _is_notice(db, event_id):

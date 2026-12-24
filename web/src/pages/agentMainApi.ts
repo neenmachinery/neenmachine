@@ -13,13 +13,12 @@ export type QueueItem = {
 // `ended` names the event that just left `active`: its terminal reason and who asked to stop it, if anyone.
 export type Ended = { event_id: string; channel: Channel; reason: string; requested_by: Channel | null }
 export type QueueState = { queue: QueueItem[]; active: QueueItem | null; ended?: Ended | null }
-export type RunnerStatus = { state: 'ready' } | { state: 'blocked'; cause: string; reset_at: string | null }
-export type Warning = { id: string; metric: string; day: string; percent: number }
+export type RunnerStatus = { state: 'ready' } | { state: 'blocked'; cause: string }
 export type MainSnapshot = QueueState & {
   conversation_id: string; last_event_id: number; messages: Message[]; has_older: boolean
-  warnings: Warning[]; status: RunnerStatus; stopped_from_web?: Ended
+  status: RunnerStatus; stopped_from_web?: Ended
 }
-export type Receipt = { event_id: string; state: 'accepted' | 'refused'; position: number | null; reason?: string | null }
+export type Receipt = { event_id: string; state: 'accepted'; position: number | null }
 export type SearchHit = { message_id: string; role: Message['role']; snippet: { text: string; hit: boolean }[] }
 export type LegacyRow = Conversation & { preview: string }
 export type LegacySnapshot = Conversation & { messages: Message[] }
@@ -28,16 +27,13 @@ export type LegacySnapshot = Conversation & { messages: Message[] }
 export type ReasoningFrame = { id: string; text: string; replace: boolean; provider_summary: boolean }
 export type MainEvent = { type: 'message'; message: Message } | { type: 'delta'; key: string; text: string }
   | { type: 'tool'; tool: Tool } | { type: 'reasoning'; reasoning: ReasoningFrame } | ({ type: 'queue' } & QueueState)
-  | { type: 'runner_status'; status: RunnerStatus } | { type: 'usage_warning'; warning: Warning }
+  | { type: 'runner_status'; status: RunnerStatus }
 
 // D7 groups the runner's block causes. An unknown cause is treated as configuration: the page cannot promise a retry.
 const transport = ['stream_interrupted', 'socket_unavailable', 'engine_unavailable']
-const limit = ['tree_budget_exhausted', 'daily_event_limit']
-export type BlockKind = 'ready' | 'transport' | 'configuration' | 'limit'
+export type BlockKind = 'ready' | 'transport' | 'configuration'
 export const blockKind = (status: RunnerStatus): BlockKind => status.state === 'ready' ? 'ready'
-  : transport.includes(status.cause) ? 'transport' : limit.includes(status.cause) ? 'limit' : 'configuration'
-// The limit a cause or refusal names: messages (accepted channel events) or tokens (the agent tree's budget).
-export const limitReached = (cause: string) => cause === 'tree_budget_exhausted' ? 'daily token limit reached' : 'daily message limit reached'
+  : transport.includes(status.cause) ? 'transport' : 'configuration'
 
 const text = (value: unknown): value is string => typeof value === 'string'
 const nullableText = (value: unknown) => value === null || text(value)
@@ -66,8 +62,7 @@ const isQueue = (body: any): body is QueueState => list(body?.queue, isItem) && 
   && (body.ended == null || (text(body.ended.event_id) && ['web', 'imessage', 'host'].includes(body.ended.channel) && text(body.ended.reason)
     && [null, 'web', 'imessage'].includes(body.ended.requested_by)))
 const isStatus = (body: any): body is RunnerStatus => body?.state === 'ready'
-  || (body?.state === 'blocked' && text(body.cause) && nullableText(body.reset_at ?? null))
-const isWarning = (body: any): body is Warning => text(body?.id) && text(body.metric) && text(body.day) && count(body.percent)
+  || (body?.state === 'blocked' && text(body.cause))
 const isConversation = (body: any): boolean => text(body?.id) && text(body.title) && text(body.updated_at)
   && typeof body.running === 'boolean' && nullableText(body.archived_at)
 
@@ -116,10 +111,10 @@ async function post<T>(path: string, status: number, valid: (body: any) => boole
 
 export const readMain = (signal: AbortSignal) => get<MainSnapshot>('/main', signal, (body) => text(body?.conversation_id)
   && count(body.last_event_id) && list(body.messages, isMessage) && typeof body.has_older === 'boolean'
-  && list(body.warnings, isWarning) && isStatus(body.status) && isQueue(body))
+  && isStatus(body.status) && isQueue(body))
 
 export const sendMain = (body: { text: string; delivery_id: string; context?: ContextRef }) =>
-  post<Receipt>('/main/messages', 202, (result) => text(result?.event_id) && ['accepted', 'refused'].includes(result.state)
+  post<Receipt>('/main/messages', 202, (result) => text(result?.event_id) && result.state === 'accepted'
     && (result.position === null || count(result.position)), body)
 
 const queueWrite = (id: string, action: 'cancel' | 'abort') =>
@@ -152,7 +147,6 @@ function decode(type: string, body: any): MainEvent | undefined {
   }
   if (type === 'queue' && isQueue(body)) return { type, queue: body.queue, active: body.active, ended: body.ended ?? null }
   if (type === 'runner_status' && isStatus(body)) return { type, status: body }
-  if (type === 'usage_warning' && isWarning(body)) return { type, warning: body }
   // The engine `status` kind carries nothing this page shows; D7 state comes from `runner_status`.
 }
 

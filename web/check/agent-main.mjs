@@ -100,13 +100,13 @@ let fx
 function reset(change = {}) {
   for (const feed of fx?.feeds ?? []) feed.destroy()
   fx = { cursor: 40, log: [], feeds: new Set(), opens: [], writes: [], sends: [], sendPlan: [], stepReads: [],
-    messages: longTranscript(), warnings: [], status: { state: 'ready' }, has_older: true,
+    messages: longTranscript(), status: { state: 'ready' }, has_older: true,
     active: item('e-run', 'imessage', 'running', null, 'check the backup status and text me the result'),
     queue: [item('e-web', 'web', 'queued', 1, 'summarize the open NM tickets'), item('e-im', 'imessage', 'queued', 2, `is the build green? ${'longword'.repeat(20)}`)],
     ...change }
 }
 const snapshot = () => ({ conversation_id: 'main', last_event_id: fx.cursor, messages: fx.messages, has_older: fx.has_older, stopped_from_web: fx.stopped_from_web,
-  warnings: fx.warnings, status: fx.status, queue: fx.queue, active: fx.active })
+  status: fx.status, queue: fx.queue, active: fx.active })
 function emit(type, data) {
   const event = { id: ++fx.cursor, type, data }
   fx.log.push(event)
@@ -921,9 +921,9 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await field.isEditable(), true)
   })
 
-  await step('503 not retryable and a refusal receipt give the draft back', async (page) => {
+  await step('503 not retryable gives the draft back so it can be sent again', async (page) => {
     fx.sendPlan = [{ status: 503, body: { code: 'engine_unavailable', retryable: false, detail: 'protocol_mismatch' } },
-      { status: 202, body: { event_id: 'e-x', state: 'refused', position: null, reason: 'daily_event_limit' } }]
+      { status: 202, body: { event_id: 'e-x', state: 'accepted', position: null } }]
     const field = page.getByLabel('message to the main agent')
     await field.fill('first try')
     await field.press('Enter').catch(() => {})
@@ -932,9 +932,9 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await page.getByText('protocol_mismatch').count(), 0, 'fixed copy: the server detail is not echoed')
     assert.equal(await field.inputValue(), 'first try')
     await page.getByRole('button', { name: 'send message' }).click()
-    await page.getByText('daily message limit reached; resets at 00:00 UTC. send again').waitFor()
-    assert.equal(await field.inputValue(), 'first try')
-    assert.notEqual(fx.sends[0].delivery_id, fx.sends[1].delivery_id, 'a refused delivery is final; a resend is new')
+    await page.getByText('sent.', { exact: true }).waitFor()
+    assert.equal(await field.inputValue(), '')
+    assert.notEqual(fx.sends[0].delivery_id, fx.sends[1].delivery_id, 'a confirmed failure gets a new delivery id on resend')
   })
 
   const readyHeight = phone ? await (async () => {
@@ -943,21 +943,15 @@ async function scenarios(browser, origin, viewport) {
     try { return await transcriptHeight(page) } finally { await context.close() }
   })() : 0
   for (const [cause, kind, expected] of [['stream_interrupted', 'transport', 'reconnecting (connection lost)'],
-    ['protocol_mismatch', 'configuration', 'engine unavailable (protocol mismatch)'],
-    ['daily_event_limit', 'limit', 'daily message limit reached; resets at 00:00 UTC'],
-    ['tree_budget_exhausted', 'limit', 'daily token limit reached; resets at 00:00 UTC']]) {
+    ['protocol_mismatch', 'configuration', 'engine unavailable (protocol mismatch)']]) {
     await step(`D7 ${kind} block (${cause})`, async (page) => {
       const field = page.getByLabel('message to the main agent')
       await field.fill('keep this draft')
-      fx.warnings = [{ id: 'w1', metric: 'events', day: '2026-12-17', percent: 90 }]
-      emit('usage_warning', fx.warnings[0])
-      await page.getByText('messages at 90% of the daily limit').waitFor()
-      emit('runner_status', { state: 'blocked', cause, reset_at: null })
+      emit('runner_status', { state: 'blocked', cause })
       const header = page.getByRole('status').first()
       await page.waitForFunction((text) => document.querySelector('[role=status]')?.textContent === text, expected)
       assert.equal(await page.getByText(cause).count(), 0, 'no raw cause token shown')
       assert.equal(await header.getAttribute('aria-live'), 'polite')
-      assert.equal(await page.getByText('messages at 90% of the daily limit').count(), 0, 'no lower warning while blocked')
       const off = kind !== 'transport'
       // Blocked: read-only and aria-disabled, the draft kept and selectable; the send button off.
       assert.equal(await field.isEditable(), !off, 'composer editable only for a transport block')
@@ -975,7 +969,7 @@ async function scenarios(browser, origin, viewport) {
       const tone = await hint.evaluate((el) => el.closest('.text-danger, .text-orange')?.classList.contains('text-danger') ? 'danger' : 'warn')
       assert.equal(tone, kind === 'configuration' ? 'danger' : 'warn', 'composer consequence tone')
       // The block reason is stated once, in the header badge; the composer states only the consequence.
-      const statements = await page.getByText(kind === 'limit' ? expected.split(';')[0] : expected).filter({ visible: true }).count()
+      const statements = await page.getByText(expected).filter({ visible: true }).count()
       assert.equal(statements, 1, `${statements} statements of the block reason`)
       if (phone) {
         const height = await transcriptHeight(page)
@@ -1289,7 +1283,7 @@ async function edges(browser, origin) {
     reset()
     const { context, page } = await open(browser, { width, height: 900 }, 'light', origin)
     try {
-      emit('runner_status', { state: 'blocked', cause: 'policy_mismatch', reset_at: null })
+      emit('runner_status', { state: 'blocked', cause: 'policy_mismatch' })
       await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent === 'engine unavailable (policy mismatch)')
       const hint = await page.getByText('sending is off until the engine configuration is fixed').filter({ visible: true }).count()
       assert.equal(hint, 1, `${engine} ${width}: consequence shown once in composer hint (${hint})`)
@@ -1335,12 +1329,8 @@ try {
     const states = {
       ready: async () => {},
       policy: async (page) => {
-        emit('runner_status', { state: 'blocked', cause: 'policy_mismatch', reset_at: null })
+        emit('runner_status', { state: 'blocked', cause: 'policy_mismatch' })
         await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent.startsWith('engine unavailable'))
-      },
-      limit: async (page) => {
-        emit('runner_status', { state: 'blocked', cause: 'tree_budget_exhausted', reset_at: null })
-        await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent.startsWith('daily token limit'))
       },
       'send-refused': async (page) => {
         fx.sendPlan = [{ status: 503, body: { code: 'engine_unavailable', retryable: false, detail: 'engine unavailable' } }]

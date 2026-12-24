@@ -646,7 +646,6 @@ def test_agent_doctor_requires_main_features_and_two_controller_cap():
             "sessions": 1,
             "session_limit": 1,
         },
-        "limits": {"daily": {"request_limit": 200, "token_limit": 5_000_000}},
     }
     assert all(value for _, value in agent_status.checks(status, pin))
     assert "controllers 2/2; residents 1/1" in agent_status.describe(status)

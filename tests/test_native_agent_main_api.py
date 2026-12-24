@@ -1,4 +1,4 @@
-"""The dormant main-thread service and API: auth, limits, Q5 stops, SSE, driver."""
+"""The dormant main-thread service and API: auth, Q5 stops, SSE, driver."""
 
 import asyncio
 import json
@@ -37,7 +37,7 @@ def within(awaitable, seconds=10):
 async def mounted(path=Path("/nonexistent/zeta.sock")):
     """A bound main thread, its service, and an HTTP client for the router."""
     main = await MainThread.open()
-    await bind_fixture(main)  # admission reads a stub tree budget
+    await bind_fixture(main)
     service = await MainThreadService.open(main, path)
     admitted = []
 
@@ -72,7 +72,6 @@ def test_web_message_is_interactive_web_and_idempotent():
                 "event_id": receipt["event_id"],
                 "state": "accepted",
                 "position": 0,
-                "reason": None,
             }
             assert (await send(client, delivery)).json() == receipt
             assert len(admitted) == 1
@@ -102,26 +101,58 @@ def test_web_message_is_interactive_web_and_idempotent():
     asyncio.run(check())
 
 
-def test_rolling_limit_is_per_serve_identity():
+@pytest.mark.parametrize("reason", ["daily_event_limit", "tree_budget_exhausted"])
+def test_web_retry_admits_pre_upgrade_refusal_once(reason):
+    async def check():
+        main, _, client, _ = await mounted()
+        delivery = str(uuid4())
+        await main._db(
+            lambda db: db.execute(
+                "INSERT INTO main_thread_receipts VALUES (?,?,?,?,?,?,NULL,?)",
+                (
+                    uuid4().hex,
+                    "web",
+                    "web",
+                    delivery,
+                    main.conversation_id,
+                    "2026-01-01T00:00:00+00:00",
+                    reason,
+                ),
+            ),
+            write=True,
+        )
+        async with client:
+            first, duplicate = await asyncio.gather(
+                send(client, delivery), send(client, delivery)
+            )
+            assert first.status_code == duplicate.status_code == 202
+            assert first.json() == duplicate.json()
+            event_id = first.json()["event_id"]
+            assert rows("SELECT id,text FROM main_thread_events") == [
+                {"id": event_id, "text": "hello"}
+            ]
+            assert rows("SELECT id,event_id,reason FROM main_thread_receipts") == [
+                {"id": event_id, "event_id": event_id, "reason": None}
+            ]
+            assert (
+                await send(client, delivery, text="different text")
+            ).json() == first.json()
+
+    asyncio.run(check())
+
+
+def test_web_admits_beyond_old_minute_limit_and_text_length():
     async def check():
         _, _, client, admitted = await mounted()
         async with client:
-            sent = [str(uuid4()) for _ in range(20)]
-            for delivery in sent:
-                assert (await send(client, delivery)).status_code == 202
-            limited = await send(client)
-            assert limited.status_code == 429
-            assert limited.json() == {
-                "code": "rate_limited",
-                "detail": "Wait before sending another message.",
-                "retryable": True,
-            }
-            assert 0 < int(limited.headers["retry-after"]) <= 60
-            # A retry of an admitted message is a receipt read, not a new message.
-            assert (await send(client, sent[0])).status_code == 202
-            other = {"Tailscale-User-Login": "other@example.com"}
-            assert (await send(client, headers=other)).status_code == 202
-            assert len(admitted) == 21
+            responses = await asyncio.gather(*(send(client) for _ in range(21)))
+            assert all(response.status_code == 202 for response in responses)
+            assert all(response.json()["state"] == "accepted" for response in responses)
+        _, _, client, long_admitted = await mounted()
+        async with client:
+            assert (await send(client, text="x" * 8001)).status_code == 202
+        assert len(long_admitted) == 1
+        assert len(admitted) == 21
 
     asyncio.run(check())
 
@@ -152,7 +183,6 @@ def test_unavailable_admission_is_503_with_retryable(cause, retryable):
                 "detail": "The agent engine is unavailable.",
                 "retryable": retryable,
             }
-            assert not service._rate  # nothing counted
         assert not rows("SELECT * FROM main_thread_events")
 
     asyncio.run(check())
@@ -377,7 +407,6 @@ def test_backoff_ends_on_stop_without_orphans(monkeypatch, cause):
         assert snapshot["status"] == {
             "state": "blocked",
             "cause": cause,
-            "reset_at": None,
         }
 
     asyncio.run(check())
@@ -427,7 +456,7 @@ def test_cutover_has_no_legacy_writes():
     asyncio.run(check())
 
 
-def test_concurrent_submit_positions_and_atomic_rolling_limit():
+def test_concurrent_submit_positions_and_burst_over_twenty():
     async def check():
         _, _, client, admitted = await mounted()
         async with client:
@@ -435,10 +464,8 @@ def test_concurrent_submit_positions_and_atomic_rolling_limit():
             assert all(response.status_code == 202 for response in first)
             assert sorted(response.json()["position"] for response in first) == [0, 1]
             burst = await within(asyncio.gather(*(send(client) for _ in range(19))))
-            assert sorted(response.status_code for response in burst) == [202] * 18 + [
-                429
-            ]
-            assert len(admitted) == 20
+            assert all(response.status_code == 202 for response in burst)
+            assert len(admitted) == 21
 
     asyncio.run(check())
 

@@ -63,7 +63,7 @@ try {
             if (!pathname.includes('/api/') || pathname.endsWith('/main/events')) return route.continue()
             if (pathname === '/agent/api/main/messages') {
               writes.push(route.request().postDataJSON())
-              return route.fulfill({ status: 202, json: { event_id: 'delivery', state: 'accepted', position: 0, reason: null } })
+              return route.fulfill({ status: 202, json: { event_id: 'delivery', state: 'accepted', position: 0 } })
             }
             if (pathname === '/agent/api/main/steps/r-1') return route.fulfill({ json: { text: thought, provider_summary: true } })
             if (pathname.startsWith('/agent/api/main/steps/')) return route.fulfill({ json: detail })

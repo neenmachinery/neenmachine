@@ -16,7 +16,6 @@ from nm_svc_agent.watch_runner import (
     Activity,
     ActivityUnavailable,
     Judge,
-    Refused,
     Runner,
     host_events,
 )
@@ -73,15 +72,12 @@ class FakeActivity(Activity):
 class FakeDeliver:
     """The main thread's contract: deduped by key, one event id per key."""
 
-    def __init__(self, refuse=None):
+    def __init__(self):
         self.calls = []
         self.events = {}
-        self.refuse = refuse
 
     async def __call__(self, kind, payload, dedupe_key):
         self.calls.append((kind, payload, dedupe_key))
-        if self.refuse:
-            return Refused(self.refuse)
         event_id = self.events.setdefault(dedupe_key, f"e{len(self.events) + 1}")
         return Accepted(event_id)
 
@@ -108,6 +104,20 @@ def started(activity, deliver, judge=no_judge):
     runner = Runner(activity, deliver, judge)
     assert asyncio.run(runner.poll()) == 0  # the first poll only sets the cursor
     return runner
+
+
+def test_fresh_cursor_supports_legacy_judge_admission_after_rollback(store):
+    started(FakeActivity(), FakeDeliver())
+    day = "2026-12-19"
+    # SQL from take_judge_call before quota removal (82ca7319^).
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        row = db.execute("SELECT judge_day, judge_calls FROM watch_cursor").fetchone()
+        assert row is not None
+        assert (row["judge_day"], row["judge_calls"]) == (None, 0)
+        updated = db.execute(
+            "UPDATE watch_cursor SET judge_day=?, judge_calls=?", (day, 1)
+        )
+        assert updated.rowcount == 1
 
 
 def test_first_poll_starts_at_newest_then_resumes_after_restart(store):
@@ -231,17 +241,6 @@ def test_reingested_event_is_not_a_second_hit(store):
     assert asyncio.run(runner.poll()) == 1
     assert len(all_hits()) == 1 and len(deliver.calls) == 1
     assert watchers.cursor() == 2
-
-
-def test_refused_delivery_is_recorded_as_refused_admission(store):
-    activity = FakeActivity()
-    watchers.create(spec("deploys"), created_by="agent")
-    runner = started(activity, FakeDeliver(refuse="daily event limit"))
-    activity.add("run-1")
-    asyncio.run(runner.poll())
-    [hit] = all_hits()
-    assert hit["outcome"] == "refused_admission"
-    assert hit["detail"] == "daily event limit" and hit["main_event_id"] is None
 
 
 def test_gap_records_one_hit_per_enabled_watcher(store):
@@ -412,15 +411,10 @@ def test_judge_gets_redacted_framed_input_and_gates_delivery(store, tmp_path):
     assert "decisions\n--question\n" in text and "Is it urgent?" in text
 
 
-def test_judge_below_threshold_and_daily_limit(store, tmp_path, monkeypatch):
+def test_judge_below_threshold(store, tmp_path):
     answer = 'echo \'[{"type": "predicate", "name": null, "probability": 0.2}]\''
     hit, deliver = judged(tmp_path, answer)
     assert hit["outcome"] == "judge_rejected" and deliver.calls == []
-    judge = fake_zeta(tmp_path, answer)
-    question = watchers.Judge(question="q", threshold=0.1)
-    monkeypatch.setattr(judge, "_daily", 1)
-    passed, record = asyncio.run(judge(question, {"source": "github"}))
-    assert passed is None and record == {"error": "over 1 judge calls today"}
 
 
 def test_activity_reader_over_loopback():
@@ -520,29 +514,6 @@ def test_hit_becomes_one_host_event_that_wakes_the_runner_and_traces_its_message
         [hit] = watchers.hits()
         assert [m["id"] for m in hit["messages"]] == [message]
         assert hit["messages"][0]["acknowledged_at"] is None
-
-    asyncio.run(asyncio.wait_for(check(), 10))
-
-
-def test_refused_admission_is_recorded_with_its_reason(store, monkeypatch):
-    async def check():
-        _main, service = await main_service()
-        activity = FakeActivity()
-        watchers.create(spec("deploys"), created_by="agent")
-        runner = Runner(activity, host_events(service.enqueue_host_event), no_judge)
-        await runner.poll()
-        monkeypatch.setattr(main_thread, "EVENT_LIMIT", 1)
-        activity.add("run-1")
-        activity.add("run-2")
-        assert await runner.poll() == 2
-        first, second = all_hits()
-        assert first["outcome"] == "delivered"
-        assert (second["outcome"], second["detail"]) == (
-            "refused_admission",
-            "daily_event_limit",
-        )
-        assert second["main_event_id"] is None and len(host_rows()) == 1
-        assert watchers.cursor() == 2
 
     asyncio.run(asyncio.wait_for(check(), 10))
 
@@ -672,28 +643,6 @@ def test_hits_table_of_an_older_release_takes_the_new_outcome():
         "SELECT name FROM sqlite_master WHERE tbl_name='watch_hits' AND type='index' "
         "AND sql IS NOT NULL"
     ) == [{"name": "watch_hits_watcher"}]
-
-
-def test_host_events_over_their_share_are_refused_admission(store, monkeypatch):
-    async def check():
-        _main, service = await main_service()
-        activity = FakeActivity()
-        watchers.create(spec("deploys"), created_by="agent")
-        runner = Runner(activity, host_events(service.enqueue_host_event), no_judge)
-        await runner.poll()
-        monkeypatch.setattr(main_thread, "HOST_EVENT_LIMIT", 1, raising=False)
-        activity.add("run-1")
-        activity.add("run-2")
-        assert await runner.poll() == 2
-        first, second = all_hits()
-        assert first["outcome"] == "delivered"
-        assert (second["outcome"], second["detail"]) == (
-            "refused_admission",
-            "host_event_limit",
-        ), "a host event past its daily share was admitted"
-        assert len(host_rows()) == 1
-
-    asyncio.run(asyncio.wait_for(check(), 10))
 
 
 def test_long_external_id_is_hashed_into_the_key_and_capped_in_the_payload(store):
@@ -885,9 +834,7 @@ def test_documents_reminders_delivers_filter_only_without_judge_open_key_or_cool
     assert rows("SELECT * FROM watch_open_keys") == []
 
 
-def test_documents_reminders_daily_admission_refusal_records_ordinary_watch_hit(
-    store, monkeypatch
-):
+def test_watcher_delivers_more_than_the_old_daily_host_share(store):
     async def check():
         automations.initialize()
         automations.install_builtins()
@@ -896,21 +843,13 @@ def test_documents_reminders_daily_admission_refusal_records_ordinary_watch_hit(
         activity = FakeActivity()
         runner = Runner(activity, host_events(service.enqueue_host_event), no_judge)
         await runner.poll()
-        monkeypatch.setattr(main_thread, "HOST_EVENT_LIMIT", 1, raising=False)
-        doc_a = "doc_" + "a" * 32
-        doc_b = "doc_" + "b" * 32
-        activity.add(f"expiry:{doc_a}:2:30d", kind="expiry_due", source="documents")
-        activity.add(f"expiry:{doc_b}:2:7d", kind="expiry_due", source="documents")
-        assert await runner.poll() == 2
-        first, second = all_hits()
-        assert first["outcome"] == "delivered"
-        assert first["source"] == "documents" and first["kind"] == "expiry_due"
-        assert (second["outcome"], second["detail"]) == (
-            "refused_admission",
-            "host_event_limit",
-        )
-        assert second["source"] == "documents" and second["kind"] == "expiry_due"
-        assert len(host_rows()) == 1
-        assert rows("SELECT * FROM main_thread_messages") == []
+        for i in range(101):
+            activity.add(f"expiry:{i}", kind="expiry_due", source="documents")
+        assert await runner.poll() + await runner.poll() == 101
+        assert len(host_rows()) == 101
+        assert await runner.poll() == 0
+        assert rows("SELECT DISTINCT outcome FROM watch_hits") == [
+            {"outcome": "delivered"}
+        ]
 
     asyncio.run(asyncio.wait_for(check(), 10))

@@ -145,7 +145,7 @@ class AccountPeer(MainPeer):
         await super().write(writer, frame)
         if self.limited_frames:
             batch, self.limited_frames = self.limited_frames, []
-            for seq, (event, data) in enumerate(batch, 1):
+            for seq, (event, data, *extra) in enumerate(batch, 1):
                 await super().write(
                     writer,
                     {
@@ -153,6 +153,7 @@ class AccountPeer(MainPeer):
                         "method": "event",
                         "params": {
                             "event": event,
+                            **(extra[0] if extra else {}),
                             "data": data,
                             "seq": seq,
                             "session_id": "root",
@@ -169,7 +170,7 @@ def test_provider_sync_on_resume(tmp_path, monkeypatch, model, login):
     async def check(peer, path):
         main = await MainThread.open()
         await open_root(peer, path, main)
-        assert (await main.enqueue(inbound("sync"))).state == "accepted"
+        await main.enqueue(inbound("sync"))
         monkeypatch.setenv("NM_AGENT_PROVIDER", "claude")
         if model:
             monkeypatch.setenv("NM_AGENT_MODEL", model)
@@ -234,6 +235,49 @@ def test_usage_limit_recovers_with_one_origin_reply(tmp_path, limits, notice):
         ] == (["input second"] if notice else ["input first", "input second"])
 
     run_peer(tmp_path, check, AccountPeer)
+
+
+@pytest.mark.parametrize(
+    "reset, notice",
+    [
+        ("2026-01-02T00:00:00Z", "out of usage until 7pm"),
+        (None, "out of usage; no reset time available"),
+    ],
+)
+def test_legacy_root_refusal_notices_once_without_switching(
+    tmp_path, monkeypatch, reset, notice
+):
+    monkeypatch.setenv("NM_TZ", "America/Toronto")
+
+    class LegacyPeer(AccountPeer):
+        def apply(self, method, params):
+            result = super().apply(method, params)
+            if method == "send" and self.limited_frames:
+                self.limited_frames.pop(1)
+                self.limited_frames[-1] = (
+                    "error",
+                    {"session_tree_budget_window": {"ends_at": reset}} if reset else {},
+                    {"error": {"code": "session_tree_budget_exhausted"}},
+                )
+            return result
+
+    async def check(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        first = await main.enqueue(inbound("first", channel="imessage"))
+        second = await main.enqueue(inbound("second", stamp=1))
+        peer.limits = [None]
+        await runner_for(main, path).run(until_idle())
+        assert peer.sends == [first.delivery_id, second.delivery_id]
+        assert not any(method == "account_switch" for method, _ in peer.calls)
+        out = await main.next_outbound("imessage")
+        assert out.event_id == first.id and out.payload == notice
+        await main.ack_outbound("imessage", out.id)
+        await runner_for(main, path).run(until_idle())
+        assert await main.next_outbound("imessage") is None
+        assert (await main.checkpoint())["session_id"] == "root"
+
+    run_peer(tmp_path, check, LegacyPeer)
 
 
 @pytest.mark.parametrize("alternative", [None, "codex:other"])

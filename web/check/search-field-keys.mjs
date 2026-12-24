@@ -47,7 +47,7 @@ const pages = [
   { name: 'agent', path: '/agent', width: 1440,
     responses: {
       '/agent/api/status': { engine: 'ready', approval_mode: 'auto', zeta_revision: '0', protocol_version: '1.2', capabilities: [], last_reconnect_at: now, degraded_cause: null,
-        resident: { controllers: 1, controller_limit: 1, sessions: 1, session_limit: 1 }, limits: { rate: { used: 0, limit: 20 }, daily: { requests: 0, request_limit: 200, tokens: 0, token_limit: 1000000, reset_at: now, blocked: false } } },
+        resident: { controllers: 1, controller_limit: 1, sessions: 1, session_limit: 1 } },
       '/agent/api/conversations': { conversations: [conversation] },
       '/agent/api/conversations/c1': { ...conversation, messages: [], last_event_id: 0 }, '/agent/api/accounts': { revision: 1, accounts: [], resident_conversation_id: null, providers: [] },
     },

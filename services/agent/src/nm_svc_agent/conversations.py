@@ -107,10 +107,6 @@ class _Database:
                     last_event_id INTEGER NOT NULL DEFAULT 0,
                     active_delivery TEXT, engine_instance TEXT
                 );
-                CREATE TABLE IF NOT EXISTS daily_usage (
-                    day TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0,
-                    input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0
-                );
                 CREATE TABLE IF NOT EXISTS messages (
                     id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id),
                     role TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL,

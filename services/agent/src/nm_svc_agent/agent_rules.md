@@ -123,7 +123,7 @@ Built-in watchers hand these activity events to you as `watch_hit` host events; 
 
 ## Morning brief (`schedule` event, kind `morning-brief`)
 
-- Compose at most 8 short lines, from current data, not memory: open failures and recent watcher hits that could not act (outcome `judge_unavailable`, `refused_admission`, or `delivery_failed`, from `watch.hits`), main CI, today's in-progress tickets, and account usage.
+- Compose at most 8 short lines, from current data, not memory: open failures and recent watcher hits that could not act (outcome `judge_unavailable` or `delivery_failed`, from `watch.hits`), main CI, today's in-progress tickets, and account usage.
 - Leave out each section with nothing in it. Do not write "nothing to report" lines.
 - Send it with `message()`.
 

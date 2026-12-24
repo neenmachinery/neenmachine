@@ -152,16 +152,13 @@ def test_unbind_idle_refuses_an_active_event_and_resets_the_replay_state():
         assert await main.checkpoint() == before
         await main.transition(event.id, "failed", "test")
         with closing(connect("agent")) as db, db:
-            db.execute(
-                "UPDATE main_thread_runner SET cursor=7,phase='subscribed',"
-                "budget_window='{}'"
-            )
+            db.execute("UPDATE main_thread_runner SET cursor=7,phase='subscribed'")
         assert await main.unbind_idle("root")
         checkpoint = await main.checkpoint()
         assert checkpoint["session_id"] is None
         assert checkpoint["operation_id"] != before["operation_id"]
-        assert rows("SELECT cursor,phase,budget_window FROM main_thread_runner") == [
-            {"cursor": None, "phase": "absent", "budget_window": None}
+        assert rows("SELECT cursor,phase FROM main_thread_runner") == [
+            {"cursor": None, "phase": "absent"}
         ]
 
     asyncio.run(asyncio.wait_for(check(), 10))

@@ -2,14 +2,14 @@
 import { useEffect, useReducer, useRef, useState } from 'react'
 import type { ContextRef, Message, Step } from './agentApi'
 import {
-  blockKind, cancelQueued, type Ended, limitReached, MainRefusal, type MainEvent, type MainSnapshot, type QueueItem,
-  type QueueState, readMain, type RunnerStatus, sendMain, stopRunning, StreamGone, type Warning, watchMain,
+  blockKind, cancelQueued, type Ended, MainRefusal, type MainEvent, type MainSnapshot, type QueueItem,
+  type QueueState, readMain, type RunnerStatus, sendMain, stopRunning, StreamGone, watchMain,
 } from './agentMainApi'
 
 type State = {
   // `live`: the running turn's steps (tool calls and reasoning) not committed yet, in arrival order.
   conversationId?: string; messages: Message[]; live: Step[]; partial?: { id: string; text: string }
-  queue: QueueItem[]; active: QueueItem | null; warnings: Warning[]; status: RunnerStatus
+  queue: QueueItem[]; active: QueueItem | null; status: RunnerStatus
   hasOlder: boolean; stoppedFromWeb?: Ended
   // A committed row came after the last live frame: the ended turn's commit is here, so live reasoning left now has none.
   rowsAfterLive?: boolean
@@ -17,7 +17,7 @@ type State = {
   stopped?: { preview: string }
 }
 type Action = { snapshot: MainSnapshot } | { event: MainEvent } | { dismissStop: true } | { cancelled: string } | { settled: true }
-const initial: State = { messages: [], live: [], queue: [], active: null, warnings: [], status: { state: 'ready' }, hasOlder: false }
+const initial: State = { messages: [], live: [], queue: [], active: null, status: { state: 'ready' }, hasOlder: false }
 
 const upsert = <T,>(rows: T[], item: T, same: (row: T) => boolean) =>
   rows.some(same) ? rows.map((row) => same(row) ? item : row) : [...rows, item]
@@ -68,7 +68,6 @@ function apply(state: State, event: MainEvent): State {
     }
     case 'queue': return settleQueue(state, event)
     case 'runner_status': return { ...state, status: event.status }
-    case 'usage_warning': return { ...state, warnings: upsert(state.warnings, event.warning, (row) => row.id === event.warning.id) }
   }
 }
 
@@ -81,7 +80,7 @@ function reduce(state: State, action: Action): State {
   const { snapshot } = action
   const running = !!snapshot.active
   return { ...state, conversationId: snapshot.conversation_id, messages: snapshot.messages,
-    queue: snapshot.queue, active: snapshot.active, warnings: snapshot.warnings, status: snapshot.status, stoppedFromWeb: snapshot.stopped_from_web, hasOlder: snapshot.has_older,
+    queue: snapshot.queue, active: snapshot.active, status: snapshot.status, stoppedFromWeb: snapshot.stopped_from_web, hasOlder: snapshot.has_older,
     partial: running && !snapshot.messages.some(({ id }) => id === state.partial?.id) ? state.partial : undefined,
     live: running ? state.live.filter((step) => !snapshot.messages.some((row) => row.id === step.id)) : [] }
 }
@@ -93,17 +92,13 @@ export type Outgoing = { text: string; delivery_id: string; retrying: boolean; u
 
 // Fixed copy per error code; the server's detail is never shown, so it cannot repeat the code or leak internals.
 const sendErrorText = (cause: MainRefusal) => cause.code === 'engine_unavailable' ? 'sending is off: the engine is unavailable. your draft is kept.'
-  : cause.status === 429 ? 'too many messages in a minute. wait a moment, then send again. your draft is kept.'
   : `not sent (${cause.code || cause.status}). your draft is kept.`
 const queueErrorText = (cause: unknown, action: 'cancel' | 'stop') => !(cause instanceof MainRefusal)
   ? `${action} not confirmed. check the queue before trying again.`
   : cause.code === 'not_queued' ? 'that message is no longer queued.'
   : cause.code === 'not_running' ? 'that turn already ended.'
-  : cause.status === 429 ? 'too many requests. wait a moment, then try again.'
   : `${action} refused (${cause.code || cause.status}).`
 
-const refusal = (reason: string | null | undefined) => reason === 'daily_event_limit' || reason === 'tree_budget_exhausted'
-  ? `${limitReached(reason)}; resets at 00:00 UTC. send again after the reset.` : `not accepted (${reason ?? 'refused'}).`
 
 function useDelivery() {
   const [text, setText] = useState('')
@@ -127,7 +122,6 @@ function useDelivery() {
     try {
       const receipt = await sendMain({ text: body.text, delivery_id: body.delivery_id, context: body.context })
       if (current.current !== body.delivery_id) return
-      if (receipt.state === 'refused') return giveBack(body, refusal(receipt.reason))
       current.current = undefined
       setOutgoing(undefined)
       setText('')
