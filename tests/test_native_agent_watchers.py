@@ -106,6 +106,20 @@ def started(activity, deliver, judge=no_judge):
     return runner
 
 
+def test_fresh_cursor_supports_legacy_judge_admission_after_rollback(store):
+    started(FakeActivity(), FakeDeliver())
+    day = "2026-12-19"
+    # SQL from take_judge_call before quota removal (82ca7319^).
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        row = db.execute("SELECT judge_day, judge_calls FROM watch_cursor").fetchone()
+        assert row is not None
+        assert (row["judge_day"], row["judge_calls"]) == (None, 0)
+        updated = db.execute(
+            "UPDATE watch_cursor SET judge_day=?, judge_calls=?", (day, 1)
+        )
+        assert updated.rowcount == 1
+
+
 def test_first_poll_starts_at_newest_then_resumes_after_restart(store):
     activity = FakeActivity()
     activity.add("old")

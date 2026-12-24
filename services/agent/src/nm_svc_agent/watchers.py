@@ -100,7 +100,9 @@ _SCHEMA = (
     # One row: the last activity id the runner finished.
     """CREATE TABLE IF NOT EXISTS watch_cursor (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-        activity_id INTEGER NOT NULL
+        activity_id INTEGER NOT NULL,
+        -- Keep these columns only so older code can read the table after a rollback.
+        judge_day TEXT, judge_calls INTEGER NOT NULL DEFAULT 0
     )""",
     _HITS,
 )
