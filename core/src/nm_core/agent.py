@@ -42,8 +42,9 @@ FEATURES = (
 )
 
 
-# Durable tool start and end times; zeta offers it only on a home at the
-# storage epoch that stores them (`bin/nm up agent` refuses an older home).
+# Durable tool start and end times. zeta offers this and the epoch-gated
+# MAIN_FEATURES below only on a home at their storage epoch (`bin/nm up agent`
+# refuses an older home).
 TOOL_TIMING = "tool_timing_v1"
 
 MAIN_FEATURES = (
@@ -53,6 +54,13 @@ MAIN_FEATURES = (
     "session_history_fidelity",  # tool rows and cards from history (D6)
     "project_init_v1",  # a project root: relay and inbox need one
     TOOL_TIMING,  # tool durations in history and live frames
+    # Exact trusted relay senders (ZETA-559, storage epoch 21).
+    "relay_assignment_senders_v1",
+    # Clear the root's legacy session-tree budget (ZETA-577, storage epoch 23).
+    # The window feature makes a windowed root's budget visible on resume.
+    "session_tree_budget_v1",
+    "session_tree_budget_windows_v1",
+    "session_tree_budget_set_v1",
 )
 ABORT_EXPECTED = "abort_expected_delivery"
 # The memory review view (NM-260 R12) asks for these on its own controller
