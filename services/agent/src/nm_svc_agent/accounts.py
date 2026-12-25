@@ -37,6 +37,20 @@ def limit_notice(data):
     return notice
 
 
+def budget_notice(data):
+    """The text for a `session_tree_budget_exhausted` error: the root still has
+    an old zeta budget. A daily budget's window end is its reset."""
+    window = data.get("session_tree_budget_window") if isinstance(data, dict) else None
+    ends = timestamp(window.get("ends_at")) if isinstance(window, dict) else None
+    if ends:
+        reset = datetime.fromisoformat(ends).astimezone()
+        return (
+            f"out of usage until {reset.strftime('%b %d %H:%M %Z').lower()} "
+            "(this conversation's old daily budget)"
+        )
+    return "out of usage (this conversation's old usage budget)"
+
+
 def timestamp(value):
     try:
         parsed = datetime.fromisoformat(value)

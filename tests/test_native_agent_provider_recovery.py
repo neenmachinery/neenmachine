@@ -1,6 +1,7 @@
 """Resident provider sync and usage recovery over the pinned socket interface."""
 
 import asyncio
+import time
 from contextlib import closing
 
 import pytest
@@ -316,6 +317,74 @@ def test_usage_limit_notice_names_a_reset_only_when_known(tmp_path, fields, noti
         assert (await main.ended(item.id))["reason"] == "account_limit"
 
     run_peer(tmp_path, check, AccountPeer)
+
+
+class BudgetPeer(AccountPeer):
+    """A send that zeta refuses with `session_tree_budget_exhausted`: the root
+    still has an old budget the runner could not clear."""
+
+    def __init__(self):
+        super().__init__()
+        self.budget_data = {}
+
+    def apply(self, method, params):
+        result = super().apply(method, params)
+        if method == "send" and self.limited_frames:
+            start = self.limited_frames[0]
+            error = {
+                "code": "session_tree_budget_exhausted",
+                "message": "session tree usage budget exhausted",
+            }
+            self.limited_frames = [start, ("error", self.budget_data, {"error": error})]
+        return result
+
+
+@pytest.mark.parametrize(
+    ("data", "notice"),
+    [
+        (
+            {"session_tree_budget_window": {"ends_at": "2026-12-25T00:00:00+00:00"}},
+            "out of usage until dec 25 00:00 utc (this conversation's old daily budget)",
+        ),
+        ({}, "out of usage (this conversation's old usage budget)"),
+    ],
+    ids=["window", "no-window"],
+)
+@pytest.mark.parametrize("channel", ["imessage", "web"])
+def test_budget_refusal_uses_the_usage_notice(
+    tmp_path, monkeypatch, channel, data, notice
+):
+    """A failed budget clear: the later refusal reads as a usage limit, not
+    a plain error."""
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+
+    async def check(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("first", channel=channel))
+        peer.limits = [None]
+        peer.budget_data = data
+        await runner_for(main, path).run(until_idle())
+        assert peer.sends == [item.delivery_id], "no account to retry on"
+        assert outbound() == (
+            [{"event_id": item.id, "channel": "imessage", "payload": notice}]
+            if channel == "imessage"
+            else []
+        )
+        assert [
+            r["text"]
+            for r in rows(
+                "SELECT text FROM messages WHERE role='assistant' AND state IS NULL"
+            )
+        ] == ([] if channel == "imessage" else [notice])
+        assert (await main.ended(item.id))["reason"] == "account_limit"
+
+    try:
+        run_peer(tmp_path, check, BudgetPeer)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_web_switch_uses_resident_controller(tmp_path):

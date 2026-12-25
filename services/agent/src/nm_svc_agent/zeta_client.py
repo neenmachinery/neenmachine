@@ -855,32 +855,46 @@ class MainThreadRunner:
         """Trust exactly the configured relay senders (ZETA-559).
 
         zeta keeps the set in the root's session metadata, so an equal set
-        costs no call. The setter is standalone and needs an idle root.
+        costs no call. The setter is standalone and needs an idle root. A
+        refused or failed set fails closed: the root trusts no sender until
+        the next attachment tries the configured set again.
         """
         wanted = relay_senders()
         if current.get("relay_assignment_senders") == wanted:
             self.relay_senders = "set"
             return True
         try:
-            applied = await client.call(
-                "set_settings", session_id=session, relay_assignment_senders=wanted
-            )
-        except Rejected as exc:
-            if exc.code == -32004:
+            warning = await self._set_relay_senders(client, session, wanted)
+        except (Rejected, ThreadInvariant) as exc:
+            if isinstance(exc, Rejected) and exc.code == -32004:
                 return False  # A notification turn won the idle race; replay it.
-            if exc.code != -32602:
-                raise
-            # An invalid configured address: the stored set stays as it was.
-            _LOG.warning("main thread relay senders refused")
+            _LOG.warning("main thread relay senders refused; no sender is trusted")
             self.relay_senders = "refused"
-            return True
-        if applied.get("relay_assignment_senders") != wanted:
-            raise ThreadInvariant("invalid relay senders result")
-        if isinstance(applied.get("warning"), str):
+            if wanted and current.get("relay_assignment_senders") != []:
+                try:
+                    await self._set_relay_senders(client, session, [])
+                except Rejected as again:
+                    if again.code == -32004:
+                        return False
+                    raise
+            if isinstance(exc, Rejected) and exc.code == -32602:
+                return True  # An invalid configured address: retry next attach.
+            raise
+        if warning:
             _LOG.warning("main thread relay senders: legacy relay trust was revoked")
         _LOG.info("main thread relay senders: %d", len(wanted))
         self.relay_senders = "set"
         return True
+
+    @staticmethod
+    async def _set_relay_senders(client, session, senders):
+        """Replace the root's trusted senders; True when zeta revoked legacy trust."""
+        applied = await client.call(
+            "set_settings", session_id=session, relay_assignment_senders=senders
+        )
+        if applied.get("relay_assignment_senders") != senders:
+            raise ThreadInvariant("invalid relay senders result")
+        return isinstance(applied.get("warning"), str)
 
     @asynccontextmanager
     async def idle_controller(self):
@@ -914,6 +928,18 @@ class MainThreadRunner:
             )
             self._live_turn = turn if owned and isinstance(turn, str) else None
         elif event in ("agent_end", "error", "turn_aborted"):
+            error = frame.get("error")
+            if (
+                event == "error"
+                and self._live_turn
+                and isinstance(error, dict)
+                and error.get("code") == "session_tree_budget_exhausted"
+            ):
+                # A legacy root budget the clear could not remove: the same
+                # notice path as a provider limit, with no account to switch.
+                self._usage_limits[self._live_turn] = UsageLimit(
+                    accounts.budget_notice(data)
+                )
             self._live_turn = None
         elif event == "account_limit" and self._live_turn and isinstance(data, dict):
             alternative = data.get("alternative")
