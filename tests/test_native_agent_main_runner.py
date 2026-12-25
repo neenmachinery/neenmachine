@@ -1045,11 +1045,11 @@ def test_relay_senders_are_the_exact_configured_set(tmp_path, monkeypatch, case)
                 if m == "set_settings" and "relay_assignment_senders" in p
             )
             assert first < methods.index("send"), "set before the first send"
-        assert peer.relay_senders == (
-            [SENDER_B]
-            if case == "invalid"
-            else wanted or [SENDER_A] * (case != "empty")
-        )
+        assert peer.relay_senders == {
+            "set": [SENDER_A, SENDER_B],
+            "invalid": [SENDER_B],  # refused: the stored set stays
+            "empty": [],
+        }.get(case, [SENDER_A])
         status = runner.connection_status()["relay_senders"]
         assert status == {
             "configured": {"set": 2, "empty": 0}.get(case, 1),
