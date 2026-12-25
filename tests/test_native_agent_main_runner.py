@@ -983,7 +983,7 @@ SENDER_A = "machine-a/p_aaaa/alpha"
 SENDER_B = "machine-b/p_bbbb/beta"
 
 
-@pytest.mark.parametrize("case", ["set", "busy", "equal", "empty", "invalid"])
+@pytest.mark.parametrize("case", ["set", "busy", "equal", "empty"])
 def test_relay_senders_are_the_exact_configured_set(tmp_path, monkeypatch, case):
     """The root trusts exactly the configured senders: trimmed, deduped, and
     sorted, set while idle before the first send; an equal set costs no call."""
@@ -992,7 +992,6 @@ def test_relay_senders_are_the_exact_configured_set(tmp_path, monkeypatch, case)
         "busy": SENDER_A,
         "equal": SENDER_A,
         "empty": "",
-        "invalid": "not-an-address",
     }[case]
     monkeypatch.setenv(zeta_client.RELAY_SENDERS_ENV, raw)
 
@@ -1020,7 +1019,6 @@ def test_relay_senders_are_the_exact_configured_set(tmp_path, monkeypatch, case)
         peer.relay_senders = {
             "equal": [SENDER_A],
             "empty": [SENDER_B],  # an earlier configuration
-            "invalid": [SENDER_B],
         }.get(case, [])
         peer.relay_warning = "legacy relay assignment trust was revoked"
         main = await MainThread.open()
@@ -1033,7 +1031,6 @@ def test_relay_senders_are_the_exact_configured_set(tmp_path, monkeypatch, case)
             "set": [SENDER_A, SENDER_B],
             "busy": [SENDER_A],
             "empty": [],
-            "invalid": ["not-an-address"],
         }.get(case)
         if case == "equal":
             assert setters(peer) == []
@@ -1047,21 +1044,115 @@ def test_relay_senders_are_the_exact_configured_set(tmp_path, monkeypatch, case)
             assert first < methods.index("send"), "set before the first send"
         assert peer.relay_senders == {
             "set": [SENDER_A, SENDER_B],
-            "invalid": [SENDER_B],  # refused: the stored set stays
             "empty": [],
         }.get(case, [SENDER_A])
         status = runner.connection_status()["relay_senders"]
         assert status == {
             "configured": {"set": 2, "empty": 0}.get(case, 1),
-            "state": "refused" if case == "invalid" else "set",
+            "state": "set",
         }
-        if case != "invalid":
-            peer.calls.clear()
-            await runner_for(main, path).run(until_idle())
-            assert "resume" in [m for m, _ in peer.calls]
-            assert setters(peer) == [], "an equal set costs no call on resume"
+        peer.calls.clear()
+        await runner_for(main, path).run(until_idle())
+        assert "resume" in [m for m, _ in peer.calls]
+        assert setters(peer) == [], "an equal set costs no call on resume"
 
     run_peer(tmp_path, test, SendersPeer)
+
+
+@pytest.mark.parametrize("case", ["invalid", "failed"])
+def test_relay_senders_fail_closed(tmp_path, monkeypatch, caplog, case):
+    """A refused or failed set after an accepted one leaves no sender trusted;
+    the next attachment tries the configured set once more, with no loop."""
+
+    class FailingPeer(MainPeer):
+        def apply(self, method, params):
+            senders = params.get("relay_assignment_senders")
+            if method == "set_settings" and senders == [SENDER_B]:
+                return {"error": {"code": -32603, "message": "internal"}}
+            return super().apply(method, params)
+
+    def setters(peer):
+        return [
+            p["relay_assignment_senders"]
+            for m, p in peer.calls
+            if m == "set_settings" and "relay_assignment_senders" in p
+        ]
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        monkeypatch.setenv(zeta_client.RELAY_SENDERS_ENV, SENDER_A)
+        await open_root(peer, path, main)
+        assert peer.relay_senders == [SENDER_A]
+        configured = {"invalid": "not-an-address", "failed": SENDER_B}[case]
+        monkeypatch.setenv(zeta_client.RELAY_SENDERS_ENV, configured)
+        for attempt in range(2):
+            peer.calls.clear()
+            runner = runner_for(main, path)
+            queued = await main.enqueue(inbound(f"work {attempt}"))
+            await runner.run(until_idle())
+            assert peer.relay_senders == [], "a refused set trusts no sender"
+            assert runner.connection_status()["relay_senders"] == {
+                "configured": 1,
+                "state": "refused",
+            }
+            assert setters(peer) == ([[]] if attempt == 0 else []) + [[configured]]
+            if case == "invalid":
+                assert peer.sends[-1] == queued.delivery_id
+            else:
+                assert (await main.checkpoint())["block"] is not None
+        assert "main thread relay senders refused" in caplog.text
+        assert SENDER_B not in caplog.text and "not-an-address" not in caplog.text
+
+    run_peer(tmp_path, test, FailingPeer)
+
+
+@pytest.mark.parametrize("fault", ["busy", "failed", "disconnect"])
+def test_relay_senders_change_never_keeps_the_old_set(tmp_path, monkeypatch, fault):
+    """A change away from a trusted set clears it first: when the set of the
+    new senders is interrupted, zeta trusts no sender, never the old set."""
+
+    class InterruptedPeer(MainPeer):
+        def __init__(self):
+            super().__init__()
+            self.trusted = []  # zeta's set after each relay senders call
+            self.interrupt = False
+
+        def apply(self, method, params):
+            senders = params.get("relay_assignment_senders")
+            if method == "set_settings" and senders == [SENDER_B] and self.interrupt:
+                self.interrupt = False
+                self.trusted.append(self.relay_senders)
+                if fault == "busy":
+                    return {"error": {"code": -32004, "message": "busy"}}
+                return {"error": {"code": -32603, "message": "internal"}}
+            result = super().apply(method, params)
+            if method == "set_settings" and senders is not None:
+                self.trusted.append(self.relay_senders)
+                if senders == [] and fault == "disconnect" and self.interrupt:
+                    self.interrupt = False
+                    self.fault = ("set_settings", "before")
+            return result
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        monkeypatch.setenv(zeta_client.RELAY_SENDERS_ENV, SENDER_A)
+        await open_root(peer, path, main)
+        assert peer.relay_senders == [SENDER_A]
+        monkeypatch.setenv(zeta_client.RELAY_SENDERS_ENV, SENDER_B)
+        peer.trusted.clear()
+        peer.interrupt = True
+        runner = runner_for(main, path)
+        await main.enqueue(inbound("work"))
+        await runner.run(until_idle())
+        assert peer.trusted, "the change started"
+        assert peer.trusted[0] == [], "the old set is cleared first"
+        assert [SENDER_A] not in peer.trusted, "zeta never holds the old set"
+        assert peer.relay_senders in ([], [SENDER_B])
+        if fault == "failed":
+            assert peer.relay_senders == []
+            assert runner.connection_status()["relay_senders"]["state"] == "refused"
+
+    run_peer(tmp_path, test, InterruptedPeer)
 
 
 def budget_calls(peer):
