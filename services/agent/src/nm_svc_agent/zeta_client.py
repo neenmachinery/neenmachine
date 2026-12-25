@@ -856,27 +856,26 @@ class MainThreadRunner:
 
         zeta keeps the set in the root's session metadata, so an equal set
         costs no call. The setter is standalone and needs an idle root. A
-        refused or failed set fails closed: the root trusts no sender until
-        the next attachment tries the configured set again.
+        change away from a trusted set clears it first, so a refused, failed,
+        or interrupted set leaves the root trusting no sender until the next
+        attachment tries the configured set again.
         """
         wanted = relay_senders()
-        if current.get("relay_assignment_senders") == wanted:
+        stored = current.get("relay_assignment_senders")
+        if stored == wanted:
             self.relay_senders = "set"
             return True
         try:
+            if stored and wanted:
+                # Clear first: an interruption between the calls leaves zeta
+                # trusting no sender, never the old set.
+                await self._set_relay_senders(client, session, [])
             warning = await self._set_relay_senders(client, session, wanted)
         except (Rejected, ThreadInvariant) as exc:
             if isinstance(exc, Rejected) and exc.code == -32004:
                 return False  # A notification turn won the idle race; replay it.
             _LOG.warning("main thread relay senders refused; no sender is trusted")
             self.relay_senders = "refused"
-            if wanted and current.get("relay_assignment_senders") != []:
-                try:
-                    await self._set_relay_senders(client, session, [])
-                except Rejected as again:
-                    if again.code == -32004:
-                        return False
-                    raise
             if isinstance(exc, Rejected) and exc.code == -32602:
                 return True  # An invalid configured address: retry next attach.
             raise
