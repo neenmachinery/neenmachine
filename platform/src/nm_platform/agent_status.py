@@ -70,10 +70,26 @@ def personal_capture_state(status):
     return state if state in ("enabled", "disabled") else "unknown"
 
 
+def budget_state(status):
+    """Informational only. Closed allowlist; never print arbitrary strings."""
+    state = status.get("budget")
+    return state if state in ("cleared", "none", "failed") else "unknown"
+
+
+def relay_senders(status):
+    """The configured trusted relay sender count and sync state; no addresses."""
+    block = status.get("relay_senders")
+    count = block.get("configured") if isinstance(block, dict) else None
+    state = block.get("state") if isinstance(block, dict) else None
+    count = count if type(count) is int and 0 <= count <= 64 else "?"
+    return f"{count} ({state if state in ('set', 'refused') else 'unknown'})"
+
+
 def describe(status):
     return (
         f"{_describe_engine(status)}; imessage: {imessage_state(status)}; "
-        f"personal capture: {personal_capture_state(status)}"
+        f"personal capture: {personal_capture_state(status)}; "
+        f"budget: {budget_state(status)}; relay senders: {relay_senders(status)}"
     )
 
 

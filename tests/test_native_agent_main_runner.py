@@ -68,8 +68,10 @@ class MainPeer:
         self.send_params = []
         self.enforce = False
         self.approval_mode = "ask"  # a session admitted before approvals were removed
-        self.relay_authority = "information"  # zeta's default for a new root
-        self.relay_saves = "relay authority: trusted_assignment"
+        self.relay_senders = []  # zeta's default for a new root
+        self.relay_warning = None
+        self.budget = None  # the resume projection of a legacy budget
+        self.budget_ops = {}  # operation_id -> committed result
         self.calls = []
         self.delivered = set()
         self.version = "1.2"
@@ -191,15 +193,51 @@ class MainPeer:
                 result = {
                     "model": "gpt-5.6-luna",
                     "approval_mode": self.approval_mode,
-                    "relay_authority": self.relay_authority,
+                    "plan_mode": False,
+                    "relay_assignment_senders": self.relay_senders,
                 }
-            case "slash_run":
-                assert params == {"session_id": "root", "text": "/relay-authority on"}
+            case "set_settings" if "relay_assignment_senders" in params:
+                senders = params["relay_assignment_senders"]
+                assert params.keys() == {"session_id", "relay_assignment_senders"}
                 if self.running_turn:
                     return {"error": {"code": -32004, "message": "busy"}}
-                if self.relay_saves.endswith("trusted_assignment"):
-                    self.relay_authority = "trusted_assignment"
-                result = {"kind": "output", "text": self.relay_saves}
+                if any(s.count("/") != 2 for s in senders):
+                    return {"error": {"code": -32602, "message": "invalid"}}
+                self.relay_senders = sorted(senders)
+                result = {
+                    "model": "gpt-5.6-luna",
+                    "approval_mode": self.approval_mode,
+                    "relay_assignment_senders": self.relay_senders,
+                }
+                if self.relay_warning:
+                    result["warning"] = self.relay_warning
+            case "session_tree_budget_set":
+                assert params.keys() == {"session_id", "operation_id", "budget"}
+                assert params["session_id"] == "root" and params["budget"] is None
+                if params["operation_id"] in self.budget_ops:
+                    result = {
+                        **self.budget_ops[params["operation_id"]],
+                        "duplicate": True,
+                    }
+                elif self.budget is None:
+                    return {
+                        "error": {
+                            "code": -32005,
+                            "message": "not configured",
+                            "data": {"code": "session_tree_budget_not_configured"},
+                        }
+                    }
+                else:
+                    result = {
+                        "session_id": "root",
+                        "duplicate": False,
+                        "change_id": "c" * 64,
+                        "state": "cleared",
+                        "session_tree_budget": {"root_session_id": "root"},
+                        "session_tree_budget_window": None,
+                    }
+                    self.budget_ops[params["operation_id"]] = result
+                    self.budget = None
             case "set_settings":
                 assert params == {
                     "session_id": "root",
@@ -249,6 +287,8 @@ class MainPeer:
                 }
                 if method == "new_session":
                     result["duplicate"] = self.create_duplicates[-1]
+                elif self.budget is not None:
+                    result["session_tree_budget_window"] = self.budget
             case "project_init":
                 assert set(params) == {"directory"}
                 result = {"data": {"project_id": "p_main", "created": False}}
@@ -727,12 +767,12 @@ def test_main_runner_blocks_without_deliveries(tmp_path, caplog, gate):
                 caps = info["capabilities"]
                 if gate in MAIN_FEATURES:
                     caps["features"].remove(gate)
-                elif gate == "storage-epoch":  # a home below tool timing's epoch
-                    caps["features"].remove("tool_timing_v1")
+                elif gate == "storage-epoch":  # a home below the budget set's epoch
+                    caps["features"].remove("session_tree_budget_set_v1")
                     info["storage_upgrade"] = {
-                        "home_epoch": 18,
-                        "target_epoch": 19,
-                        "unavailable_features": ["tool_timing_v1"],
+                        "home_epoch": 22,
+                        "target_epoch": 23,
+                        "unavailable_features": ["session_tree_budget_set_v1"],
                         "command": "zeta storage-format advance",
                     }
                 elif gate.endswith("-missing"):
@@ -764,7 +804,7 @@ def test_main_runner_blocks_without_deliveries(tmp_path, caplog, gate):
         assert not (dict(peer.calls).keys() - {"hello", "mcp_server_list"})
         assert not rows("SELECT * FROM main_thread_outbound")
         assert not rows("SELECT * FROM audit_events")
-        advance = "storage-format advance for tool timing" in caplog.text
+        advance = "storage-format advance for required features" in caplog.text
         assert advance == (gate == "storage-epoch"), "the log names the gate"
 
     run_peer(tmp_path, test, GatePeer)
@@ -939,48 +979,204 @@ def test_main_runner_replays_after_live_terminal(tmp_path):
     run_peer(tmp_path, test, MainPeer)
 
 
-@pytest.mark.parametrize("case", ["saved", "busy", "unsaved"])
-def test_relay_authority_is_on_for_every_root_once(tmp_path, caplog, case):
-    """Relay agents may assign work: a new root is authorized while idle and
-    before its first send; an authorized root costs no setter on resume."""
+SENDER_A = "machine-a/p_aaaa/alpha"
+SENDER_B = "machine-b/p_bbbb/beta"
 
-    class BusyPeer(MainPeer):
+
+@pytest.mark.parametrize("case", ["set", "busy", "equal", "empty", "invalid"])
+def test_relay_senders_are_the_exact_configured_set(tmp_path, monkeypatch, case):
+    """The root trusts exactly the configured senders: trimmed, deduped, and
+    sorted, set while idle before the first send; an equal set costs no call."""
+    raw = {
+        "set": f" {SENDER_B} ,{SENDER_A},{SENDER_B},",
+        "busy": SENDER_A,
+        "equal": SENDER_A,
+        "empty": "",
+        "invalid": "not-an-address",
+    }[case]
+    monkeypatch.setenv(zeta_client.RELAY_SENDERS_ENV, raw)
+
+    class SendersPeer(MainPeer):
         def apply(self, method, params):
-            if method == "slash_run" and case == "busy" and self.busy:
+            if (
+                method == "set_settings"
+                and "relay_assignment_senders" in params
+                and case == "busy"
+                and self.busy
+            ):
                 self.busy = False  # a notification turn won the idle race
                 return {"error": {"code": -32004, "message": "busy"}}
             return super().apply(method, params)
 
+    def setters(peer):
+        return [
+            p["relay_assignment_senders"]
+            for m, p in peer.calls
+            if m == "set_settings" and "relay_assignment_senders" in p
+        ]
+
     async def test(peer, path):
         peer.busy = True
-        if case == "unsaved":
-            peer.relay_saves = "cannot save relay authority"
+        peer.relay_senders = {
+            "equal": [SENDER_A],
+            "empty": [SENDER_B],  # an earlier configuration
+            "invalid": [SENDER_B],
+        }.get(case, [])
+        peer.relay_warning = "legacy relay assignment trust was revoked"
         main = await MainThread.open()
         queued = await main.enqueue(inbound("first"))
-        await runner_for(main, path).run(until_idle())
-        methods = [method for method, _ in peer.calls]
-        setters = methods.count("slash_run")
-        # The setter needs an idle root: after create, before the first send.
-        assert methods.index("new_session") < methods.index("slash_run")
-        assert methods.index("slash_run") < methods.index("send")
+        runner = runner_for(main, path)
+        await runner.run(until_idle())
         assert peer.sends == [queued.delivery_id]
-        if case == "unsaved":
-            # Relay stays information-only; the work still runs, and the
-            # next attachment tries again.
-            assert setters == 1 and peer.relay_authority == "information"
-            assert "relay authority was not enabled" in caplog.text
-            peer.relay_saves = "relay authority: trusted_assignment"
-        else:
-            assert setters == (2 if case == "busy" else 1)
-            assert peer.relay_authority == "trusted_assignment"
-        peer.calls.clear()
-        await runner_for(main, path).run(until_idle())
         methods = [method for method, _ in peer.calls]
-        assert "resume" in methods
-        assert methods.count("slash_run") == (1 if case == "unsaved" else 0)
-        assert peer.relay_authority == "trusted_assignment"
+        wanted = {
+            "set": [SENDER_A, SENDER_B],
+            "busy": [SENDER_A],
+            "empty": [],
+            "invalid": ["not-an-address"],
+        }.get(case)
+        if case == "equal":
+            assert setters(peer) == []
+        else:
+            assert setters(peer) == [wanted] * (2 if case == "busy" else 1)
+            first = next(
+                i
+                for i, (m, p) in enumerate(peer.calls)
+                if m == "set_settings" and "relay_assignment_senders" in p
+            )
+            assert first < methods.index("send"), "set before the first send"
+        assert peer.relay_senders == (
+            [SENDER_B]
+            if case == "invalid"
+            else wanted or [SENDER_A] * (case != "empty")
+        )
+        status = runner.connection_status()["relay_senders"]
+        assert status == {
+            "configured": {"set": 2, "empty": 0}.get(case, 1),
+            "state": "refused" if case == "invalid" else "set",
+        }
+        if case != "invalid":
+            peer.calls.clear()
+            await runner_for(main, path).run(until_idle())
+            assert "resume" in [m for m, _ in peer.calls]
+            assert setters(peer) == [], "an equal set costs no call on resume"
 
-    run_peer(tmp_path, test, BusyPeer)
+    run_peer(tmp_path, test, SendersPeer)
+
+
+def budget_calls(peer):
+    return [p["operation_id"] for m, p in peer.calls if m == "session_tree_budget_set"]
+
+
+def test_budget_clear_is_once_per_root_with_one_stored_id(tmp_path):
+    """A resumed root with a legacy budget is cleared once; a lost call is
+    retried with the stored id, and a cleared root costs no call."""
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        assert budget_calls(peer) == []
+        peer.budget = budget_snapshot(10)
+        peer.fault = ("session_tree_budget_set", "before")  # never reaches zeta
+        runner = runner_for(main, path)
+        await runner.run(until_idle())
+        assert (await main.checkpoint())["block"] is not None
+        first = budget_calls(peer)
+        assert len(first) == 1
+        stored = rows("SELECT operation_id, cleared_at FROM main_thread_budget_clears")
+        assert stored == [{"operation_id": first[0], "cleared_at": None}]
+        peer.calls.clear()
+        runner = runner_for(main, path)
+        queued = await main.enqueue(inbound("after"))
+        await runner.run(until_idle())
+        assert budget_calls(peer) == first, "the retry reuses the stored id"
+        assert peer.budget is None and runner.budget == "cleared"
+        assert peer.sends[-1] == queued.delivery_id
+        assert rows("SELECT cleared_at FROM main_thread_budget_clears")[0]["cleared_at"]
+        peer.calls.clear()
+        runner = runner_for(main, path)
+        await runner.run(until_idle())
+        assert budget_calls(peer) == [] and runner.budget == "cleared"
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+def test_budget_clear_retry_after_a_lost_reply_is_a_duplicate(tmp_path):
+    """zeta committed the clear but the reply was lost: the retry with the same
+    id gets duplicate true, and no second id is made."""
+
+    class StickyPeer(MainPeer):
+        def apply(self, method, params):
+            snapshot = self.budget
+            result = super().apply(method, params)
+            if method == "session_tree_budget_set" and self.sticky:
+                self.budget = snapshot  # the resume still shows it (lost reply)
+            return result
+
+    async def test(peer, path):
+        peer.sticky = True
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        peer.budget = budget_snapshot(10)
+        peer.fault = ("session_tree_budget_set", "after")  # applied, reply lost
+        await runner_for(main, path).run(until_idle())
+        peer.sticky = False
+        runner = runner_for(main, path)
+        await runner.run(until_idle())
+        ids = budget_calls(peer)
+        assert len(ids) == 2 and ids[0] == ids[1]
+        assert list(peer.budget_ops) == ids[:1]
+        assert runner.budget == "cleared"
+        assert len(rows("SELECT * FROM main_thread_budget_clears")) == 1
+
+    run_peer(tmp_path, test, StickyPeer)
+
+
+@pytest.mark.parametrize("case", ["none", "not-configured", "refused"])
+def test_budget_clear_outcomes(tmp_path, caplog, case):
+    class OutcomePeer(MainPeer):
+        def apply(self, method, params):
+            if method == "session_tree_budget_set" and case != "none":
+                code = {
+                    "not-configured": "session_tree_budget_not_configured",
+                    "refused": "session_tree_budget_conflict",
+                }[case]
+                return {
+                    "error": {"code": -32005, "message": "x", "data": {"code": code}}
+                }
+            return super().apply(method, params)
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        if case != "none":
+            peer.budget = budget_snapshot(10)
+        runner = runner_for(main, path)
+        queued = await main.enqueue(inbound("work"))
+        await runner.run(until_idle())
+        assert peer.sends[-1] == queued.delivery_id, "a failed clear does not block"
+        assert (
+            runner.budget
+            == {
+                "none": "none",
+                "not-configured": "none",
+                "refused": "failed",
+            }[case]
+        )
+        assert len(budget_calls(peer)) == (case != "none")
+        cleared = rows("SELECT cleared_at FROM main_thread_budget_clears")
+        if case == "none":
+            assert cleared == []
+        else:
+            assert (cleared[0]["cleared_at"] is not None) == (case == "not-configured")
+        if case == "refused":
+            assert "budget clear refused code=-32005" in caplog.text
+            peer.calls.clear()
+            await runner_for(main, path).run(until_idle())
+            ids = rows("SELECT operation_id FROM main_thread_budget_clears")
+            assert budget_calls(peer) == [ids[0]["operation_id"]]
+
+    run_peer(tmp_path, test, OutcomePeer)
 
 
 @pytest.mark.parametrize("fault", ["cancel-before", "suspend", "before"])

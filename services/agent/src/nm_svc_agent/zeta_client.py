@@ -10,7 +10,6 @@ import stat
 import traceback
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import datetime
 from functools import partial
 from uuid import uuid4
 
@@ -19,11 +18,9 @@ from nm_core.agent import (
     FEATURES,
     MAIN_FEATURES,
     RESERVED_MCP_SERVER,
-    TOOL_TIMING,
     workspace_path,
 )
 from nm_core.config import data_dir
-from nm_core.cron import schedule_zone
 from nm_core.db import DatabaseBusy
 
 from . import (
@@ -62,31 +59,30 @@ _LOG = logging.getLogger(__name__)
 # e30673e08 model_catalog exposes membership, but not provider defaults.
 # Keep these in sync with the pin's zeta/models/catalog.py:DEFAULT_MODELS.
 DEFAULT_MODELS = {"claude": "claude-sonnet-4-6", "codex": "gpt-5.6-luna"}
-# Enrolled relay agents may assign work to the main thread (no sender allowlist).
-RELAY_AUTHORITY = "trusted_assignment"
+# Comma-separated exact relay sender addresses (`<slug>/<project_id>/<name>`)
+# trusted to assign work to the main thread; unset or empty: information only.
+RELAY_SENDERS_ENV = "NM_AGENT_RELAY_SENDERS"
 # The automatic memory updater uses the configured provider's account. zeta
 # defaults `[memory] model` to a codex model; these must be in the pin's
 # zeta/models/catalog.py:PROVIDER_MODELS for the same provider.
 MEMORY_MODELS = {"claude": "claude-haiku-4-5", "codex": "gpt-5.6-luna"}
-# Optional: an already-bound root may still have an immutable zeta window.
-# Remove these when the hosted zeta pin can clear that legacy window.
-LEGACY_WINDOW = "session_tree_budget_window"
-LEGACY_BUDGET_FEATURES = ("session_tree_budget_v1", "session_tree_budget_windows_v1")
 DELTA_CHARS = 8000  # largest live reply increment per frame
+# Budget projections zeta puts on a budgeted root's resume (cumulative, window).
+BUDGET_PROJECTIONS = ("session_tree_budget", "session_tree_budget_window")
 
 
-def _legacy_usage_notice(data):
-    snapshot = data.get(LEGACY_WINDOW) if isinstance(data, dict) else None
-    reset = (
-        accounts.timestamp(snapshot.get("ends_at"))
-        if isinstance(snapshot, dict)
-        else None
+def relay_senders():
+    """The configured trusted relay senders, canonical: trimmed, deduped, sorted."""
+    raw = os.environ.get(RELAY_SENDERS_ENV, "")
+    return sorted({part.strip() for part in raw.split(",") if part.strip()})
+
+
+def _budget_active(result):
+    """Whether a resume result shows a budget that is not cleared."""
+    return any(
+        isinstance(result.get(name), dict) and result[name].get("state") != "cleared"
+        for name in BUDGET_PROJECTIONS
     )
-    if reset:
-        local = datetime.fromisoformat(reset).astimezone(schedule_zone())
-        clock = local.strftime("%I:%M" if local.minute else "%I").lstrip("0")
-        return f"out of usage until {clock}{'am' if local.hour < 12 else 'pm'}"
-    return "out of usage; no reset time available"
 
 
 def _lacks_full_toolset(metadata):
@@ -323,14 +319,14 @@ async def negotiate(client):
     info = await client.call(
         "hello",
         protocol_version="1.2",
-        features=(*required, ABORT_EXPECTED, *LEGACY_BUDGET_FEATURES),
+        features=(*required, ABORT_EXPECTED),
     )
     upgrade = info.get("storage_upgrade")
-    if isinstance(upgrade, dict) and TOOL_TIMING in (
+    if isinstance(upgrade, dict) and set(required).intersection(
         upgrade.get("unavailable_features") or ()
     ):
         raise Unavailable(
-            "engine home needs a storage-format advance for tool timing",
+            "engine home needs a storage-format advance for required features",
             "protocol_mismatch",
         )
     client.check_hello(info, required)
@@ -457,6 +453,10 @@ class MainThreadRunner:
         self._memory = memory
         self._client = None
         self.last_reconnect_at = None
+        # Root budget clear (cleared, none, failed) and relay sender sync
+        # (set, refused) of the last attachment; None before one.
+        self.budget = None
+        self.relay_senders = None
         self.tools = tools
         self.revision = revision
         self.lock = asyncio.Lock()
@@ -503,6 +503,11 @@ class MainThreadRunner:
             "protocol_version": "1.2" if connected else None,
             "capabilities": client.capabilities if connected else [],
             "last_reconnect_at": self.last_reconnect_at,
+            "budget": self.budget,
+            "relay_senders": {
+                "configured": len(relay_senders()),
+                "state": self.relay_senders,
+            },
             "connected": connected,
         }
 
@@ -727,8 +732,9 @@ class MainThreadRunner:
     async def _run_bound(self, client, stop):
         """Serve one attachment; True when the main thread moved to a new root."""
         self._live_turn = None
-        session, restricted = await self._create_or_resume(client)
+        session, restricted, attached = await self._create_or_resume(client)
         self._client = client
+        await self._clear_budget(client, session, attached)
         settings_synced = False
         self.wake.clear()
         stream = None
@@ -843,31 +849,37 @@ class MainThreadRunner:
                 target,
                 provider,
             )
-        return await self._sync_relay_authority(client, session, current)
+        return await self._sync_relay_senders(client, session, current)
 
-    @staticmethod
-    async def _sync_relay_authority(client, session, current):
-        """Let every enrolled relay agent assign work to the main thread.
+    async def _sync_relay_senders(self, client, session, current):
+        """Trust exactly the configured relay senders (ZETA-559).
 
-        zeta keeps the authority in the root's session metadata, so a resumed
-        root that has it costs no call; a new root starts information-only and
-        is authorized here. The setter needs an idle session.
+        zeta keeps the set in the root's session metadata, so an equal set
+        costs no call. The setter is standalone and needs an idle root.
         """
-        if current.get("relay_authority") == RELAY_AUTHORITY:
+        wanted = relay_senders()
+        if current.get("relay_assignment_senders") == wanted:
+            self.relay_senders = "set"
             return True
         try:
-            result = await client.call(
-                "slash_run", session_id=session, text="/relay-authority on"
+            applied = await client.call(
+                "set_settings", session_id=session, relay_assignment_senders=wanted
             )
         except Rejected as exc:
             if exc.code == -32004:
                 return False  # A notification turn won the idle race; replay it.
-            raise
-        if result != {"kind": "output", "text": f"relay authority: {RELAY_AUTHORITY}"}:
-            # Relay stays information-only; the next attachment tries again.
-            _LOG.warning("main thread relay authority was not enabled")
+            if exc.code != -32602:
+                raise
+            # An invalid configured address: the stored set stays as it was.
+            _LOG.warning("main thread relay senders refused")
+            self.relay_senders = "refused"
             return True
-        _LOG.info("main thread relay authority: %s", RELAY_AUTHORITY)
+        if applied.get("relay_assignment_senders") != wanted:
+            raise ThreadInvariant("invalid relay senders result")
+        if isinstance(applied.get("warning"), str):
+            _LOG.warning("main thread relay senders: legacy relay trust was revoked")
+        _LOG.info("main thread relay senders: %d", len(wanted))
+        self.relay_senders = "set"
         return True
 
     @asynccontextmanager
@@ -902,16 +914,6 @@ class MainThreadRunner:
             )
             self._live_turn = turn if owned and isinstance(turn, str) else None
         elif event in ("agent_end", "error", "turn_aborted"):
-            error = frame.get("error")
-            if (
-                self._live_turn
-                and event == "error"
-                and isinstance(error, dict)
-                and error.get("code") == "session_tree_budget_exhausted"
-            ):
-                self._usage_limits[self._live_turn] = UsageLimit(
-                    _legacy_usage_notice(data), None
-                )
             self._live_turn = None
         elif event == "account_limit" and self._live_turn and isinstance(data, dict):
             alternative = data.get("alternative")
@@ -987,7 +989,55 @@ class MainThreadRunner:
             await self.thread.bind_session(operation, identity)
         if not session:
             client.observe_frame = lambda frame: self._observe_limit(identity, frame)
-        return identity, restricted
+        return identity, restricted, result
+
+    async def _clear_budget(self, client, session, attached):
+        """Clear a session-tree budget zeta still keeps on the root (ZETA-577).
+
+        The hosted agent has no limits of its own. One operation id per root
+        is committed before the call; a retry reuses it (zeta returns the
+        first result with duplicate true), and a new id is never used.
+        """
+        stored = await self.thread.budget_clear(session)
+        if stored and stored["cleared_at"]:
+            self.budget = "cleared"
+            return
+        if not _budget_active(attached):
+            self.budget = "cleared" if stored else "none"
+            return
+        operation = await self.thread.begin_budget_clear(session)
+        try:
+            result = await client.call(
+                "session_tree_budget_set",
+                session_id=session,
+                operation_id=operation,
+                budget=None,
+            )
+        except Rejected as exc:
+            if (exc.code, exc.safe_code) == (
+                -32005,
+                "session_tree_budget_not_configured",
+            ):
+                await self.thread.finish_budget_clear(session)
+                self.budget = "none"
+                return
+            # The budget stays; the next attachment retries with the same id.
+            _LOG.warning(
+                "main thread budget clear refused code=%s reason=%s",
+                exc.code,
+                exc.safe_code,
+            )
+            self.budget = "failed"
+            return
+        if result.get("session_id") != session or result.get("state") != "cleared":
+            _LOG.warning("main thread budget clear returned an unexpected state")
+            self.budget = "failed"
+            return
+        await self.thread.finish_budget_clear(session)
+        self.budget = "cleared"
+        _LOG.info(
+            "main thread budget cleared duplicate=%s", result.get("duplicate") is True
+        )
 
     async def enqueue(self, event):
         receipt = await self.thread.enqueue(event)

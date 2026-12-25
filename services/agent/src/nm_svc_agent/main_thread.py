@@ -440,6 +440,13 @@ _SCHEMA = (
     )""",
     """CREATE INDEX IF NOT EXISTS memory_compactions_ended
         ON memory_compactions(ended_at, id)""",
+    # One zeta session-tree budget clear per root (ZETA-577): the operation id
+    # is stored before the call, so a retry after a crash reuses it.
+    """CREATE TABLE IF NOT EXISTS main_thread_budget_clears (
+        session_id TEXT PRIMARY KEY,
+        operation_id TEXT NOT NULL UNIQUE,
+        cleared_at TEXT
+    )""",
 )
 
 COMPACTION_RETENTION = timedelta(days=90)
@@ -1148,6 +1155,45 @@ class MainThread:
                 raise ThreadInvariant("main root binding changed")
 
         await self._db(write, write=True)
+
+    async def budget_clear(self, session_id):
+        """The root's stored budget clear: operation_id and cleared_at, or None."""
+
+        def read(db):
+            row = db.execute(
+                """SELECT operation_id, cleared_at FROM main_thread_budget_clears
+                WHERE session_id=?""",
+                (session_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._db(read)
+
+    async def begin_budget_clear(self, session_id):
+        """The root's one budget clear operation id, committed before use."""
+
+        def write(db):
+            db.execute(
+                """INSERT OR IGNORE INTO main_thread_budget_clears
+                (session_id, operation_id) VALUES (?,?)""",
+                (session_id, uuid4().hex),
+            )
+            return db.execute(
+                "SELECT operation_id FROM main_thread_budget_clears WHERE session_id=?",
+                (session_id,),
+            ).fetchone()[0]
+
+        return await self._db(write, write=True)
+
+    async def finish_budget_clear(self, session_id):
+        await self._db(
+            lambda db: db.execute(
+                """UPDATE main_thread_budget_clears SET cleared_at=?
+                WHERE session_id=? AND cleared_at IS NULL""",
+                (utc_now(), session_id),
+            ),
+            write=True,
+        )
 
     async def retire_operation(self, operation_id):
         """Use a new root operation id once a created root was refused unbound."""

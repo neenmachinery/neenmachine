@@ -126,7 +126,9 @@ def _service(repo, step, value, *, timeout):
 
 
 # Storage writer epoch for zeta.rev. A pin that changes it must review rollout.
-STORAGE_EPOCH = 20
+STORAGE_EPOCH = 23
+# The oldest home epoch the pin advances in one offline step (rehearsed 20->23).
+ADVANCE_FROM = 20
 _STORAGE_HINT = "keep agent stopped and inspect or restore the complete zeta home"
 
 
@@ -183,7 +185,7 @@ def _check_storage(repo, home):
         if first_entry is None:
             return
         raise ValueError(f"missing {manifest} in a nonempty home; {_STORAGE_HINT}")
-    if epoch == STORAGE_EPOCH - 1:
+    if ADVANCE_FROM <= epoch < STORAGE_EPOCH:
         executable = _pinned_release(repo) / ".venv/bin/zeta"
         raise ValueError(
             f"{home} is at epoch {epoch}; stop agent and agent-zeta with bin/nm down agent, "

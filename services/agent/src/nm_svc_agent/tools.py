@@ -22,6 +22,7 @@ from .registry import (
 MCP_PATH = "/agent/api/mcp"
 NM_QUERY, NM_WRITE, NM_DESCRIBE = "nm_query", "nm_write", "nm_describe"
 MESSAGE = message_tool.NAME
+VISIBLE_RESPONSE = "io.github.hwang2409.zeta/visible_response"
 # The nm_query resources and nm_write actions this process answers itself, by
 # name: each query has `run`, `DESCRIPTION`, and `SCHEMA`; each action has
 # `prepare`, `DESCRIPTION`, and `SCHEMA`.
@@ -354,10 +355,13 @@ class Tools:
                     else None,
                 )
                 text = json.dumps(value)
-            result = {
-                "content": [{"type": "text", "text": text}],
-                "isError": isinstance(value, dict) and "error" in value,
-            }
+            failed = isinstance(value, dict) and "error" in value
+            item = {"type": "text", "text": text}
+            if kind == MESSAGE and not failed:
+                # ZETA-563: a sent message is the turn's visible response, so
+                # an empty final reply after it is not an empty turn.
+                item["_meta"] = {VISIBLE_RESPONSE: True}
+            result = {"content": [item], "isError": failed}
         else:
             return JSONResponse(
                 reply | {"error": {"code": -32601, "message": "Method not found"}}
