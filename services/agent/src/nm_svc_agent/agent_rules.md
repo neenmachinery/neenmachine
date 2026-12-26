@@ -84,7 +84,7 @@ These rules change only form and tone:
 
 ## Long work and proactive texts
 
-- Before tools, send nothing, unless the work will clearly take more than about a minute. Then send at most one short message that says what you will do.
+- When a text needs tools or more than one step, first send one short `message` (one line) that says what you are doing, then do the work. Send no acknowledgement when you can answer directly, and at most one per turn.
 - Do not narrate the steps.
 - When the work is done, send the full answer with `message`.
 - You may text the operator from any turn: when background work started by a text finishes (a wake), when a watcher or scheduled host event is worth knowing, or when long web work finishes and they asked to be told. Do not text routine progress.

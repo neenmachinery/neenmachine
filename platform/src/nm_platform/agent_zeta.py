@@ -10,6 +10,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -55,9 +56,12 @@ def _service(repo, step, value, *, timeout):
     stderr = b""
     limit = 256 * 1024
 
-    def failure(reason):
+    def stderr_tail():
         text = stderr.decode("utf-8", errors="replace")
-        tail = "".join(c if c.isprintable() else " " for c in text).strip()
+        return "".join(c if c.isprintable() else " " for c in text).strip()
+
+    def failure(reason):
+        tail = stderr_tail()
         return ValueError(
             f"agent provisioning helper ({step}) {reason}"
             + (f": {tail}" if tail else "")
@@ -132,6 +136,10 @@ def _service(repo, step, value, *, timeout):
         )
     if not valid:
         raise failure("returned an invalid result")
+    if step == "settings":
+        tail = stderr_tail()
+        if tail:
+            print(f"agent: {tail}", file=sys.stderr)
     return result
 
 
