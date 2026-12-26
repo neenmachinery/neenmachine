@@ -442,6 +442,8 @@ export type ImprovementPrFacts = {
 export type ImprovementMemoryFacts = { entry_id: string; revision: string | null }
 export type ImprovementLibraryFacts = {
   installed_revision: string | null; activation_scope: string | null; rollback_command: string | null
+  // prompt only: whether the resident session loaded the latest change
+  activation: 'pending' | 'active' | 'failed' | null
 }
 export type ImprovementTransition = {
   id: number; proposal_revision: number; actor: ImprovementTransitionActor
@@ -514,6 +516,7 @@ const isPrFacts = (row: any): row is ImprovementPrFacts => !!row && nullableCoun
 const isMemoryFacts = (row: any): row is ImprovementMemoryFacts => text(row?.entry_id) && nullableText(row.revision)
 const isLibraryFacts = (row: any): row is ImprovementLibraryFacts => !!row && nullableText(row.installed_revision)
   && nullableText(row.activation_scope) && nullableText(row.rollback_command)
+  && (row.activation === null || ['pending', 'active', 'failed'].includes(row.activation))
 const isTransition = (row: any): row is ImprovementTransition => count(row?.id) && count(row.proposal_revision)
   && improvementTransitionActors.includes(row.actor) && nullableText(row.operator_event_id)
   && nullableText(row.from_state) && text(row.to_state)

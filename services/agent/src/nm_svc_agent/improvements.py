@@ -4528,7 +4528,7 @@ async def _library_exclusive(proposal_db_id: int, run) -> dict[str, object]:
         return {
             "error": "outcome_unknown",
             "read_after": "improvement.get",
-            "detail": "a change to this skill or role brief is already running; read improvement.get after it ends.",
+            "detail": "a change to this item is already running; read improvement.get after it ends.",
         }
     _LIBRARY_IN_FLIGHT.add(proposal_db_id)
     try:
@@ -4606,7 +4606,7 @@ async def _verify_live_library_target(
         outcome="needs_revision",
         result="stale",
         error_code="conflict",
-        detail="The skill or role brief changed since this proposal was drafted; review a new revision.",
+        detail="The target changed since this proposal was drafted; review a new revision.",
         target_revision_after=item.revision if item is not None else None,
     )
     if plan.operation == "create":
@@ -4718,7 +4718,7 @@ def _map_library_write_outcome(
                 outcome="needs_revision",
                 result="stale",
                 error_code="conflict",
-                detail="The skill or role brief changed before the write; review a new revision.",
+                detail="The target changed before the write; review a new revision.",
             )
         if code in (
             "library_busy",
@@ -5228,7 +5228,7 @@ async def _run_rollback(claim, library, active_event, emit_activity, at):
         if side == "other":
             return reply(
                 "outcome_unknown",
-                "the rollback outcome is still unknown; inspect the skill or role brief.",
+                "the rollback outcome is still unknown; inspect the target.",
             )
     else:
         from .zeta_client import Problem
@@ -5246,7 +5246,7 @@ async def _run_rollback(claim, library, active_event, emit_activity, at):
             # Not the exact applied bytes (changed or removed).
             return reply(
                 "conflict",
-                "the installed skill or role brief is not the applied revision; nothing was changed.",
+                "the installed target is not the applied revision; nothing was changed.",
             )
         try:
             expected = await asyncio.to_thread(
@@ -5300,7 +5300,7 @@ async def _settle_rollback(
         "done": "Rolled back to the exact saved before state via zeta serve.",
         "stale": "The installed item changed before the rollback write; nothing was changed.",
         "failed": "zeta refused the rollback or it made no change; nothing was changed.",
-        "unknown": "Rollback outcome unknown; inspect the skill or role brief before retrying.",
+        "unknown": "Rollback outcome unknown; inspect the target before retrying.",
     }
     try:
         receipt, activity = await asyncio.to_thread(
@@ -5529,7 +5529,7 @@ async def activate_prompt(
             if not active:
                 return None
     except Rejected as exc:
-        if exc.code == -32005:
+        if exc.safe_code == "home_instruction_not_applicable":
             active = False  # home_instruction_not_applicable: a custom prompt recipe
         else:
             # refresh busy (a turn or wake), no owned session, or the lock:

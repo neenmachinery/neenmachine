@@ -29,7 +29,6 @@ from nm_svc_agent.improvement_tools import ACTIONS
 from nm_svc_agent.main_api import router
 from nm_svc_agent.tools import MCP_PATH, NM_DESCRIBE, NM_WRITE, Tools
 from nm_svc_agent.zeta_client import Client, Rejected, Unavailable
-from nm_svc_agent.zeta_library import ZetaLibrary
 from test_native_agent_imessage import setup, within
 from test_native_agent_improvement_approval import (
     _seed_memory_proposal,
@@ -899,7 +898,7 @@ def _web_app(service):
     app = FastAPI()
     app.include_router(router)
     app.state.main_thread = service
-    app.state.library = ZetaLibrary("/nonexistent/zeta.sock")
+    app.state.library = service.runner.library  # as app.py wires it
     return app
 
 
