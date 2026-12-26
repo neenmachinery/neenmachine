@@ -7,7 +7,8 @@ import { useLazyModule } from '../intentPrefetch'
 import { actsOnOnePress } from '../onePress'
 import { useUrlParams } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
-import { loadPanels, type Panel, panelOf, panels } from './agentPanels'
+import { AgentMemoryHeader } from './AgentMemoryHeader'
+import { hostPanels, loadPanels, type Panel, panelOf, panels } from './agentPanels'
 import { type BlockKind, readReasoning, readStep, type SearchHit, searchMain } from './agentMainApi'
 import { MainQueue } from './MainQueue'
 import { AgentTranscript, scrollColumn } from './AgentTranscript'
@@ -182,8 +183,11 @@ function PanelView({ panel, onClose }: { panel: Panel; onClose: () => void }) {
   const { module, failed, retry } = useLazyModule(loadPanels)
   if (module) return <module.AgentPanel panel={panel} onClose={onClose} />
   const label = panels.find((row) => row.panel === panel)!.label
-  return failed ? <div className={stateColumn}><Note role="alert">cannot load {label}. check the connection, then retry.{' '}
-    <Button onClick={retry}>retry</Button></Note></div> : <ThreadState message={`loading ${label}…`} />
+  return <>
+    {panel === 'memory' && <AgentMemoryHeader />}
+    {failed ? <div className={stateColumn}><Note role="alert">cannot load {label}. check the connection, then retry.{' '}
+      <Button onClick={retry}>retry</Button></Note></div> : <ThreadState message={`loading ${label}…`} />}
+  </>
 }
 
 // A held Enter or Space repeats its keydown; on a queue control each repeat would act on whatever has focus
@@ -239,6 +243,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   // The panel views load once the thread's first read has settled, so they never compete with it.
   const settled = conversation || !!thread.loadError
   useEffect(() => { if (!compact && settled) loadPanels().catch(() => {}) }, [compact, settled])
+  useEffect(() => compact ? undefined : hostPanels(), [compact])
   const empty = conversation && !thread.messages.length && !thread.live.length && !thread.partial
   // Compact/phone views fold the queue into one summary row and keep its slot while loaded so the composer does not shift.
   const waiting = queue.filter((item) => item.event_id !== active?.event_id).length

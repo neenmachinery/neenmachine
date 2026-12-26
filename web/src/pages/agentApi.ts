@@ -134,13 +134,14 @@ export function readAccounts(signal: AbortSignal) {
 }
 
 // The /agent loader starts the first accounts read beside the page chunk; the account control that mounts next takes it
-// instead of reading again. None starts while a control is mounted (it reads for itself), and an aborted navigation
-// drops its read.
+// instead of reading again. None starts while a control is mounted (it reads for itself). A newer navigation replaces
+// an unclaimed read, and an aborted one drops its read, so a held read is never older than the navigation that shows it.
 type Preloaded = { promise: Promise<Accounts>; abort: AbortController }
 let preloaded: Preloaded | undefined
 let holders = 0
 export function preloadAccounts(signal: AbortSignal) {
-  if (holders || preloaded || signal.aborted) return
+  if (holders || signal.aborted) return
+  preloaded?.abort.abort()
   const abort = new AbortController()
   const entry: Preloaded = { promise: readAccounts(abort.signal), abort }
   entry.promise.catch(() => {})
@@ -151,11 +152,27 @@ export function preloadAccounts(signal: AbortSignal) {
     abort.abort()
   }, { once: true })
 }
+// A mounted account control's reads. The first one takes the loader's read when it settled for `conversation`; a failed
+// read, one for another conversation, and every later read read fresh.
 export function holdAccounts() {
   holders++
-  const hit = preloaded
+  let held = preloaded
   preloaded = undefined
-  return { hit, release: () => { holders-- } }
+  return {
+    read(conversation: string | null, signal: AbortSignal) {
+      const hit = held
+      held = undefined
+      const fresh = () => readAccounts(signal)
+      if (!hit) return fresh()
+      signal.addEventListener('abort', () => hit.abort.abort(), { once: true })
+      return hit.promise.then((value) => value.resident_conversation_id === conversation ? value : fresh(), fresh)
+    },
+    release() {
+      holders--
+      held?.abort.abort()
+      held = undefined
+    },
+  }
 }
 
 export function changeAccount(action: 'switch' | 'logout' | 'usage/refresh', account?: string) {

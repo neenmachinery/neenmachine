@@ -15,6 +15,7 @@ import {
   type PersonRecord,
   type PersonUpdatePatch,
 } from './agentMainApi'
+import type { MemoryView } from './agentPanels'
 
 export const MAX_DISPLAY_NAME_CHARS = 120
 export const MAX_DISPLAY_NAME_BYTES = 360
@@ -39,16 +40,6 @@ export const MONTH_LONG = [
 
 export const RETAINED_STORES_SUMMARY =
   'zeta saved memory entries and version history, conversation transcripts, sent message outbox rows, activity traces, and older SQLite backups'
-
-export type MemoryView = 'saved' | 'people' | 'pipeline'
-
-export function parseMemoryView(params: URLSearchParams): MemoryView {
-  const requested = params.get('memory')
-  const viewParam = params.get('view')
-  if (requested === 'people' || viewParam === 'people') return 'people'
-  if (requested === 'pipeline' || requested === 'log' || requested === 'prompt' || viewParam === 'pipeline') return 'pipeline'
-  return 'saved'
-}
 
 export function memoryUrl(options: {
   view: MemoryView

@@ -5,7 +5,7 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useId, useMemo,
 import { useNavigate, useNavigationType } from 'react-router'
 import { Dialog, openDialog } from '../Dialog'
 import { Ago } from '../Time'
-import { Button, focusLanding, Glyph, Meter, Note, PageHeader, SearchField, Segmented, StateMessage } from '../ui'
+import { Button, focusLanding, Glyph, Meter, Note, SearchField, Segmented, StateMessage } from '../ui'
 import { useUrlParams } from '../urlParams'
 import { useRead } from './AgentHistory'
 import { AgentCompactions } from './AgentCompactions'
@@ -20,7 +20,9 @@ import {
   readMemoryLog, readMemoryPrompt, readMemoryVersion,
 } from './agentMainApi'
 import { AgentPeople } from './AgentPeople'
-import { type MemoryView, memoryUrl, parseMemoryView } from './agentPeopleLogic'
+import { AgentMemoryHeader } from './AgentMemoryHeader'
+import { type MemoryView, parseMemoryView } from './agentPanels'
+import { memoryUrl } from './agentPeopleLogic'
 
 const views: { value: MemoryView; label: string }[] = [
   { value: 'saved', label: 'saved' },
@@ -1168,11 +1170,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
   const undoSummary = undoing ? versionSummary(undoing) : ''
 
   return <section ref={sectionRef} className="flex min-h-0 flex-1 flex-col" aria-label="memory">
-    <title>{view === 'people' ? 'people · memory · main agent · neenmachine' : 'memory · main agent · neenmachine'}</title>
-    <div className="mb-2 shrink-0 max-[700px]:px-gutter">
-      <PageHeader title="memory" description="what the agent saves about you on this host."
-        action={<Button className="max-[700px]:min-h-target-coarse" onClick={() => navigate('/agent')}>back to main agent</Button>} />
-    </div>
+    <AgentMemoryHeader />
     <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-line-soft bg-toolbar px-gutter py-1.5 max-[700px]:[&_.segmented_label>span]:hidden">
       <Segmented label="memory view" name="agent-memory-view" value={view} options={views} onChange={switchView} />
       {showSearch && <div className="flex min-w-0 flex-1 items-center justify-end gap-x-3 max-[700px]:min-w-[10rem] max-[700px]:has-[input:not(:placeholder-shown)]:basis-full">
