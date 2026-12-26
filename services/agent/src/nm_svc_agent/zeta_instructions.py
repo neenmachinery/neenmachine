@@ -176,7 +176,15 @@ class ZetaInstructions:
         _check(kind, name)
         try:
             check_learned(learned)
-        except OverlayError:
+        except OverlayError as exc:
+            if exc.code == "malformed":
+                # Never normalize here: the caller's revision must name the
+                # exact bytes written.
+                raise _problem(
+                    422,
+                    "invalid_library_target",
+                    "the learned text must end in exactly one newline.",
+                ) from None
             raise _problem(
                 422, "protected_rules", "the prompt change would touch protected rules."
             ) from None
@@ -199,8 +207,7 @@ class ZetaInstructions:
             ):
                 # Not the bytes sent: only a read can tell what is installed.
                 raise ValueError("home instruction write stored other bytes")
-        written = split_overlay(document)[1]
-        return revision_of(written) if written else None
+        return revision_of(learned) if learned else None
 
     async def delete(self, kind, name, *, revision) -> None:
         """Empty the learned part; the file itself always stays."""

@@ -78,7 +78,9 @@ def test_split_refuses_malformed(document):
         "  # Channels\n",
         "# My own section\n",
         "#\n",
-        "x" * (MAX_LEARNED_BYTES + 1),
+        "#\tTabbed section\n",
+        "My own section\n===\n",
+        "x" * MAX_LEARNED_BYTES + "\n",
         "- token [secret omitted]\n",
     ],
     ids=[
@@ -87,6 +89,8 @@ def test_split_refuses_malformed(document):
         "indented-marker",
         "heading",
         "bare-heading",
+        "tab-heading",
+        "setext-heading",
         "size",
         "redaction",
     ],
@@ -97,9 +101,19 @@ def test_check_learned_refuses(learned):
     assert caught.value.code == "protected"
 
 
+@pytest.mark.parametrize("learned", ["- rule", "- rule\n\n", "\n"])
+def test_check_learned_refuses_text_the_write_would_normalize(learned):
+    with pytest.raises(OverlayError) as caught:
+        check_learned(learned)
+    assert caught.value.code == "malformed"
+    assert "one newline" in str(caught.value)
+
+
 def test_check_learned_allows_ordinary_rules_and_subheadings():
     check_learned("")
     check_learned("## Replies\n- Answer briefly.\n- Use #channels in prose.\n")
+    check_learned("Replies\n---\n- a = b\n")
+    check_learned("x" * (MAX_LEARNED_BYTES - 1) + "\n")
 
 
 @pytest.mark.parametrize("capture", [False, True])

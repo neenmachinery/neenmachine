@@ -470,10 +470,14 @@ def _merge_instructions(path, base, replace):
             if OVERLAY_SENTINEL in text:
                 learned = split_overlay(text)[1]
                 check_learned(learned)
-        except UnicodeDecodeError, OverlayError:
+        except (UnicodeDecodeError, OverlayError) as exc:
+            reason = (
+                str(exc) if isinstance(exc, OverlayError) else "the file is not UTF-8"
+            )
             raise ValueError(
-                "zeta AGENTS.md has a malformed learned part; roll back the "
-                "prompt change in /agent or fix the file, then retry"
+                f"$NM_DATA_DIR/agent/zeta/AGENTS.md: {reason}. fix or remove the "
+                f"learned part below the line {OVERLAY_SENTINEL} by hand, then "
+                "rerun bin/nm up agent"
             ) from None
     written = compose_overlay(base, learned).encode()
     replace(path, written)

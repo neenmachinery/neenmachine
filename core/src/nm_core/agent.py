@@ -1,5 +1,6 @@
 """Native agent configuration shared by the platform and service."""
 
+import re
 from pathlib import Path
 
 ACCOUNT_PROVIDERS = {"claude": "anthropic", "codex": "codex"}
@@ -138,14 +139,22 @@ class OverlayError(ValueError):
         self.code = code
 
 
-def _normal_learned(learned):
+def normalize_learned(learned):
+    """The only learned text a document can hold: empty, or ending in
+    exactly one newline. `check_learned` refuses anything else."""
     return learned.rstrip("\n") + "\n" if learned.strip("\n") else ""
+
+
+# An ATX top-level heading (`#` then space, tab, or end) or a setext top-level
+# underline (`===`): either would open a section beside the base's.
+_TOP_HEADING = re.compile(r" *#(?:[ \t].*)?")
+_SETEXT_UNDERLINE = re.compile(r" *=+[ \t]*")
 
 
 def compose_overlay(base, learned):
     """The whole `AGENTS.md`: `base`, the sentinel and header, then `learned`
     (empty, or ending in exactly one newline)."""
-    return base.rstrip("\n") + _OVERLAY_SEPARATOR + _normal_learned(learned)
+    return base.rstrip("\n") + _OVERLAY_SEPARATOR + normalize_learned(learned)
 
 
 def split_overlay(document):
@@ -157,7 +166,7 @@ def split_overlay(document):
     if (
         not head.strip()
         or head != head.rstrip("\n")
-        or learned != _normal_learned(learned)
+        or learned != normalize_learned(learned)
     ):
         raise OverlayError("malformed", "the prompt file has no single learned part")
     return head + "\n", learned
@@ -171,21 +180,25 @@ def check_base(base):
 
 
 def check_learned(learned):
-    """The learned part cannot impersonate or replace a base section."""
-    if (
-        OVERLAY_SENTINEL in learned
-        or REDACTION_MARKER in learned
-        or len(learned.encode("utf-8")) > MAX_LEARNED_BYTES
-    ):
-        raise OverlayError("protected", "the learned part is not allowed")
+    """The learned part is written exactly as given and cannot impersonate or
+    replace a base section. The message names the rule it breaks."""
+    if learned != normalize_learned(learned):
+        raise OverlayError(
+            "malformed", "the learned part must end in exactly one newline"
+        )
+    if len(learned.encode("utf-8")) > MAX_LEARNED_BYTES:
+        raise OverlayError(
+            "protected", f"the learned part is over {MAX_LEARNED_BYTES} bytes"
+        )
+    if OVERLAY_SENTINEL in learned or REDACTION_MARKER in learned:
+        raise OverlayError(
+            "protected", "the learned part holds the sentinel or a redaction marker"
+        )
     for line in learned.split("\n"):
-        heading = line.lstrip(" ")
-        if (
-            line.strip() in PROTECTED_MARKERS
-            or heading == "#"
-            or heading.startswith("# ")
-        ):
-            raise OverlayError("protected", "the learned part touches protected rules")
+        if line.strip() in PROTECTED_MARKERS:
+            raise OverlayError("protected", "the learned part holds a protected rule")
+        if _TOP_HEADING.fullmatch(line) or _SETEXT_UNDERLINE.fullmatch(line):
+            raise OverlayError("protected", "the learned part has a top-level heading")
 
 
 # NM-260: the engine's MCP servers. `nm` is provisioning's own server: the

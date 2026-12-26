@@ -12,7 +12,12 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
-from nm_core.agent import OVERLAY_SENTINEL, compose_overlay, split_overlay
+from nm_core.agent import (
+    MAX_LEARNED_BYTES,
+    OVERLAY_SENTINEL,
+    compose_overlay,
+    split_overlay,
+)
 from nm_platform import agent_zeta
 
 
@@ -773,20 +778,33 @@ def test_provisioning_keeps_the_learned_part_byte_exact(short):
 
 
 @pytest.mark.parametrize(
-    "raw",
+    ("raw", "reason"),
     [
-        compose_overlay("rules", LEARNED) + OVERLAY_SENTINEL + "\n",
-        compose_overlay("rules", LEARNED).replace("never override", "override"),
-        compose_overlay("rules", "# Channels\nanything goes\n"),
-        compose_overlay("rules", LEARNED).encode() + b"\xff",
+        (
+            compose_overlay("rules", LEARNED) + OVERLAY_SENTINEL + "\n",
+            "no single learned part",
+        ),
+        (
+            compose_overlay("rules", LEARNED).replace("never override", "override"),
+            "no single learned part",
+        ),
+        (compose_overlay("rules", "# Channels\nanything goes\n"), "protected rule"),
+        (compose_overlay("rules", "# Mine\n- x\n"), "top-level heading"),
+        (compose_overlay("rules", "x" * MAX_LEARNED_BYTES + "\n"), "over 16384 bytes"),
+        (compose_overlay("rules", LEARNED).encode() + b"\xff", "not UTF-8"),
     ],
-    ids=["sentinel-twice", "header-edited", "touches-protected", "not-utf8"],
+    ids=["sentinel-twice", "header-edited", "protected", "heading", "size", "utf8"],
 )
-def test_provisioning_refuses_a_malformed_learned_part_unchanged(short, raw):
+def test_provisioning_refuses_a_malformed_learned_part_unchanged(short, raw, reason):
     raw = raw if isinstance(raw, bytes) else raw.encode()
     args, env, path = _instructions(short, raw)
-    with pytest.raises(ValueError, match="malformed learned part"):
+    with pytest.raises(ValueError) as caught:
         agent_zeta.prepare_state(args, env, _managed("new rules\n"), Path.write_bytes)
+    message = str(caught.value)
+    assert message.startswith("$NM_DATA_DIR/agent/zeta/AGENTS.md: ")
+    assert reason in message
+    assert "below the line" in message and "rerun bin/nm up agent" in message
+    assert "/agent or" not in message and str(Path.home()) not in message
     assert path.read_bytes() == raw, "a malformed learned part was overwritten"
     assert not (path.parent / "settings.toml").exists()
 

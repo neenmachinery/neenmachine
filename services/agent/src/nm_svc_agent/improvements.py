@@ -3188,7 +3188,14 @@ def _validate_prompt_documents(target_name, before, after) -> None:
     try:
         for document in (before or "", after):
             check_learned(document)
-    except OverlayError:
+    except OverlayError as exc:
+        if exc.code == "malformed":
+            # Stored bytes are the written bytes: the plan's after_revision
+            # must name exactly what lands in the file.
+            raise ImprovementError(
+                "invalid_library_target",
+                "the learned text must end in exactly one newline",
+            ) from None
         raise ImprovementError(
             "protected_rules", "prompt change would touch protected rules"
         ) from None

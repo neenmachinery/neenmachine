@@ -15,7 +15,12 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from nm_core.agent import FEATURES, HOME_INSTRUCTION_FEATURES, compose_overlay
+from nm_core.agent import (
+    FEATURES,
+    HOME_INSTRUCTION_FEATURES,
+    MAX_LEARNED_BYTES,
+    compose_overlay,
+)
 from nm_svc_agent import automations, improvements
 from nm_svc_agent.zeta_client import Client, Rejected
 from test_native_agent_imessage import setup, within
@@ -230,6 +235,41 @@ def test_learned_part_touching_protected_rules_refuses_before_write(monkeypatch,
         assert res["error"] == "protected_rules", res
         assert zeta.writes() == []
         assert zeta.learned == BEFORE
+
+    asyncio.run(within(run()))
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        "- rule",
+        "- rule\n\n",
+        "x" * (MAX_LEARNED_BYTES - 1) + "\n",  # exactly the limit: allowed
+        "x" * MAX_LEARNED_BYTES,  # one newline short: 16385 bytes written
+    ],
+    ids=["no-newline", "two-newlines", "at-limit", "limit-without-newline"],
+)
+def test_learned_text_is_written_exactly_as_stored_or_refused(monkeypatch, after):
+    """The stored after_document is the exact learned part written: a text
+    the write would normalize is refused before any write, never applied
+    live under a revision the proposal cannot reconcile."""
+    zeta = FakeHome(BEFORE)
+    _bind(monkeypatch, zeta)
+    normal = after == after.rstrip("\n") + "\n"
+
+    async def run():
+        main, service, *_ = await setup()
+        _seed_prompt(after=after)
+        res = await _approve(main, service)
+        if normal:
+            assert res["state"] == "applied", res
+            assert res["target_revision_after"] == sha(after)
+            assert zeta.learned == after
+        else:
+            assert res["error"] == "invalid_library_target", res
+            assert zeta.writes() == [], "a normalized text was written live"
+            assert zeta.learned == BEFORE
+            assert improvements.get_proposal("IMP-001")["state"] != "applied"
 
     asyncio.run(within(run()))
 
@@ -534,3 +574,108 @@ def test_startup_releases_held_prompt_proposals_once_for_a_new_draft():
         t for t in detail["transitions"] if t["from_state"] == "blocked_engine_feature"
     ]
     assert len(released) == 1 and released[0]["result"] == "stale"
+
+
+async def _until(condition):
+    for _ in range(500):
+        if condition():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition not met")
+
+
+def test_config_changed_frames_on_the_resident_stream_are_inert(tmp_path):
+    """A refresh makes zeta emit `config_changed` on the session stream. While
+    idle it only wakes a replay; during a turn it is not a turn start, a
+    terminal, a transcript row, or an abort proof."""
+    from nm_svc_agent.main_thread import MainThread
+    from test_native_agent_main_runner import (
+        MainPeer,
+        _watch_idle,
+        main_reply,
+        open_root,
+        run_peer,
+        runner_for,
+    )
+    from test_native_agent_main_thread import inbound
+
+    def changed(peer):
+        return peer.push_live(
+            "config_changed",
+            data={
+                "changes": {"home_instruction": {"active_revision": sha("x")}},
+                "message": "home instructions refreshed",
+            },
+        )
+
+    def transcript():
+        return rows("SELECT role, text FROM messages")
+
+    async def test(peer, path):
+        peer.optional = list(HOME_INSTRUCTION_FEATURES[:2])
+        peer.texts = False
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        runner = runner_for(main, path)
+        idle = _watch_idle(runner)
+        seen = set()  # seqs of config_changed live frames the runner read
+        observe = runner._observe_live
+
+        async def observing(session, frame):
+            if frame.get("event") == "config_changed":
+                seen.add(frame["seq"])
+            return await observe(session, frame)
+
+        runner._observe_live = observing
+        stop = asyncio.Event()
+        task = asyncio.create_task(runner.run(stop))
+        try:
+            await within(runner.attached.wait())
+            await within(idle.wait())
+            before = (transcript(), list(peer.sends))
+
+            idle.clear()
+            await changed(peer)
+            await within(idle.wait())
+            assert seen, "the runner never read the idle frame"
+            assert (transcript(), peer.sends) == before, "idle frame changed state"
+            assert rows("SELECT id FROM main_thread_events") == []
+
+            peer.hold_on_send = True
+            peer.send_hit.clear()
+            event = await main.enqueue(inbound("w1"))
+            runner.wake.set()
+            await within(peer.send_hit.wait())
+
+            def joined_after_send():
+                methods = [m for m, _ in peer.calls]
+                return (
+                    "session_history_and_subscribe"
+                    in methods[len(methods) - methods[::-1].index("send") :]
+                )
+
+            await _until(joined_after_send)  # the turn's own stream
+            seen.clear()
+            await changed(peer)
+            await _until(lambda: bool(seen))  # read during the turn
+            assert rows(
+                "SELECT state FROM main_thread_events WHERE id=?", (event.id,)
+            ) == [{"state": "running"}], "the frame ended the turn"
+            turn = f"delivery-{event.delivery_id}"
+            peer.finish_turn(turn, rows_before_end=[main_reply(turn, "done")])
+            idle.clear()
+            await peer.live_terminal("agent_end")
+            await within(idle.wait())
+            assert rows(
+                "SELECT state FROM main_thread_events WHERE id=?", (event.id,)
+            ) == [{"state": "completed"}]
+            assert peer.sends == [*before[1], event.delivery_id]
+            assert [m for m, _ in peer.calls].count("abort") == 0
+            added = [r for r in transcript() if r not in before[0]]
+            assert sorted(r["role"] for r in added) == ["assistant", "user"]
+        finally:
+            stop.set()
+            runner.wake.set()
+            await within(task)
+
+    run_peer(tmp_path, test, MainPeer)
