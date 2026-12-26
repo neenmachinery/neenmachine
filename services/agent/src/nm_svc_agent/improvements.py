@@ -1435,27 +1435,32 @@ def _derive_memory_facts(
 
 
 def _derive_library_facts(
+    db,
+    proposal_db_id: int,
     target_kind: str,
     public_id: str,
     state: str,
-    transitions: list[dict[str, object]],
 ) -> dict[str, object] | None:
     """Installed revision, activation scope, and rollback command of an
-    applied skill or role proposal (metadata only)."""
+    applied skill or role proposal (metadata only), from its latest apply
+    transition, wherever it falls in the displayed history."""
     if target_kind not in ("skill", "role"):
         return None
-    installed = activation = None
-    for row in transitions:
-        if (
-            row["to_state"] == "applied"
-            and row["result"] == "done"
-            and row["from_state"] != "applied"
-        ):
-            installed = row["target_revision_after"]
-            activation = row["activation_scope"]
+    applied = None
+    if _table_exists(db, "improvement_transitions"):
+        applied = db.execute(
+            """SELECT target_revision_after, activation_scope
+               FROM improvement_transitions
+               WHERE proposal_id = ? AND to_state = 'applied'
+                 AND result = 'done' AND from_state != 'applied'
+               ORDER BY id DESC
+               LIMIT 1""",
+            (proposal_db_id,),
+        ).fetchone()
+    installed = applied["target_revision_after"] if applied is not None else None
     return {
         "installed_revision": installed if state == "applied" else None,
-        "activation_scope": activation,
+        "activation_scope": applied["activation_scope"] if applied else None,
         "rollback_command": f"rollback {public_id}" if state == "applied" else None,
     }
 
@@ -1958,7 +1963,7 @@ def get_proposal(
             "pr": _derive_pr_facts(facts_window),
             "memory": _derive_memory_facts(facts_window),
             "library": _derive_library_facts(
-                rev_row["target_kind"], row["public_id"], row["state"], facts_window
+                db, row["id"], rev_row["target_kind"], row["public_id"], row["state"]
             ),
             "transitions": transitions,
             "transitions_truncated": transitions_truncated,
@@ -4545,11 +4550,15 @@ async def _library_state(claim_plan: _LibraryTargetPlan, library, *, after: bool
     create), or `other`. `after=False` reads it for a rollback, where the sides swap."""
     from .zeta_client import Problem
 
-    plan = claim_plan
     try:
-        item = await library.read(plan.kind, plan.name)
+        item = await library.read(claim_plan.kind, claim_plan.name)
     except Problem:
         return "other", None
+    return _library_side(claim_plan, item, after=after)
+
+
+def _library_side(plan: _LibraryTargetPlan, item, *, after: bool):
+    """Which side of one write a successful home read `item` is on."""
     installed = (
         item is not None
         and _round_trip(item)
@@ -5126,9 +5135,19 @@ async def _run_rollback(claim, library, active_event, emit_activity, at):
                 "the rollback outcome is still unknown; inspect the skill or role brief.",
             )
     else:
-        side, _rev = await _library_state(claim.plan, library, after=False)
+        from .zeta_client import Problem
+
+        try:
+            item = await library.read(claim.plan.kind, claim.plan.name)
+        except Problem as exc:
+            # Unreadable is not changed: nothing is known about the file yet.
+            return reply(
+                _library_pre_write_outcome(exc).error_code,
+                "the library could not be read before the rollback; nothing was changed. retry the rollback.",
+            )
+        side, _rev = _library_side(claim.plan, item, after=False)
         if side != "before":
-            # Not the exact applied bytes (changed, removed, or unreadable).
+            # Not the exact applied bytes (changed or removed).
             return reply(
                 "conflict",
                 "the installed skill or role brief is not the applied revision; nothing was changed.",

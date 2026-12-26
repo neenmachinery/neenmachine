@@ -766,6 +766,7 @@ _ROLLBACK_STATUS = {
     "secret_detected": 422,
     "library_busy": 503,
     "library_unsupported": 503,
+    "library_unavailable": 503,
     "database_busy": 503,
 }
 

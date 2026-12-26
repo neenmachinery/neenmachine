@@ -143,6 +143,17 @@ class ZetaLibrary:
                 raise ValueError("library read names another item")
             if scope == SCOPE and source != SCOPE:
                 raise ValueError("home read returned another source")
+            if source == "packaged":
+                # Read-only, whatever flags it carries: a built-in agent
+                # profile has no file, only a display-only revision.
+                return Item(
+                    revision=str(reply.get("revision", "")),
+                    source=source,
+                    editable=False,
+                    redacted=data.get("redacted") is True,
+                    truncated=data.get("truncated") is True,
+                    document=None,
+                )
             document = data.get("document")
             if document is not None and not isinstance(document, str):
                 raise TypeError("invalid library document")

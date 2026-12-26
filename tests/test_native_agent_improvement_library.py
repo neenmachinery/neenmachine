@@ -28,7 +28,7 @@ from nm_svc_agent import automations, improvement_tools, improvements
 from nm_svc_agent.improvement_tools import ACTIONS
 from nm_svc_agent.main_api import router
 from nm_svc_agent.tools import MCP_PATH, NM_DESCRIBE, NM_WRITE, Tools
-from nm_svc_agent.zeta_client import Client, Rejected
+from nm_svc_agent.zeta_client import Client, Rejected, Unavailable
 from nm_svc_agent.zeta_library import ZetaLibrary
 from test_native_agent_imessage import setup, within
 from test_native_agent_improvement_approval import (
@@ -379,10 +379,22 @@ def test_engine_without_secret_refusal_or_writes_refuses_with_zero_mutation(
     assert detail["transitions"][-1]["result"] == "failed"
 
 
-def test_packaged_only_name_is_refused_before_any_write(monkeypatch):
+@pytest.mark.parametrize("kind", ["skill", "built_in_role"])
+def test_packaged_only_name_is_refused_before_any_write(monkeypatch, kind):
     zeta = FakeLibrary()
-    zeta.packaged.add(_home("skill"))
-    res, detail, _ = _approve_once(monkeypatch, zeta, before=None)
+    if kind == "built_in_role":
+        # A built-in agent profile: no file, and no round-trip flags to rely on.
+        def built_in(zeta, key, params):
+            if params["scope"] != "effective":
+                return None
+            reply = zeta._read(key, "effective")
+            del reply["data"]["editable"], reply["data"]["redacted"]
+            return reply
+
+        zeta.faults["agent_profile_read"] = [None, built_in]
+    target = "role" if kind == "built_in_role" else "skill"
+    zeta.packaged.add(_home(target))
+    res, detail, _ = _approve_once(monkeypatch, zeta, kind=target, before=None)
     assert res["error"] == "packaged_read_only"
     assert zeta.writes() == [] and detail["state"] == "failed"
 
@@ -714,6 +726,76 @@ def test_rollback_with_changed_installed_revision_makes_no_write(monkeypatch):
     asyncio.run(within(run()))
 
 
+def test_library_facts_come_from_the_apply_row_outside_the_history_window(
+    monkeypatch,
+):
+    zeta = FakeLibrary(home={_home("skill"): BEFORE})
+    _bind(monkeypatch, zeta)
+
+    async def run():
+        main, service, *_ = await setup()
+        await _applied(main, service)
+
+    asyncio.run(within(run()))
+    # Push the apply row out of the newest-50 display window with refused
+    # rollbacks that keep the proposal applied.
+    with closing(connect("agent")) as db, db:
+        db.executemany(
+            """INSERT INTO improvement_transitions
+               (proposal_id, proposal_revision, actor, from_state, to_state,
+                result, created_at)
+               SELECT proposal_id, proposal_revision, 'operator', 'applied',
+                      'applied', 'failed', created_at
+               FROM improvement_transitions WHERE to_state = 'applied' LIMIT 1""",
+            [()] * (improvements.MAX_TRANSITION_ITEMS + 5),
+        )
+    detail = improvements.get_proposal("IMP-001")
+    assert detail["transitions_truncated"] is True
+    assert all(t["result"] == "failed" for t in detail["transitions"])
+    assert detail["library"] == {
+        "installed_revision": sha(AFTER),
+        "activation_scope": "next_turn",
+        "rollback_command": "rollback IMP-001",
+    }
+
+
+def _engine_down(monkeypatch):
+    async def connect(path):
+        raise Unavailable("down")
+
+    monkeypatch.setattr(Client, "connect", connect)
+
+
+@pytest.mark.parametrize(
+    "fault,code",
+    [("down", "library_unavailable"), ("unsupported", "library_unsupported")],
+)
+def test_rollback_with_unreadable_library_is_retryable_not_conflict(
+    monkeypatch, fault, code
+):
+    zeta = FakeLibrary(home={_home("skill"): BEFORE})
+    _bind(monkeypatch, zeta)
+
+    async def run():
+        main, service, *_ = await setup()
+        await _applied(main, service)
+        writes = len(zeta.writes())
+        if fault == "down":
+            _engine_down(monkeypatch)
+        else:
+            zeta.features = FEATURES
+        await _seed_running_text(main, "rollback IMP-001", msg_id="rb-1")
+        res = await _call(service, "improvement.rollback")
+        assert res["error"] == code, res
+        assert len(zeta.writes()) == writes and zeta.home[_home("skill")] == AFTER
+        detail = improvements.get_proposal("IMP-001")
+        assert detail["state"] == "applied"
+        assert detail["transitions"][-1]["to_state"] == "applied"
+        assert _audits("improvement.rollback")[-1]["result"] == "failed"
+
+    asyncio.run(within(run()))
+
+
 @pytest.mark.parametrize(
     "text,channel,code",
     [
@@ -880,6 +962,30 @@ def test_web_rollback_refuses_with_zero_writes_when_installed_changed(monkeypatc
         )
     assert res.status_code == 409 and res.json()["code"] == "conflict"
     assert len(zeta.writes()) == writes
+    assert improvements.get_proposal("IMP-001")["state"] == "applied"
+
+
+def test_web_rollback_with_engine_down_is_503_retryable_not_conflict(monkeypatch):
+    zeta = FakeLibrary(home={_home("skill"): BEFORE})
+    _bind(monkeypatch, zeta)
+
+    async def prepare():
+        main, service, *_ = await setup()
+        await _applied(main, service)
+        return service
+
+    service = asyncio.run(within(prepare()))
+    writes = len(zeta.writes())
+    _engine_down(monkeypatch)
+    with TestClient(_web_app(service)) as client:
+        res = client.post(
+            "/agent/api/improvements/proposals/IMP-001/rollback",
+            json={"revision": 1, "confirm": True},
+        )
+    assert res.status_code == 503, res.text
+    assert res.json()["code"] == "library_unavailable"
+    assert res.json()["retryable"] is True
+    assert len(zeta.writes()) == writes and zeta.home[_home("skill")] == AFTER
     assert improvements.get_proposal("IMP-001")["state"] == "applied"
 
 
