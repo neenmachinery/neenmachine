@@ -1699,6 +1699,13 @@ def test_batch_selection_priority_caps_dedupe_active_exclusion_and_overflow():
                     "before_document": None,
                 }
                 if group["target_kind"] == "memory"
+                else {
+                    "target_name": "home_instructions",
+                    "base_revision": None,
+                    "before_document": None,
+                    "after_document": "- Check the reviewed head before merge.\n",
+                }
+                if group["target_kind"] == "prompt"
                 else {}
             )
             for group in plan["groups"]
@@ -1737,15 +1744,15 @@ def test_batch_selection_priority_caps_dedupe_active_exclusion_and_overflow():
         stored = improvements.get_batch(batch["id"])
         assert [item["target_name"] for item in stored["items"]] == [
             "preferences",
-            *order[1:],
+            *order[1:-1],
+            "home_instructions",
         ]
         assert [item["position"] for item in stored["items"]] == [1, 2, 3, 4, 5]
         assert batch["combined_duplicates"] == 1
         assert batch["overflow_count"] == 3
-        assert batch["actionable_count"] == 4
-        assert batch["items"][-1]["state"] == "blocked_engine_feature"
-        assert batch["items"][-1]["approval_command"] is None
-        for item in batch["items"][:-1]:
+        # NM-265 S6: a prompt proposal is approvable like every other kind.
+        assert batch["actionable_count"] == 5
+        for item in batch["items"]:
             assert item["approval_command"] == f"approve {item['proposal_id']} r1"
         detail = improvements.get_proposal(batch["items"][3]["proposal_id"])
         assert {e["id"] for e in detail["evidence"]} == {

@@ -299,6 +299,7 @@ def test_exact_approval_applies_home_library_item(
             "installed_revision": sha(AFTER),
             "activation_scope": activation,
             "rollback_command": "rollback IMP-001",
+            "activation": None,
         }
         assert [t["to_state"] for t in detail["transitions"]] == [
             "pending",
@@ -756,6 +757,7 @@ def test_library_facts_come_from_the_apply_row_outside_the_history_window(
         "installed_revision": sha(AFTER),
         "activation_scope": "next_turn",
         "rollback_command": "rollback IMP-001",
+        "activation": None,
     }
 
 

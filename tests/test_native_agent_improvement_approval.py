@@ -836,8 +836,8 @@ def test_non_operator_joined_tapback_and_forged_events_refused_with_no_writes(
     asyncio.run(within(check()))
 
 
-@pytest.mark.parametrize("target_kind", ["prompt", "code"])
-def test_prompt_and_code_proposals_refused_with_zero_writes(monkeypatch, target_kind):
+@pytest.mark.parametrize("target_kind", ["code"])
+def test_code_proposals_refused_with_zero_writes(monkeypatch, target_kind):
     zeta = StatefulFakeZeta(revision=REV_1)
     _bind_fake_zeta(monkeypatch, zeta)
 

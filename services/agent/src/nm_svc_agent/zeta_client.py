@@ -16,6 +16,7 @@ from uuid import uuid4
 from nm_core.agent import (
     ABORT_EXPECTED,
     FEATURES,
+    HOME_INSTRUCTION_FEATURES,
     MAIN_FEATURES,
     RESERVED_MCP_SERVER,
     workspace_path,
@@ -26,6 +27,7 @@ from nm_core.db import DatabaseBusy
 from . import (
     accounts,
     audit,
+    automations,
     context,
     improvement_tools,
     improvements,
@@ -314,12 +316,19 @@ def _history_gap(exc):
     }
 
 
+# Optional on the resident connection: a conditional abort, and (NM-265 S6)
+# the idle refresh of an approved prompt change. Without them the thread runs
+# as before; a prompt change then loads at the next restart.
+RESIDENT_OPTIONAL = (ABORT_EXPECTED, *HOME_INSTRUCTION_FEATURES[:2])
+
+
 async def negotiate(client):
+    """Negotiate the resident features; returns the optional ones zeta echoed."""
     required = (*FEATURES, *MAIN_FEATURES)
     info = await client.call(
         "hello",
         protocol_version="1.2",
-        features=(*required, ABORT_EXPECTED),
+        features=(*required, *RESIDENT_OPTIONAL),
     )
     upgrade = info.get("storage_upgrade")
     if isinstance(upgrade, dict) and set(required).intersection(
@@ -332,7 +341,7 @@ async def negotiate(client):
     client.check_hello(info, required)
     # NM-260: the operator's own servers may sit beside `nm` (the tools view).
     client.check_mcp(await client.call("mcp_server_list", scope="effective"))
-    return ABORT_EXPECTED in info["capabilities"]["features"]
+    return set(RESIDENT_OPTIONAL) & set(info["capabilities"]["features"])
 
 
 async def probe(path):
@@ -471,6 +480,8 @@ class MainThreadRunner:
         self._abort_proof = None
         self._aborts_sent = set()
         self._conditional_abort = False
+        # NM-265 S6: the owner connection can refresh the idle prompt.
+        self._home_instruction = False
         self._last_replay = None
         self._steer_proven = False
         self._composite_turn_id = None
@@ -500,9 +511,9 @@ class MainThreadRunner:
     @property
     def library(self):
         if self._library is None:
-            from .zeta_library import ZetaLibrary
+            from .zeta_instructions import Targets
 
-            self._library = ZetaLibrary(self.path)
+            self._library = Targets(self.path)
         return self._library
 
     def connection_status(self):
@@ -546,7 +557,9 @@ class MainThreadRunner:
         client = None
         try:
             client = await Client.connect(self.path)
-            self._conditional_abort = await negotiate(client)
+            optional = await negotiate(client)
+            self._conditional_abort = ABORT_EXPECTED in optional
+            self._home_instruction = set(HOME_INSTRUCTION_FEATURES[:2]) <= optional
             return await self._run_bound(client, stop)
         except Unavailable as exc:
             # Unavailable messages are fixed strings: they name the gate.
@@ -580,6 +593,7 @@ class MainThreadRunner:
             self._abort_proof = None
             self._aborts_sent.clear()
             self._conditional_abort = False
+            self._home_instruction = False
             self._last_replay = None
             self._steer_proven = False
             self._composite_turn_id = None
@@ -774,6 +788,11 @@ class MainThreadRunner:
                     settings_synced = True
                     self.last_reconnect_at = now()
                     self.attached.set()
+                if self._home_instruction:
+                    # Idle, before the next event: it sees an approved prompt.
+                    await improvements.activate_prompt(
+                        client, session, emit_activity=automations.emit_activity_event
+                    )
                 current = await self.thread.active()
                 # Projection may have installed a fresh delivery for the same event.
                 if current and (
