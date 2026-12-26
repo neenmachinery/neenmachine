@@ -54,6 +54,8 @@ self.addEventListener("activate", (event) => {
     caches
       .keys()
       .then((keys) => Promise.all(keys.filter((key) => key.startsWith("nm-shell-") && key !== CACHE).map((key) => caches.delete(key))))
+      // The browser starts the document request while a stopped worker boots.
+      .then(() => self.registration.navigationPreload?.enable().catch(() => {}))
       .then(() => self.clients.claim())
   );
 });
@@ -65,11 +67,12 @@ self.addEventListener("fetch", (event) => {
   if (shell) {
     event.respondWith(caches.match(request, { cacheName: CACHE }).then((hit) => hit || fetch(request)));
   } else if (request.mode === "navigate") {
-    // Network only; on failure show the explicit offline page, never a stored page.
+    // Network only (the preloaded response, else a fetch); on failure show the explicit offline page, never a stored page.
     event.respondWith(
-      fetch(request).catch(
-        () => new Response(OFFLINE, { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } })
-      )
+      Promise.resolve(event.preloadResponse)
+        .catch(() => undefined)
+        .then((preloaded) => preloaded || fetch(request))
+        .catch(() => new Response(OFFLINE, { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } }))
     );
   }
   // Everything else is not intercepted: the browser fetches it from the network.
