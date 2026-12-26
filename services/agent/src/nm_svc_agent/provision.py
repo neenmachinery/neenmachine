@@ -140,8 +140,7 @@ def _parse_personal_node(raw: str | None, senders: Collection[str]) -> str | Non
     if not _valid_relay_address(address):
         _LOG.warning("relay node dispatch dormant: invalid_address")
         return None
-    trusted = {sender.strip() for sender in senders if sender.strip()}
-    if address in trusted:
+    if address in senders:
         _LOG.warning("relay node dispatch dormant: sender_conflict")
         return None
     return address
@@ -167,8 +166,8 @@ def render_agent_rules(
     template: str,
     *,
     automatic_personal_capture: bool,
-    nodes: str | None = None,
-    senders: Collection[str] | None = None,
+    nodes: str | None,
+    senders: Collection[str],
 ) -> str:
     """Render `AGENTS.md`, gating personal capture and relay node dispatch."""
     if template.count(_CAPTURE_OFF_BLOCK) != 1:
@@ -178,8 +177,7 @@ def render_agent_rules(
     rendered = template
     if automatic_personal_capture:
         rendered = rendered.replace(_CAPTURE_OFF_BLOCK, _CAPTURE_ON_BLOCK, 1)
-    trusted = relay_senders() if senders is None else senders
-    node = _parse_personal_node(nodes, trusted)
+    node = _parse_personal_node(nodes, senders)
     if node is not None:
         rendered = rendered.replace(
             _NODE_DISPATCH_DORMANT_BLOCK,

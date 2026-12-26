@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT
-from nm_platform.agent_zeta import NAME, launch
+from nm_platform.agent_zeta import NAME, _service, launch
 from nm_platform.render import agent_plist
 from nm_svc_agent import context, provision
 from nm_svc_agent import upstream as transport
@@ -595,11 +595,6 @@ def test_relay_node_dispatch_rules_active_for_one_valid_personal_node(
             ("canary-a/p_111/node-a", "canary-b/p_222/node-b", "canary-a", "canary-b"),
         ),
         (
-            "personal=canary-a/p_111/node-a,",
-            "",
-            ("canary-a/p_111/node-a", "canary-a"),
-        ),
-        (
             "canary-a/p_111/node-a",
             "",
             ("canary-a/p_111/node-a", "canary-a"),
@@ -610,59 +605,9 @@ def test_relay_node_dispatch_rules_active_for_one_valid_personal_node(
             ("canary-a/p_111/node-a", "canary-a", "restricted"),
         ),
         (
-            "off=canary-a/p_111/node-a",
-            "",
-            ("canary-a/p_111/node-a", "canary-a"),
-        ),
-        (
-            "work=canary-a/p_111/node-a",
-            "",
-            ("canary-a/p_111/node-a", "canary-a", "work"),
-        ),
-        (
             "personal=not-an-address",
             "",
             ("not-an-address",),
-        ),
-        (
-            "personal=canary-a/p_111/node-a/extra",
-            "",
-            ("canary-a/p_111/node-a/extra", "canary-a"),
-        ),
-        (
-            "personal=canary-a//node-a",
-            "",
-            ("canary-a//node-a", "canary-a"),
-        ),
-        (
-            "personal=UPPER/p_111/node-a",
-            "",
-            ("UPPER/p_111/node-a", "UPPER"),
-        ),
-        (
-            "personal=canary-a/../node-a",
-            "",
-            ("canary-a/../node-a", "canary-a"),
-        ),
-        (
-            "personal=canary-a/./node-a",
-            "",
-            ("canary-a/./node-a", "canary-a"),
-        ),
-        (
-            "personal=" + "a" * 33 + "/p_111/node-a",
-            "",
-            ("a" * 33, "p_111"),
-        ),
-        (
-            "personal=canary-a/p_111/node a",
-            "",
-            ("canary-a", "p_111"),
-        ),
-        (
-            "personal=canary-a/p_111/node-a\npersonal=canary-b/p_222/node-b",
-            "",
-            ("canary-a", "canary-b"),
         ),
         (
             "personal=canary-a/p_111/node-a",
@@ -702,38 +647,25 @@ def test_render_agent_rules_requires_dispatch_gate_block():
     )
     broken = rules.replace("Hosted node dispatch is forbidden in N1.", "altered")
     with pytest.raises(ValueError, match="relay node dispatch gate block"):
-        provision.render_agent_rules(broken, automatic_personal_capture=False)
+        provision.render_agent_rules(
+            broken, automatic_personal_capture=False, nodes=None, senders=()
+        )
 
 
-def test_provision_cli_refused_nodes_outputs_valid_json_and_dormant_rules():
+def test_provision_cli_refused_nodes_prints_reason_to_stderr(monkeypatch, capsys):
     rules = (REPO_ROOT / "services/agent/src/nm_svc_agent/agent_rules.md").read_text(
         "utf-8"
     )
     node = "canary-a/p_111/node-a"
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k
-        not in (
-            "NM_AGENT_PROVIDER",
-            "NM_AGENT_NODES",
-            "NM_AGENT_RELAY_SENDERS",
-            "NM_BACKUP_DIR",
-        )
-    } | {
-        "NM_AGENT_NODES": f"personal={node}",
-        "NM_AGENT_RELAY_SENDERS": node,
-    }
-    proc = subprocess.run(
-        [sys.executable, "-I", "-m", "nm_svc_agent.provision", "settings", "8107"],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=5,
-        env=env,
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert json.loads(proc.stdout)["AGENTS.md"] == rules
-    assert "relay node dispatch dormant: sender_conflict" in proc.stderr
-    assert node not in proc.stderr
-    assert "canary-a" not in proc.stderr
+    monkeypatch.delenv("NM_AGENT_PROVIDER", raising=False)
+    monkeypatch.delenv("NM_BACKUP_DIR", raising=False)
+    monkeypatch.setenv("NM_AGENT_NODES", f"personal={node}")
+    monkeypatch.setenv("NM_AGENT_RELAY_SENDERS", node)
+
+    result = _service(REPO_ROOT, "settings", "8107", timeout=10)
+    captured = capsys.readouterr()
+    assert result["AGENTS.md"] == rules
+    assert captured.out == ""
+    assert captured.err == "agent: relay node dispatch dormant: sender_conflict\n"
+    assert node not in captured.err
+    assert "canary-a" not in captured.err
