@@ -685,6 +685,66 @@ def test_worker_run_completion_never_counts_as_a_review(tmp_path):
     run(check)
 
 
+def _ops(role):
+    return [c["operation_id"] for c in children() if c["role"] == role]
+
+
+async def _failed_review_retry(main, service, tmp_path):
+    """(a)-(c) for a reviewer run that ends without a verdict."""
+    zeta, _ = await reviewed(tmp_path, main, service, verdict=None)
+    github = FakeGitHub(ci={H1: "success"})
+    run_id = 2
+    for approval in (2, 3):
+        assert proposal()["code"]["blocked_reason"] == "review_failed_to_run"
+        before = len(_ops("reviewer"))
+        await approve(main, service, msg=f"ev-{approval}")
+        # (a)/(c) one fresh approval authorizes exactly one retry reviewer.
+        assert code_flow.reconcile(github) is True
+        assert len(_ops("reviewer")) == before + 1
+        await code_flow.spawn_pending(zeta, "root")
+        run_id += 1
+        complete(f"run-{run_id}", verdict=None)
+        # (b) the retry fails too: blocked, and no further reviewer however
+        # many GitHub rounds pass.
+        for _ in range(4):
+            code_flow.reconcile(github)
+            await code_flow.spawn_pending(zeta, "root")
+        assert len(_ops("reviewer")) == before + 1
+        assert proposal()["state"] == "blocked"
+    assert _ops("reviewer") == [f"nm265:IMP-001:r1:review:{H1}:{n}" for n in (1, 2, 3)]
+
+
+async def _refused_worker_retry(main, service, tmp_path):
+    """(d) the same rule for a worker whose spawn is refused."""
+    credential(tmp_path)
+    seed()
+    await approve(main, service)
+    zeta = FakeZeta(*[rejected(-32602, "invalid_params")] * 3)
+    await code_flow.spawn_pending(zeta, "root")
+    for approval in (2, 3):
+        assert proposal()["state"] == "blocked"
+        before = len(_ops("worker"))
+        await approve(main, service, msg=f"ev-{approval}")
+        assert len(_ops("worker")) == before + 1
+        for _ in range(4):
+            await code_flow.spawn_pending(zeta, "root")
+            code_flow.reconcile(FakeGitHub())
+        assert len(_ops("worker")) == before + 1
+        assert proposal()["state"] == "blocked"
+    assert _ops("worker") == [f"nm265:IMP-001:r1:worker:{n}" for n in (1, 2, 3)]
+
+
+@pytest.mark.parametrize(
+    "scenario", [_failed_review_retry, _refused_worker_retry], ids=["review", "worker"]
+)
+def test_each_fresh_approval_authorizes_exactly_one_retry(tmp_path, scenario):
+    async def check():
+        main, service, *_ = await setup()
+        await scenario(main, service, tmp_path)
+
+    run(check)
+
+
 def test_fail_verdict_needs_revision(tmp_path):
     async def check():
         main, service, *_ = await setup()

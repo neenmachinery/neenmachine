@@ -379,6 +379,7 @@ _SCHEMA = (
         report_head_sha TEXT,
         verdict TEXT,
         error_code TEXT,
+        approval_id INTEGER NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         UNIQUE (proposal_id, proposal_revision, role, head_sha, attempt),

@@ -273,6 +273,7 @@ def _insert_child(
     attempt: int,
     repository: str,
     now: str,
+    approval_id: int,
     head: str | None = None,
     pr_number: int | None = None,
 ) -> str:
@@ -285,8 +286,8 @@ def _insert_child(
         """INSERT INTO improvement_code_children (
                operation_id, proposal_id, proposal_revision, role, attempt,
                head_sha, pr_number, branch, worktree_name, base, repository,
-               task_sha256, state, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'spawn_pending', ?, ?)""",
+               task_sha256, state, approval_id, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'spawn_pending', ?, ?, ?)""",
         (
             op,
             pid,
@@ -299,6 +300,7 @@ def _insert_child(
             worktree_name(public_id, revision, role, attempt, head),
             BASE_REF if role == "worker" else head,
             repository,
+            approval_id,
             now,
             now,
         ),
@@ -375,18 +377,37 @@ def _move(
     ).lastrowid
 
 
-def _last_operator_event(db, pid: int, revision: int) -> str | None:
-    row = db.execute(
-        """SELECT operator_event_id FROM improvement_transitions
+def _last_approval(db, pid: int, revision: int):
+    """The newest operator approval transition of one revision, or None."""
+    return db.execute(
+        """SELECT id, operator_event_id FROM improvement_transitions
            WHERE proposal_id=? AND proposal_revision=? AND actor='operator'
              AND to_state='approved' ORDER BY id DESC LIMIT 1""",
         (pid, revision),
     ).fetchone()
-    return row["operator_event_id"] if row else None
+
+
+def _retry_approval(db, pid: int, revision: int, failed) -> int | None:
+    """The one rule for a retry spawn of the `failed` child row.
+
+    Each child records the operator approval it ran under. Only an approval
+    newer than that one authorizes a retry, and only once: a spawn already
+    recorded under it consumed it. Returns its transition id, or None.
+    """
+    approval = _last_approval(db, pid, revision)
+    if approval is None or approval["id"] <= failed["approval_id"]:
+        return None
+    used = db.execute(
+        """SELECT 1 FROM improvement_code_children
+           WHERE proposal_id=? AND proposal_revision=? AND approval_id=?""",
+        (pid, revision, approval["id"]),
+    ).fetchone()
+    return None if used else approval["id"]
 
 
 def _block(db, pid: int, revision: int, from_state: str, code: str, now: str) -> None:
     """A deterministic refusal: a new exact approval retries it."""
+    approval = _last_approval(db, pid, revision)
     _move(
         db,
         pid,
@@ -396,7 +417,7 @@ def _block(db, pid: int, revision: int, from_state: str, code: str, now: str) ->
         now,
         result="failed",
         detail=f"code flow: {code}",
-        operator_event_id=_last_operator_event(db, pid, revision),
+        operator_event_id=approval["operator_event_id"] if approval else None,
     )
 
 
@@ -536,8 +557,9 @@ def begin(
                 attempt=1,
                 repository=repository,
                 now=now,
+                approval_id=transition_id,
             )
-        elif retry is not None:
+        elif retry is not None and _retry_approval(db, pid, parsed_rev, retry):
             _insert_child(
                 db,
                 pid=pid,
@@ -547,6 +569,7 @@ def begin(
                 attempt=retry["attempt"] + 1,
                 repository=repository,
                 now=now,
+                approval_id=transition_id,
             )
         return _receipt(
             public_id,
@@ -1008,16 +1031,6 @@ def _accepted_verdict(child, head: str) -> str | None:
     return None
 
 
-def _approved_again(db, pid: int, revision: int) -> bool:
-    """The latest transition is an operator approval: a retry was asked for."""
-    latest = improvements._latest_transition(db, pid, revision)
-    return (
-        latest is not None
-        and latest["actor"] == "operator"
-        and latest["to_state"] == "approved"
-    )
-
-
 def _apply(item: dict, read: dict, *, at: datetime | None) -> bool:
     now = improvements._utc_now(at)
     pid, revision, public_id = item["id"], item["revision"], item["public_id"]
@@ -1125,6 +1138,7 @@ def _apply(item: dict, read: dict, *, at: datetime | None) -> bool:
                 attempt=1,
                 repository=worker["repository"],
                 now=now,
+                approval_id=_last_approval(db, pid, revision)["id"],
                 head=head,
                 pr_number=pr["number"],
             )
@@ -1132,7 +1146,8 @@ def _apply(item: dict, read: dict, *, at: datetime | None) -> bool:
         if reviewer["state"] in ("spawn_pending", "spawn_unknown", "spawned"):
             return False
         verdict = _accepted_verdict(reviewer, head)
-        if verdict is None and _approved_again(db, pid, revision):
+        approval = None if verdict else _retry_approval(db, pid, revision, reviewer)
+        if approval is not None:
             # A fresh approval after a refused or failed review: review the
             # head GitHub shows now (a moved head got attempt 1 above).
             _insert_child(
@@ -1144,6 +1159,7 @@ def _apply(item: dict, read: dict, *, at: datetime | None) -> bool:
                 attempt=reviewer["attempt"] + 1,
                 repository=worker["repository"],
                 now=now,
+                approval_id=approval,
                 head=head,
                 pr_number=pr["number"],
             )
