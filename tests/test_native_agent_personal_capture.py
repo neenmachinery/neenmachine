@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from nm_core.agent import CODE_AGENT_PROFILES
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT
 from nm_svc_agent import message_tool, personal_tools, provision
@@ -103,7 +104,12 @@ def test_provisioned_agents_md_declares_s2_capture_and_keeps_channels_and_relay(
         VolumeEncryption("encrypted", "encrypted"),
     )
     rendered = provision.settings(8107, storage_encryption=verified)
-    assert set(rendered) == {"settings.toml", "nm_mcp_server", "AGENTS.md"}
+    assert set(rendered) == {
+        "settings.toml",
+        "nm_mcp_server",
+        "AGENTS.md",
+        *CODE_AGENT_PROFILES,
+    }
     rules = rendered["AGENTS.md"]
 
     # Without verified volume encryption, provisioning keeps automatic capture off.
