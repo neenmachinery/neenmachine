@@ -28,6 +28,7 @@ import {
   readImprovementCorrections,
   readImprovementProposal,
   readImprovementProposals,
+  rollbackImprovement,
   sendMain,
 } from './agentMainApi'
 
@@ -191,6 +192,54 @@ function ApprovalCommandBox({ command, onOpenThread }: { command: string; onOpen
     {copyStatus && <p className="m-0 font-mono text-2xs text-muted wrap-anywhere" role="status" aria-live="polite">{copyStatus}</p>}
     {sentNotice && <p className="m-0 font-mono text-2xs text-positive wrap-anywhere" role="status" aria-live="polite">{sentNotice}</p>}
     {sendError && <p className="m-0 font-mono text-2xs text-danger wrap-anywhere" role="alert">{sendError}</p>}
+  </section>
+}
+
+// NM-265 S5: the operator's confirmed rollback of an applied skill or role revision. It writes through its own
+// short-lived engine connection, so it works while the resident agent is broken. The confirm step replaces the button.
+function RollbackBox({ id, revision, target, onDone }: { id: string; revision: number; target: string; onDone: () => void }) {
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const inFlight = useRef(false)
+  const confirm = useRef<HTMLButtonElement>(null)
+  const start = useRef<HTMLButtonElement>(null)
+  const keep = () => { setConfirming(false); requestAnimationFrame(() => start.current?.focus()) }
+  useEffect(() => { if (confirming) confirm.current?.focus() }, [confirming])
+
+  const run = async () => {
+    if (inFlight.current) return
+    inFlight.current = true
+    setBusy(true)
+    setError('')
+    try {
+      await rollbackImprovement(id, revision)
+      setConfirming(false)
+      onDone()
+    } catch (cause) {
+      setError(failure(cause, 'the rollback is not confirmed. refresh the proposal before trying again.'))
+    } finally {
+      inFlight.current = false
+      setBusy(false)
+    }
+  }
+
+  return <section aria-label="roll back" className="grid min-w-0 gap-2 border border-line-strong bg-stripe p-3">
+    <h4 className="m-0 font-mono text-xs font-medium text-fg">roll back</h4>
+    <p className="m-0 font-mono text-2xs text-muted wrap-anywhere">
+      restores {target} to its exact state before r{revision}, only while the installed revision is the one this proposal applied.
+    </p>
+    {/* Escape leaves the confirm step the way `keep it` does. */}
+    <div className="flex min-w-0 flex-wrap items-center gap-2" onKeyDown={(event) => {
+      if (confirming && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); keep() }
+    }}>
+      {confirming ? <>
+        <Button ref={confirm} className="danger" busy={busy} failed={!!error} aria-label={`confirm roll back of ${id} r${revision}`}
+          onClick={() => void run()}>{busy ? 'rolling back…' : 'confirm roll back'}</Button>
+        <Button className="ghost" onClick={keep}>keep it</Button>
+      </> : <Button ref={start} className="danger" onClick={() => { setError(''); setConfirming(true) }}>roll back r{revision}</Button>}
+    </div>
+    {error && <p className="m-0 font-mono text-2xs text-danger wrap-anywhere" role="alert">{error}</p>}
   </section>
 }
 
@@ -395,6 +444,17 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
                 </Link>
               </dd>
             </>}
+            {shown.library && <>
+              <dt>{shown.target_kind === 'role' ? 'role brief' : 'skill'}</dt>
+              <dd className="m-0 text-fg wrap-anywhere">
+                {shown.target_name} · home
+                {shown.library.installed_revision ? ` · installed rev ${shown.library.installed_revision.slice(0, 8)}` : ''}
+              </dd>
+              {shown.library.activation_scope && <>
+                <dt>activates</dt>
+                <dd className="m-0 text-fg wrap-anywhere">{label(shown.library.activation_scope)}</dd>
+              </>}
+            </>}
             {shown.batch && <>
               <dt className="min-[701px]:leading-target-pointer pointer-coarse:min-[701px]:leading-target-coarse">review batch</dt>
               <dd className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-fg wrap-anywhere">
@@ -409,6 +469,8 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
           </dl>
 
           {shown.approval_command && <ApprovalCommandBox command={shown.approval_command} onOpenThread={onOpenThread} />}
+          {shown.state === 'applied' && shown.library?.rollback_command && <RollbackBox id={shown.id} revision={shown.revision}
+            target={`${shown.target_kind} ${shown.target_name}`} onDone={() => { home(); reread() }} />}
         </div>
 
         {shown.pr && <DetailSection title="pull request & checks">
