@@ -475,7 +475,7 @@ const fixtures = [
   ...[
     ['list-detail', '/activity?id=247', '/activity/api/events', '.skeleton-page'],
     ['chat', '/relay?id=archive', '/relay/api/admin/messages', '.skeleton-body'],
-    ['tasks', '/tasks?view=tickets&id=ARC-247', '/tasks/api/tickets', '.skeleton-page'],
+    ['tasks', '/tasks?view=tickets&id=ARC-247', '/tasks/api/projects', '.skeleton-page'],
     ['trash', '/artifacts?view=trash&id=archive', '/artifacts/api/trash', '.skeleton-body'],
   ].map(([shape, path, hold, sentinel]) => ({ label: `skeleton-${shape}`, path, hold, sentinel, responses: { ...home, ...activity, ...artifactResponses, ...relay, ...tasks } })),
   { label: 'route-error', path: '/artifacts/error', responses: { '/artifacts/api/files/error': failed }, sentinel: 'main [role=alert]' },
