@@ -10,13 +10,22 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from nm_core.db import connect
-from nm_svc_agent import main_thread, message_tool
+from nm_svc_agent import imessage, main_service, main_thread, message_tool
 from nm_svc_agent.main_thread import MainThread, ReplayTurn
 from nm_svc_agent.steps import Call
-from test_native_agent_imessage import FakeLinq, chat, setup, text_event, within
+from test_native_agent_imessage import (
+    ENV,
+    Clock,
+    FakeLinq,
+    chat,
+    setup,
+    text_event,
+    within,
+)
 from test_native_agent_main_thread import inbound as web_event
 from test_native_agent_main_thread import rows
 from test_native_agent_media import runner_for_writes
+from test_native_agent_webhook import CountingLinq
 
 
 @pytest.fixture(autouse=True)
@@ -126,6 +135,58 @@ def test_a_text_turn_texts_only_its_message_never_its_final_reply():
         assert linq.texts() == ["the answer"]
         assert await main.next_outbound("imessage") is None
         assert host_events() == []
+
+    asyncio.run(within(check()))
+
+
+def test_a_committed_message_wakes_the_running_drain_without_a_poll(monkeypatch):
+    """NM-297: the service's own adapter sends a committed message at once, not
+    at its next outbox tick, and starts no poll; the next text keeps its pace."""
+    monkeypatch.setattr(imessage, "OUTBOX_SECONDS", 60)
+    monkeypatch.setattr(imessage, "POLL_SECONDS", 60)
+    linq, clock = CountingLinq(), Clock()
+
+    def adapter(service):
+        return imessage.IMessageAdapter(
+            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+
+    monkeypatch.setattr(main_service, "IMessageAdapter", adapter)
+
+    async def check():
+        _main, service, _other, _linq, _clock = await setup(linq, clock)
+        adapter = service.imessage
+        drained = asyncio.Event()
+        drain = adapter.drain
+
+        async def counted():
+            await drain()
+            drained.set()
+
+        adapter.drain = counted
+        stop = asyncio.Event()
+        task = asyncio.create_task(adapter.run(stop))
+        try:
+            await within(drained.wait())  # the startup pass; then the 60 s tick
+            reads = linq.chat_reads
+            drained.clear()
+            assert set(await send(service, "first")) == {"id", "attachments"}
+            await within(drained.wait())
+            assert linq.texts() == ["first"]
+            # The next text still waits its SEND_SPACING_SECONDS (fake clock).
+            drained.clear()
+            assert set(await send(service, "second")) == {"id", "attachments"}
+            await within(drained.wait())
+            assert linq.texts() == ["first"]
+            drained.clear()
+            clock.advance(seconds=imessage.SEND_SPACING_SECONDS)
+            assert adapter.outbox_ready() is True
+            await within(drained.wait())
+            assert linq.texts() == ["first", "second"]
+            assert linq.chat_reads == reads  # no poll
+        finally:
+            stop.set()
+            await within(task)
 
     asyncio.run(within(check()))
 

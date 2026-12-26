@@ -780,7 +780,8 @@ def test_a_follow_up_after_the_claim_is_its_own_turn(monkeypatch):
 
 def test_a_typing_stop_releases_the_hold_after_the_poll_it_wakes(monkeypatch):
     """Linq may send the stop with the follow-up text: the poll the stop wakes
-    admits that text before removing the typing extension; base debounce stays."""
+    admits that text before removing the typing extension; text 2 was typed
+    and stopped, so its quiet gap after the stop stays."""
 
     async def check():
         async with Typing(monkeypatch) as t:
@@ -799,9 +800,10 @@ def test_a_typing_stop_releases_the_hold_after_the_poll_it_wakes(monkeypatch):
             t.linq.gate.set()
             await wait_for(t.service.runner.wake.is_set)  # released after it
             assert len(events()) == 2
-            # Typing cleared; base debounce of text 2 (sent at t=1) remains 3 s.
-            assert await t.hold() == pytest.approx(3)
-            t.advance(3)
+            # Typing cleared; text 2 (sent at t=1) shows a start and a stop:
+            # the 1.5 s quiet gap after the stop, not 3 s after its sent_at.
+            assert await t.hold() == pytest.approx(1.5)
+            t.advance(1.5)
             assert await t.hold() == 0
             assert [e["state"] for e in events()] == ["queued", "queued"]
             assert (await t.claim()).joined != ()

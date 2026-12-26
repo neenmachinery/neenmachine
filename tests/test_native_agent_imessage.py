@@ -2441,10 +2441,106 @@ def test_get_only_client_cannot_share_the_contact_card():
     assert fake.calls == []
 
 
+# (case, hints as (seconds from sent_at, chat, started), poll after the
+# hints, seconds from sent_at at the check, expected hold)
+HOLD_CASES = (
+    ("no hint at all", (), False, 0.4, 2.6),
+    ("hint long ago", ((-300, CHAT, True), (-299, CHAT, False)), True, 0.4, 2.6),
+    ("start only, no stop", ((-2, CHAT, True),), False, 0.4, 2.6),
+    ("stop only, no start", ((0.5, CHAT, False),), True, 0.5, 2.5),
+    (
+        "foreign chat hints",
+        ((-2, OTHER_CHAT, True), (0.5, OTHER_CHAT, False)),
+        True,
+        0.5,
+        2.5,
+    ),
+    (
+        "typed, stop, no restart",
+        ((-2, CHAT, True), (0.5, CHAT, False)),
+        True,
+        0.5,
+        1.5,
+    ),
+    (
+        "typed, stop with poll pending",
+        ((-2, CHAT, True), (0.5, CHAT, False)),
+        False,
+        0.5,
+        1.5,
+    ),
+    (
+        "typed, quick: start after sent_at",
+        ((0.3, CHAT, True), (0.6, CHAT, False)),
+        True,
+        0.6,
+        1.5,
+    ),
+    (
+        "typed, late stop: never past 3 s",
+        ((-2, CHAT, True), (2.5, CHAT, False)),
+        True,
+        2.5,
+        0.5,
+    ),
+    (
+        "typed, then a restart in the gap",
+        ((-2, CHAT, True), (0.5, CHAT, False), (1.2, CHAT, True)),
+        True,
+        1.2,
+        18.8,
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("case", "hints", "poll", "at", "hold"), HOLD_CASES, ids=[c[0] for c in HOLD_CASES]
+)
+def test_dispatch_hold_short_gap_needs_typing_evidence_for_this_text(
+    case, hints, poll, at, hold
+):
+    """NM-297: a text waits QUIET_GAP (1.5 s) after its typing stop only when
+    it shows it was typed: a verified start in its chat at most 30 s before its
+    sent_at, then a stop after both, no restart. Old, foreign, or missing hints
+    keep the 3 s debounce; a restart holds as typing."""
+
+    def row(event_id, sent_at):
+        return {
+            "event_id": event_id,
+            "channel": "imessage",
+            "external_thread": CHAT,
+            "state": "queued",
+            "preview": event_id,
+            "sent_at": sent_at.isoformat(timespec="microseconds"),
+            "abort_requested": False,
+            "tapback": False,
+        }
+
+    async def check():
+        _main, _service, adapter, _linq, clock = await setup()
+        clock.advance(minutes=10)
+        t0 = clock()
+        adapter._running = True
+        adapter._typing_chats = frozenset({CHAT})
+        for offset, chat_id, started in hints:
+            clock.at = t0 + timedelta(seconds=offset)
+            adapter._typing_hint({"chat_id": chat_id}, started)
+        if poll:
+            await adapter.poll()
+        clock.at = t0 + timedelta(seconds=at)
+        assert adapter.dispatch_hold([row("e1", t0)]) == pytest.approx(hold), case
+        # A new run (configure) forgets the evidence: 3 s again.
+        assert adapter.configure() is True
+        assert adapter.dispatch_hold([row("e1", t0)]) == pytest.approx(3.0 - at)
+
+    asyncio.run(within(check()))
+
+
 def test_dispatch_hold_debounces_each_text_and_caps_whole_burst():
-    """NM-283 S1: every queued iMessage text head debounces 3 s from the latest
-    consecutive same-chat non-tapback text, with base+typing clamped to
-    head.sent_at + 20 s, using durable sent_at and injected clock."""
+    """NM-283 S1: every queued iMessage text head debounces 3 s (before any
+    typing webhook) from the latest consecutive same-chat non-tapback text,
+    with base+typing clamped to head.sent_at + 20 s, using durable sent_at and
+    injected clock."""
 
     async def check():
         _main, service, adapter, linq, clock = await setup()
@@ -2511,23 +2607,6 @@ def test_dispatch_hold_debounces_each_text_and_caps_whole_burst():
         ]
         assert adapter.dispatch_hold(q_old) == 0
 
-        # Typing extends up to head.sent_at + 20 s; typing stop removes only the
-        # typing extension (never the 3 s base debounce) after its woken poll.
-        adapter._running = True
-        adapter._typing_chats = frozenset({CHAT})
-        clock.at = t0 + timedelta(seconds=1)
-        assert adapter._typing_hint({"chat_id": CHAT}, True) is True
-        assert adapter.dispatch_hold(q1) == pytest.approx(19.0)
-        clock.at = t0 + timedelta(seconds=1.5)
-        assert adapter._typing_hint({"chat_id": CHAT}, False) is True
-        # Before the woken poll completes, typing extension still holds.
-        assert adapter.dispatch_hold(q1) == pytest.approx(18.5)
-        await adapter.poll()
-        # After the woken poll completes, typing clears; base debounce remains.
-        assert adapter.dispatch_hold(q1) == pytest.approx(1.5)
-        clock.at = t0 + timedelta(seconds=3)
-        assert adapter.dispatch_hold(q1) == 0
-
         # Boundaries (web, host, other chat, tapback) stop the contiguous run;
         # non-iMessage / tapback heads never wait, while another chat's text
         # head debounces on its own.
@@ -2549,6 +2628,24 @@ def test_dispatch_hold_debounces_each_text_and_caps_whole_burst():
         assert adapter.dispatch_hold([]) == 0
         assert not hasattr(adapter, "_holds")
         assert not hasattr(adapter, "_joins_held")
+
+        # Typing extends up to head.sent_at + 20 s; typing stop removes the
+        # typing extension after its woken poll, leaving the quiet gap.
+        adapter._running = True
+        adapter._typing_chats = frozenset({CHAT})
+        clock.at = t0 + timedelta(seconds=1)
+        assert adapter._typing_hint({"chat_id": CHAT}, True) is True
+        assert adapter.dispatch_hold(q1) == pytest.approx(19.0)
+        clock.at = t0 + timedelta(seconds=1.5)
+        assert adapter._typing_hint({"chat_id": CHAT}, False) is True
+        # Before the woken poll completes, typing extension still holds.
+        assert adapter.dispatch_hold(q1) == pytest.approx(18.5)
+        await adapter.poll()
+        # After the woken poll completes, typing clears; the quiet gap after
+        # the stop and the base debounce both end at t=3.
+        assert adapter.dispatch_hold(q1) == pytest.approx(1.5)
+        clock.at = t0 + timedelta(seconds=3)
+        assert adapter.dispatch_hold(q1) == 0
 
     asyncio.run(within(check()))
 
