@@ -44,8 +44,9 @@ export function SkeletonBody({ shape, search = '', status = 'loading…' }: { sh
   </>
 }
 
-export function SkeletonPage({ name, shape, search, actions, pending, status = `loading ${name}…`, error }: {
-  name: string; shape: Shape; search?: string; actions?: ReactNode; pending?: boolean; status?: string; error?: ReactNode
+// `deferBody` holds the stripes back a beat (app.css), so a first load that is ready within it paints none.
+export function SkeletonPage({ name, shape, search, actions, pending, deferBody, status = `loading ${name}…`, error }: {
+  name: string; shape: Shape; search?: string; actions?: ReactNode; pending?: boolean; deferBody?: boolean; status?: string; error?: ReactNode
 }) {
   const main = useRef<HTMLElement>(null)
   // The pending skeleton hides the page it replaces (in the shell). Focus held in that page, or lost to the body (a
@@ -57,7 +58,7 @@ export function SkeletonPage({ name, shape, search, actions, pending, status = `
     if (!pending || !held || skeleton.contains(held) || (held !== document.body && !skeleton.parentElement!.contains(held))) return
     focusLanding(skeleton.querySelector('h1')!)
   }, [pending])
-  return <main ref={main} className={`skeleton-page [.content>&]:min-h-full [.content>&]:max-w-none [.content>&]:p-0 [&_.skeleton-actions]:flex [&_.skeleton-actions]:items-center [&_.skeleton-actions]:gap-2 [&_.skeleton-actions_i]:block [&_.skeleton-actions_i]:h-control [&_.skeleton-actions_i]:w-[min(12ch,20vw)] [&_.skeleton-actions_i]:bg-stripe${pending ? ' route-pending' : ''}${shape === 'tasks' ? ' tasks [.content>&]:flex [.content>&]:h-full [.content>&]:max-w-none [.content>&]:flex-col [.content>&]:p-0' : shape === 'finder' ? ' artifacts [.content>&]:flex [.content>&]:h-full [.content>&]:flex-col' : ''}`}>
+  return <main ref={main} className={`skeleton-page [.content>&]:min-h-full [.content>&]:max-w-none [.content>&]:p-0 [&_.skeleton-actions]:flex [&_.skeleton-actions]:items-center [&_.skeleton-actions]:gap-2 [&_.skeleton-actions_i]:block [&_.skeleton-actions_i]:h-control [&_.skeleton-actions_i]:w-[min(12ch,20vw)] [&_.skeleton-actions_i]:bg-stripe${pending ? ' route-pending' : ''}${deferBody ? ' skeleton-deferred' : ''}${shape === 'tasks' ? ' tasks [.content>&]:flex [.content>&]:h-full [.content>&]:max-w-none [.content>&]:flex-col [.content>&]:p-0' : shape === 'finder' ? ' artifacts [.content>&]:flex [.content>&]:h-full [.content>&]:flex-col' : ''}`}>
     <title>{`${name} · neenmachine`}</title>
     <RouteActions title={name}>
       {actions ?? <>
