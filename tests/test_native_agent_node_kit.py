@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -50,6 +51,7 @@ def node(monkeypatch):
         monkeypatch.setattr(module, "NODE", home)
         monkeypatch.setattr(module, "LAUNCH_AGENTS", root / "LaunchAgents")
         monkeypatch.setattr(module, "SERVE_TIMEOUT", 10)
+        monkeypatch.setattr(module, "JOIN_TIMEOUT", 5)
         module.calls = []
         module.replies = {}
         monkeypatch.setattr(module, "run", fake_run(module))
@@ -234,10 +236,12 @@ def test_setup_creates_an_uncapped_root_with_one_sender_and_prints_no_ids(
     ],
     ids=["token-ceiling", "assignment-ceiling"],
 )
-def test_setup_refuses_a_capped_root(node, monkeypatch, window):
+def test_setup_refuses_a_capped_root(node, monkeypatch, capsys, window):
     state(node, project_id=PID, slug=SLUG)
     holder = serve_with(node, monkeypatch, window=window)
     assert main(node, "setup", "--sender", SENDER) == 7
+    err = capsys.readouterr().err
+    assert "unused root" in err and "90 s" in err
     assert "set_settings" not in dict(holder["serve"].requests)
     assert "session_id" not in node.load_state()
 
@@ -268,6 +272,52 @@ def test_senders_resumes_without_budget_and_sets_one_sender(node, monkeypatch, c
     assert requests["resume"] == {"session_id": SID}
     assert requests["set_settings"]["relay_assignment_senders"] == [SENDER]
     assert "new_session" not in requests and "send" not in requests
+
+
+def test_with_serve_retries_past_a_stale_socket(node, monkeypatch):
+    state(node, project_id=PID, slug=SLUG, session_id=SID)
+    sock_path = node.path("home", "run", "serve.sock")
+    stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    stale.bind(str(sock_path))
+    stale.close()
+
+    holder = {}
+    ready = threading.Event()
+
+    class DelayedServe:
+        def __init__(self):
+            self.stopped = False
+            self.starter = threading.Thread(target=self._replace, daemon=True)
+            self.starter.start()
+
+        def _replace(self):
+            time.sleep(0.05)
+            sock_path.unlink()
+            holder["serve"] = FakeServe(sock_path, window=NO_CEILING_WINDOW)
+            ready.set()
+
+        def poll(self):
+            if "serve" in holder:
+                return holder["serve"].poll()
+            return 0 if self.stopped else None
+
+        def send_signal(self, signum):
+            self.stopped = True
+            ready.wait(timeout=5)
+            if "serve" in holder:
+                holder["serve"].send_signal(signum)
+
+        def wait(self, timeout=None):
+            self.starter.join(timeout=5)
+            if "serve" in holder:
+                return holder["serve"].wait(timeout=timeout)
+            return 0
+
+    monkeypatch.setattr(node, "start_serve", DelayedServe)
+    assert main(node, "senders", "--sender", SENDER) == 0
+    assert dict(holder["serve"].requests)["set_settings"][
+        "relay_assignment_senders"
+    ] == [SENDER]
 
 
 # init, login, enroll
@@ -475,6 +525,86 @@ def test_start_renders_an_absolute_private_plist_and_stop_disables(node):
     node.calls.clear()
     assert main(node, "stop") == 0  # not loaded: stopping twice is safe
     assert node.calls[-1] == ["launchctl", "disable", f"gui/{uid}/dev.nmnode.resident"]
+
+
+def test_upgrade_advance_failure_restores_home_and_restarts_old_release(
+    node, monkeypatch, capsys
+):
+    storage_epoch, advance_from, _ = node.pin_constants()
+    epoch = storage_epoch - 1
+    assert advance_from <= epoch < storage_epoch
+    state(node, session_id=SID, project_id=PID, provider="claude")
+    node.path("home", "storage-format.json").write_text(
+        json.dumps({"writer_epoch": epoch})
+    )
+    node.path("home", "marker.txt").write_text("before-advance")
+
+    old = node.path("releases", "0" * 40)
+    new = node.path("releases", node.pinned_sha())
+    for release in (old, new):
+        binary = node.zeta_bin(release)
+        binary.parent.mkdir(parents=True)
+        binary.touch()
+    node.point_current(old)
+    monkeypatch.setattr(node, "build_release", lambda pin: new)
+    monkeypatch.setattr(node.shutil, "which", lambda tool: "/usr/bin/" + tool)
+
+    uid = str(node.os.getuid())
+    node.replies[f"launchctl print gui/{uid}"] = done()
+    node.replies["fdesetup status"] = done(stdout="FileVault is On.\n")
+    node.replies["profiles status"] = done(stdout="MDM enrollment: No\n")
+
+    base_run = node.run
+    advance_bins = []
+
+    def run_with_failing_advance(cmd, capture=True, env=None, timeout=120, cwd=None):
+        words = [str(c) for c in cmd]
+        if len(words) >= 3 and words[1:3] == ["storage-format", "advance"]:
+            advance_bins.append(words[0])
+            node.calls.append(["zeta", *words[1:]])
+            # Mutate home before failing so the test proves rmtree + copytree restores it.
+            node.path("home", "marker.txt").write_text("corrupted")
+            node.path("home", "partial.txt").write_text("leftover")
+            node.path("home", "storage-format.json").unlink()
+            return done(1)
+        return base_run(cmd, capture=capture, env=env, timeout=timeout, cwd=cwd)
+
+    monkeypatch.setattr(node, "run", run_with_failing_advance)
+
+    assert main(node, "upgrade") == 1
+    err = capsys.readouterr().err
+    assert f"~/.nm-node/home.bak-{epoch}" in err
+    assert str(node.NODE) not in err
+    assert advance_bins == [str(node.zeta_bin(new))]
+    assert node.current_release() == old.resolve()
+    assert node.path("home", "marker.txt").read_text() == "before-advance"
+    assert not node.path("home", "partial.txt").exists()
+    assert node.home_epoch() == epoch
+    assert node.path(f"home.bak-{epoch}").is_dir()
+    advance_idx = next(
+        i
+        for i, c in enumerate(node.calls)
+        if c[:3] == ["zeta", "storage-format", "advance"]
+    )
+    after_advance = node.calls[advance_idx + 1 :]
+    assert ["launchctl", "enable", f"gui/{uid}/dev.nmnode.resident"] in after_advance
+    assert [
+        "launchctl",
+        "bootstrap",
+        f"gui/{uid}",
+        str(node.plist_path()),
+    ] in after_advance
+
+    # Retrying while the backup still exists refuses before stopping the node.
+    node.calls.clear()
+    assert main(node, "upgrade") == 1
+    err = capsys.readouterr().err
+    assert f"~/.nm-node/home.bak-{epoch}" in err
+    assert str(node.NODE) not in err
+    assert not any(
+        c[:2] in (["launchctl", "bootout"], ["launchctl", "disable"])
+        for c in node.calls
+    )
 
 
 def test_pin_constants_match_the_platform_and_node_py_parses_as_python_39():

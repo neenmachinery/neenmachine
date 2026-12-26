@@ -53,6 +53,7 @@ ADDRESS = re.compile(
 STRUCTURAL_EXITS = range(65, 71)
 TIMEOUT = 120
 SERVE_TIMEOUT = 60  # seconds per serve call
+JOIN_TIMEOUT = 300
 
 
 class Fail(Exception):
@@ -412,7 +413,11 @@ class Conn:
         timeout = SERVE_TIMEOUT
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(timeout)
-        self.sock.connect(str(sock_path))
+        try:
+            self.sock.connect(str(sock_path))
+        except OSError:
+            self.sock.close()
+            raise
         self.buf = b""
         self.next_id = 0
         self.timeout = timeout
@@ -500,12 +505,12 @@ def set_one_sender(conn, sid, sender):
         raise Fail(2, "session sender list does not match")
 
 
-def join(conn, sid, deadline_s=300):
+def join(conn, sid, deadline_s=None):
     before = (
         conn.call("status", {"session_id": sid}).get("last_turn_outcome") or {}
     ).get("turn_id")
     conn.call("send", {"session_id": sid, "text": JOIN_TEXT})
-    deadline = time.monotonic() + deadline_s
+    deadline = time.monotonic() + (JOIN_TIMEOUT if deadline_s is None else deadline_s)
     while True:
         conn.wait(2)
         status = conn.call("status", {"session_id": sid})
@@ -540,12 +545,18 @@ def with_serve(work):
     sock_path = path("home", "run", "serve.sock")
     proc = start_serve()
     try:
-        deadline = time.monotonic() + 60
-        while not sock_path.exists():
+        deadline = time.monotonic() + SERVE_TIMEOUT
+        conn = None
+        while conn is None:
+            if sock_path.exists():
+                try:
+                    conn = Conn(sock_path)
+                    break
+                except (ConnectionRefusedError, FileNotFoundError):
+                    pass
             if proc.poll() is not None or time.monotonic() >= deadline:
                 raise Fail(2, "zeta serve did not start; see logs/serve.log")
             time.sleep(0.2)
-        conn = Conn(sock_path)
         try:
             hello(conn)
             return work(conn)
@@ -592,13 +603,23 @@ def cmd_setup(args):
         sid = (result.get("session") or {}).get("session_id", "")
         if not HEX32.fullmatch(sid):
             raise Fail(2, "serve returned a bad session id")
-        check_no_ceiling(conn.call("status", {"session_id": sid}))
-        set_one_sender(conn, sid, args.sender)
-        join(conn, sid)
-        status = wait_live(conn, sid)
-        address = "{}/{}/node".format(state["slug"], state["project_id"])
-        if (status.get("relay") or {}).get("address") != address:
-            raise Fail(6, "relay address does not match the enrolled slug and project")
+        try:
+            check_no_ceiling(conn.call("status", {"session_id": sid}))
+            set_one_sender(conn, sid, args.sender)
+            join(conn, sid)
+            status = wait_live(conn, sid)
+            address = "{}/{}/node".format(state["slug"], state["project_id"])
+            if (status.get("relay") or {}).get("address") != address:
+                raise Fail(
+                    6, "relay address does not match the enrolled slug and project"
+                )
+        except Fail as exc:
+            raise Fail(
+                exc.code,
+                exc.text
+                + "; an unused root was created and is harmless"
+                + " (never run; relay lease ends within 90 s)",
+            ) from None
         return sid
 
     state["session_id"] = with_serve(work)
@@ -780,12 +801,13 @@ def cmd_upgrade(args):
     old = current_release()
     if old is None:
         raise Fail(1, "no current release; run install")
+    backup_name = f"home.bak-{epoch}"
+    backup = path(backup_name)
+    if epoch < storage_epoch and (backup.exists() or backup.is_symlink()):
+        raise Fail(1, f"~/.nm-node/{backup_name} already exists; move it aside first")
     new = build_release(pinned_sha())
-    backup = path(f"home.bak-{epoch}")
     cmd_stop(args)
     if epoch < storage_epoch:
-        if backup.exists():
-            raise Fail(1, f"home.bak-{epoch} already exists; move it aside first")
         shutil.copytree(str(path("home")), str(backup), symlinks=True)
         advance = run(
             [
@@ -803,7 +825,11 @@ def cmd_upgrade(args):
             shutil.rmtree(str(path("home")))
             shutil.copytree(str(backup), str(path("home")), symlinks=True)
             cmd_start(args)
-            raise Fail(1, "storage-format advance failed; old release restarted")
+            raise Fail(
+                1,
+                "storage-format advance failed; old release restarted; "
+                f"leftover backup at ~/.nm-node/{backup_name}",
+            )
     point_current(new)
     write_private(path("work", "AGENTS.md"), render_rules(state.get("roots") or []))
     cmd_start(args)
