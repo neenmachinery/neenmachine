@@ -1,3 +1,4 @@
+import { createContext, useContext, useEffect } from 'react'
 import { once } from '../intentPrefetch'
 
 // The panels that replace the thread under the /agent header, in header order. Their views are a chunk of their own,
@@ -13,6 +14,14 @@ export const panelOf = (params: URLSearchParams): Panel | null =>
   (['history', 'memory', 'watchers', 'tools', 'requests', 'improvements'] as const).find((name) => params.has(name)) ?? null
 
 export const loadPanels = once(() => import('./AgentPanel'))
+
+// Whether a panel view takes focus as it mounts. Views that arrive late, after the reader moved focus away from the
+// panel's loading line, do not (main's `PanelView` provides it).
+export const PanelLanding = createContext<() => boolean>(() => true)
+export function usePanelLanding(land: () => void) {
+  const lands = useContext(PanelLanding)
+  useEffect(() => { if (lands()) land() }, [])
+}
 
 // Whether the full /agent page is on screen. A hop within it does not wait for the panel views: the page shows the
 // panel's loading line at once. A cold load or a hop from another route waits, so the panel shows in one step.

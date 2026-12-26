@@ -8,7 +8,7 @@ import { actsOnOnePress } from '../onePress'
 import { useUrlParams } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { AgentMemoryHeader } from './AgentMemoryHeader'
-import { hostPanels, loadPanels, type Panel, panelOf, panels } from './agentPanels'
+import { hostPanels, loadPanels, type Panel, PanelLanding, panelOf, panels } from './agentPanels'
 import { type BlockKind, readReasoning, readStep, type SearchHit, searchMain } from './agentMainApi'
 import { MainQueue } from './MainQueue'
 import { AgentTranscript, scrollColumn } from './AgentTranscript'
@@ -179,15 +179,35 @@ function Search({ query }: { query: string }) {
   </div></div>
 }
 
+// Opened before the panel views arrive, a panel shows its loading line (memory keeps its header) and takes focus there at
+// once, as the panel's heading would; a failed load moves it to retry. Focus moves only while it is still in that slot
+// (or lost with it), and the arriving views take it only then: a reader who moved on keeps focus where it is.
 function PanelView({ panel, onClose }: { panel: Panel; onClose: () => void }) {
   const { module, failed, retry } = useLazyModule(loadPanels)
-  if (module) return <module.AgentPanel panel={panel} onClose={onClose} />
+  const late = useRef(!module)
+  const opened = useRef(false)
+  const slot = useRef<HTMLDivElement>(null)
+  const line = useRef<HTMLDivElement>(null)
+  const retryButton = useRef<HTMLButtonElement>(null)
+  const lost = (held: Element | null) => !held || held === document.body || !!slot.current?.contains(held)
+  useEffect(() => {
+    if (module) { late.current = false; return }
+    if (opened.current && !lost(document.activeElement)) return
+    opened.current = true
+    const landing = failed ? retryButton.current : panel === 'memory' ? slot.current!.querySelector('h1') : line.current
+    if (landing) focusLanding(landing)
+  }, [module, failed])
+  if (module) return <PanelLanding value={() => !late.current || lost(document.activeElement)}>
+    <module.AgentPanel panel={panel} onClose={onClose} />
+  </PanelLanding>
   const label = panels.find((row) => row.panel === panel)!.label
-  return <>
+  return <div ref={slot} className="contents">
     {panel === 'memory' && <AgentMemoryHeader />}
-    {failed ? <div className={stateColumn}><Note role="alert">cannot load {label}. check the connection, then retry.{' '}
-      <Button onClick={retry}>retry</Button></Note></div> : <ThreadState message={`loading ${label}…`} />}
-  </>
+    <div ref={line} tabIndex={-1} className={`${stateColumn} outline-none focus-visible:focus-indicator`}>
+      {failed ? <Note role="alert">cannot load {label}. check the connection, then retry.{' '}
+        <Button ref={retryButton} onClick={retry}>retry</Button></Note> : <StateMessage role="status" message={`loading ${label}…`} />}
+    </div>
+  </div>
 }
 
 // A held Enter or Space repeats its keydown; on a queue control each repeat would act on whatever has focus

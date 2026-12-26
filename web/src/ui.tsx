@@ -326,7 +326,7 @@ export function PageState({ title, header = title, page = '', role, message, act
 }
 
 // The state's message and its way out, also under a page's own header and tabs (relay).
-export function StateMessage({ role, message, action }: { role?: 'alert'; message: ReactNode; action?: ReactNode }) {
+export function StateMessage({ role, message, action }: { role?: 'alert' | 'status'; message: ReactNode; action?: ReactNode }) {
   return (
     <div className="page-body page-state box-border max-w-reading wrap-anywhere px-gutter pt-7 pb-16 [&>p]:m-0 [&>p]:mb-4">
       <p role={role} className={readingStyle}>{message}</p>

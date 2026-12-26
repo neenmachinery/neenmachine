@@ -7,6 +7,7 @@ import { plainPreview } from './agentApi'
 import { type LegacyRow, type LegacySnapshot, readHistory, readLegacy } from './agentMainApi'
 import { AgentTranscript } from './AgentTranscript'
 import { Link, useNavigate } from 'react-router'
+import { usePanelLanding } from './agentPanels'
 
 // `key` names what `read` loads: a new key reads again, a new function alone does not. `cause` is what the failed read
 // threw; `latest` is the last value of any key, for a view that keeps showing it while a new key reads.
@@ -29,7 +30,7 @@ export function useRead<T>(read: (signal: AbortSignal) => Promise<T>, key: strin
 function Detail({ id, onBack }: { id: string; onBack: () => void }) {
   const { value, error, retry } = useRead<LegacySnapshot>((signal) => readLegacy(id, signal), id)
   const heading = useRef<HTMLHeadingElement>(null)
-  useEffect(() => heading.current?.focus({ preventScroll: true }), [])
+  usePanelLanding(() => heading.current?.focus({ preventScroll: true }))
   return <section className="flex min-h-0 flex-1 flex-col" aria-labelledby="legacy-detail-title">
     {/* The one bar of the detail. On the phone the title takes its own row below the back button. */}
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 bg-toolbar px-gutter py-2">
@@ -53,7 +54,7 @@ export function AgentHistory({ onClose }: { onClose: () => void }) {
   const opener = useRef<string>(undefined)
   const heading = useRef<HTMLHeadingElement>(null)
   const list = useRef<HTMLOListElement>(null)
-  useEffect(() => heading.current?.focus({ preventScroll: true }), [])
+  usePanelLanding(() => heading.current?.focus({ preventScroll: true }))
   useEffect(() => {
     if (open || !opener.current) return
     list.current?.querySelector<HTMLAnchorElement>(`[data-conversation="${CSS.escape(opener.current)}"]`)?.focus()

@@ -21,7 +21,7 @@ import {
 } from './agentMainApi'
 import { AgentPeople } from './AgentPeople'
 import { AgentMemoryHeader } from './AgentMemoryHeader'
-import { type MemoryView, parseMemoryView } from './agentPanels'
+import { type MemoryView, parseMemoryView, usePanelLanding } from './agentPanels'
 import { memoryUrl } from './agentPeopleLogic'
 
 const views: { value: MemoryView; label: string }[] = [
@@ -826,7 +826,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
     const h1 = sectionRef.current?.querySelector('h1')
     if (h1) focusLanding(h1)
   }, [])
-  useEffect(home, [home])
+  usePanelLanding(home)
 
   // On history Back/Forward between saved, people, and pipeline, land focus on the heading (WebKit otherwise falls to body).
   const personParam = params.get('person')

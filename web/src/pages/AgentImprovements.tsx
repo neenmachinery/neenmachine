@@ -33,6 +33,7 @@ import {
   rollbackImprovement,
   sendMain,
 } from './agentMainApi'
+import { usePanelLanding } from './agentPanels'
 
 type Tab = 'proposals' | 'batches' | 'corrections'
 type ProposalFilter = 'all' | ImprovementFilterState
@@ -946,9 +947,7 @@ export function AgentImprovements({ onClose }: { onClose: () => void }) {
   const opener = useRef<string | null>(null)
   const home = () => heading.current?.focus({ preventScroll: true })
 
-  useEffect(() => {
-    if (!openProposal) home()
-  }, [])
+  usePanelLanding(() => { if (!openProposal) home() })
 
   useEffect(() => {
     if (openProposal) opener.current = openProposal

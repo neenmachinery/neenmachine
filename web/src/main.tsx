@@ -168,10 +168,23 @@ function NotFound() {
     <Caps shortcut={shortcuts.everywhere.palette} /> to find one.</span></>} action={<Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/">go to home</Link>} />
 }
 
+// The first paint waits a beat for the first route: a warm load (its chunks cached) then paints the page at once,
+// not its skeleton for a frame or two first. A cold load paints the skeleton after the beat.
+const firstBeat = 50
+
 watchInputKind()
-createRoot(document.getElementById('root')!).render(
-  <QueryClientProvider client={queryClient}><RouterProvider router={router} /></QueryClientProvider>,
-)
+const root = createRoot(document.getElementById('root')!)
+const render = () => root.render(<QueryClientProvider client={queryClient}><RouterProvider router={router} /></QueryClientProvider>)
+if (router.state.initialized) render()
+else {
+  const beat = setTimeout(() => { stop(); render() }, firstBeat)
+  const stop = router.subscribe((state) => {
+    if (!state.initialized) return
+    clearTimeout(beat)
+    stop()
+    render()
+  })
+}
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {})
