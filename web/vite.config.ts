@@ -40,7 +40,6 @@ function precompress(): Plugin {
 }
 
 export default defineConfig({
-  server: { fs: { allow: ['.', '../services/board/src/nm_svc_board/assets/fonts'] } },
   // Vite already optimizes CSS. Keep the legacy rules out of a second pass.
   plugins: [react(), tailwindcss({ optimize: false }), precompress()],
   build: {

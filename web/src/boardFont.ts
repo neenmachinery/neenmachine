@@ -1,5 +1,4 @@
 // Read cmap and hmtx from the same pinned TrueType file used for PNG export.
-export const BOARD_FONT_FAMILY = 4
 export const boardFont = new URL('../../services/board/src/nm_svc_board/assets/fonts/NotoSans-Regular-v2.015.ttf', import.meta.url)
 declare const Bun: { file(url: URL): { arrayBuffer(): Promise<ArrayBuffer> } }
 

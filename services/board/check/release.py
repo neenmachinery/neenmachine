@@ -839,6 +839,7 @@ def _sandbox_profile(work):
         for name in (
             "boardCompositor",
             "boardFont",
+            "boardFontFamily",
             "boardLayoutCli",
             "boardRasterCli",
         )
