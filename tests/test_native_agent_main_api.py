@@ -458,11 +458,33 @@ def test_cutover_has_no_legacy_writes():
 
 def test_concurrent_submit_positions_and_burst_over_twenty():
     async def check():
-        _, _, client, admitted = await mounted()
+        main, service, client, admitted = await mounted()
+        # A receipt's position is a snapshot of the queue, which is ordered by
+        # send time. Hold each of the two admissions until both are written, so
+        # each receipt reads a queue that holds both events.
+        admit = service.runner.enqueue
+        written = []
+        both = asyncio.Event()
+
+        async def held(event):
+            receipt = await admit(event)
+            written.append(receipt.id)
+            if len(written) == 2:
+                both.set()
+            await within(both.wait())
+            return receipt
+
+        service.runner.enqueue = held
         async with client:
             first = await within(asyncio.gather(send(client), send(client)))
             assert all(response.status_code == 202 for response in first)
             assert sorted(response.json()["position"] for response in first) == [0, 1]
+            queue = [item["event_id"] for item in (await main.queue())["queue"]]
+            by_position = sorted(
+                first, key=lambda response: response.json()["position"]
+            )
+            assert [response.json()["event_id"] for response in by_position] == queue
+            service.runner.enqueue = admit
             burst = await within(asyncio.gather(*(send(client) for _ in range(19))))
             assert all(response.status_code == 202 for response in burst)
             assert len(admitted) == 21
