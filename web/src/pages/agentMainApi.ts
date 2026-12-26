@@ -443,11 +443,13 @@ export type ImprovementCodeChild = {
   state: string; attempt: number; head_sha: string | null; child_status: string | null
   report_status: string | null; report_head_sha: string | null; verdict: string | null; error_code: string | null
 }
-// NM-265 S7: an approved code proposal's worker, reviewer, and blocked reason.
+// The PR's recorded end: merged (with its merge commit when GitHub gave one) or closed without merge.
+export type ImprovementCodeGithub = { outcome: 'merged' | 'closed'; merge_sha: string | null }
+// NM-265 S7: an approved code proposal's worker, reviewer, blocked reason, and PR end.
 // merge_policy is the server's one no-merge note.
 export type ImprovementCodeFacts = {
   branch: string; base_sha: string | null; worker: ImprovementCodeChild; reviewer: ImprovementCodeChild | null
-  blocked_reason: string | null; merge_policy: string
+  blocked_reason: string | null; github: ImprovementCodeGithub | null; merge_policy: string
 }
 export type ImprovementMemoryFacts = { entry_id: string; revision: string | null }
 export type ImprovementLibraryFacts = {
@@ -478,6 +480,8 @@ export type ImprovementProposalDetail = Omit<ImprovementProposalSummary, 'eviden
   memory: ImprovementMemoryFacts | null
   library: ImprovementLibraryFacts | null
   code: ImprovementCodeFacts | null
+  // The live approval gate of a code proposal (engine spawn features and the GitHub token); null for other kinds.
+  code_flow_ready: boolean | null
   transitions: ImprovementTransition[]
   transitions_truncated: boolean
   transitions_next_before: number | null
@@ -530,6 +534,8 @@ const isCodeChild = (row: any): row is ImprovementCodeChild => text(row?.state) 
 const isCodeFacts = (row: any): row is ImprovementCodeFacts => text(row?.branch) && nullableText(row.base_sha)
   && isCodeChild(row.worker) && (row.reviewer === null || isCodeChild(row.reviewer))
   && nullableText(row.blocked_reason) && text(row.merge_policy)
+  && (row.github === null || ((row.github?.outcome === 'merged' || row.github?.outcome === 'closed')
+    && nullableText(row.github.merge_sha)))
 const isMemoryFacts = (row: any): row is ImprovementMemoryFacts => text(row?.entry_id) && nullableText(row.revision)
 const isLibraryFacts = (row: any): row is ImprovementLibraryFacts => !!row && nullableText(row.installed_revision)
   && nullableText(row.activation_scope) && nullableText(row.rollback_command)
@@ -557,6 +563,7 @@ const isProposalDetail = (body: any, id: string): body is ImprovementProposalDet
   && (body.memory === null || isMemoryFacts(body.memory))
   && (body.library === null || isLibraryFacts(body.library))
   && (body.code === null || isCodeFacts(body.code))
+  && (body.code_flow_ready === null || flag(body.code_flow_ready))
   && list(body.transitions, isTransition) && flag(body.transitions_truncated)
   && nullableCount(body.transitions_next_before)
 const isBatchItem = (row: any): row is ImprovementBatchItem => count(row?.position) && text(row.proposal_id)
