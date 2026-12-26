@@ -49,6 +49,10 @@ BASE_REF = "origin/main"
 WORKER_AGENT = "nm-code-worker"
 REVIEWER_AGENT = "nm-code-reviewer"
 UNAVAILABLE = "code_flow_unavailable"
+UNAVAILABLE_TEXT = (
+    "code changes cannot run yet: the agent engine is too old or the GitHub "
+    "token is missing."
+)
 # The shared GitHub polling rule: at most one round per 60 s.
 GITHUB_INTERVAL = 60.0
 MAX_TASK_BYTES = 64 * 1024
@@ -443,6 +447,12 @@ def _receipt(public_id, revision, state, transition_id, event_id, audit_id, *, a
     }
 
 
+def gate_open(engine_ready: bool) -> bool:
+    """The live gate: the resident engine echoed every spawn feature and the
+    hosted GitHub credential file exists (presence only, never read)."""
+    return engine_ready and github_credential_present(data_dir())
+
+
 def begin(
     active_event,
     *,
@@ -458,7 +468,7 @@ def begin(
     """
     clean_audit_id = improvements._validate_audit_id(audit_id)
     now = improvements._utc_now(at)
-    ready = engine_ready and github_credential_present(data_dir())
+    ready = gate_open(engine_ready)
     repository = repository_root() if ready else None
     with closing(connect("agent")) as db, transaction(db, write=True):
         improvements._ensure_schema(db)
@@ -489,11 +499,7 @@ def begin(
                 "stored approval command does not match this proposal revision",
             )
         if not ready:
-            raise ImprovementError(
-                UNAVAILABLE,
-                "approved code changes cannot run yet: the engine lacks the spawn "
-                "features or the hosted GitHub credential is missing",
-            )
+            raise ImprovementError(UNAVAILABLE, UNAVAILABLE_TEXT)
         pid, state = prop["id"], prop["state"]
         seen = db.execute(
             """SELECT id FROM improvement_transitions
@@ -1132,9 +1138,11 @@ def _apply(item: dict, read: dict, *, at: datetime | None) -> bool:
                 if facts["pr"]["number"] is None
                 else "code flow: head changed",
                 pr=pr_ref,
+                ci=read.get("ci"),
                 head_changed=facts["reviewed"] is not None,
             )
             state = "approved"
+            facts = {**facts, "ci": read.get("ci")}
         reviewer = _latest_child(db, pid, revision, "reviewer", head)
         if reviewer is None:
             _insert_child(
@@ -1152,6 +1160,19 @@ def _apply(item: dict, read: dict, *, at: datetime | None) -> bool:
             )
             return True
         if reviewer["state"] in ("spawn_pending", "spawn_unknown", "spawned"):
+            # The review runs: CI on this head is still read and recorded.
+            if read.get("ci") is not None and read["ci"] != facts["ci"]:
+                _move(
+                    db,
+                    pid,
+                    revision,
+                    state,
+                    state,
+                    now,
+                    detail=f"code flow: ci {read['ci']}",
+                    pr=pr_ref,
+                    ci=read["ci"],
+                )
             return False
         verdict = _accepted_verdict(reviewer, head)
         approval = None if verdict else _retry_approval(db, pid, revision, reviewer)
@@ -1301,8 +1322,27 @@ def detail_facts(db, pid: int, revision: int) -> dict | None:
             if blocked and blocked["detail"].startswith("code flow: ")
             else (refused[-1] if refused else None)
         ),
+        "github": _github_outcome(db, pid, revision),
         "merge_policy": MERGE_POLICY_NOTE,
     }
+
+
+def _github_outcome(db, pid: int, revision: int) -> dict | None:
+    """The PR's end as recorded by the reconcile: merged (with the merge commit
+    when GitHub gave one) or closed without merge; None while it is open."""
+    row = db.execute(
+        """SELECT to_state, target_revision_after FROM improvement_transitions
+           WHERE proposal_id=? AND proposal_revision=? AND actor='system'
+             AND (detail LIKE 'code flow: merged on GitHub%'
+                  OR detail = 'code flow: pr_closed')
+           ORDER BY id DESC LIMIT 1""",
+        (pid, revision),
+    ).fetchone()
+    if row is None:
+        return None
+    if row["to_state"] == "applied":
+        return {"outcome": "merged", "merge_sha": row["target_revision_after"]}
+    return {"outcome": "closed", "merge_sha": None}
 
 
 def _child_view(child) -> dict:

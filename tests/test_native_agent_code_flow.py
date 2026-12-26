@@ -270,6 +270,9 @@ def test_live_gate_refuses_with_no_state_change_and_zero_spawn(tmp_path, case):
         seed()
         reply = await approve(main, service, ready=case != "no_features")
         assert reply["error"] == "code_flow_unavailable"
+        assert reply["detail"] == code_flow.UNAVAILABLE_TEXT
+        # The detail page reads the same gate.
+        assert code_flow.gate_open(case != "no_features") is False
         detail = proposal()
         assert detail["state"] == "pending"
         assert len(detail["transitions"]) == 1
@@ -778,14 +781,23 @@ def test_head_change_after_review_invalidates_it_and_reviews_the_new_head(tmp_pa
         zeta, github = await reviewed(tmp_path, main, service)
         assert proposal()["state"] == "review_ready"
         github.pulls = [pull(7, H2)]
+        github.ci[H2] = "running"
         assert code_flow.reconcile(github) is True
         detail = proposal()
         assert detail["state"] == "approved"
         assert detail["pr"]["head_sha"] == H2
         assert detail["pr"]["head_changed_after_review"] is True
         assert detail["pr"]["review_verdict"] is None  # the pass was for H1
+        assert detail["pr"]["ci_state"] == "pending"  # read on H2, not H1's green
         await code_flow.spawn_pending(zeta, "root")
         assert zeta.calls[-1]["operation_id"] == f"nm265:IMP-001:r1:review:{H2}:1"
+        # While the new reviewer runs, CI on the new head is still recorded.
+        github.ci[H2] = "success"
+        code_flow.reconcile(github)
+        detail = proposal()
+        assert detail["state"] == "approved"
+        assert detail["pr"]["ci_state"] == "green", detail["pr"]
+        assert detail["pr"]["review_verdict"] is None
         complete("run-3", head=H2, verdict="pass")
         code_flow.reconcile(github)
         assert proposal()["state"] == "review_ready"
@@ -803,6 +815,11 @@ def test_merged_or_closed_on_github_is_recorded_not_done_by_the_agent(tmp_path, 
         code_flow.reconcile(github)
         detail = proposal()
         assert detail["state"] == ("applied" if merged else "failed")
+        assert detail["code"]["github"] == (
+            {"outcome": "merged", "merge_sha": MERGE}
+            if merged
+            else {"outcome": "closed", "merge_sha": None}
+        )
         last = detail["transitions"][-1]
         assert last["target_revision_after"] == (MERGE if merged else None)
         assert last["actor"] == "system"
