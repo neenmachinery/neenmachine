@@ -28,7 +28,14 @@ from pydantic import (
     model_validator,
 )
 
-from . import audit, improvements, mcp_servers, personal_manager, watchers
+from . import (
+    audit,
+    automations,
+    improvements,
+    mcp_servers,
+    personal_manager,
+    watchers,
+)
 from .accounts import ACCOUNT_ID
 from .context import ContextError, ContextRef
 from .main_service import MainThreadService
@@ -732,6 +739,90 @@ async def improvement_get(
     if detail is None:
         raise Problem(404, "not_found", "Improvement proposal not found.")
     return detail
+
+
+class ConfirmRollback(BaseModel):
+    """The operator's confirmed rollback of the revision the page showed."""
+
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=1, le=2**63 - 1)
+    confirm: StrictBool
+
+    @model_validator(mode="after")
+    def confirmed(self):
+        if not self.confirm:
+            raise ValueError("Confirmation required.")
+        return self
+
+
+_ROLLBACK_STATUS = {
+    "not_found": 404,
+    "unsupported_target_kind": 422,
+    "invalid_params": 422,
+    "invalid_library_target": 422,
+    "content_hash_mismatch": 422,
+    "packaged_read_only": 422,
+    "invalid_document": 422,
+    "secret_detected": 422,
+    "library_busy": 503,
+    "library_unsupported": 503,
+    "library_unavailable": 503,
+    "database_busy": 503,
+}
+
+
+@router.post("/improvements/proposals/{id}/rollback")
+async def improvement_rollback(id: ProposalId, body: ConfirmRollback, request: Request):
+    """Roll back an applied skill or role proposal (operator, confirmed).
+
+    It runs on its own short-lived engine connection, so it works while the
+    resident agent is broken; audited like agent writes with actor `operator`.
+    """
+    thread = service(request).thread
+    audit_id = uuid4().hex
+    scope = (thread.conversation_id, "operator", "web")
+    revision = service(request).revision
+
+    def row(kind, text, result=None):
+        return lambda db: audit.record(
+            db,
+            audit_id,
+            kind,
+            scope,
+            tool="improvement.rollback",
+            summary=text,
+            revision=revision,
+            result=result,
+            actor="operator",
+        )
+
+    await thread._db(
+        row("dispatched", "Roll back improvement proposal (operator)"), write=True
+    )
+    value = await audit.execute(
+        partial(
+            improvements.rollback_proposal,
+            request.app.state.library,
+            proposal_id=id,
+            revision=body.revision,
+            audit_id=audit_id,
+            emit_activity=automations.emit_activity_event,
+        ),
+        lambda result: thread._db(
+            row("result", audit.result_summary(result, "the proposal"), result),
+            write=True,
+        ),
+    )
+    code = value.get("error")
+    if code:
+        status_code = _ROLLBACK_STATUS.get(code, 409)
+        raise Problem(
+            status_code,
+            code,
+            value.get("detail") or "Rollback refused.",
+            metadata={"retryable": status_code == 503},
+        )
+    return value
 
 
 @router.get("/improvements/batches")

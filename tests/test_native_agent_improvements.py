@@ -2481,9 +2481,9 @@ def test_no_direct_message_or_application_side_effects(monkeypatch):
 
     asyncio.run(within(check()))
 
-    # 5. No rollback/dismiss/merge MCP actions or direct HTTP approval/rollback routes exist.
+    # 5. No dismiss/merge MCP actions or direct HTTP approval route exist (S5
+    # adds only the confirmed rollback route, covered in the library tests).
     for forbidden in (
-        "improvement.rollback",
         "improvement.dismiss",
         "improvement.merge_result",
     ):
@@ -2497,9 +2497,6 @@ def test_no_direct_message_or_application_side_effects(monkeypatch):
         )
         assert client.post(
             "/agent/api/improvements/proposals/IMP-001/approve", json={}
-        ).status_code in (404, 405)
-        assert client.post(
-            "/agent/api/improvements/proposals/IMP-001/rollback", json={}
         ).status_code in (404, 405)
 
 

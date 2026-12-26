@@ -440,6 +440,9 @@ export type ImprovementPrFacts = {
   review_verdict: string | null; ci_state: string | null; head_changed_after_review: boolean
 }
 export type ImprovementMemoryFacts = { entry_id: string; revision: string | null }
+export type ImprovementLibraryFacts = {
+  installed_revision: string | null; activation_scope: string | null; rollback_command: string | null
+}
 export type ImprovementTransition = {
   id: number; proposal_revision: number; actor: ImprovementTransitionActor
   operator_event_id: string | null; from_state: string | null; to_state: string
@@ -461,6 +464,7 @@ export type ImprovementProposalDetail = Omit<ImprovementProposalSummary, 'eviden
   batch: ImprovementProposalBatchRef | null
   pr: ImprovementPrFacts | null
   memory: ImprovementMemoryFacts | null
+  library: ImprovementLibraryFacts | null
   transitions: ImprovementTransition[]
   transitions_truncated: boolean
   transitions_next_before: number | null
@@ -508,6 +512,8 @@ const isPrFacts = (row: any): row is ImprovementPrFacts => !!row && nullableCoun
   && nullableText(row.head_sha) && nullableText(row.review_verdict) && nullableText(row.ci_state)
   && flag(row.head_changed_after_review)
 const isMemoryFacts = (row: any): row is ImprovementMemoryFacts => text(row?.entry_id) && nullableText(row.revision)
+const isLibraryFacts = (row: any): row is ImprovementLibraryFacts => !!row && nullableText(row.installed_revision)
+  && nullableText(row.activation_scope) && nullableText(row.rollback_command)
 const isTransition = (row: any): row is ImprovementTransition => count(row?.id) && count(row.proposal_revision)
   && improvementTransitionActors.includes(row.actor) && nullableText(row.operator_event_id)
   && nullableText(row.from_state) && text(row.to_state)
@@ -529,6 +535,7 @@ const isProposalDetail = (body: any, id: string): body is ImprovementProposalDet
   && (body.batch === null || isBatchRef(body.batch))
   && (body.pr === null || isPrFacts(body.pr))
   && (body.memory === null || isMemoryFacts(body.memory))
+  && (body.library === null || isLibraryFacts(body.library))
   && list(body.transitions, isTransition) && flag(body.transitions_truncated)
   && nullableCount(body.transitions_next_before)
 const isBatchItem = (row: any): row is ImprovementBatchItem => count(row?.position) && text(row.proposal_id)
@@ -571,6 +578,11 @@ export const readImprovementProposal = (
   signal,
   (body) => isProposalDetail(body, id),
 )
+
+// The operator's confirmed rollback of an applied skill or role proposal revision.
+export const rollbackImprovement = (id: string, revision: number) =>
+  post<{ state: string }>(`/improvements/proposals/${encodeURIComponent(id)}/rollback`, 200,
+    (body) => body?.state === 'rolled_back', { revision, confirm: true }, { ms: 60_000 })
 
 export const readImprovementBatches = (
   options: { limit?: number; before?: number | null },

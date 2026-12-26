@@ -815,12 +815,12 @@ def test_non_operator_joined_tapback_and_forged_events_refused_with_no_writes(
         active = await main.active()
         forged_delivery = replace(active, text="approve IMP-001 r1")
         with pytest.raises(ImprovementError) as exc:
-            improvements.begin_memory_approval(forged_delivery)
+            improvements.begin_approval(forged_delivery)
         assert exc.value.code == "approval_text_mismatch"
 
         # 6. Fabricated ActiveEvent not in main_thread_events.
         with pytest.raises(ImprovementError) as exc2:
-            improvements.begin_memory_approval(
+            improvements.begin_approval(
                 ActiveEvent("nonexistent", "web", "2026-12-21T13:00:00+00:00")
             )
         assert exc2.value.code == "no_active_event"
@@ -836,8 +836,8 @@ def test_non_operator_joined_tapback_and_forged_events_refused_with_no_writes(
     asyncio.run(within(check()))
 
 
-@pytest.mark.parametrize("target_kind", ["skill", "role", "prompt", "code"])
-def test_non_memory_proposals_refused_in_s4_with_zero_writes(monkeypatch, target_kind):
+@pytest.mark.parametrize("target_kind", ["prompt", "code"])
+def test_prompt_and_code_proposals_refused_with_zero_writes(monkeypatch, target_kind):
     zeta = StatefulFakeZeta(revision=REV_1)
     _bind_fake_zeta(monkeypatch, zeta)
 
@@ -1037,13 +1037,13 @@ def _exercise_cancellation(
         original = improvements.get_proposal(pid)["transitions"]
         ev1 = await _seed_running_text(main, cmd, msg_id=f"c-{cancel_at}")
         runner = runner_for_writes(service)
-        real_mark_started = improvements.mark_memory_write_started
+        real_mark_started = improvements.mark_write_started
 
         with monkeypatch.context() as mp:
             if cancel_at == "begin":
                 mp.setattr(
                     improvements,
-                    "begin_memory_approval",
+                    "begin_approval",
                     lambda *a, **kw: (_ for _ in ()).throw(asyncio.CancelledError()),
                 )
             elif cancel_at == "overview":
@@ -1064,9 +1064,7 @@ def _exercise_cancellation(
                     real_mark_started(claim, **kw)
                     raise asyncio.CancelledError
 
-                mp.setattr(
-                    improvements, "mark_memory_write_started", commit_then_cancel
-                )
+                mp.setattr(improvements, "mark_write_started", commit_then_cancel)
             elif cancel_at == "change":
 
                 async def cancel_change(*a, **kw):
@@ -1076,7 +1074,7 @@ def _exercise_cancellation(
             elif cancel_at == "finish":
                 mp.setattr(
                     improvements,
-                    "finish_memory_approval",
+                    "finish_approval",
                     lambda *a, **kw: (_ for _ in ()).throw(asyncio.CancelledError()),
                 )
 
@@ -1228,26 +1226,28 @@ def test_duplicate_restart_concurrent_and_conflicting_replay(monkeypatch):
         assert len(improvements.get_proposal("IMP-050")["transitions"]) == 4
 
         # Conflicting direct completion replay is refused.
-        claim = improvements.MemoryApprovalClaim(
+        claim = improvements.ApprovalClaim(
             proposal_db_id=improvements.get_proposal("IMP-050")["seq"],
             proposal_id="IMP-050",
             revision=1,
             target_kind="memory",
             target_name="preferences",
             content_hash=improvements.get_proposal("IMP-050")["content_hash"],
-            base_revision=REV_1,
-            operation="add",
-            memory_kind="preferences",
-            memory_target=None,
-            before_content=None,
-            content="Show full ticket body without collapsing sections.",
+            plan=improvements._MemoryTargetPlan(
+                operation="add",
+                kind="preferences",
+                entry_id=None,
+                before_content=None,
+                content="Show full ticket body without collapsing sections.",
+                base_revision=REV_1,
+            ),
             operator_event_id=ev1,
             audit_id=first["audit_id"],
             approved_transition_id=2,
             write_started_transition_id=3,
         )
         with pytest.raises(ImprovementError) as conflict_exc:
-            improvements.finish_memory_approval(
+            improvements.finish_approval(
                 claim,
                 outcome="failed",
                 result="failed",
@@ -1596,7 +1596,7 @@ def test_relay_inactive_and_stored_command_or_secret_refusals(monkeypatch):
 
         # 2. Completed event cannot approve.
         with pytest.raises(ImprovementError) as exc_done:
-            improvements.begin_memory_approval(
+            improvements.begin_approval(
                 ActiveEvent(ev_relay, "web", "2026-12-21T13:00:00+00:00")
             )
         assert exc_done.value.code == "no_active_event"
@@ -1606,7 +1606,7 @@ def test_relay_inactive_and_stored_command_or_secret_refusals(monkeypatch):
             replace(web_event("queued-1"), text="approve IMP-100 r1")
         )
         with pytest.raises(ImprovementError) as exc_q:
-            improvements.begin_memory_approval(
+            improvements.begin_approval(
                 ActiveEvent(q_rcpt.id, "web", "2026-12-21T13:00:00+00:00")
             )
         assert exc_q.value.code == "no_active_event"
@@ -1682,9 +1682,9 @@ def test_blocking_sqlite_and_activity_run_off_event_loop_thread(monkeypatch):
     _bind_fake_zeta(monkeypatch, zeta)
     observed: dict[str, int] = {}
 
-    real_begin = improvements.begin_memory_approval
-    real_mark_started = improvements.mark_memory_write_started
-    real_finish = improvements.finish_memory_approval
+    real_begin = improvements.begin_approval
+    real_mark_started = improvements.mark_write_started
+    real_finish = improvements.finish_approval
 
     def wrap_begin(*args, **kwargs):
         observed["begin"] = threading.get_ident()
@@ -1701,9 +1701,9 @@ def test_blocking_sqlite_and_activity_run_off_event_loop_thread(monkeypatch):
     def wrap_emit(payload):
         observed["activity"] = threading.get_ident()
 
-    monkeypatch.setattr(improvements, "begin_memory_approval", wrap_begin)
-    monkeypatch.setattr(improvements, "mark_memory_write_started", wrap_mark_started)
-    monkeypatch.setattr(improvements, "finish_memory_approval", wrap_finish)
+    monkeypatch.setattr(improvements, "begin_approval", wrap_begin)
+    monkeypatch.setattr(improvements, "mark_write_started", wrap_mark_started)
+    monkeypatch.setattr(improvements, "finish_approval", wrap_finish)
     monkeypatch.setattr(automations, "emit_activity_event", wrap_emit)
 
     async def check():
@@ -1755,7 +1755,7 @@ def test_mid_await_db_drift_phase3_busy_and_malformed_write_reply(monkeypatch):
         with monkeypatch.context() as mp:
             mp.setattr(
                 improvements,
-                "finish_memory_approval",
+                "finish_approval",
                 lambda *a, **kw: (_ for _ in ()).throw(DatabaseBusy("busy")),
             )
             res2 = await _call_approve(service)
@@ -2551,15 +2551,15 @@ def test_strict_memory_receipt_table_and_finish_guard_never_commit_applied(
         assert f"reason={expected_reason}" in detail["transitions"][-1]["detail"]
         await main.transition(ev1, "completed", "completed")
 
-        # Direct finish_memory_approval also refuses applied without valid memory_id.
+        # Direct finish_approval also refuses applied without valid memory_id.
         _seed_memory_proposal(public_id="IMP-311", base_revision=REV_1)
         ev2 = await _seed_running_text(
             main, "approve IMP-311 r1", msg_id=f"rt2-{op}-{expected_reason}"
         )
-        claim = improvements.begin_memory_approval(await main.active()).claim
+        claim = improvements.begin_approval(await main.active()).claim
         assert claim is not None
         with pytest.raises(ImprovementError) as exc:
-            improvements.finish_memory_approval(
+            improvements.finish_approval(
                 claim,
                 outcome="applied",
                 result="done",
@@ -2593,7 +2593,7 @@ def test_mutation_sensitive_guards_stored_authority_cas_add_id_and_blocked_unkno
         ev1 = await _seed_running_text(main, "looks good to me", msg_id="m4-auth")
         active = await main.active()
         forged = replace(active, text="approve IMP-401 r1")
-        res1 = await improvements.approve_memory_proposal(
+        res1 = await improvements.approve_proposal(
             forged, runner_for_writes(service).memory
         )
         assert res1.get("error") == "approval_text_mismatch", res1
