@@ -230,11 +230,11 @@ def test_mcp_personal_tool_counts_schemas_and_descriptions_match_s2_contract():
         }
         reads = by_name[NM_QUERY]["resource"]["enum"]
         writes = by_name[NM_WRITE]["action"]["enum"]
-        assert "improvement.review" in reads
+        assert {"improvement.review", "improvement.prompt"} <= set(reads)
         assert "improvement.propose" in writes
         assert "improvement.approve" in writes
         assert "improvement.rollback" in writes
-        assert len(reads) == 36
+        assert len(reads) == 37
         assert len(writes) == 30
         assert set(personal_tools.QUERIES) <= set(reads)
         assert set(personal_tools.ACTIONS) <= set(writes)

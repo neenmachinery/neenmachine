@@ -667,6 +667,15 @@ def _validate_proposal_draft(
         assert after_doc is not None
         if _document_is_blank(after_doc):
             raise ImprovementError("invalid_params", "after_document must not be blank")
+        if target_kind == PROMPT_KIND:
+            _validate_library_revision(
+                target_kind,
+                target_name,
+                before_document=before_doc,
+                after_document=after_doc,
+                base_revision=base_revision,
+                diff=stored_diff,
+            )
 
     return ProposalDraft(
         target_kind=target_kind,
@@ -961,10 +970,42 @@ def initialize(*, at: datetime | None = None) -> int:
         raise ImprovementError("invalid_params", "timestamp must be timezone-aware")
     with closing(connect("agent")) as db, transaction(db, write=True):
         _ensure_schema(db)
+        released = _release_held_prompts(db, _utc_now(at))
         pruned = _prune_db(db, at=at)
+    if released:
+        _LOG.info("released %d held prompt proposals for revision", released)
     if pruned:
         _LOG.info("pruned %d improvement corrections", pruned)
     return pruned
+
+
+def _release_held_prompts(db, now: str) -> int:
+    """NM-265 S6: prompt proposals held as `blocked_engine_feature` were
+    drafted with no learned part to compare against. Move each to
+    `needs_revision` once, returning its evidence for a new draft against the
+    live learned part. Idempotent; the state stays valid for older releases."""
+    held = db.execute(
+        """SELECT id, current_revision FROM improvement_proposals
+           WHERE state='blocked_engine_feature' ORDER BY id"""
+    ).fetchall()
+    for pid, revision in held:
+        _set_proposal_outcome(
+            db, pid, revision, "blocked_engine_feature", "needs_revision", now
+        )
+        db.execute(
+            """INSERT INTO improvement_transitions
+                 (proposal_id, proposal_revision, actor, from_state, to_state,
+                  result, detail, created_at)
+               VALUES (?, ?, 'system', 'blocked_engine_feature', 'needs_revision',
+                       'stale', ?, ?)""",
+            (
+                pid,
+                revision,
+                "Engine support available; re-propose against the live learned section.",
+                now,
+            ),
+        )
+    return len(held)
 
 
 def prune(*, at: datetime | None = None) -> int:
@@ -1442,9 +1483,10 @@ def _derive_library_facts(
     state: str,
 ) -> dict[str, object] | None:
     """Installed revision, activation scope, and rollback command of an
-    applied skill or role proposal (metadata only), from its latest apply
-    transition, wherever it falls in the displayed history."""
-    if target_kind not in ("skill", "role"):
+    applied skill, role, or prompt proposal (metadata only), from its latest
+    apply transition, wherever it falls in the displayed history. A prompt
+    change also says whether the resident loaded it (`activation`)."""
+    if target_kind not in LIBRARY_KINDS:
         return None
     applied = None
     if _table_exists(db, "improvement_transitions"):
@@ -1462,6 +1504,11 @@ def _derive_library_facts(
         "installed_revision": installed if state == "applied" else None,
         "activation_scope": applied["activation_scope"] if applied else None,
         "rollback_command": f"rollback {public_id}" if state == "applied" else None,
+        "activation": (
+            _activation_facts(db, proposal_db_id, state)
+            if target_kind == PROMPT_KIND and applied is not None
+            else None
+        ),
     }
 
 
@@ -2510,9 +2557,7 @@ def _persist_batch(db, review, selected, clean_summary, created_at):
     batch_proposals: list[tuple[int, int]] = []
     linked_corr_ids: set[int] = set()
     for draft, corrs, revises in selected:
-        initial_state: ProposalState = (
-            "blocked_engine_feature" if draft.target_kind == "prompt" else "pending"
-        )
+        initial_state: ProposalState = "pending"
         content_hash = _content_hash(draft)
         if revises is None:
             placeholder = f"tmp-{uuid4().hex}"
@@ -2530,26 +2575,16 @@ def _persist_batch(db, review, selected, clean_summary, created_at):
             )
             revision = 1
             from_state: str | None = None
-            detail_note = (
-                "Prepared inert prompt proposal (held pending engine overlay support)."
-                if initial_state == "blocked_engine_feature"
-                else "Prepared inert proposal in review batch."
-            )
+            detail_note = "Prepared inert proposal in review batch."
         else:
             pid = revises["id"]
             public_id = revises["public_id"]
             old_rev = revises["current_revision"]
             revision = old_rev + 1
             from_state = "needs_revision"
-            detail_note = (
-                "Prepared revised inert prompt proposal (held pending engine overlay support)."
-                if initial_state == "blocked_engine_feature"
-                else "Prepared revised inert proposal in review batch."
-            )
+            detail_note = "Prepared revised inert proposal in review batch."
 
-        approval_command = (
-            f"approve {public_id} r{revision}" if initial_state == "pending" else None
-        )
+        approval_command = f"approve {public_id} r{revision}"
         db.execute(
             """INSERT INTO improvement_proposal_revisions (
                 proposal_id, revision, target_kind, target_name, title,
@@ -3056,10 +3091,22 @@ def _validate_memory_revision(
     )
 
 
-LIBRARY_KINDS = ("skill", "role")
+# NM-265 S6: `prompt` is the learned part of the home AGENTS.md, one fixed
+# target that the library seam serves like an item (`zeta_instructions`).
+PROMPT_KIND = "prompt"
+PROMPT_TARGET = "home_instructions"
+LIBRARY_KINDS = ("skill", "role", PROMPT_KIND)
 # When an applied library change takes effect, shown in the receipt: a skill at
-# the resident session's next turn, a role brief only for child runs started later.
-ACTIVATION = {"skill": "next_turn", "role": "future_child_runs"}
+# the resident session's next turn, a role brief only for child runs started
+# later, the prompt once the idle resident refreshes it (an activation receipt
+# then records `resident_active`, or `restart_needed`).
+ACTIVATION = {
+    "skill": "next_turn",
+    "role": "future_child_runs",
+    PROMPT_KIND: "resident_after_idle_refresh",
+}
+ACTIVE_SCOPE = "resident_active"
+RESTART_SCOPE = "restart_needed"
 APPROVABLE_KINDS = ("memory", *LIBRARY_KINDS)
 _LIBRARY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", re.ASCII)
 
@@ -3094,6 +3141,8 @@ def _validate_library_revision(
         raise ImprovementError("invalid_library_target", "invalid library target_name")
     if after is None or _document_is_blank(after):
         raise ImprovementError("invalid_library_target", "after_document is required")
+    if target_kind == PROMPT_KIND:
+        _validate_prompt_documents(target_name, before, after)
     if before is None:
         if base_revision is not None:
             raise ImprovementError(
@@ -3125,6 +3174,31 @@ def _validate_library_revision(
         base_revision=base_revision,
         after_revision=revision_of(after),
     )
+
+
+def _validate_prompt_documents(target_name, before, after) -> None:
+    """A prompt proposal changes only the learned part: the fixed target, and
+    documents that can never impersonate or replace a base section."""
+    from nm_core.agent import OverlayError, check_learned
+
+    if target_name != PROMPT_TARGET:
+        raise ImprovementError(
+            "invalid_library_target", f"a prompt target_name is {PROMPT_TARGET}"
+        )
+    try:
+        for document in (before or "", after):
+            check_learned(document)
+    except OverlayError as exc:
+        if exc.code == "malformed":
+            # Stored bytes are the written bytes: the plan's after_revision
+            # must name exactly what lands in the file.
+            raise ImprovementError(
+                "invalid_library_target",
+                "the learned text must end in exactly one newline",
+            ) from None
+        raise ImprovementError(
+            "protected_rules", "prompt change would touch protected rules"
+        ) from None
 
 
 def _validate_plan(rev) -> TargetPlan:
@@ -3266,8 +3340,11 @@ def proposal_activity_event(
     memory_id: str | None = None,
     memory_revision: str | None = None,
     target_revision: str | None = None,
+    activation: str | None = None,
 ) -> dict[str, object]:
-    """Project one proposal lifecycle transition into strict metadata-only activity."""
+    """Project one proposal lifecycle transition into strict metadata-only activity.
+
+    `activation` (prompt only) is `pending`, `active`, or `failed`."""
     if type(proposal_id) is not str or not _PROPOSAL_ID_RE.fullmatch(proposal_id):
         raise ImprovementError("invalid_params", "invalid proposal id")
     if type(revision) is not int or revision < 1:
@@ -3313,6 +3390,10 @@ def proposal_activity_event(
         ):
             raise ImprovementError("invalid_params", "invalid target revision")
         extra["target_revision"] = target_revision
+    if activation is not None:
+        if activation not in ("pending", "active", "failed"):
+            raise ImprovementError("invalid_params", "invalid activation")
+        extra["activation"] = activation
     encoded_extra = json.dumps(extra, separators=(",", ":"), allow_nan=False)
     if len(encoded_extra.encode("utf-8")) > MAX_ACTIVITY_EXTRA_BYTES:
         raise ImprovementError(
@@ -3521,7 +3602,7 @@ def begin_approval(
         if target_kind not in APPROVABLE_KINDS:
             raise ImprovementError(
                 "unsupported_target_kind",
-                "only memory, skill, and role proposals can be approved",
+                "only memory, skill, role, and prompt proposals can be approved",
             )
         library = target_kind in LIBRARY_KINDS
         stored_cmd = rev["approval_command"]
@@ -3857,6 +3938,9 @@ def finish_approval(
         if outcome == "applied"
         else None
     )
+    activation = (
+        "pending" if claim.target_kind == PROMPT_KIND and outcome == "applied" else None
+    )
 
     with closing(connect("agent")) as db, transaction(db, write=True):
         _ensure_schema(db)
@@ -3926,6 +4010,7 @@ def finish_approval(
                     target_revision=(
                         latest["target_revision_after"] if library else None
                     ),
+                    activation=activation,
                 )
                 return receipt, activity
             if prop["state"] == "approved":
@@ -3998,6 +4083,7 @@ def finish_approval(
             memory_id=memory_id,
             memory_revision=memory_revision,
             target_revision=target_revision_after if library else None,
+            activation=activation,
         )
         return receipt, activity
 
@@ -4449,7 +4535,7 @@ async def _library_exclusive(proposal_db_id: int, run) -> dict[str, object]:
         return {
             "error": "outcome_unknown",
             "read_after": "improvement.get",
-            "detail": "a change to this skill or role brief is already running; read improvement.get after it ends.",
+            "detail": "a change to this item is already running; read improvement.get after it ends.",
         }
     _LIBRARY_IN_FLIGHT.add(proposal_db_id)
     try:
@@ -4476,6 +4562,8 @@ def _library_pre_write_outcome(exc) -> _ApplyOutcome:
             error_code="packaged_read_only",
             detail="A packaged skill or role brief is read-only; nothing was written.",
         )
+    if exc.code in _PROMPT_REFUSALS:
+        return replace(_unsettled(_PROMPT_REFUSALS[exc.code]), error_code=exc.code)
     code = exc.code if exc.code in ("library_unsupported", "library_busy") else None
     return replace(
         _unsettled(
@@ -4483,6 +4571,14 @@ def _library_pre_write_outcome(exc) -> _ApplyOutcome:
         ),
         error_code=code or "library_unavailable",
     )
+
+
+# Prompt refusals before any write: the live file is not one this workflow can
+# write over (fixed text only; no document or zeta detail).
+_PROMPT_REFUSALS = {
+    "protected_rules": "Prompt change would touch protected rules; nothing was written.",
+    "prompt_unreadable": "The prompt file is redacted, unsafe, or has no learned part; nothing was written. Run bin/nm up agent, then send a fresh exact approval command.",
+}
 
 
 def _round_trip(item) -> bool:
@@ -4517,7 +4613,7 @@ async def _verify_live_library_target(
         outcome="needs_revision",
         result="stale",
         error_code="conflict",
-        detail="The skill or role brief changed since this proposal was drafted; review a new revision.",
+        detail="The target changed since this proposal was drafted; review a new revision.",
         target_revision_after=item.revision if item is not None else None,
     )
     if plan.operation == "create":
@@ -4629,9 +4725,14 @@ def _map_library_write_outcome(
                 outcome="needs_revision",
                 result="stale",
                 error_code="conflict",
-                detail="The skill or role brief changed before the write; review a new revision.",
+                detail="The target changed before the write; review a new revision.",
             )
-        if code in ("library_busy", "library_unsupported", "invalid"):
+        if code in (
+            "library_busy",
+            "library_unsupported",
+            "invalid",
+            *_PROMPT_REFUSALS,
+        ):
             return replace(
                 _unsettled(
                     "zeta refused the write before any change; retry with a fresh exact approval command."
@@ -5040,6 +5141,7 @@ def finish_rollback(
                 operator_event_id=claim.operator_event_id,
                 audit_id=claim.audit_id,
                 target_revision=target_revision_after,
+                activation="pending" if claim.target_kind == PROMPT_KIND else None,
             )
             if outcome == "rolled_back"
             else None
@@ -5072,6 +5174,7 @@ async def _rollback_write(claim: RollbackClaim, library):
             "library_busy",
             "library_unsupported",
             "invalid",
+            *_PROMPT_REFUSALS,
         ):
             return "applied", "failed", None, exc.code
         return None
@@ -5132,7 +5235,7 @@ async def _run_rollback(claim, library, active_event, emit_activity, at):
         if side == "other":
             return reply(
                 "outcome_unknown",
-                "the rollback outcome is still unknown; inspect the skill or role brief.",
+                "the rollback outcome is still unknown; inspect the target.",
             )
     else:
         from .zeta_client import Problem
@@ -5150,7 +5253,7 @@ async def _run_rollback(claim, library, active_event, emit_activity, at):
             # Not the exact applied bytes (changed or removed).
             return reply(
                 "conflict",
-                "the installed skill or role brief is not the applied revision; nothing was changed.",
+                "the installed target is not the applied revision; nothing was changed.",
             )
         try:
             expected = await asyncio.to_thread(
@@ -5204,7 +5307,7 @@ async def _settle_rollback(
         "done": "Rolled back to the exact saved before state via zeta serve.",
         "stale": "The installed item changed before the rollback write; nothing was changed.",
         "failed": "zeta refused the rollback or it made no change; nothing was changed.",
-        "unknown": "Rollback outcome unknown; inspect the skill or role brief before retrying.",
+        "unknown": "Rollback outcome unknown; inspect the target before retrying.",
     }
     try:
         receipt, activity = await asyncio.to_thread(
@@ -5234,3 +5337,226 @@ async def _settle_rollback(
         "detail": details[result],
         "transition_id": receipt["transition_id"],
     }
+
+
+# ---- NM-265 S6: activation of an applied or rolled-back prompt change ----
+#
+# A prompt write changes only the file; the resident session keeps its prompt
+# until zeta refreshes it while idle. The runner calls `activate_prompt` at
+# each idle pass before it dispatches the next event: the latest prompt change
+# with no activation receipt after it is refreshed on the owner connection and
+# then gets one append-only system receipt (`applied -> applied` or
+# `rolled_back -> rolled_back`). Busy, detached, or changing states leave it
+# pending for the next idle pass; nothing times out.
+
+
+@dataclass(frozen=True, slots=True)
+class PendingActivation:
+    proposal_db_id: int
+    proposal_id: str
+    revision: int
+    state: str
+    # The learned revision the change installed (None: the learned part is empty).
+    learned_revision: str | None
+    change_id: int
+
+
+_PROMPT_CHANGES = """
+    SELECT t.id, t.proposal_id, t.proposal_revision, t.to_state,
+           t.target_revision_after, t.activation_scope, t.from_state, t.result
+    FROM improvement_transitions t
+    JOIN improvement_proposal_revisions r
+      ON r.proposal_id = t.proposal_id AND r.revision = t.proposal_revision
+    WHERE r.target_kind = 'prompt' AND t.result IN ('done', 'failed') AND (
+        (t.result = 'done' AND t.to_state = 'applied' AND t.from_state != 'applied')
+        OR (t.result = 'done' AND t.to_state = 'rolled_back' AND t.from_state = 'applied')
+        OR (t.from_state = t.to_state AND t.activation_scope IN (?, ?))
+    )
+"""
+
+
+def _is_activation(row) -> bool:
+    return row["from_state"] == row["to_state"] and row["activation_scope"] in (
+        ACTIVE_SCOPE,
+        RESTART_SCOPE,
+    )
+
+
+def _pending_activation(db) -> PendingActivation | None:
+    if not _table_exists(db, "improvement_transitions"):
+        return None
+    latest = db.execute(
+        _PROMPT_CHANGES + " ORDER BY t.id DESC LIMIT 1", (ACTIVE_SCOPE, RESTART_SCOPE)
+    ).fetchone()
+    if latest is None or _is_activation(latest):
+        return None
+    public_id = db.execute(
+        "SELECT public_id FROM improvement_proposals WHERE id=?",
+        (latest["proposal_id"],),
+    ).fetchone()["public_id"]
+    return PendingActivation(
+        proposal_db_id=latest["proposal_id"],
+        proposal_id=public_id,
+        revision=latest["proposal_revision"],
+        state=latest["to_state"],
+        learned_revision=latest["target_revision_after"],
+        change_id=latest["id"],
+    )
+
+
+def pending_activation() -> PendingActivation | None:
+    """The latest prompt change still waiting for the resident to load it."""
+    with closing(connect("agent")) as db:
+        return _pending_activation(db)
+
+
+def record_activation(
+    pending: PendingActivation, *, active: bool, at: datetime | None = None
+) -> dict[str, object] | None:
+    """Append the one activation receipt; None (and nothing written) when
+    another change or an in-flight write came after `pending`."""
+    now = _utc_now(at)
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        _ensure_schema(db)
+        if _pending_activation(db) != pending:
+            return None
+        prop = db.execute(
+            "SELECT state, current_revision FROM improvement_proposals WHERE id=?",
+            (pending.proposal_db_id,),
+        ).fetchone()
+        in_flight = db.execute(
+            """SELECT 1 FROM improvement_transitions
+               WHERE proposal_id=? AND id > ? AND result='unknown' LIMIT 1""",
+            (pending.proposal_db_id, pending.change_id),
+        ).fetchone()
+        if (
+            prop is None
+            or prop["state"] != pending.state
+            or prop["current_revision"] != pending.revision
+            or in_flight is not None
+        ):
+            return None
+        detail = (
+            "The idle resident session loaded the prompt change."
+            if active
+            else "Restart the agent to load prompt changes."
+        )
+        cur = db.execute(
+            """INSERT INTO improvement_transitions (
+                proposal_id, proposal_revision, actor, from_state, to_state,
+                target_revision_after, activation_scope, result, detail, created_at
+            ) VALUES (?, ?, 'system', ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                pending.proposal_db_id,
+                pending.revision,
+                pending.state,
+                pending.state,
+                pending.learned_revision,
+                ACTIVE_SCOPE if active else RESTART_SCOPE,
+                "done" if active else "failed",
+                detail,
+                now,
+            ),
+        )
+        db.execute(
+            "UPDATE improvement_proposals SET updated_at=? WHERE id=?",
+            (now, pending.proposal_db_id),
+        )
+        return proposal_activity_event(
+            proposal_id=pending.proposal_id,
+            revision=pending.revision,
+            transition_id=cur.lastrowid,
+            target_kind=PROMPT_KIND,
+            target_name=PROMPT_TARGET,
+            state=pending.state,
+            result="done" if active else "failed",
+            occurred_at=now,
+            target_revision=pending.learned_revision,
+            activation="active" if active else "failed",
+        )
+
+
+def _activation_facts(db, proposal_db_id: int, state: str) -> str | None:
+    """`pending`, `active`, or `failed` for a prompt proposal's latest change:
+    any later activation receipt (of any prompt proposal) counts, because a
+    refresh loads the whole file."""
+    if state not in ("applied", "rolled_back"):
+        return None
+    change = db.execute(
+        _PROMPT_CHANGES + " AND t.proposal_id = ? ORDER BY t.id DESC LIMIT 1",
+        (ACTIVE_SCOPE, RESTART_SCOPE, proposal_db_id),
+    ).fetchone()
+    while change is not None and _is_activation(change):
+        change = db.execute(
+            _PROMPT_CHANGES
+            + " AND t.proposal_id = ? AND t.id < ? ORDER BY t.id DESC LIMIT 1",
+            (ACTIVE_SCOPE, RESTART_SCOPE, proposal_db_id, change["id"]),
+        ).fetchone()
+    if change is None:
+        return None
+    receipt = db.execute(
+        _PROMPT_CHANGES + " AND t.id > ? ORDER BY t.id DESC",
+        (ACTIVE_SCOPE, RESTART_SCOPE, change["id"]),
+    ).fetchall()
+    receipts = [r for r in receipt if _is_activation(r)]
+    if any(r["activation_scope"] == ACTIVE_SCOPE for r in receipts):
+        return "active"
+    return "failed" if receipts else "pending"
+
+
+async def activate_prompt(
+    client,
+    session_id: str,
+    *,
+    emit_activity: Callable[[dict[str, object]], object] | None = None,
+) -> str | None:
+    """Load the latest prompt change into the idle resident session on its
+    owner `client`. Returns `active`, `failed`, or None (still pending).
+
+    Only proof counts: `active` needs zeta's `active_revision` to equal the
+    file revision whose learned part is the one the change wrote. A resident
+    that already runs it (after a restart, resume rebuilds the prompt from the
+    file) settles without a refresh."""
+    from .zeta_client import Problem, Rejected
+    from .zeta_instructions import owner_read, refresh
+
+    pending = await asyncio.to_thread(pending_activation)
+    if pending is None:
+        return None
+    try:
+        current = await owner_read(client)
+        expected = pending.learned_revision or revision_of_empty()
+        if current.learned_revision != expected:
+            # Another write is on its way, or the file changed elsewhere.
+            _LOG.info("prompt activation waits: learned part is not the change")
+            return None
+        active = current.active_revision == current.file_revision
+        if not active:
+            active = await refresh(client, session_id) == current.file_revision
+            if not active:
+                return None
+    except Rejected as exc:
+        if exc.safe_code == "home_instruction_not_applicable":
+            active = False  # home_instruction_not_applicable: a custom prompt recipe
+        else:
+            # refresh busy (a turn or wake), no owned session, or the lock:
+            # the next idle pass tries again.
+            _LOG.info("prompt activation pending code=%s", exc.safe_code or exc.code)
+            return None
+    except Problem as exc:
+        _LOG.info("prompt activation pending code=%s", exc.code)
+        return None
+    except KeyError, TypeError, ValueError:
+        _LOG.info("prompt activation pending: invalid engine reply")
+        return None
+    activity = await asyncio.to_thread(record_activation, pending, active=active)
+    if activity is None:
+        return None
+    await _emit_activity_off_loop(emit_activity, activity)
+    return "active" if active else "failed"
+
+
+def revision_of_empty() -> str:
+    from .zeta_library import revision_of
+
+    return revision_of("")

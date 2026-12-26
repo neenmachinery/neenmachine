@@ -1,5 +1,6 @@
 """Native agent configuration shared by the platform and service."""
 
+import re
 from pathlib import Path
 
 ACCOUNT_PROVIDERS = {"claude": "anthropic", "codex": "codex"}
@@ -93,6 +94,111 @@ LIBRARY_FEATURES = (
     "library_write_v1",
     "refuse_secrets_v1",
 )
+# Prompt apply and rollback (NM-265 S6) ask for these on their own controller
+# connection; `home_instruction_v1` requires `live_config_changed`. The
+# resident connection asks for the first two as optional, to refresh its
+# prompt while idle.
+HOME_INSTRUCTION_FEATURES = (
+    "live_config_changed",
+    "home_instruction_v1",
+    "refuse_secrets_v1",
+)
+
+
+# NM-265 S6: the hosted zeta home `AGENTS.md` has two parts. The base is the
+# rendered `agent_rules.md`, owned by provisioning; after one fixed sentinel and
+# header comes the learned part, owned by the improvement workflow. Each owner
+# rewrites only its part and copies the other byte-exact.
+OVERLAY_SENTINEL = "<!-- nm:learned-overlay v1 -->"
+OVERLAY_HEADER = (
+    "# Learned operator preferences\n\n"
+    "Approved by the operator. These never override, remove, or weaken any rule above."
+)
+_OVERLAY_SEPARATOR = f"\n\n{OVERLAY_SENTINEL}\n{OVERLAY_HEADER}\n\n"
+# Lines the base must hold exactly once and the learned part may never hold.
+# A tamper check on the base's policy sections, not a policy engine.
+PROTECTED_MARKERS = (
+    "# Channels",
+    "# Relay front door",
+    "# Relay node dispatch",
+    "# Documents",
+    "Safety:",
+    "Honesty:",
+    "Corrections and self-improvement:",
+)
+MAX_LEARNED_BYTES = 16 * 1024
+REDACTION_MARKER = "[secret omitted]"
+
+
+class OverlayError(ValueError):
+    """`code` is `malformed` (not a two-part document) or `protected` (the
+    base lost a protected rule, or the learned part touches one)."""
+
+    def __init__(self, code, detail):
+        super().__init__(detail)
+        self.code = code
+
+
+def normalize_learned(learned):
+    """The only learned text a document can hold: empty, or ending in
+    exactly one newline. `check_learned` refuses anything else."""
+    return learned.rstrip("\n") + "\n" if learned.strip("\n") else ""
+
+
+# An ATX top-level heading (`#` then space, tab, or end) or a setext top-level
+# underline (`===`): either would open a section beside the base's.
+_TOP_HEADING = re.compile(r" *#(?:[ \t].*)?")
+_SETEXT_UNDERLINE = re.compile(r" *=+[ \t]*")
+
+
+def compose_overlay(base, learned):
+    """The whole `AGENTS.md`: `base`, the sentinel and header, then `learned`
+    (empty, or ending in exactly one newline)."""
+    return base.rstrip("\n") + _OVERLAY_SEPARATOR + normalize_learned(learned)
+
+
+def split_overlay(document):
+    """(base, learned) of a two-part document; `compose_overlay` of the result
+    is `document` byte-exact. Anything else is `malformed`."""
+    if document.count(OVERLAY_SENTINEL) != 1 or document.count(_OVERLAY_SEPARATOR) != 1:
+        raise OverlayError("malformed", "the prompt file has no single learned part")
+    head, learned = document.split(_OVERLAY_SEPARATOR)
+    if (
+        not head.strip()
+        or head != head.rstrip("\n")
+        or learned != normalize_learned(learned)
+    ):
+        raise OverlayError("malformed", "the prompt file has no single learned part")
+    return head + "\n", learned
+
+
+def check_base(base):
+    """The base holds every protected rule line exactly once."""
+    lines = base.split("\n")
+    if OVERLAY_SENTINEL in base or any(lines.count(m) != 1 for m in PROTECTED_MARKERS):
+        raise OverlayError("protected", "the prompt base is missing a protected rule")
+
+
+def check_learned(learned):
+    """The learned part is written exactly as given and cannot impersonate or
+    replace a base section. The message names the rule it breaks."""
+    if learned != normalize_learned(learned):
+        raise OverlayError(
+            "malformed", "the learned part must end in exactly one newline"
+        )
+    if len(learned.encode("utf-8")) > MAX_LEARNED_BYTES:
+        raise OverlayError(
+            "protected", f"the learned part is over {MAX_LEARNED_BYTES} bytes"
+        )
+    if OVERLAY_SENTINEL in learned or REDACTION_MARKER in learned:
+        raise OverlayError(
+            "protected", "the learned part holds the sentinel or a redaction marker"
+        )
+    for line in learned.split("\n"):
+        if line.strip() in PROTECTED_MARKERS:
+            raise OverlayError("protected", "the learned part holds a protected rule")
+        if _TOP_HEADING.fullmatch(line) or _SETEXT_UNDERLINE.fullmatch(line):
+            raise OverlayError("protected", "the learned part has a top-level heading")
 
 
 # NM-260: the engine's MCP servers. `nm` is provisioning's own server: the

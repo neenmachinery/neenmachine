@@ -466,7 +466,7 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
               </dd>
             </>}
             {shown.library && <>
-              <dt>{shown.target_kind === 'role' ? 'role brief' : 'skill'}</dt>
+              <dt>{shown.target_kind === 'role' ? 'role brief' : shown.target_kind === 'prompt' ? 'learned prompt' : 'skill'}</dt>
               <dd className="m-0 text-fg wrap-anywhere">
                 {shown.target_name}
               </dd>
@@ -477,6 +477,14 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
               {shown.state === 'applied' && shown.library.activation_scope && <>
                 <dt>activates</dt>
                 <dd className="m-0 text-fg wrap-anywhere">{label(shown.library.activation_scope)}</dd>
+              </>}
+              {shown.library.activation && <>
+                <dt>resident</dt>
+                <dd className="m-0 text-fg wrap-anywhere">{{
+                  pending: 'loads when the agent is next idle',
+                  active: 'loaded',
+                  failed: 'restart the agent to load it',
+                }[shown.library.activation]}</dd>
               </>}
             </>}
             {shown.batch && <>
