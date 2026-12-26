@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from nm_core import storage_encryption as se
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT
 from nm_platform.agent_zeta import NAME, _service, launch
@@ -584,6 +585,25 @@ def test_relay_node_dispatch_rules_active_for_one_valid_personal_node(
     )
     assert "Automatic personal capture is ON" in both
     assert f"`{node}` (profile `personal`)" in both
+
+
+@pytest.mark.parametrize("verified", [False, True])
+def test_provisioned_rules_ack_before_tool_work_on_text_turns(verified):
+    state = "encrypted" if verified else "unencrypted"
+    status = se.StorageEncryptionStatus(
+        se.VolumeEncryption(state, state), se.VolumeEncryption(state, state)
+    )
+    rendered = provision.settings(8107, storage_encryption=status)["AGENTS.md"]
+    assert ("Automatic personal capture is ON" in rendered) is verified
+    long_work = rendered.split("## Long work and proactive texts\n", 1)[1]
+    long_work = long_work.split("\n#", 1)[0]
+    assert (
+        "- When a text needs tools or more than one step, first send one short "
+        "`message` (one line) that says what you are doing, then do the work. "
+        "Send no acknowledgement when you can answer directly, and at most one "
+        "per turn.\n"
+    ) in long_work
+    assert "Before tools, send nothing" not in rendered
 
 
 @pytest.mark.parametrize(
