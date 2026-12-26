@@ -7,6 +7,8 @@ import { MainRefusal, type MemoryCompaction, type MemoryCompactions, readMemoryC
 
 const failure = (error: unknown, fallback: string) => error instanceof MainRefusal && error.code ? error.message : fallback
 const shortSession = (id: string) => id.length > 8 ? id.slice(0, 8) : id
+// An idle run that ends any other way than `committed` wrote nothing.
+const outcomes = { floor_above_target: 'nothing written: floor above target', cancelled: 'nothing written: cancelled', stale: 'nothing written: stale' }
 const formatTokens = (tokens: number | null) => tokens === null ? 'tokens unknown' : `${tokens.toLocaleString()} tokens`
 
 function CompactionRow({ row }: { row: MemoryCompaction }) {
@@ -14,7 +16,9 @@ function CompactionRow({ row }: { row: MemoryCompaction }) {
     <span className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5 tabular-nums">
       <span className="text-fg [&_time]:text-sm"><Ago iso={row.ended_at} /></span>
       <span className="text-muted">{formatTokens(row.token_count)}</span>
-      {row.turn !== null && <span className="text-xs text-muted">turn {row.turn}</span>}
+      {row.cause ? <span className="text-xs text-muted">{row.cause === 'idle' ? 'while idle' : 'requested'}</span>
+        : row.turn !== null && <span className="text-xs text-muted">turn {row.turn}</span>}
+      {row.outcome && row.outcome !== 'committed' && <span className="text-xs text-muted">{outcomes[row.outcome]}</span>}
     </span>
     <code title={row.session_id} className="shrink-0 font-mono text-xs text-muted">{shortSession(row.session_id)}</code>
   </li>

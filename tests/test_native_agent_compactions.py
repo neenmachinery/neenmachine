@@ -196,6 +196,9 @@ def test_compactions_api_limit_bounds_and_no_store():
                 "ended_at",
                 "token_count",
                 "turn",
+                "cause",
+                "outcome",
+                "request_tokens",
             }
 
             # Lower and upper valid bounds.
@@ -216,5 +219,68 @@ def test_compactions_api_limit_bounds_and_no_store():
 
             post_resp = await client.post("/agent/api/memory/compactions", json={})
             assert post_resp.status_code == 405
+
+    run(check())
+
+
+def test_idle_compaction_fields_are_recorded_and_older_tables_gain_them(tmp_path):
+    """zeta session_compact_v1 (ZETA-602) adds `cause`, `outcome`, and
+    `request_tokens`; a table from an older release gets them as NULL columns."""
+
+    async def check():
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            db.execute(
+                """CREATE TABLE memory_compactions (
+                    id INTEGER PRIMARY KEY, session_id TEXT NOT NULL,
+                    started_at TEXT, ended_at TEXT NOT NULL,
+                    token_count INTEGER NULL, turn INTEGER NULL)"""
+            )
+            db.execute(
+                "INSERT INTO memory_compactions (session_id, ended_at) VALUES (?, ?)",
+                ("older", utc_now()),
+            )
+        thread = await MainThread.open()
+        runner = MainThreadRunner(thread, tmp_path / "zeta.sock")
+        session = "root_session_abcdef1234"
+        for end in (
+            {
+                "turn": 0,
+                "cause": "idle",
+                "outcome": "committed",
+                "token_count": 70000,
+                "request_tokens": 76000,
+            },
+            {"turn": 0, "cause": "idle", "outcome": "cancelled"},
+            {"turn": 0, "cause": "later", "outcome": "unknown", "request_tokens": -5},
+        ):
+            await runner._observe_live(
+                session,
+                {
+                    "event": "compaction_start",
+                    "session_id": session,
+                    "data": {"turn": 0, "cause": end["cause"]},
+                },
+            )
+            await runner._observe_live(
+                session, {"event": "compaction_end", "session_id": session, "data": end}
+            )
+        fields = (
+            "session_id",
+            "turn",
+            "cause",
+            "outcome",
+            "token_count",
+            "request_tokens",
+        )
+        items = [
+            tuple(row[f] for f in fields)
+            for row in reversed(list_compactions()["items"])
+        ]
+        assert items == [
+            ("older", None, None, None, None, None),
+            (session, 0, "idle", "committed", 70000, 76000),
+            (session, 0, "idle", "cancelled", None, None),
+            (session, 0, None, None, None, None),
+        ]
 
     run(check())

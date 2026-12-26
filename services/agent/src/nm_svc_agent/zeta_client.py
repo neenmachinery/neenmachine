@@ -318,11 +318,15 @@ def _history_gap(exc):
     }
 
 
+# zeta ZETA-602: `cause`, `outcome`, and `request_tokens` on the resident's
+# compaction events. The `session_compact` method it also adds is not used.
+SESSION_COMPACT = "session_compact_v1"
 # Optional on the resident connection: a conditional abort, and (NM-265 S6)
 # the idle refresh of an approved prompt change. Without them the thread runs
 # as before; a prompt change then loads at the next restart.
 RESIDENT_OPTIONAL = (
     ABORT_EXPECTED,
+    SESSION_COMPACT,
     *HOME_INSTRUCTION_FEATURES[:2],
     *CODE_FLOW_FEATURES,
 )
@@ -818,6 +822,7 @@ class MainThreadRunner:
                     await improvements.activate_prompt(
                         client, session, emit_activity=automations.emit_activity_event
                     )
+                    await self.library.refresh_catalogs(client, session)
                 if self.code_flow_ready:
                     # Idle, before the next event: start approved code children.
                     await code_flow.spawn_pending(client, session)
@@ -1585,14 +1590,16 @@ class MainThreadRunner:
         )
         self._compaction_start = None
         data = frame.get("data")
-        token_count = data.get("token_count") if isinstance(data, dict) else None
-        turn = data.get("turn") if isinstance(data, dict) else None
+        data = data if isinstance(data, dict) else {}
         try:
             await self.thread.record_compaction(
                 session,
                 started_at=started_at,
-                token_count=token_count,
-                turn=turn,
+                token_count=data.get("token_count"),
+                turn=data.get("turn"),
+                cause=data.get("cause"),
+                outcome=data.get("outcome"),
+                request_tokens=data.get("request_tokens"),
             )
         except Exception as exc:  # noqa: BLE001 - compaction logging must never crash the frame loop
             _LOG.warning("failed to record compaction: %s", type(exc).__name__)

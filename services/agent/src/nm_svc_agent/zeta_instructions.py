@@ -15,6 +15,7 @@ check run on the resident owner connection only. Documents never reach a log
 or an error.
 """
 
+import logging
 import re
 from dataclasses import dataclass
 
@@ -32,6 +33,7 @@ from .zeta_library import Item, ZetaLibrary, revision_of
 from .zeta_view import open_controller
 from .zeta_view import unavailable as _unavailable
 
+_LOG = logging.getLogger("nm_core.agent.zeta_instructions")
 PROMPT = "prompt"
 NAME = "home_instructions"
 REVISION = re.compile(r"[0-9a-f]{64}")
@@ -221,23 +223,56 @@ def _check(kind, name):
 
 class Targets:
     """The improvement library seam: skills and role briefs through
-    `ZetaLibrary`, the learned prompt part through `ZetaInstructions`."""
+    `ZetaLibrary`, the learned prompt part through `ZetaInstructions`.
+
+    zeta (ZETA-464) keeps a running session's skill index and agent profiles
+    until a refresh, so after a skill or role write the idle resident runs
+    `refresh_catalogs`: the next turn sees the skill, and later children the
+    role brief. A resume (a zeta restart) rediscovers both by itself."""
 
     def __init__(self, path):
         self.library = ZetaLibrary(path)
         self.prompt = ZetaInstructions(path)
+        self.catalogs_due = False
 
     def _for(self, kind):
         return self.prompt if kind == PROMPT else self.library
+
+    def _writing(self, kind):
+        if kind != PROMPT:
+            # Before the call: a write whose reply is lost may still land.
+            self.catalogs_due = True
+        return self._for(kind)
 
     async def read(self, kind, name, **kwargs):
         return await self._for(kind).read(kind, name, **kwargs)
 
     async def write(self, kind, name, document, *, revision):
-        return await self._for(kind).write(kind, name, document, revision=revision)
+        return await self._writing(kind).write(kind, name, document, revision=revision)
 
     async def delete(self, kind, name, *, revision):
-        return await self._for(kind).delete(kind, name, revision=revision)
+        return await self._writing(kind).delete(kind, name, revision=revision)
+
+    async def refresh_catalogs(self, client, session_id) -> None:
+        """Load written skills and role briefs into the idle resident on its
+        owner `client`; a busy or refused refresh stays due for the next idle
+        pass, and a custom prompt recipe (not applicable) loads them at the
+        next restart."""
+        if not self.catalogs_due:
+            return
+        self.catalogs_due = False
+        try:
+            await refresh(client, session_id)
+        except Rejected as exc:
+            if exc.safe_code != "home_instruction_not_applicable":
+                self.catalogs_due = True
+            _LOG.info("catalog refresh pending code=%s", exc.safe_code or exc.code)
+        except KeyError, TypeError, ValueError:
+            self.catalogs_due = True
+            _LOG.info("catalog refresh pending: invalid engine reply")
+        except BaseException:
+            self.catalogs_due = True
+            raise
 
 
 # ---- resident owner connection: activation of the written prompt ----

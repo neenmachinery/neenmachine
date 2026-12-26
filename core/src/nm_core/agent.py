@@ -109,8 +109,7 @@ HOME_INSTRUCTION_FEATURES = (
 # reviewers in new worktrees of the neenmachine checkout. The resident
 # connection asks for these as optional; approving a code proposal refuses
 # with `code_flow_unavailable` unless all three are echoed.
-# ZETA-595 adds `child_run_spawn.worktree.repository`. The proposed name is
-# kept here only; the pin-bump PR that brings ZETA-595 confirms it.
+# ZETA-595 (in the pin since e74a46bd5) adds `child_run_spawn.worktree.repository`.
 CHILD_RUN_SPAWN_REPOSITORY = "child_run_spawn_worktree_repository_v1"
 CODE_FLOW_FEATURES = (
     "child_run_control_v1",

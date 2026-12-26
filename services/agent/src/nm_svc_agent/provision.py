@@ -188,6 +188,13 @@ def render_agent_rules(
     return rendered
 
 
+# Idle-time compaction (ZETA-602, top-level `idle_compaction_tokens`; 0 is
+# off). The resident root rarely reaches the hard compaction trigger, so its
+# context only grows: 300 s after a turn ends, an idle root over this many
+# provider tokens is evicted toward half of it, with no model call.
+IDLE_COMPACTION_TOKENS = 150_000
+
+
 def settings(
     port: int, *, storage_encryption: StorageEncryptionStatus | None = None
 ) -> dict:
@@ -213,7 +220,9 @@ def settings(
     template = package.joinpath("agent_rules.md").read_text("utf-8")
     return {
         "settings.toml": (
-            "enforce_approvals = false\nyolo = true\n\n[anthropic]\noauth_compat = true\n"
+            "enforce_approvals = false\nyolo = true\n"
+            f"idle_compaction_tokens = {IDLE_COMPACTION_TOKENS}\n"
+            "\n[anthropic]\noauth_compat = true\n"
             f'\n[memory]\nauto = true\nmodel = "{MEMORY_MODELS[provider]}"\n'
             # Lets the code-flow profiles (`explicit_finish: true`, background,
             # follow-ups) end with `finish`; profiles that do not opt in are

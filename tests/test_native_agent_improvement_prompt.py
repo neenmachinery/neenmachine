@@ -679,3 +679,89 @@ def test_config_changed_frames_on_the_resident_stream_are_inert(tmp_path):
             await within(task)
 
     run_peer(tmp_path, test, MainPeer)
+
+
+def test_skill_and_role_writes_refresh_the_idle_resident_catalogs(monkeypatch):
+    """zeta ZETA-464 keeps a running session's skills and agent profiles until
+    a refresh: a skill or role write makes the next idle pass refresh once;
+    busy stays due, not applicable gives up, a prompt write is not a catalog."""
+    from nm_svc_agent.zeta_instructions import Targets
+
+    targets = Targets("unused")
+
+    async def write(kind, name, document, *, revision):
+        return sha(document)
+
+    async def delete(kind, name, *, revision):
+        return None
+
+    monkeypatch.setattr(targets.library, "write", write)
+    monkeypatch.setattr(targets.library, "delete", delete)
+    monkeypatch.setattr(targets.prompt, "write", write)
+    replies: list = []
+
+    class Owner:
+        def __init__(self):
+            self.calls: list = []
+
+        async def call(self, method, **params):
+            self.calls.append((method, params))
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+    owner = Owner()
+
+    async def run():
+        await targets.refresh_catalogs(owner, "root")
+        assert owner.calls == [], "nothing written: no refresh"
+        await targets.write(improvements.PROMPT_KIND, TARGET, "x", revision=None)
+        await targets.refresh_catalogs(owner, "root")
+        assert owner.calls == [], "the prompt has its own activation"
+
+        await targets.write("skill", "s", "doc", revision=None)
+        replies.append(_rejected(-32004, code="home_instruction_refresh_busy"))
+        await targets.refresh_catalogs(owner, "root")
+        assert targets.catalogs_due, "busy: due for the next idle pass"
+        replies.append({"active_revision": sha("file")})
+        await targets.refresh_catalogs(owner, "root")
+        await targets.refresh_catalogs(owner, "root")
+        assert owner.calls == [("home_instruction_refresh", {"session_id": "root"})] * 2
+
+        await targets.delete("role", "r", revision="1")
+        replies.append(_rejected(-32602, code="home_instruction_not_applicable"))
+        await targets.refresh_catalogs(owner, "root")
+        await targets.refresh_catalogs(owner, "root")
+        assert len(owner.calls) == 3, "not applicable: loads at the next restart"
+
+    asyncio.run(run())
+
+
+def test_runner_refreshes_catalogs_after_a_library_write(tmp_path):
+    from nm_svc_agent.main_thread import MainThread
+    from test_native_agent_main_runner import MainPeer, run_peer, runner_for, until_idle
+
+    class CatalogPeer(MainPeer):
+        def __init__(self):
+            super().__init__()
+            self.optional = list(HOME_INSTRUCTION_FEATURES[:2])
+
+        def apply(self, method, params):
+            if method == "home_instruction_refresh":
+                return {"result": {"active_revision": sha("file")}}
+            return super().apply(method, params)
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        runner = runner_for(main, path)
+        await runner.run(until_idle())
+        assert "home_instruction_refresh" not in [m for m, _ in peer.calls]
+        runner.library.catalogs_due = True  # as a skill write sets it
+        await runner.run(until_idle())
+        assert [p for m, p in peer.calls if m == "home_instruction_refresh"] == [
+            {"session_id": "root"}
+        ]
+        assert not runner.library.catalogs_due
+
+    run_peer(tmp_path, test, CatalogPeer)
