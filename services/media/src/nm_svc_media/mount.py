@@ -17,6 +17,7 @@ import posixpath
 import stat
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -158,6 +159,111 @@ def default_boot_facts(
             if isinstance(raw_group, str) and raw_group:
                 group_id = raw_group
     return BootVolumeFacts(boot_devs=frozenset(devs), volume_group_id=group_id)
+
+
+_boot_facts_lock = threading.Lock()
+_boot_facts: BootVolumeFacts | None = None
+
+
+def process_boot_facts() -> BootVolumeFacts:
+    """Host boot volume facts, read once per process (they do not change while running).
+
+    A macOS read without the boot volume group id is a failed read: it is not kept,
+    so the next call reads again.
+    """
+    global _boot_facts
+    with _boot_facts_lock:
+        if _boot_facts is not None:
+            return _boot_facts
+    facts = default_boot_facts()
+    if sys.platform != "darwin" or facts.volume_group_id is not None:
+        with _boot_facts_lock:
+            _boot_facts = facts
+    return facts
+
+
+@dataclass(frozen=True, slots=True)
+class _MountIdentity:
+    """Cheap identity of a verified mount point (a remount or other drive differs).
+
+    `read_only` is the live `statvfs` read-only bit, so a read-only remount of the
+    same volume is a miss; `None` (statvfs failed) never matches.
+    """
+
+    dev: int
+    ino: int
+    birthtime: float | None
+    read_only: bool | None
+
+    @classmethod
+    def of(cls, path: PurePosixPath, st: os.stat_result) -> _MountIdentity:
+        try:
+            read_only: bool | None = bool(os.statvfs(str(path)).f_flag & os.ST_RDONLY)
+        except OSError:
+            read_only = None
+        return cls(st.st_dev, st.st_ino, getattr(st, "st_birthtime", None), read_only)
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedVolumeInfo:
+    root: PurePosixPath
+    root_dev: int
+    mount_point: PurePosixPath
+    mount_identity: _MountIdentity
+    info: dict[str, Any]
+
+
+class VolumeInfoCache:
+    """Last diskutil info that validated, reused while the volume identity is unchanged.
+
+    A hit needs the same root path, the same root `st_dev`, and the same mount-point
+    `st_dev`, inode, birth time, and live read-only bit. Any change (unmount, remount, other drive) is a
+    miss, so diskutil runs again. A hit only skips the diskutil call: every
+    validation still runs on the cached info with fresh `lstat` results.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entry: _CachedVolumeInfo | None = None
+
+    def lookup(self, root: PurePosixPath, root_dev: int) -> dict[str, Any] | None:
+        with self._lock:
+            entry = self._entry
+        if entry is None or entry.root != root or entry.root_dev != root_dev:
+            return None
+        try:
+            mount_stat = os.lstat(str(entry.mount_point))
+        except OSError:
+            return None
+        identity = _MountIdentity.of(entry.mount_point, mount_stat)
+        if identity.read_only is None or identity != entry.mount_identity:
+            return None
+        return entry.info
+
+    def store(
+        self,
+        root: PurePosixPath,
+        root_dev: int,
+        mount_point: PurePosixPath,
+        mount_stat: os.stat_result,
+        info: dict[str, Any],
+    ) -> None:
+        entry = _CachedVolumeInfo(
+            root=root,
+            root_dev=root_dev,
+            mount_point=mount_point,
+            mount_identity=_MountIdentity.of(mount_point, mount_stat),
+            info=info,
+        )
+        with self._lock:
+            self._entry = entry
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entry = None
+
+
+_PROCESS_VOLUME_CACHE = VolumeInfoCache()
 
 
 def default_free_bytes(fd: int) -> int | None:
@@ -519,14 +625,20 @@ class MountGuard:
         platform_name: str | None = None,
     ) -> None:
         self._config = config
-        self._disk_info_reader = (
-            read_diskutil_plist if disk_info_reader is None else disk_info_reader
-        )
-        self._boot_facts_reader = (
-            (lambda: default_boot_facts(self._disk_info_reader))
-            if boot_facts_reader is None
-            else boot_facts_reader
-        )
+        # The real diskutil reader shares one process-wide cache, since callers build
+        # a new guard per check. An injected reader gets a cache of its own guard.
+        if disk_info_reader is None:
+            self._disk_info_reader: DiskInfoReader = read_diskutil_plist
+            self._volume_cache = _PROCESS_VOLUME_CACHE
+        else:
+            self._disk_info_reader = disk_info_reader
+            self._volume_cache = VolumeInfoCache()
+        if boot_facts_reader is not None:
+            self._boot_facts_reader = boot_facts_reader
+        elif disk_info_reader is None:
+            self._boot_facts_reader = process_boot_facts
+        else:
+            self._boot_facts_reader = lambda: default_boot_facts(disk_info_reader)
         self._free_bytes_reader = (
             default_free_bytes if free_bytes_reader is None else free_bytes_reader
         )
@@ -589,16 +701,25 @@ class MountGuard:
             return MountCheckResult(ok=False, reason=chain_err), None
 
         boot_facts = self._boot_facts_reader()
-        info = self._resolve_diskutil_info(root, root_stat.st_dev)
-        mount_stat, _mount_point, vol_err = _validate_diskutil_volume(
+        info = self._volume_cache.lookup(root, root_stat.st_dev)
+        cached = info is not None
+        if info is None:
+            info = self._resolve_diskutil_info(root, root_stat.st_dev)
+        mount_stat, mount_point, vol_err = _validate_diskutil_volume(
             info,
             expected_uuid=expected_uuid,
             root=root,
             target_stat=root_stat,
             boot_facts=boot_facts,
         )
-        if vol_err is not None or mount_stat is None:
+        if vol_err is not None or mount_stat is None or mount_point is None:
+            if cached:
+                self._volume_cache.clear()
             return MountCheckResult(ok=False, reason=vol_err), None
+        if not cached and info is not None:
+            self._volume_cache.store(
+                root, root_stat.st_dev, mount_point, mount_stat, info
+            )
 
         root_fd, root_fd_stat, open_err = _open_verified_dir(
             str(root),
