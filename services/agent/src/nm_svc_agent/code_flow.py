@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import os
 import re
 import sqlite3
 import subprocess
@@ -616,12 +617,19 @@ def _pending_repositories() -> set[str]:
 def fetch_base(repository: str) -> str | None:
     """`git fetch origin` once (the public repository, no credential), then the
     fetched `origin/main` SHA. None on any failure: the rows wait."""
+    # Never wait on a credential prompt: a failure is fast and the rows wait.
+    env = {
+        **os.environ,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_SSH_COMMAND": "ssh -oBatchMode=yes",
+    }
     try:
         subprocess.run(
             ["git", "-C", repository, "fetch", "--quiet", "origin"],
             capture_output=True,
             timeout=120,
             check=True,
+            env=env,
         )
         sha = subprocess.run(
             [
