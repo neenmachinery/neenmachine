@@ -439,6 +439,16 @@ export type ImprovementPrFacts = {
   number: number | null; url: string | null; head_sha: string | null
   review_verdict: string | null; ci_state: string | null; head_changed_after_review: boolean
 }
+export type ImprovementCodeChild = {
+  state: string; attempt: number; head_sha: string | null; child_status: string | null
+  report_status: string | null; report_head_sha: string | null; verdict: string | null; error_code: string | null
+}
+// NM-265 S7: an approved code proposal's worker, reviewer, and blocked reason.
+// merge_policy is the server's one no-merge note.
+export type ImprovementCodeFacts = {
+  branch: string; base_sha: string | null; worker: ImprovementCodeChild; reviewer: ImprovementCodeChild | null
+  blocked_reason: string | null; merge_policy: string
+}
 export type ImprovementMemoryFacts = { entry_id: string; revision: string | null }
 export type ImprovementLibraryFacts = {
   installed_revision: string | null; activation_scope: string | null; rollback_command: string | null
@@ -467,6 +477,7 @@ export type ImprovementProposalDetail = Omit<ImprovementProposalSummary, 'eviden
   pr: ImprovementPrFacts | null
   memory: ImprovementMemoryFacts | null
   library: ImprovementLibraryFacts | null
+  code: ImprovementCodeFacts | null
   transitions: ImprovementTransition[]
   transitions_truncated: boolean
   transitions_next_before: number | null
@@ -513,6 +524,12 @@ const isBatchRef = (row: any): row is ImprovementProposalBatchRef => text(row?.i
 const isPrFacts = (row: any): row is ImprovementPrFacts => !!row && nullableCount(row.number) && nullableText(row.url)
   && nullableText(row.head_sha) && nullableText(row.review_verdict) && nullableText(row.ci_state)
   && flag(row.head_changed_after_review)
+const isCodeChild = (row: any): row is ImprovementCodeChild => text(row?.state) && count(row.attempt)
+  && nullableText(row.head_sha) && nullableText(row.child_status) && nullableText(row.report_status)
+  && nullableText(row.report_head_sha) && nullableText(row.verdict) && nullableText(row.error_code)
+const isCodeFacts = (row: any): row is ImprovementCodeFacts => text(row?.branch) && nullableText(row.base_sha)
+  && isCodeChild(row.worker) && (row.reviewer === null || isCodeChild(row.reviewer))
+  && nullableText(row.blocked_reason) && text(row.merge_policy)
 const isMemoryFacts = (row: any): row is ImprovementMemoryFacts => text(row?.entry_id) && nullableText(row.revision)
 const isLibraryFacts = (row: any): row is ImprovementLibraryFacts => !!row && nullableText(row.installed_revision)
   && nullableText(row.activation_scope) && nullableText(row.rollback_command)
@@ -539,6 +556,7 @@ const isProposalDetail = (body: any, id: string): body is ImprovementProposalDet
   && (body.pr === null || isPrFacts(body.pr))
   && (body.memory === null || isMemoryFacts(body.memory))
   && (body.library === null || isLibraryFacts(body.library))
+  && (body.code === null || isCodeFacts(body.code))
   && list(body.transitions, isTransition) && flag(body.transitions_truncated)
   && nullableCount(body.transitions_next_before)
 const isBatchItem = (row: any): row is ImprovementBatchItem => count(row?.position) && text(row.proposal_id)

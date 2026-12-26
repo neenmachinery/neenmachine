@@ -10,6 +10,7 @@ from collections.abc import Collection
 from importlib.resources import files
 from pathlib import Path
 
+from nm_core.agent import CODE_AGENT_PROFILES
 from nm_core.config import data_dir
 from nm_core.manifest import LOOPBACK
 from nm_core.storage_encryption import (
@@ -208,7 +209,8 @@ def settings(
         if storage_encryption is None
         else storage_encryption
     )
-    template = files(__package__).joinpath("agent_rules.md").read_text("utf-8")
+    package = files(__package__)
+    template = package.joinpath("agent_rules.md").read_text("utf-8")
     return {
         "settings.toml": (
             "enforce_approvals = false\nyolo = true\n\n[anthropic]\noauth_compat = true\n"
@@ -219,6 +221,9 @@ def settings(
             "transport": "streamable-http",
             "url": f"http://{LOOPBACK}:{port}{MCP_PATH}",
         },
+        # NM-265 S7: the code-flow worker and reviewer profiles.
+        CODE_AGENT_PROFILES[0]: package.joinpath("code_worker.md").read_text("utf-8"),
+        CODE_AGENT_PROFILES[1]: package.joinpath("code_reviewer.md").read_text("utf-8"),
         "AGENTS.md": render_agent_rules(
             template,
             automatic_personal_capture=encryption.verified,

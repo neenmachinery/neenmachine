@@ -509,6 +509,7 @@ test('readImprovementProposal validates truncation and transition continuation m
     pr: null,
     memory: null,
     library: null,
+    code: null,
     transitions: [],
     transitions_truncated: true,
     transitions_next_before: 6,

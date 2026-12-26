@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from nm_core.agent import (
     ABORT_EXPECTED,
+    CODE_FLOW_FEATURES,
     FEATURES,
     HOME_INSTRUCTION_FEATURES,
     MAIN_FEATURES,
@@ -28,6 +29,7 @@ from . import (
     accounts,
     audit,
     automations,
+    code_flow,
     context,
     improvement_tools,
     improvements,
@@ -319,7 +321,11 @@ def _history_gap(exc):
 # Optional on the resident connection: a conditional abort, and (NM-265 S6)
 # the idle refresh of an approved prompt change. Without them the thread runs
 # as before; a prompt change then loads at the next restart.
-RESIDENT_OPTIONAL = (ABORT_EXPECTED, *HOME_INSTRUCTION_FEATURES[:2])
+RESIDENT_OPTIONAL = (
+    ABORT_EXPECTED,
+    *HOME_INSTRUCTION_FEATURES[:2],
+    *CODE_FLOW_FEATURES,
+)
 
 
 async def negotiate(client):
@@ -482,6 +488,10 @@ class MainThreadRunner:
         self._conditional_abort = False
         # NM-265 S6: the owner connection can refresh the idle prompt.
         self._home_instruction = False
+        # NM-265 S7: the owner connection can spawn code-flow children; set
+        # wakes the code-flow poller (a child finished).
+        self.code_flow_ready = False
+        self.code_kick = asyncio.Event()
         self._last_replay = None
         self._steer_proven = False
         self._composite_turn_id = None
@@ -560,6 +570,7 @@ class MainThreadRunner:
             optional = await negotiate(client)
             self._conditional_abort = ABORT_EXPECTED in optional
             self._home_instruction = set(HOME_INSTRUCTION_FEATURES[:2]) <= optional
+            self.code_flow_ready = set(CODE_FLOW_FEATURES) <= optional
             return await self._run_bound(client, stop)
         except Unavailable as exc:
             # Unavailable messages are fixed strings: they name the gate.
@@ -594,6 +605,7 @@ class MainThreadRunner:
             self._aborts_sent.clear()
             self._conditional_abort = False
             self._home_instruction = False
+            self.code_flow_ready = False
             self._last_replay = None
             self._steer_proven = False
             self._composite_turn_id = None
@@ -675,7 +687,12 @@ class MainThreadRunner:
             effect = partial(asyncio.to_thread, validated.run, active)
         elif isinstance(validated, improvement_tools.ImprovementAsyncWrite):
             effect = partial(
-                validated.run, active, self.memory, self.library, audit_id=id
+                validated.run,
+                active,
+                self.memory,
+                self.library,
+                audit_id=id,
+                code_engine=self.code_flow_ready,
             )
         else:
             effect = partial(
@@ -793,6 +810,9 @@ class MainThreadRunner:
                     await improvements.activate_prompt(
                         client, session, emit_activity=automations.emit_activity_event
                     )
+                if self.code_flow_ready:
+                    # Idle, before the next event: start approved code children.
+                    await code_flow.spawn_pending(client, session)
                 current = await self.thread.active()
                 # Projection may have installed a fresh delivery for the same event.
                 if current and (
@@ -1250,6 +1270,10 @@ class MainThreadRunner:
                     "active history unavailable", "history_state_unavailable"
                 ) from None
             raise
+        # Structured child completions only (head_sha, verdict), never text.
+        finished = code_flow.completions(rows)
+        if finished and await asyncio.to_thread(code_flow.capture, finished):
+            self.code_kick.set()
         active = await self.thread.active()
         steers = await self.thread.steers_for_head(active.id) if active else ()
         replay = completed_turns(

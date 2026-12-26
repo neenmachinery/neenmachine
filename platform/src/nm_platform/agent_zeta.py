@@ -18,6 +18,7 @@ from tempfile import TemporaryDirectory
 
 from nm_core.agent import (
     ACCOUNT_PROVIDERS,
+    CODE_AGENT_PROFILES,
     OVERLAY_SENTINEL,
     OverlayError,
     check_learned,
@@ -37,7 +38,7 @@ REMOTE = "https://github.com/hwang2409/zeta"
 SHA = re.compile(r"[0-9a-f]{40}")
 # Provisioning owns these home files whole; in mcp.json it owns only `servers.nm`,
 # and in AGENTS.md only the base before the learned part (NM-265 S6).
-CONFIG_FILES = ("settings.toml",)
+CONFIG_FILES = ("settings.toml", *CODE_AGENT_PROFILES)
 INSTRUCTIONS_FILE = "AGENTS.md"
 MCP_FILE = "mcp.json"
 
@@ -401,9 +402,13 @@ def prepare_state(args, env, settings, replace):
         raise
     written = (mcp, instructions)
     try:
+        profiles = home / "agents"
+        if profiles.is_symlink():
+            raise ValueError("zeta agent profiles must not be a symlink")
+        profiles.mkdir(mode=0o700, exist_ok=True)
         for name in CONFIG_FILES:
             replace(home / name, settings[name].encode())
-    except OSError:
+    except OSError, ValueError:
         restore_written(home, written, replace)
         raise
     return written

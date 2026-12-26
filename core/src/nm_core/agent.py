@@ -1,6 +1,7 @@
 """Native agent configuration shared by the platform and service."""
 
 import re
+import stat
 from pathlib import Path
 
 ACCOUNT_PROVIDERS = {"claude": "anthropic", "codex": "codex"}
@@ -103,6 +104,37 @@ HOME_INSTRUCTION_FEATURES = (
     "home_instruction_v1",
     "refuse_secrets_v1",
 )
+
+# Approved code proposals (NM-265 S7): the host spawns a worker and fresh
+# reviewers in new worktrees of the neenmachine checkout. The resident
+# connection asks for these as optional; approving a code proposal refuses
+# with `code_flow_unavailable` unless all three are echoed.
+# ZETA-595 adds `child_run_spawn.worktree.repository`. The proposed name is
+# kept here only; the pin-bump PR that brings ZETA-595 confirms it.
+CHILD_RUN_SPAWN_REPOSITORY = "child_run_spawn_worktree_repository_v1"
+CODE_FLOW_FEATURES = (
+    "child_run_control_v1",
+    "idempotent_child_run_spawn_v1",
+    CHILD_RUN_SPAWN_REPOSITORY,
+)
+# The worker and reviewer profiles provisioning writes into the hosted zeta
+# home (`agent_type` `nm-code-worker` and `nm-code-reviewer`).
+CODE_AGENT_PROFILES = ("agents/nm-code-worker.md", "agents/nm-code-reviewer.md")
+
+
+def github_credential_path(data):
+    """The hosted GitHub credential for code-flow pushes and PRs. Only its
+    presence is checked here; its content is never read or logged."""
+    return data / "agent" / "github" / "token"
+
+
+def github_credential_present(data) -> bool:
+    """True for an owner-only (no group or other bits) regular file."""
+    try:
+        info = github_credential_path(data).lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and not info.st_mode & 0o077
 
 
 # NM-265 S6: the hosted zeta home `AGENTS.md` has two parts. The base is the

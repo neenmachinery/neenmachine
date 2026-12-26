@@ -23,7 +23,7 @@ from nm_core.config import data_dir
 from nm_core.db import DatabaseBusy
 from nm_core.storage_encryption import provisioned_personal_capture_state
 
-from . import accounts, context
+from . import accounts, code_flow, context
 from .conversations import (
     _MESSAGES,
     EVENT_BLOCK,
@@ -238,6 +238,14 @@ class MainThreadService:
     async def run(self, stop: asyncio.Event) -> None:
         """Keep the runner attached until `stop`, which ends it at once."""
         watcher = asyncio.create_task(self._watch())
+        code = asyncio.create_task(
+            code_flow.poll(
+                stop,
+                kick=self.runner.code_kick,
+                wake=self.runner.wake.set,
+                ready=lambda: self.runner.code_flow_ready,
+            )
+        )
         stopped = asyncio.create_task(stop.wait())
         pause = BACKOFF_FLOOR
         try:
@@ -271,9 +279,9 @@ class MainThreadService:
                 pause = min(pause * 2, BACKOFF_CEILING)
                 await asyncio.wait({stopped}, timeout=delay)
         finally:
-            for child in (watcher, stopped):
+            for child in (watcher, code, stopped):
                 child.cancel()
-            await asyncio.gather(watcher, stopped, return_exceptions=True)
+            await asyncio.gather(watcher, code, stopped, return_exceptions=True)
             async with self._account_lock:
                 await self._close_account()
 

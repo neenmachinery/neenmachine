@@ -354,6 +354,40 @@ _SCHEMA = (
         BEGIN
             SELECT RAISE(ABORT, 'improvement_transitions rows are append-only');
         END""",
+    # NM-265 S7: one row per host-spawned code child (worker or reviewer).
+    # Ids, hashes, refs, and enums only: never brief, report, or review text.
+    """CREATE TABLE IF NOT EXISTS improvement_code_children (
+        operation_id TEXT PRIMARY KEY,
+        proposal_id INTEGER NOT NULL,
+        proposal_revision INTEGER NOT NULL CHECK (proposal_revision >= 1),
+        role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer')),
+        attempt INTEGER NOT NULL CHECK (attempt >= 1),
+        head_sha TEXT,
+        pr_number INTEGER,
+        branch TEXT NOT NULL,
+        worktree_name TEXT NOT NULL,
+        base TEXT NOT NULL,
+        repository TEXT NOT NULL,
+        task_sha256 TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN (
+            'spawn_pending', 'spawn_unknown', 'spawned', 'ended', 'refused'
+        )),
+        run_id TEXT,
+        base_sha TEXT,
+        child_status TEXT,
+        report_status TEXT,
+        report_head_sha TEXT,
+        verdict TEXT,
+        error_code TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (proposal_id, proposal_revision, role, head_sha, attempt),
+        FOREIGN KEY (proposal_id, proposal_revision)
+            REFERENCES improvement_proposal_revisions(proposal_id, revision)
+            ON DELETE CASCADE
+    )""",
+    """CREATE INDEX IF NOT EXISTS improvement_code_children_run
+        ON improvement_code_children(run_id) WHERE run_id IS NOT NULL""",
 )
 
 
@@ -1787,6 +1821,8 @@ def get_proposal(
     newest bounded transitions ordered chronologically with continuation metadata,
     and PR/memory facts derived from the newest transition window.
     """
+    from . import code_flow
+
     if type(public_id) is not str or not _PROPOSAL_ID_RE.fullmatch(public_id):
         raise ImprovementError("invalid_params", "invalid proposal id")
     if revision is not None and (type(revision) is not int or revision < 1):
@@ -2011,6 +2047,11 @@ def get_proposal(
             "memory": _derive_memory_facts(facts_window),
             "library": _derive_library_facts(
                 db, row["id"], rev_row["target_kind"], row["public_id"], row["state"]
+            ),
+            "code": (
+                code_flow.detail_facts(db, row["id"], rev_row["revision"])
+                if rev_row["target_kind"] == "code"
+                else None
             ),
             "transitions": transitions,
             "transitions_truncated": transitions_truncated,
@@ -3231,6 +3272,31 @@ def _validate_audit_id(audit_id: object) -> str | None:
     return audit_id
 
 
+def _approval_target_kind(active_event) -> str | None:
+    """Read only: the stored target kind the active event's command names, or
+    None. The approval itself verifies everything again in its transaction."""
+    try:
+        event_id = _event_id(active_event)
+        with closing(connect("agent")) as db:
+            if not _table_exists(db, "main_thread_events"):
+                return None
+            row = db.execute(
+                "SELECT text FROM main_thread_events WHERE id=?", (event_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            public_id, revision, _ = parse_approval_command(row["text"])
+            kind = db.execute(
+                """SELECT r.target_kind FROM improvement_proposal_revisions r
+                   JOIN improvement_proposals p ON p.id = r.proposal_id
+                   WHERE p.public_id=? AND r.revision=?""",
+                (public_id, revision),
+            ).fetchone()
+    except ImprovementError, sqlite3.Error:
+        return None
+    return kind["target_kind"] if kind else None
+
+
 def _verify_operator_approval_event(
     db,
     active_event: ActiveEvent | Delivery | None,
@@ -4423,14 +4489,39 @@ async def approve_proposal(
     audit_id: str | None = None,
     emit_activity: Callable[[dict[str, object]], object] | None = None,
     at: datetime | None = None,
+    code_engine: bool = False,
 ) -> dict[str, object]:
     """Approve and apply one exact memory, skill, or role proposal via zeta Serve.
 
     All blocking SQLite and activity calls execute off the event loop via
     `asyncio.to_thread`. Memory goes through the `Memory` controller seam;
     skills and role briefs through the `ZetaLibrary` seam (home scope only).
+    A code proposal goes to `code_flow.begin` (`code_engine`: the resident
+    engine echoed every spawn feature).
     """
+    from . import code_flow
     from .zeta_client import Problem
+
+    if await asyncio.to_thread(_approval_target_kind, active_event) == "code":
+        try:
+            return await asyncio.to_thread(
+                code_flow.begin,
+                active_event,
+                engine_ready=code_engine,
+                audit_id=audit_id,
+                at=at,
+            )
+        except ImprovementError as exc:
+            reply = {"error": exc.code, "detail": str(exc)}
+            if exc.code in ("stale_revision", "invalid_state"):
+                reply["read_after"] = "improvement.get"
+            return reply
+        except DatabaseBusy as exc:
+            return {
+                "error": "database_busy",
+                "read_after": "improvement.get",
+                "detail": str(exc),
+            }
 
     # Phase 1: Atomic SQLite claim (`pending` / retryable `blocked` / pre-write `approved` -> `approved`).
     try:

@@ -12,6 +12,7 @@ import { useResidentThread } from './MainThreadOwner'
 import { usePaginatedRead } from './usePaginatedRead'
 import {
   type ImprovementBatchDelivery,
+  type ImprovementCodeChild,
   type ImprovementCorrection,
   type ImprovementCorrectionState,
   type ImprovementFilterState,
@@ -71,6 +72,14 @@ const transitionTone: Record<ImprovementTransitionResult, Tone> = {
   done: 'good', failed: 'bad', stale: 'warn', unknown: 'warn', refused: 'bad',
 }
 const severityTone: Record<string, Tone> = { low: 'neutral', medium: 'neutral', high: 'warn', critical: 'bad' }
+function childLine(child: ImprovementCodeChild) {
+  const parts = [child.state.replaceAll('_', ' '), `attempt ${child.attempt}`]
+  if (child.report_status) parts.push(`report ${child.report_status}`)
+  if (child.verdict) parts.push(`verdict ${child.verdict}`)
+  if (child.error_code) parts.push(child.error_code.replaceAll('_', ' '))
+  return parts.join(' · ')
+}
+
 const reviewTone = (verdict: string | null): Tone =>
   verdict === 'pass' ? 'good' : verdict === 'fail' ? 'bad' : verdict === 'stale' ? 'warn' : 'neutral'
 const ciTone = (state: string | null): Tone =>
@@ -494,6 +503,20 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
             <dt>ci</dt>
             <dd className="m-0"><StatusBadge tone={ciTone(shown.pr.ci_state)}>{shown.pr.ci_state ?? 'pending'}</StatusBadge></dd>
           </dl>
+        </DetailSection>}
+
+        {shown.code && <DetailSection title="code change">
+          <dl className="m-0 grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 px-gutter font-mono text-xs max-[700px]:grid-cols-[minmax(0,1fr)] [&_dt]:text-muted max-[700px]:[&_dd+dt]:mt-1.5">
+            <dt>branch</dt><dd className="m-0 text-fg wrap-anywhere">{shown.code.branch}</dd>
+            {shown.code.base_sha && <><dt>base</dt><dd className="m-0 text-fg" title={shown.code.base_sha}>{shown.code.base_sha.slice(0, 12)}</dd></>}
+            <dt>worker</dt><dd className="m-0 text-fg">{childLine(shown.code.worker)}</dd>
+            {shown.code.reviewer && <><dt>reviewer</dt><dd className="m-0 text-fg">
+              {childLine(shown.code.reviewer)}{shown.code.reviewer.head_sha && <span title={shown.code.reviewer.head_sha}> · head {shown.code.reviewer.head_sha.slice(0, 12)}</span>}
+            </dd></>}
+            {shown.state === 'blocked' && shown.code.blocked_reason && <><dt>blocked</dt>
+              <dd className="m-0 text-fg">{shown.code.blocked_reason.replaceAll('_', ' ')}</dd></>}
+          </dl>
+          <p className="m-0 mt-2 px-gutter font-mono text-2xs text-muted">merge on GitHub; {shown.code.merge_policy}</p>
         </DetailSection>}
 
         {(hasDiff || hasBefore || hasAfter) && <DetailSection title={shown.target_kind === 'code' && !hasDiff ? 'code brief' : 'diff & documents'}>
