@@ -1,0 +1,52 @@
+# relay node kit
+
+Sets up one zeta resident relay node on a personal Mac. The node is a zeta
+resident session with its own zeta home and account store, a root with no
+ceiling that trusts exactly one sender (the hosted agent's relay address), and
+the user LaunchAgent `dev.nmnode.resident`. Never enroll a work machine.
+
+`node.py` runs on the stock `/usr/bin/python3` (3.9+), stdlib only, and talks to
+zeta only through its CLI and the `zeta serve` socket. Each subcommand prints one
+check line; none prints an address, a machine id, a session id, or a token. Ids
+stay in `~/.nm-node/node.json` (mode 0600).
+
+```text
+preflight -> install -> init --roots <dirs> -> login -> enroll -> setup --sender <hosted-addr> -> start -> status
+                                                                   senders --sender <hosted-addr>   (new hosted address, same root)
+stop (bootout + disable)   upgrade (new zeta.rev)   uninstall [--purge]
+```
+
+## steps (in Terminal, in the GUI session of the personal Mac)
+
+| # | step | check line |
+| --- | --- | --- |
+| 1 | `mkdir -m 700 ~/.nm-node && git clone https://github.com/neenmachinery/neenmachine ~/.nm-node/machine`, then `git -C ~/.nm-node/machine checkout --detach <deployed-sha>` | |
+| 2 | `K=~/.nm-node/machine/services/agent/node/node.py; /usr/bin/python3 $K preflight` | `preflight ok` |
+| 3 | `/usr/bin/python3 $K install` | `install ok zeta=<sha9>` |
+| 4 | `/usr/bin/python3 $K init --provider claude --roots ~/Downloads` (add `--keep-in-backups` to skip the Time Machine exclusion) | `init ok epoch=<n> roots=<n>` |
+| 5 | `/usr/bin/python3 $K login` (finish the sign-in in this Mac's browser) | `login ok provider=<provider>` |
+| 6 | create an enrollment token in `/relay`, then `/usr/bin/python3 $K enroll --slug <slug> --server <gateway-origin>` and paste the token at the hidden prompt | `enrolled` |
+| 7 | `/usr/bin/python3 $K setup --sender <hosted-addr>` | `relay=live senders=1 assignment_limit=null token_limit=null` |
+| 8 | `/usr/bin/python3 $K start`, then `/usr/bin/python3 $K status` | `launchd=running state=ready relay=live provider=unknown assignment_limit=null token_limit=null used=0 deferred=0` |
+
+the resident needs a few seconds after `start`; run `status` again if it shows `state=starting`.
+`status` exits 1 when the job is not running, the provider is `degraded`, the
+root has a ceiling, or `deferred` is above 0. `launchd=structural` means zeta
+exits at start (65-70): run `stop` and report.
+
+## stop and teardown
+
+- at once: revoke the machine in `/relay`. a new token and `enroll` undo it.
+- on the Mac: `node.py stop` unloads and disables the job; it stays off across
+  logins until `node.py start`.
+- on the hosted side: unset `NM_AGENT_NODES` and run `bin/nm up agent`.
+- remove: `node.py uninstall` (add `--purge` to delete `~/.nm-node`). `logout`
+  deletes local credential files only; revoke the provider session in the
+  provider's account settings.
+
+## upgrade
+
+`git -C ~/.nm-node/machine fetch && git -C ~/.nm-node/machine checkout --detach origin/main`,
+then `node.py upgrade`: it builds the new release beside the old one, stops the
+job, backs up and advances the home epoch when needed, switches `current`,
+renders the rules again, starts, and rolls back when `status` does not pass.

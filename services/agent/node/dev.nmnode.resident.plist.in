@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.nmnode.resident</string>
+  <key>ProgramArguments</key><array>
+    <string>{{N}}/current/.venv/bin/zeta</string><string>resident</string><string>run</string>
+    <string>--session</string><string>{{SID}}</string><string>--project</string><string>{{PID}}</string>
+  </array>
+  <key>EnvironmentVariables</key><dict>
+    <key>ZETA_HOME</key><string>{{N}}/home</string>
+    <key>ZETA_ACCOUNT_HOME</key><string>{{N}}/accounts</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>PYTHONDONTWRITEBYTECODE</key><string>1</string>
+  </dict>
+  <key>WorkingDirectory</key><string>{{N}}/work</string>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>60</integer>
+  <key>StandardOutPath</key><string>{{N}}/logs/resident.out.log</string>
+  <key>StandardErrorPath</key><string>{{N}}/logs/resident.err.log</string>
+</dict>
+</plist>
