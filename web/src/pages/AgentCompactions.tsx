@@ -44,7 +44,7 @@ export function AgentCompactions() {
           compactions {data && <span className="font-normal text-muted tabular-nums">{data.total_90d} in last 90 days</span>}
         </h2>
         <span className="min-w-0 text-xs text-muted wrap-anywhere max-[700px]:hidden">
-          newest first. tokens are before compaction; kept for 90 days.
+          newest first. tokens are after compaction; kept for 90 days.
         </span>
       </div>
       <Button className="max-[700px]:min-h-target-coarse" busy={!error && !value && !!data}
@@ -53,7 +53,7 @@ export function AgentCompactions() {
       </Button>
     </div>
     <p className="m-0 hidden border-b border-line-soft bg-stripe px-gutter py-1.5 text-xs text-muted wrap-anywhere max-[700px]:block">
-      newest first. tokens are before compaction; kept for 90 days.
+      newest first. tokens are after compaction; kept for 90 days.
     </p>
     {error ? <StateMessage role="alert"
       message={failure(cause, 'cannot load compactions right now. try again in a moment.')}
