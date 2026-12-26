@@ -91,8 +91,10 @@ const artifactResponses = {
   ...Object.fromEntries(artifacts.flatMap((artifact, i) => [[`/artifacts/api/files/${artifact.id}`, artifact], [artifact.raw_url, { contentType: artifact.mime, body: formats[i][3] }]])),
 }
 const kitCss = await readFile(new URL('../kit/v2/nm-page.css', import.meta.url), 'utf8')
-const kitFontRegular = await readFile(new URL('../kit/v2/fonts/IoskeleyMono-Regular.woff2', import.meta.url))
-const kitFontMedium = await readFile(new URL('../kit/v2/fonts/IoskeleyMono-Medium.woff2', import.meta.url))
+const kitFonts = Object.fromEntries(await Promise.all(['Regular-ui', 'Regular', 'Medium-ui', 'Medium'].map(async name => {
+  const body = await readFile(new URL(`../kit/v2/fonts/IoskeleyMono-${name}.woff2`, import.meta.url))
+  return [`/_kit/v2/fonts/IoskeleyMono-${name}.woff2`, { contentType: 'font/woff2', headers: { 'access-control-allow-origin': 'null' }, body }]
+})))
 const readerPath = `/width-fixture/${digest}.html`
 const readerHtml = `<!doctype html>
 <html lang="en">
@@ -150,8 +152,7 @@ const pages = {
   '/artifacts/api/page-notes': { notes: [readerNote], next_after: 1, has_more: false, reset_required: false },
   [readerPath]: { contentType: 'text/html; charset=utf-8', body: readerHtml },
   '/_kit/v2/nm-page.css': { contentType: 'text/css; charset=utf-8', headers: { 'access-control-allow-origin': 'null' }, body: kitCss },
-  '/_kit/v2/fonts/IoskeleyMono-Regular.woff2': { contentType: 'font/woff2', headers: { 'access-control-allow-origin': 'null' }, body: kitFontRegular },
-  '/_kit/v2/fonts/IoskeleyMono-Medium.woff2': { contentType: 'font/woff2', headers: { 'access-control-allow-origin': 'null' }, body: kitFontMedium },
+  ...kitFonts,
 }
 const zoomPages = {
   ...pages,

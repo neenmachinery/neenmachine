@@ -115,7 +115,9 @@ KIT_FILES = frozenset(
     | {
         f"{HOUSE_KIT}fonts/{name}"
         for name in (
+            "IoskeleyMono-Regular-ui.woff2",
             "IoskeleyMono-Regular.woff2",
+            "IoskeleyMono-Medium-ui.woff2",
             "IoskeleyMono-Medium.woff2",
             "IoskeleyMono-OFL.txt",
         )

@@ -565,7 +565,9 @@ def test_kit_files_mirror_the_served_kit():
     }
     assert cli.KIT_FILES == served
     assert {f.name for f in (kit / "v2/fonts").iterdir()} == {
+        "IoskeleyMono-Regular-ui.woff2",
         "IoskeleyMono-Regular.woff2",
+        "IoskeleyMono-Medium-ui.woff2",
         "IoskeleyMono-Medium.woff2",
         "IoskeleyMono-OFL.txt",
     }
