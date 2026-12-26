@@ -47,7 +47,9 @@ APPROVE_DESCRIPTION = (
     "Takes empty `{}` params; the host derives the proposal id and revision exclusively "
     "from the verified active event text and applies the change through zeta serve "
     "(memory CAS, the home skill or role brief, or the learned prompt part, each with its "
-    "exact base revision)."
+    "exact base revision). For a code proposal the host itself starts one worker that "
+    "opens one PR, then a fresh reviewer of its exact head; never spawn, push, or merge "
+    "for it yourself. Merging is the operator's, on GitHub."
 )
 
 ROLLBACK_DESCRIPTION = (
@@ -310,10 +312,15 @@ class ImprovementAsyncWrite:
         library_client=None,
         *,
         audit_id=None,
+        code_engine=False,
     ) -> dict:
         try:
             return await self._effect(
-                active_event, memory_client, library_client, audit_id=audit_id
+                active_event,
+                memory_client,
+                library_client,
+                audit_id=audit_id,
+                code_engine=code_engine,
             )
         except improvements.ImprovementError as exc:
             return {"error": exc.code, "detail": str(exc)}
@@ -425,7 +432,12 @@ def _prepare_approve(params) -> ImprovementAsyncWrite:
         raise RegistryError("invalid_params", APPROVE, _issues(exc)) from None
 
     async def effect(
-        active_event=None, memory_client=None, library_client=None, *, audit_id=None
+        active_event=None,
+        memory_client=None,
+        library_client=None,
+        *,
+        audit_id=None,
+        code_engine=False,
     ) -> dict:
         return await improvements.approve_proposal(
             active_event,
@@ -433,6 +445,7 @@ def _prepare_approve(params) -> ImprovementAsyncWrite:
             library_client,
             audit_id=audit_id,
             emit_activity=automations.emit_activity_event,
+            code_engine=code_engine,
         )
 
     return ImprovementAsyncWrite(
@@ -450,7 +463,12 @@ def _prepare_rollback(params) -> ImprovementAsyncWrite:
         raise RegistryError("invalid_params", ROLLBACK, _issues(exc)) from None
 
     async def effect(
-        active_event=None, memory_client=None, library_client=None, *, audit_id=None
+        active_event=None,
+        memory_client=None,
+        library_client=None,
+        *,
+        audit_id=None,
+        code_engine=False,
     ) -> dict:
         return await improvements.rollback_proposal(
             library_client,

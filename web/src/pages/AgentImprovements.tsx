@@ -12,6 +12,8 @@ import { useResidentThread } from './MainThreadOwner'
 import { usePaginatedRead } from './usePaginatedRead'
 import {
   type ImprovementBatchDelivery,
+  type ImprovementCodeChild,
+  type ImprovementCodeFacts,
   type ImprovementCorrection,
   type ImprovementCorrectionState,
   type ImprovementFilterState,
@@ -74,10 +76,55 @@ const transitionTone: Record<ImprovementTransitionResult, Tone> = {
   done: 'good', failed: 'bad', stale: 'warn', unknown: 'warn', refused: 'bad',
 }
 const severityTone: Record<string, Tone> = { low: 'neutral', medium: 'neutral', high: 'warn', critical: 'bad' }
+// Display words only: the stored codes stay as they are.
+// `stopped` names the PR end when a child row was still open as the PR closed or merged.
+function childLine(child: ImprovementCodeChild, stopped: string | null) {
+  const open = child.state === 'spawn_pending' || child.state === 'spawn_unknown' || child.state === 'spawned'
+  let status = open ? (stopped ? `stopped: ${stopped}` : child.state === 'spawned' ? 'running' : 'starting')
+    : child.state === 'refused' ? 'not started' : 'finished'
+  if (child.state === 'ended' && child.child_status && child.child_status !== 'completed') status += ` (${label(child.child_status)})`
+  const parts = [status, `attempt ${child.attempt}`]
+  if (child.report_status && child.report_status !== 'done') parts.push(`report ${child.report_status}`)
+  if (child.verdict) parts.push(`verdict ${child.verdict}`)
+  return parts.join(' · ')
+}
+
+// A blocked code proposal's reason in plain words. An engine refusal names the child it did not start.
+function blockedText(reason: string, facts: ImprovementCodeFacts | null): string {
+  if (reason === 'pr_missing') return 'the worker finished, but GitHub shows no PR for its branch.'
+  if (reason === 'pr_mismatch') return "the PR on GitHub does not match the worker's report."
+  if (reason === 'review_failed_to_run') return 'the review finished without a verdict on the current head.'
+  const role = facts?.reviewer?.state === 'refused' && facts.reviewer.error_code === reason ? 'reviewer'
+    : facts?.worker.state === 'refused' && facts.worker.error_code === reason ? 'worker' : 'worker or reviewer'
+  return `the engine refused to start the ${role} (${label(reason)}).`
+}
+
+// Transition details the code flow writes, in plain words; any other detail shows as stored.
+function transitionText(detail: string, facts: ImprovementCodeFacts | null): string {
+  if (!detail.startsWith('code flow: ')) return detail
+  const rest = detail.slice('code flow: '.length)
+  if (rest === 'pr head recorded') return 'new PR head.'
+  if (rest === 'head changed') return 'new PR head: an earlier review does not count for it.'
+  if (rest === 'pr_closed') return 'PR closed without merge.'
+  if (rest === 'merged on GitHub') return 'merged on GitHub.'
+  if (rest === 'merged on GitHub (not review_ready)') return 'merged on GitHub before it was review ready.'
+  if (rest === 'reviewer verdict fail on the exact head') return 'the review failed on the current head.'
+  const pass = /^verdict pass, ci (\w+)$/.exec(rest)
+  if (pass) return `the review passed; ci ${ciLabel(pass[1])} on the current head.`
+  const ci = /^ci (\w+)$/.exec(rest)
+  if (ci) return `ci ${ciLabel(ci[1])} on the current head.`
+  const worker = /^worker_(\w+)$/.exec(rest)
+  if (worker) return `the worker finished without a done report (${label(worker[1])}).`
+  return blockedText(rest, facts)
+}
+
 const reviewTone = (verdict: string | null): Tone =>
   verdict === 'pass' ? 'good' : verdict === 'fail' ? 'bad' : verdict === 'stale' ? 'warn' : 'neutral'
 const ciTone = (state: string | null): Tone =>
-  state === 'green' ? 'good' : state === 'failing' ? 'bad' : 'neutral'
+  state === 'green' ? 'good' : state === 'red' ? 'bad' : 'neutral'
+const ciLabel = (state: string) => state === 'red' ? 'failing' : state
+// The one PR url shape the server records (code_flow._PR_URL); anything else is shown as text, never linked.
+const PR_URL_RE = /^https:\/\/github\.com\/neenmachinery\/neenmachine\/pull\/[1-9][0-9]*$/
 
 function improvementsUrl(options: {
   proposal?: string | null
@@ -201,20 +248,25 @@ function ApprovalCommandBox({ command, onOpenThread }: { command: string; onOpen
 // NM-265 S5: the operator's confirmed rollback of an applied skill or role revision. It writes through its own
 // short-lived engine connection, so it works while the resident agent is broken. The confirm step replaces the button.
 // A rollback cannot be canceled once sent, so the confirm step stays (with `keep it` off and Escape ignored) until it settles.
-function RollbackBox({ id, revision, target, onDone }: { id: string; revision: number; target: string; onDone: () => void }) {
+function RollbackBox({ id, revision, target, onDone }: {
+  id: string; revision: number; target: string; onDone: (already: boolean) => void
+}) {
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const inFlight = useRef(false)
   const confirm = useRef<HTMLButtonElement>(null)
   const start = useRef<HTMLButtonElement>(null)
+  // Each disarm bumps this; the effect focuses the start button after it is committed (WebKit drops an earlier focus).
+  const [disarmed, setDisarmed] = useState(0)
+  const disarm = () => { setConfirming(false); setDisarmed((n) => n + 1) }
   const keep = () => {
     if (inFlight.current) return
     setError('')
-    setConfirming(false)
-    requestAnimationFrame(() => start.current?.focus())
+    disarm()
   }
   useEffect(() => { if (confirming) confirm.current?.focus() }, [confirming])
+  useEffect(() => { if (disarmed) start.current?.focus({ preventScroll: true }) }, [disarmed])
 
   const run = async () => {
     if (inFlight.current) return
@@ -222,13 +274,20 @@ function RollbackBox({ id, revision, target, onDone }: { id: string; revision: n
     setBusy(true)
     setError('')
     try {
-      await rollbackImprovement(id, revision)
+      const receipt = await rollbackImprovement(id, revision)
       setConfirming(false)
-      onDone()
+      onDone(receipt.already_rolled_back === true)
     } catch (cause) {
-      setError(failure(cause, 'the rollback is not confirmed. refresh the proposal before trying again.'))
-      // WebKit does not focus a pressed button: keep focus in the confirm step so Escape still leaves it.
-      requestAnimationFrame(() => confirm.current?.focus({ preventScroll: true }))
+      const refused = failure(cause, '')
+      if (refused) {
+        setError(refused)
+        // WebKit does not focus a pressed button: keep focus in the confirm step so Escape still leaves it.
+        requestAnimationFrame(() => confirm.current?.focus({ preventScroll: true }))
+      } else {
+        // No answer (timeout or network): the outcome is unknown, so disarm instead of offering an instant retry.
+        setError('the rollback is not confirmed. refresh the proposal to see whether it ran.')
+        disarm()
+      }
     } finally {
       inFlight.current = false
       setBusy(false)
@@ -240,9 +299,12 @@ function RollbackBox({ id, revision, target, onDone }: { id: string; revision: n
     <p className="m-0 font-mono text-2xs text-muted wrap-anywhere">
       restores {target} to its exact state before r{revision}, only while the installed revision is the one this proposal applied.
     </p>
-    {/* Escape leaves the confirm step the way `keep it` does. */}
+    {/* Escape leaves the confirm step the way `keep it` does, and clears an alert left after it disarmed. */}
     <div className="flex min-w-0 flex-wrap items-center gap-2" onKeyDown={(event) => {
-      if (confirming && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); keep() }
+      if (event.key !== 'Escape' || (!confirming && !error)) return
+      event.preventDefault(); event.stopPropagation()
+      if (confirming) keep()
+      else setError('')
     }}>
       {confirming ? <>
         <Button ref={confirm} className="danger" busy={busy} failed={!!error} aria-label={`confirm roll back of ${id} r${revision}`}
@@ -291,7 +353,7 @@ function CorrectionRow({ item, detailUrl, onOpenProposal }: {
   </li>
 }
 
-function TransitionRow({ row }: { row: ImprovementTransition }) {
+function TransitionRow({ row, facts }: { row: ImprovementTransition; facts: ImprovementCodeFacts | null }) {
   const revChange = row.target_revision_before || row.target_revision_after
     ? `${row.target_revision_before ?? 'none'} → ${row.target_revision_after ?? 'none'}`
     : null
@@ -306,16 +368,16 @@ function TransitionRow({ row }: { row: ImprovementTransition }) {
       <Ago iso={row.created_at} />
       {row.rollback_of_id != null && <span>rollback of #{row.rollback_of_id}</span>}
     </div>
-    {row.detail && <p className="m-0 font-mono text-xs/[18px] text-fg wrap-anywhere">{row.detail}</p>}
+    {row.detail && <p className="m-0 font-mono text-xs/[18px] text-fg wrap-anywhere">{transitionText(row.detail, facts)}</p>}
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-2xs text-muted">
       {row.operator_event_id && <span className="min-w-0 wrap-anywhere">operator event {row.operator_event_id}</span>}
       {row.activation_scope && <span>activates: {label(row.activation_scope)}</span>}
       {revChange && <span className="min-w-0 wrap-anywhere">target rev {revChange}</span>}
       {row.memory_id && <span className="min-w-0 wrap-anywhere">memory {row.memory_id}{row.memory_revision ? ` (${row.memory_revision.slice(0, 8)})` : ''}</span>}
       {row.pr_number != null && <span>pr #{row.pr_number}</span>}
-      {row.pr_head_sha && <span className="min-w-0 wrap-anywhere">head {row.pr_head_sha.slice(0, 12)}</span>}
+      {row.pr_head_sha && <span className="min-w-0 wrap-anywhere">head {row.pr_head_sha}</span>}
       {row.review_verdict && <span>review: {row.review_verdict}</span>}
-      {row.ci_state && <span>ci: {row.ci_state}</span>}
+      {row.ci_state && <span>ci: {ciLabel(row.ci_state)}</span>}
       {row.head_changed_after_review && <StatusBadge tone="warn">head changed after review</StatusBadge>}
       {row.audit_id && <span className="min-w-0 wrap-anywhere">audit {row.audit_id}</span>}
     </div>
@@ -354,7 +416,12 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
   const [notice, setNotice] = useState('')
   const noticeLine = useRef<HTMLParagraphElement>(null)
   useEffect(() => setNotice(''), [id])
-  useEffect(() => { if (notice) noticeLine.current?.focus({ preventScroll: true }) }, [notice])
+  // The notice is at the top of the scroll region: bring it into view (a phone shows the box far below it).
+  useEffect(() => {
+    if (!notice) return
+    noticeLine.current?.focus({ preventScroll: true })
+    noticeLine.current?.scrollIntoView({ block: 'nearest' })
+  }, [notice])
 
   const shown = value ?? (latest?.id === id ? latest : undefined)
   const refreshing = !value && !error && !!shown
@@ -393,6 +460,13 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
   const hasDiff = shown.diff !== null && shown.diff !== ''
   const hasBefore = shown.before_document !== null
   const hasAfter = shown.after_document !== null
+  const facts = shown.code
+  const isCode = shown.target_kind === 'code'
+  // Only an approved or review-ready proposal is waiting on GitHub or a review; elsewhere a missing fact is "not read".
+  const moving = shown.state === 'approved' || shown.state === 'review_ready'
+  const prEnd = facts?.github ? (facts.github.outcome === 'merged' ? 'PR merged' : 'PR closed') : null
+  const gateClosed = isCode && shown.code_flow_ready === false
+  const blockedReason = shown.state === 'blocked' && facts?.blocked_reason ? blockedText(facts.blocked_reason, facts) : null
 
   return <>
     {bar}
@@ -436,7 +510,10 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
               <dt>risk notes</dt>
               <dd className="m-0 whitespace-pre-wrap text-fg wrap-anywhere">{shown.risk_notes}</dd>
             </>}
-            {shown.rollback_plan && <>
+            {isCode ? <>
+              <dt>rollback plan</dt>
+              <dd className="m-0 text-fg wrap-anywhere">merge a revert PR on GitHub; the agent never rolls back code.</dd>
+            </> : shown.rollback_plan && <>
               <dt>rollback plan</dt>
               <dd className="m-0 whitespace-pre-wrap text-fg wrap-anywhere">{shown.rollback_plan}</dd>
             </>}
@@ -500,25 +577,55 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
             </>}
           </dl>
 
-          {approvable.has(shown.state) && shown.approval_command && <ApprovalCommandBox command={shown.approval_command} onOpenThread={onOpenThread} />}
+          {blockedReason && <Note tone="warn" className="my-0! max-w-none! text-xs!">
+            <p className="m-0">blocked: {blockedReason}{gateClosed ? '' : ' send the approval again to retry once.'}</p>
+          </Note>}
+          {approvable.has(shown.state) && shown.approval_command && (gateClosed
+            ? <p className="m-0 border border-line-strong bg-stripe p-3 font-mono text-xs text-fg wrap-anywhere">
+              code changes cannot run yet: the agent engine is too old or the GitHub token is missing.</p>
+            : <ApprovalCommandBox command={shown.approval_command} onOpenThread={onOpenThread} />)}
           {shown.state === 'applied' && shown.library?.rollback_command && <RollbackBox id={shown.id} revision={shown.revision}
             target={`${shown.target_kind} ${shown.target_name}`}
-            onDone={() => { setNotice(`rolled back. ${shown.target_kind} ${shown.target_name} is restored to its state before r${shown.revision}.`); reread() }} />}
+            onDone={(already) => {
+              const target = `${shown.target_kind} ${shown.target_name}`
+              setNotice(already
+                ? `already rolled back. ${target} is at its state before r${shown.revision}.`
+                : `rolled back. ${target} is restored to its state before r${shown.revision}.`)
+              reread()
+            }} />}
         </div>
 
         {shown.pr && <DetailSection title="pull request & checks">
           <dl className="m-0 grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 px-gutter font-mono text-xs max-[700px]:grid-cols-[minmax(0,1fr)] [&_dt]:text-muted max-[700px]:[&_dd+dt]:mt-1.5">
             {shown.pr.number != null && <><dt>pr</dt><dd className="m-0 text-fg">#{shown.pr.number}</dd></>}
-            {shown.pr.url && <><dt>url</dt><dd className="m-0 text-fg wrap-anywhere">{shown.pr.url}</dd></>}
+            {shown.pr.url && <><dt>url</dt><dd className="m-0 text-fg wrap-anywhere">
+              {PR_URL_RE.test(shown.pr.url)
+                ? <a href={shown.pr.url} target="_blank" rel="noopener noreferrer" className={`${inlineLink} wrap-anywhere`}>{shown.pr.url}</a>
+                : shown.pr.url}</dd></>}
             {shown.pr.head_sha && <><dt>head sha</dt><dd className="m-0 text-fg wrap-anywhere">{shown.pr.head_sha}</dd></>}
             <dt>review</dt>
             <dd className="m-0 flex flex-wrap items-center gap-2">
-              <StatusBadge tone={reviewTone(shown.pr.review_verdict)}>{shown.pr.review_verdict ?? 'pending'}</StatusBadge>
+              <StatusBadge tone={reviewTone(shown.pr.review_verdict)}>{shown.pr.review_verdict ?? (moving ? 'not reviewed yet' : 'not reviewed')}</StatusBadge>
               {shown.pr.head_changed_after_review && <StatusBadge tone="warn">head changed after review</StatusBadge>}
             </dd>
             <dt>ci</dt>
-            <dd className="m-0"><StatusBadge tone={ciTone(shown.pr.ci_state)}>{shown.pr.ci_state ?? 'pending'}</StatusBadge></dd>
+            <dd className="m-0"><StatusBadge tone={ciTone(shown.pr.ci_state)}>{shown.pr.ci_state ? ciLabel(shown.pr.ci_state) : moving ? 'not read yet' : 'not read'}</StatusBadge></dd>
+            {facts?.github && <><dt>github</dt><dd className="m-0 text-fg wrap-anywhere">
+              {facts.github.outcome === 'closed' ? 'closed without merge'
+                : facts.github.merge_sha ? `merged as ${facts.github.merge_sha}` : 'merged'}</dd></>}
           </dl>
+        </DetailSection>}
+
+        {facts && <DetailSection title="code change">
+          <dl className="m-0 grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 px-gutter font-mono text-xs max-[700px]:grid-cols-[minmax(0,1fr)] [&_dt]:text-muted max-[700px]:[&_dd+dt]:mt-1.5">
+            <dt>branch</dt><dd className="m-0 text-fg wrap-anywhere">{facts.branch}</dd>
+            {facts.base_sha && <><dt>base</dt><dd className="m-0 text-fg wrap-anywhere">{facts.base_sha}</dd></>}
+            <dt>worker</dt><dd className="m-0 text-fg">{childLine(facts.worker, prEnd)}</dd>
+            {facts.reviewer && <><dt>reviewer</dt><dd className="m-0 text-fg wrap-anywhere">
+              {childLine(facts.reviewer, prEnd)}{facts.reviewer.head_sha && ` · head ${facts.reviewer.head_sha}`}
+            </dd></>}
+          </dl>
+          <p className="m-0 mt-2 px-gutter font-mono text-2xs text-muted">{moving ? 'merge on GitHub; ' : ''}{facts.merge_policy}</p>
         </DetailSection>}
 
         {(hasDiff || hasBefore || hasAfter) && <DetailSection title={shown.target_kind === 'code' && !hasDiff ? 'code brief' : 'diff & documents'}>
@@ -557,7 +664,7 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
                 showing newest {shown.transitions.length} transitions (chronological){shown.transitions_next_before != null ? `; older transitions exist before #${shown.transitions_next_before}` : ''}.
               </p>}
               <ol className="m-0 list-none p-0">
-                {shown.transitions.map((row) => <TransitionRow key={row.id} row={row} />)}
+                {shown.transitions.map((row) => <TransitionRow key={row.id} row={row} facts={shown.code} />)}
               </ol>
             </>
             : <p className="m-0 px-gutter py-1 font-mono text-xs text-muted">no state transitions recorded yet.</p>}

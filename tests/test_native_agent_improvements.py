@@ -8,6 +8,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -997,6 +998,10 @@ def test_read_api_filters_bounds_and_inert_approval_command(caplog):
 
     app = FastAPI()
     app.include_router(router)
+    # The code gate reads the resident runner's spawn features.
+    app.state.main_thread = SimpleNamespace(
+        runner=SimpleNamespace(code_flow_ready=True)
+    )
     with TestClient(app) as client:
         # List with filters & bounded pagination
         page1 = client.get("/agent/api/improvements?limit=1").json()
@@ -1049,6 +1054,9 @@ def test_read_api_filters_bounds_and_inert_approval_command(caplog):
         detail2 = client.get("/agent/api/improvements/proposals/IMP-002").json()
         assert detail2["checks"] == []
         assert detail2["approval_command"] is None
+        # Engine ready but no GitHub token file: the gate is closed.
+        assert detail2["code_flow_ready"] is False
+        assert detail["code_flow_ready"] is None  # not a code proposal
 
         # Batches and corrections endpoints
         batch = client.get("/agent/api/improvements/batches/current").json()

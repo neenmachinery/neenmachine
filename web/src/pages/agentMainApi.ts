@@ -439,6 +439,18 @@ export type ImprovementPrFacts = {
   number: number | null; url: string | null; head_sha: string | null
   review_verdict: string | null; ci_state: string | null; head_changed_after_review: boolean
 }
+export type ImprovementCodeChild = {
+  state: string; attempt: number; head_sha: string | null; child_status: string | null
+  report_status: string | null; report_head_sha: string | null; verdict: string | null; error_code: string | null
+}
+// The PR's recorded end: merged (with its merge commit when GitHub gave one) or closed without merge.
+export type ImprovementCodeGithub = { outcome: 'merged' | 'closed'; merge_sha: string | null }
+// NM-265 S7: an approved code proposal's worker, reviewer, blocked reason, and PR end.
+// merge_policy is the server's one no-merge note.
+export type ImprovementCodeFacts = {
+  branch: string; base_sha: string | null; worker: ImprovementCodeChild; reviewer: ImprovementCodeChild | null
+  blocked_reason: string | null; github: ImprovementCodeGithub | null; merge_policy: string
+}
 export type ImprovementMemoryFacts = { entry_id: string; revision: string | null }
 export type ImprovementLibraryFacts = {
   installed_revision: string | null; activation_scope: string | null; rollback_command: string | null
@@ -467,6 +479,9 @@ export type ImprovementProposalDetail = Omit<ImprovementProposalSummary, 'eviden
   pr: ImprovementPrFacts | null
   memory: ImprovementMemoryFacts | null
   library: ImprovementLibraryFacts | null
+  code: ImprovementCodeFacts | null
+  // The live approval gate of a code proposal (engine spawn features and the GitHub token); null for other kinds.
+  code_flow_ready: boolean | null
   transitions: ImprovementTransition[]
   transitions_truncated: boolean
   transitions_next_before: number | null
@@ -513,6 +528,14 @@ const isBatchRef = (row: any): row is ImprovementProposalBatchRef => text(row?.i
 const isPrFacts = (row: any): row is ImprovementPrFacts => !!row && nullableCount(row.number) && nullableText(row.url)
   && nullableText(row.head_sha) && nullableText(row.review_verdict) && nullableText(row.ci_state)
   && flag(row.head_changed_after_review)
+const isCodeChild = (row: any): row is ImprovementCodeChild => text(row?.state) && count(row.attempt)
+  && nullableText(row.head_sha) && nullableText(row.child_status) && nullableText(row.report_status)
+  && nullableText(row.report_head_sha) && nullableText(row.verdict) && nullableText(row.error_code)
+const isCodeFacts = (row: any): row is ImprovementCodeFacts => text(row?.branch) && nullableText(row.base_sha)
+  && isCodeChild(row.worker) && (row.reviewer === null || isCodeChild(row.reviewer))
+  && nullableText(row.blocked_reason) && text(row.merge_policy)
+  && (row.github === null || ((row.github?.outcome === 'merged' || row.github?.outcome === 'closed')
+    && nullableText(row.github.merge_sha)))
 const isMemoryFacts = (row: any): row is ImprovementMemoryFacts => text(row?.entry_id) && nullableText(row.revision)
 const isLibraryFacts = (row: any): row is ImprovementLibraryFacts => !!row && nullableText(row.installed_revision)
   && nullableText(row.activation_scope) && nullableText(row.rollback_command)
@@ -539,6 +562,8 @@ const isProposalDetail = (body: any, id: string): body is ImprovementProposalDet
   && (body.pr === null || isPrFacts(body.pr))
   && (body.memory === null || isMemoryFacts(body.memory))
   && (body.library === null || isLibraryFacts(body.library))
+  && (body.code === null || isCodeFacts(body.code))
+  && (body.code_flow_ready === null || flag(body.code_flow_ready))
   && list(body.transitions, isTransition) && flag(body.transitions_truncated)
   && nullableCount(body.transitions_next_before)
 const isBatchItem = (row: any): row is ImprovementBatchItem => count(row?.position) && text(row.proposal_id)
@@ -584,7 +609,7 @@ export const readImprovementProposal = (
 
 // The operator's confirmed rollback of an applied skill or role proposal revision.
 export const rollbackImprovement = (id: string, revision: number) =>
-  post<{ state: string }>(`/improvements/proposals/${encodeURIComponent(id)}/rollback`, 200,
+  post<{ state: string; already_rolled_back?: boolean }>(`/improvements/proposals/${encodeURIComponent(id)}/rollback`, 200,
     (body) => body?.state === 'rolled_back', { revision, confirm: true }, { ms: 60_000 })
 
 export const readImprovementBatches = (

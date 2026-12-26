@@ -13,12 +13,15 @@ from types import SimpleNamespace
 
 import pytest
 from nm_core.agent import (
+    CODE_AGENT_PROFILES,
     MAX_LEARNED_BYTES,
     OVERLAY_SENTINEL,
     compose_overlay,
     split_overlay,
 )
 from nm_platform import agent_zeta
+
+PROFILES = {name: f"profile {name}" for name in CODE_AGENT_PROFILES}
 
 
 class FakeJobs:
@@ -101,6 +104,7 @@ def test_first_deploy_without_service_installed(monkeypatch):
                     "settings.toml": "settings",
                     "nm_mcp_server": {"url": "managed"},
                     "AGENTS.md": "rules",
+                    **PROFILES,
                 }
             else:
                 assert args[4:] == ["probe", str(socket)]
@@ -145,6 +149,8 @@ def test_first_deploy_without_service_installed(monkeypatch):
         ]
         assert commands == [["settings", "8100"], ["probe", str(socket)]]
         assert (data / "agent/zeta/settings.toml").read_text() == "settings"
+        for name, text in PROFILES.items():
+            assert (data / "agent/zeta" / name).read_text() == text
         assert (data / "agent/zeta/AGENTS.md").read_text() == compose_overlay(
             "rules", ""
         )
@@ -216,6 +222,7 @@ def test_settings_helper_prints_stderr_tail_on_success(tmp_path, monkeypatch, ca
         "settings.toml": "settings",
         "nm_mcp_server": {"url": "managed"},
         "AGENTS.md": "rules",
+        **PROFILES,
     }
 
     def fake_helper(args, **kwargs):
@@ -294,7 +301,12 @@ def test_failed_readiness_only_restarts_same_release(
     assert current.resolve() == old.parents[2]
 
 
-MANAGED = {"nm_mcp_server": {"url": "new"}, "settings.toml": "s", "AGENTS.md": "a"}
+MANAGED = {
+    "nm_mcp_server": {"url": "new"},
+    "settings.toml": "s",
+    "AGENTS.md": "a",
+    **PROFILES,
+}
 
 
 @pytest.fixture

@@ -15,6 +15,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from nm_core import storage_encryption as se
+from nm_core.agent import CODE_AGENT_PROFILES
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT
 from nm_platform.agent_zeta import NAME, _service, launch
@@ -384,7 +385,12 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         rendered = render(provider)
         assert rendered.returncode == 0, rendered.stderr
         files = json.loads(rendered.stdout)
-        assert files.keys() == {"settings.toml", "nm_mcp_server", "AGENTS.md"}
+        assert files.keys() == {
+            "settings.toml",
+            "nm_mcp_server",
+            "AGENTS.md",
+            *CODE_AGENT_PROFILES,
+        }
         assert files["AGENTS.md"] == rules
         assert files["nm_mcp_server"]["url"] == (f"http://127.0.0.1:8107{MCP_PATH}")
         # No approvals and no tool narrowing: every tool zeta offers runs unprompted.
@@ -393,6 +399,7 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
             "yolo": True,
             "anthropic": {"oauth_compat": True},
             "memory": {"auto": True, "model": memory_model},
+            "agents": {"explicit_finish": True},
         }
     dispatch = rules.split("# Relay node dispatch\n", 1)[1].split("\n# ", 1)[0]
     for term in (

@@ -853,7 +853,8 @@ def test_code_proposals_refused_with_zero_writes(monkeypatch, target_kind):
         )
         await _seed_running_text(main, "approve IMP-010 r1", msg_id=f"nm-{target_kind}")
         res = await _call_approve(service)
-        assert res["error"] == "unsupported_target_kind"
+        # NM-265 S7: without the spawn features and credential, the code flow is off.
+        assert res["error"] == "code_flow_unavailable"
         detail = improvements.get_proposal("IMP-010")
         assert detail["state"] == "pending"
         assert len(detail["transitions"]) == 1

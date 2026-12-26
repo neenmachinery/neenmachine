@@ -31,6 +31,7 @@ from pydantic import (
 from . import (
     audit,
     automations,
+    code_flow,
     improvements,
     mcp_servers,
     personal_manager,
@@ -730,14 +731,25 @@ async def improvement_list(
 @router.get("/improvements/proposals/{id}")
 async def improvement_get(
     id: ProposalId,
+    request: Request,
     transitions_before: ImprovementBefore = None,
 ):
-    """Read one improvement proposal with evidence, diff, batch, PR, and transitions."""
+    """Read one improvement proposal with evidence, diff, batch, PR, and transitions.
+
+    A code proposal also carries `code_flow_ready`: the live approval gate now
+    (null for every other kind)."""
     detail = await _improvement_read(
         improvements.get_proposal, id, transitions_before=transitions_before
     )
     if detail is None:
         raise Problem(404, "not_found", "Improvement proposal not found.")
+    detail["code_flow_ready"] = (
+        await asyncio.to_thread(
+            code_flow.gate_open, service(request).runner.code_flow_ready
+        )
+        if detail["target_kind"] == "code"
+        else None
+    )
     return detail
 
 
