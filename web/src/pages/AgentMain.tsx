@@ -236,7 +236,9 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const shown = status(thread)
   const q = query.trim().slice(0, 200)
   const conversation = !!thread.conversationId
-  useEffect(() => { if (!compact && conversation) loadPanels().catch(() => {}) }, [compact, conversation])
+  // The panel views load once the thread's first read has settled, so they never compete with it.
+  const settled = conversation || !!thread.loadError
+  useEffect(() => { if (!compact && settled) loadPanels().catch(() => {}) }, [compact, settled])
   const empty = conversation && !thread.messages.length && !thread.live.length && !thread.partial
   // Compact/phone views fold the queue into one summary row and keep its slot while loaded so the composer does not shift.
   const waiting = queue.filter((item) => item.event_id !== active?.event_id).length
