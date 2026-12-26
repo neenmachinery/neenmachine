@@ -1064,9 +1064,7 @@ def _exercise_cancellation(
                     real_mark_started(claim, **kw)
                     raise asyncio.CancelledError
 
-                mp.setattr(
-                    improvements, "mark_write_started", commit_then_cancel
-                )
+                mp.setattr(improvements, "mark_write_started", commit_then_cancel)
             elif cancel_at == "change":
 
                 async def cancel_change(*a, **kw):
