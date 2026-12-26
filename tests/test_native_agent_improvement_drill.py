@@ -458,7 +458,7 @@ def test_drill_code_change_from_correction_to_merge_and_revert(monkeypatch, tmp_
         assert detail["pr"]["head_changed_after_review"] is True
         # Facts are per head: the red CI and the pass of the old head are gone.
         assert detail["pr"]["head_sha"] == cf.H2
-        assert detail["pr"]["ci_state"] != "red"
+        assert detail["pr"]["ci_state"] is None
         assert detail["pr"]["review_verdict"] is None
 
         # The reviewer of the new head fails to run: blocked, no silent retry.
