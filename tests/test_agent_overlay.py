@@ -25,7 +25,9 @@ LEARNED = "- Show full ticket bodies.\n- Keep replies short.\n"
 
 def _rendered(capture):
     template = files("nm_svc_agent").joinpath("agent_rules.md").read_text("utf-8")
-    return render_agent_rules(template, automatic_personal_capture=capture)
+    return render_agent_rules(
+        template, automatic_personal_capture=capture, nodes=None, senders=()
+    )
 
 
 @pytest.mark.parametrize("learned", ["", LEARNED, "\n- leading blank line\n"])
