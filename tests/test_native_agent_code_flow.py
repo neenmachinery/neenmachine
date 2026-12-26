@@ -783,6 +783,7 @@ def test_head_change_after_review_invalidates_it_and_reviews_the_new_head(tmp_pa
         assert detail["state"] == "approved"
         assert detail["pr"]["head_sha"] == H2
         assert detail["pr"]["head_changed_after_review"] is True
+        assert detail["pr"]["review_verdict"] is None  # the pass was for H1
         await code_flow.spawn_pending(zeta, "root")
         assert zeta.calls[-1]["operation_id"] == f"nm265:IMP-001:r1:review:{H2}:1"
         complete("run-3", head=H2, verdict="pass")

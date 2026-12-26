@@ -1469,6 +1469,9 @@ def _derive_pr_facts(transitions: list[dict[str, object]]) -> dict[str, object] 
         if row["pr_url"]:
             url = row["pr_url"]
         if row["pr_head_sha"]:
+            if row["pr_head_sha"] != head_sha:
+                # Review and CI facts belong to one head; a new head has none yet.
+                review_verdict = ci_state = None
             head_sha = row["pr_head_sha"]
         if row["review_verdict"]:
             review_verdict = row["review_verdict"]
