@@ -1,9 +1,17 @@
-import { createContext, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useRef, useSyncExternalStore } from 'react'
+import { createContext, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router'
 import { ResizeHandle } from './AppShell'
 import { Dialog } from './Dialog'
-import { composing, focusLanding, Glyph, holdsFocus, Icon, IconButton, iconButtonStyle } from './ui'
-import { AgentMain } from './pages/AgentMain'
+import { lazyRoute } from './intentPrefetch'
+import { SkeletonBody } from './Skeleton'
+import { Button, composing, focusLanding, Glyph, holdsFocus, Icon, IconButton, iconButtonStyle, Note } from './ui'
+
+// The agent pages stay out of the entry chunk. Once loaded (or prefetched on the dock button's intent), the dock
+// renders them at once, so a prefetched open keeps its first-frame composer focus.
+type AgentPages = typeof import('./pages/AgentMain')
+let agentPages: AgentPages | undefined
+const agentMain = lazyRoute(() => import('./pages/AgentMain').then((module) => agentPages = module))
+export const prefetchAgentDock = agentMain.observe
 
 export const PreviewDockSlot = createContext<((node: HTMLDivElement | null) => void) | null>(null)
 
@@ -25,10 +33,40 @@ function tabbable(root: HTMLElement) {
   })
 }
 
+function DockMain({ fieldRef, dockControls, opener }: { fieldRef: RefObject<HTMLTextAreaElement | null>; dockControls: ReactNode; opener: () => HTMLElement | null }) {
+  const [pages, setPages] = useState(agentPages)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    if (pages || failed) return
+    let live = true
+    agentMain.load().then((module) => { if (live) setPages(module) }, () => { if (live) setFailed(true) })
+    return () => { live = false }
+  }, [pages, failed])
+  // A late load moves focus to the composer, as the open would have, unless the reader has moved on.
+  const late = useRef(!pages)
+  useLayoutEffect(() => {
+    if (!pages || !late.current) return
+    late.current = false
+    const held = document.activeElement
+    const host = fieldRef.current?.closest('#agent-dock, [role="dialog"]')
+    if (!held || held === document.body || held === opener() || host?.contains(held)) fieldRef.current?.focus()
+  }, [pages, fieldRef, opener])
+  if (pages) return <pages.AgentMain fieldRef={fieldRef} dockControls={dockControls} />
+  return <section className="agent-main mx-auto box-border flex min-h-0 h-full w-full max-w-data flex-col">
+    <header className="flex min-w-0 items-center gap-2 bg-toolbar px-gutter">
+      <span className="me-auto font-mono text-base font-normal">main agent</span>
+      {dockControls}
+    </header>
+    {failed ? <Note className="mx-gutter" role="alert">cannot load the agent. check the connection, then retry.{' '}
+      <Button onClick={() => setFailed(false)}>retry</Button></Note>
+      : <SkeletonBody shape="chat" status="loading agent…" />}
+  </section>
+}
+
 export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close: () => void; returnFocus: () => HTMLElement | null }) {
   const panelRef = useRef<HTMLElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
-  const body = (closeControl: ReactNode) => <AgentMain fieldRef={composer} dockControls={<>
+  const body = (closeControl: ReactNode) => <DockMain fieldRef={composer} opener={returnFocus} dockControls={<>
     <Link data-primitive="" className={`${iconButtonStyle} icon-button button inline-flex min-h-target-pointer min-w-target-pointer items-center justify-center pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} data-ui="icon-button" aria-label="open agent page" title="open agent page" to="/agent" onClick={close}><Glyph name="open-page" /></Link>
     {closeControl}
   </>} />

@@ -53,6 +53,7 @@ CASES = [
     ("improvement.batch", "agent", "GET", "/improvements/batches/{id}", {"id": "current"}, "/improvements/batches/current", None),
     ("improvement.corrections", "agent", "GET", "/improvements/corrections", {"state": "pending", "source": "operator_correction", "area": "code", "before": 5}, "/improvements/corrections?state=pending&source=operator_correction&area=code&limit=20&before=5", None),
     ("improvement.review", "agent", "GET", "/improvements/review", {}, "/improvements/review", None),
+    ("improvement.prompt", "agent", "GET", "/improvements/prompt", {}, "/improvements/prompt", None),
     ("documents.list", "documents", "GET", "/documents", {"category": "passport", "trash": False}, "/documents?category=passport&trash=false&limit=20", None),
     ("documents.get", "documents", "GET", "/documents/{id}", {"id": DOC_ID}, f"/documents/{DOC_ID}", None),
     ("documents.tax.summary", "documents", "GET", "/tax/{year}", {"year": 2025}, "/tax/2025?limit=10", None),
@@ -125,9 +126,9 @@ def test_exact_allowlist_matrix(registry):
         for path in (r.path, *(path for _, path in r.variants))
     }
     assert actual == {case[:4] for case in CASES}
-    assert sum(registry.is_query(r.name) for r in reg.ALLOWLIST) == 32
+    assert sum(registry.is_query(r.name) for r in reg.ALLOWLIST) == 33
     assert sum(registry.is_write(r.name) for r in reg.ALLOWLIST) == 14
-    assert len(actual) == len(CASES) == 49
+    assert len(actual) == len(CASES) == 50
     for service in reg.PROFILES:
         routes = reg._routes(service)
         for _, s, method, path in actual:

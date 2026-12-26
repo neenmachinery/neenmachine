@@ -1699,6 +1699,13 @@ def test_batch_selection_priority_caps_dedupe_active_exclusion_and_overflow():
                     "before_document": None,
                 }
                 if group["target_kind"] == "memory"
+                else {
+                    "target_name": "home_instructions",
+                    "base_revision": None,
+                    "before_document": None,
+                    "after_document": "- Check the reviewed head before merge.\n",
+                }
+                if group["target_kind"] == "prompt"
                 else {}
             )
             for group in plan["groups"]
@@ -1737,15 +1744,15 @@ def test_batch_selection_priority_caps_dedupe_active_exclusion_and_overflow():
         stored = improvements.get_batch(batch["id"])
         assert [item["target_name"] for item in stored["items"]] == [
             "preferences",
-            *order[1:],
+            *order[1:-1],
+            "home_instructions",
         ]
         assert [item["position"] for item in stored["items"]] == [1, 2, 3, 4, 5]
         assert batch["combined_duplicates"] == 1
         assert batch["overflow_count"] == 3
-        assert batch["actionable_count"] == 4
-        assert batch["items"][-1]["state"] == "blocked_engine_feature"
-        assert batch["items"][-1]["approval_command"] is None
-        for item in batch["items"][:-1]:
+        # NM-265 S6: a prompt proposal is approvable like every other kind.
+        assert batch["actionable_count"] == 5
+        for item in batch["items"]:
             assert item["approval_command"] == f"approve {item['proposal_id']} r1"
         detail = improvements.get_proposal(batch["items"][3]["proposal_id"])
         assert {e["id"] for e in detail["evidence"]} == {
@@ -2481,9 +2488,9 @@ def test_no_direct_message_or_application_side_effects(monkeypatch):
 
     asyncio.run(within(check()))
 
-    # 5. No rollback/dismiss/merge MCP actions or direct HTTP approval/rollback routes exist.
+    # 5. No dismiss/merge MCP actions or direct HTTP approval route exist (S5
+    # adds only the confirmed rollback route, covered in the library tests).
     for forbidden in (
-        "improvement.rollback",
         "improvement.dismiss",
         "improvement.merge_result",
     ):
@@ -2497,9 +2504,6 @@ def test_no_direct_message_or_application_side_effects(monkeypatch):
         )
         assert client.post(
             "/agent/api/improvements/proposals/IMP-001/approve", json={}
-        ).status_code in (404, 405)
-        assert client.post(
-            "/agent/api/improvements/proposals/IMP-001/rollback", json={}
         ).status_code in (404, 405)
 
 

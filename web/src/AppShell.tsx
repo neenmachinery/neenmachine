@@ -1,5 +1,5 @@
 import { AgentContextOwner } from './AgentContextRef'
-import { AgentDock, PreviewDockSlot, useAgentPanel } from './AgentDock'
+import { AgentDock, prefetchAgentDock, PreviewDockSlot, useAgentPanel } from './AgentDock'
 import { MainThreadOwner } from './pages/MainThreadOwner'
 import { useQuery } from '@tanstack/react-query'
 import { Dialog, openDialog } from './Dialog'
@@ -299,8 +299,9 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     return () => window.removeEventListener('keydown', onKeyDown)
   })
 
+  const dockIntent = useIntent(prefetchAgentDock)
   const agentTrigger = !onAgentPage && <Tooltip content="agent dock" shortcut={<Caps shortcut={shortcuts.everywhere.agent} />}>
-    <IconButton ref={dockTrigger} className="agent-shell-trigger flex-none [@media(max-width:700px)]:size-target-coarse!"
+    <IconButton {...dockIntent} ref={dockTrigger} className="agent-shell-trigger flex-none [@media(max-width:700px)]:size-target-coarse!"
       aria-label="agent dock" aria-expanded={dockVisible} aria-haspopup={dockPanel ? undefined : 'dialog'}
       aria-keyshortcuts={ariaKeys(shortcuts.everywhere.agent)} onClick={(event) => openDialog(event, toggleDock)}>
       <Icon name="agent" />

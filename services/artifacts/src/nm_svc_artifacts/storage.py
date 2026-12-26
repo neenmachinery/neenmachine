@@ -76,6 +76,83 @@ _FOLDER_INDEXES = (
     "CREATE INDEX IF NOT EXISTS folders_parent_id ON folders (parent_id)",
     "CREATE INDEX IF NOT EXISTS folders_trash_batch ON folders (trash_batch_id) WHERE trash_batch_id IS NOT NULL",
 )
+
+
+# The name search index of files and folders: casefold(name) of every active row, keyed by the
+# row's rowid, in <table>_name, with a trigram FTS5 index over it in <table>_name_fts. Triggers
+# keep both in the transaction of every name write (insert, rename, trash, restore, delete), so
+# every release that registers the casefold function (all of them) keeps them in step. Startup
+# rebuilds them when any part is missing: a folders rebuild drops its triggers. Search matches
+# casefold(name) GLOB '*casefold(q)*': the FTS index answers 3 or more characters, a scan of
+# <table>_name answers shorter ones. A VACUUM can renumber rowids (files and folders have text
+# keys): drop <table>_name and restart to rebuild.
+def _name_index(table: str) -> dict[str, str]:
+    names, fts = f"{table}_name", f"{table}_name_fts"
+    unindex = f"""INSERT INTO {fts} ({fts}, rowid, name)
+        SELECT 'delete', id, name FROM {names} WHERE id = old.rowid;
+        DELETE FROM {names} WHERE id = old.rowid;"""
+    index = f"""INSERT INTO {names} (id, name)
+        SELECT new.rowid, casefold(new.name) WHERE new.deleted_at IS NULL;
+        INSERT INTO {fts} (rowid, name)
+        SELECT new.rowid, casefold(new.name) WHERE new.deleted_at IS NULL;"""
+    return {
+        names: f"CREATE TABLE {names} (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+        fts: f"""CREATE VIRTUAL TABLE {fts} USING fts5(name, content='{names}',
+            content_rowid='id', tokenize='trigram case_sensitive 1', detail=none, columnsize=0)""",
+        f"{names}_insert": f"CREATE TRIGGER {names}_insert AFTER INSERT ON {table} BEGIN {index} END",
+        f"{names}_update": f"""CREATE TRIGGER {names}_update AFTER UPDATE OF name, deleted_at
+            ON {table} BEGIN {unindex} {index} END""",
+        f"{names}_delete": f"CREATE TRIGGER {names}_delete AFTER DELETE ON {table} BEGIN {unindex} END",
+    }
+
+
+_NAME_INDEXES = {table: _name_index(table) for table in ("files", "folders")}
+
+
+def _ensure_name_index(db: sqlite3.Connection, table: str):
+    parts = _NAME_INDEXES[table]
+    found = {
+        row[0]
+        for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE name IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(parts)),),
+        )
+    }
+    if found == set(parts):
+        return
+    names, fts = f"{table}_name", f"{table}_name_fts"
+    for name in parts:
+        if name.endswith(("_insert", "_update", "_delete")):
+            db.execute(f"DROP TRIGGER IF EXISTS {name}")
+    db.execute(f"DROP TABLE IF EXISTS {fts}")
+    db.execute(f"DROP TABLE IF EXISTS {names}")
+    for statement in parts.values():
+        db.execute(statement)
+    db.execute(
+        f"""INSERT INTO {names} (id, name)
+            SELECT rowid, casefold(name) FROM {table} WHERE deleted_at IS NULL"""
+    )
+    db.execute(f"INSERT INTO {fts} ({fts}) VALUES ('rebuild')")
+
+
+# The files a page can be published from (pages.is_html or .zip), on a casefolded name (files_name):
+# no character other than ASCII case folds into .html, .htm, or .zip, so this is str.lower's rule.
+_PUBLISHABLE = "(name GLOB '*.html' OR name GLOB '*.htm' OR name GLOB '*.zip')"
+
+
+def _glob(q: str):
+    """casefold(q) as a GLOB substring pattern; [x] makes the GLOB wildcards literal."""
+    escaped = re.sub(r"([*?\[])", r"[\1]", q.casefold())
+    return f"*{escaped}*"
+
+
+def _name_matches(table: str, q: str):
+    """The source whose rows (rowid, name) match casefold(name) GLOB the returned pattern."""
+    # The trigram index needs 3 characters; shorter queries scan the narrow name table.
+    source = f"{table}_name_fts" if len(q.casefold()) >= 3 else f"{table}_name"
+    return source, _glob(q)
+
+
 PAGE_METADATA_COLUMNS = {
     "subtitle": "TEXT",
     "kind": "TEXT",
@@ -783,6 +860,8 @@ class Storage:
                 _rebuild_folders(db)
             for index in _FOLDER_INDEXES:
                 db.execute(index)
+            for table in _NAME_INDEXES:
+                _ensure_name_index(db, table)
         db.execute("PRAGMA foreign_keys=ON")
 
     def blob_path(self, sha: str) -> Path:
@@ -905,12 +984,36 @@ class Storage:
             raise FolderNotFound
         return dict(row)
 
+    def _folder_paths(self, ids: set[str | None]) -> dict[str | None, list[dict]]:
+        """The crumbs from the top down to each active folder, from one walk up the tree."""
+        # UNION reads each ancestor once, however many of the folders share it.
+        rows = self.db.execute(
+            """WITH RECURSIVE up(id) AS (
+                   SELECT value FROM json_each(?)
+                   UNION
+                   SELECT f.parent_id FROM folders f JOIN up ON f.id = up.id
+                   WHERE f.deleted_at IS NULL AND f.parent_id IS NOT NULL)
+               SELECT f.id, f.parent_id, f.name FROM up JOIN folders f ON f.id = up.id
+               WHERE f.deleted_at IS NULL""",
+            (json.dumps([id for id in ids if id is not None]),),
+        )
+        active = {row["id"]: (row["parent_id"], row["name"]) for row in rows}
+        paths: dict[str | None, list[dict]] = {None: []}
+        for id in active:
+            chain = []
+            while id not in paths and id in active:
+                chain.append(id)
+                id = active[id][0]
+            # An inactive ancestor ends the path, as the walk up stops there.
+            path = paths.get(id, [])
+            for id in reversed(chain):
+                path = paths[id] = [*path, {"id": id, "name": active[id][1]}]
+        return paths
+
     def _folder_path(self, id: str | None):
-        path = []
-        while (folder := self.get_folder(id)) is not None:
-            path.append({"id": id, "name": folder["name"]})
-            id = folder["parent_id"]
-        path.reverse()
+        path = self._folder_paths({id}).get(id)
+        if path is None:
+            raise FolderNotFound
         return path
 
     @contextmanager
@@ -973,46 +1076,108 @@ class Storage:
             ]
         if publishable:
             return []
-        clauses, params = ["deleted_at IS NULL"], []
-        if not everywhere:
-            clauses.append("parent_id IS ?")
-            params.append(folder_id)
+        if everywhere:
+            source, pattern = _name_matches("folders", q)
+            clauses, params = ["n.name GLOB ?"], [pattern]
+        else:
+            source = "folders_name"
+            clauses = ["f.parent_id IS ?", "casefold(f.name) LIKE ? ESCAPE '\\'"]
+            params = [folder_id, _like(q)]
         if exclude is not None:
             clauses.append(
-                "id NOT IN (WITH RECURSIVE tree(id) AS ("
+                "f.id NOT IN (WITH RECURSIVE tree(id) AS ("
                 "SELECT ? UNION ALL SELECT f.id FROM folders f JOIN tree ON f.parent_id = tree.id"
                 ") SELECT id FROM tree)"
             )
             params.append(exclude)
-        clauses.append("casefold(name) LIKE ? ESCAPE '\\'")
-        params.append(_like(q))
         where = "WHERE " + " AND ".join(clauses)
+        # The name tables hold only active rows, with casefold(name) to sort by.
         return [
             dict(row)
             for row in self.db.execute(
-                f"SELECT {_FOLDER_COLUMNS} FROM folders {where} ORDER BY casefold(name), name",
+                f"""SELECT f.id, f.parent_id, f.name, f.created_at
+                    FROM {source} n JOIN folders f ON f.rowid = n.rowid {where}
+                    ORDER BY n.name, f.name""",
                 params,
             )
         ]
 
-    def _attach_folder_paths(
+    def _search_files(
+        self, q: str, limit: int, offset: int, exclude: str | None, publishable: bool
+    ):
+        """Search every folder on the name index alone: files_name holds only active rows."""
+        source, pattern = _name_matches("files", q)
+        clauses, params = [], []
+        if q:
+            clauses.append("name GLOB ?")
+            params.append(pattern)
+        if publishable:
+            clauses.append(_PUBLISHABLE)
+        if exclude is not None:
+            clauses.append(
+                "rowid NOT IN (SELECT rowid FROM files WHERE folder_id IN (WITH RECURSIVE tree(id) AS ("
+                "SELECT ? UNION ALL SELECT f.id FROM folders f JOIN tree ON f.parent_id = tree.id"
+                ") SELECT id FROM tree))"
+            )
+            params.append(exclude)
+        matches = f"SELECT rowid FROM {source} WHERE " + " AND ".join(clauses)
+        total = self.db.execute(f"SELECT count(*) FROM ({matches})", params).fetchone()[
+            0
+        ]
+        rows = [
+            dict(row)
+            for row in self.db.execute(
+                f"""SELECT {_FILE_COLUMNS} FROM files WHERE rowid IN (
+                        {matches} ORDER BY rowid DESC LIMIT ? OFFSET ?)
+                    ORDER BY rowid DESC""",
+                (*params, limit, min(offset, total)),
+            )
+        ]
+        return rows, total
+
+    def _list_files(
         self,
-        folders: list[dict],
-        files: list[dict],
+        q: str,
+        limit: int,
+        offset: int,
         folder_id: str | None,
-        path: list[dict],
-    ) -> None:
-        paths = {folder_id: path}
-
-        def path_for(target_id: str | None):
-            if target_id not in paths:
-                paths[target_id] = self._folder_path(target_id)
-            return paths[target_id]
-
-        for row in folders:
-            row["folder_path"] = path_for(row["parent_id"])
-        for row in files:
-            row["folder_path"] = path_for(row["folder_id"])
+        scoped: bool,
+        exclude: str | None,
+        publishable: bool,
+    ):
+        """Every file, or one folder's files with its search and publishable filters; _search_files searches everywhere."""
+        clauses, params = ["deleted_at IS NULL"], []
+        if scoped:
+            clauses.append("folder_id IS ?")
+            params.append(folder_id)
+        if exclude is not None:
+            clauses.append(
+                "(folder_id IS NULL OR folder_id NOT IN (WITH RECURSIVE tree(id) AS ("
+                "SELECT ? UNION ALL SELECT f.id FROM folders f JOIN tree ON f.parent_id = tree.id"
+                ") SELECT id FROM tree))"
+            )
+            params.append(exclude)
+        if q:
+            clauses.append("casefold(name) LIKE ? ESCAPE '\\'")
+            params.append(_like(q))
+        if publishable:
+            clauses.append(
+                f"rowid IN (SELECT rowid FROM files_name WHERE {_PUBLISHABLE})"
+            )
+        where = "WHERE " + " AND ".join(clauses)
+        total = self.db.execute(
+            f"SELECT count(*) FROM files {where}", params
+        ).fetchone()[0]
+        # Keep unscoped pages in rowid order without sorting the whole active set.
+        source = "files" if scoped else "files NOT INDEXED"
+        rows = [
+            dict(row)
+            for row in self.db.execute(
+                f"SELECT {_FILE_COLUMNS} FROM {source} {where} ORDER BY rowid DESC LIMIT ? OFFSET ?",
+                (*params, limit, min(offset, total)),
+            )
+        ]
+        return rows, total
 
     def list(
         self,
@@ -1031,42 +1196,24 @@ class Storage:
         if "\0" in q:
             return [], 0, [], path
         folders = self._list_folders(q, folder_id, everywhere, exclude, publishable)
-        clauses, params = ["deleted_at IS NULL"], []
         # An omitted folder keeps the flat feed used by activity and older clients.
         scoped = folder is not None and not everywhere
-        if scoped:
-            clauses.append("folder_id IS ?")
-            params.append(folder_id)
-        if exclude is not None:
-            clauses.append(
-                "(folder_id IS NULL OR folder_id NOT IN (WITH RECURSIVE tree(id) AS ("
-                "SELECT ? UNION ALL SELECT f.id FROM folders f JOIN tree ON f.parent_id = tree.id"
-                ") SELECT id FROM tree))"
+        if not scoped and (q or publishable):
+            rows, total = self._search_files(q, limit, offset, exclude, publishable)
+        else:
+            rows, total = self._list_files(
+                q, limit, offset, folder_id, scoped, exclude, publishable
             )
-            params.append(exclude)
-        if q:
-            clauses.append("casefold(name) LIKE ? ESCAPE '\\'")
-            params.append(_like(q))
-        if publishable:
-            # The files a page can be published from (pages.is_html or .zip); LIKE ignores ASCII case, like str.lower.
-            clauses.append(
-                "(name LIKE '%.html' OR name LIKE '%.htm' OR name LIKE '%.zip')"
-            )
-        where = "WHERE " + " AND ".join(clauses)
-        total = self.db.execute(
-            f"SELECT count(*) FROM files {where}", params
-        ).fetchone()[0]
-        # Keep unscoped pages in rowid order without sorting the whole active set.
-        source = "files" if scoped else "files NOT INDEXED"
-        rows = [
-            dict(row)
-            for row in self.db.execute(
-                f"SELECT {_FILE_COLUMNS} FROM {source} {where} ORDER BY rowid DESC LIMIT ? OFFSET ?",
-                (*params, limit, min(offset, total)),
-            )
-        ]
         if everywhere:
-            self._attach_folder_paths(folders, rows, folder_id, path)
+            paths = self._folder_paths(
+                {folder_id}
+                | {row["parent_id"] for row in folders}
+                | {row["folder_id"] for row in rows}
+            )
+            for row in folders:
+                row["folder_path"] = paths[row["parent_id"]]
+            for row in rows:
+                row["folder_path"] = paths[row["folder_id"]]
         return rows, total, folders, path
 
     def move_file(self, id: str, folder_id: str | None):

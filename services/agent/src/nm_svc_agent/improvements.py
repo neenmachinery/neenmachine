@@ -667,6 +667,15 @@ def _validate_proposal_draft(
         assert after_doc is not None
         if _document_is_blank(after_doc):
             raise ImprovementError("invalid_params", "after_document must not be blank")
+        if target_kind == PROMPT_KIND:
+            _validate_library_revision(
+                target_kind,
+                target_name,
+                before_document=before_doc,
+                after_document=after_doc,
+                base_revision=base_revision,
+                diff=stored_diff,
+            )
 
     return ProposalDraft(
         target_kind=target_kind,
@@ -961,10 +970,42 @@ def initialize(*, at: datetime | None = None) -> int:
         raise ImprovementError("invalid_params", "timestamp must be timezone-aware")
     with closing(connect("agent")) as db, transaction(db, write=True):
         _ensure_schema(db)
+        released = _release_held_prompts(db, _utc_now(at))
         pruned = _prune_db(db, at=at)
+    if released:
+        _LOG.info("released %d held prompt proposals for revision", released)
     if pruned:
         _LOG.info("pruned %d improvement corrections", pruned)
     return pruned
+
+
+def _release_held_prompts(db, now: str) -> int:
+    """NM-265 S6: prompt proposals held as `blocked_engine_feature` were
+    drafted with no learned part to compare against. Move each to
+    `needs_revision` once, returning its evidence for a new draft against the
+    live learned part. Idempotent; the state stays valid for older releases."""
+    held = db.execute(
+        """SELECT id, current_revision FROM improvement_proposals
+           WHERE state='blocked_engine_feature' ORDER BY id"""
+    ).fetchall()
+    for pid, revision in held:
+        _set_proposal_outcome(
+            db, pid, revision, "blocked_engine_feature", "needs_revision", now
+        )
+        db.execute(
+            """INSERT INTO improvement_transitions
+                 (proposal_id, proposal_revision, actor, from_state, to_state,
+                  result, detail, created_at)
+               VALUES (?, ?, 'system', 'blocked_engine_feature', 'needs_revision',
+                       'stale', ?, ?)""",
+            (
+                pid,
+                revision,
+                "Engine support available; re-propose against the live learned section.",
+                now,
+            ),
+        )
+    return len(held)
 
 
 def prune(*, at: datetime | None = None) -> int:
@@ -1432,6 +1473,43 @@ def _derive_memory_facts(
     if not entry_id:
         return None
     return {"entry_id": entry_id, "revision": revision}
+
+
+def _derive_library_facts(
+    db,
+    proposal_db_id: int,
+    target_kind: str,
+    public_id: str,
+    state: str,
+) -> dict[str, object] | None:
+    """Installed revision, activation scope, and rollback command of an
+    applied skill, role, or prompt proposal (metadata only), from its latest
+    apply transition, wherever it falls in the displayed history. A prompt
+    change also says whether the resident loaded it (`activation`)."""
+    if target_kind not in LIBRARY_KINDS:
+        return None
+    applied = None
+    if _table_exists(db, "improvement_transitions"):
+        applied = db.execute(
+            """SELECT target_revision_after, activation_scope
+               FROM improvement_transitions
+               WHERE proposal_id = ? AND to_state = 'applied'
+                 AND result = 'done' AND from_state != 'applied'
+               ORDER BY id DESC
+               LIMIT 1""",
+            (proposal_db_id,),
+        ).fetchone()
+    installed = applied["target_revision_after"] if applied is not None else None
+    return {
+        "installed_revision": installed if state == "applied" else None,
+        "activation_scope": applied["activation_scope"] if applied else None,
+        "rollback_command": f"rollback {public_id}" if state == "applied" else None,
+        "activation": (
+            _activation_facts(db, proposal_db_id, state)
+            if target_kind == PROMPT_KIND and applied is not None
+            else None
+        ),
+    }
 
 
 def _empty_counts() -> dict[str, int]:
@@ -1931,6 +2009,9 @@ def get_proposal(
             "batch": batch_summary,
             "pr": _derive_pr_facts(facts_window),
             "memory": _derive_memory_facts(facts_window),
+            "library": _derive_library_facts(
+                db, row["id"], rev_row["target_kind"], row["public_id"], row["state"]
+            ),
             "transitions": transitions,
             "transitions_truncated": transitions_truncated,
             "transitions_next_before": transitions_next_before,
@@ -2476,9 +2557,7 @@ def _persist_batch(db, review, selected, clean_summary, created_at):
     batch_proposals: list[tuple[int, int]] = []
     linked_corr_ids: set[int] = set()
     for draft, corrs, revises in selected:
-        initial_state: ProposalState = (
-            "blocked_engine_feature" if draft.target_kind == "prompt" else "pending"
-        )
+        initial_state: ProposalState = "pending"
         content_hash = _content_hash(draft)
         if revises is None:
             placeholder = f"tmp-{uuid4().hex}"
@@ -2496,26 +2575,16 @@ def _persist_batch(db, review, selected, clean_summary, created_at):
             )
             revision = 1
             from_state: str | None = None
-            detail_note = (
-                "Prepared inert prompt proposal (held pending engine overlay support)."
-                if initial_state == "blocked_engine_feature"
-                else "Prepared inert proposal in review batch."
-            )
+            detail_note = "Prepared inert proposal in review batch."
         else:
             pid = revises["id"]
             public_id = revises["public_id"]
             old_rev = revises["current_revision"]
             revision = old_rev + 1
             from_state = "needs_revision"
-            detail_note = (
-                "Prepared revised inert prompt proposal (held pending engine overlay support)."
-                if initial_state == "blocked_engine_feature"
-                else "Prepared revised inert proposal in review batch."
-            )
+            detail_note = "Prepared revised inert proposal in review batch."
 
-        approval_command = (
-            f"approve {public_id} r{revision}" if initial_state == "pending" else None
-        )
+        approval_command = f"approve {public_id} r{revision}"
         db.execute(
             """INSERT INTO improvement_proposal_revisions (
                 proposal_id, revision, target_kind, target_name, title,
@@ -2791,8 +2860,28 @@ class _MemoryTargetPlan:
 
 
 @dataclass(frozen=True, slots=True)
-class MemoryApprovalClaim:
-    """Committed `approved` claim awaiting pre-write checks and zeta Serve memory apply."""
+class _LibraryTargetPlan:
+    """Validated mapping from a skill/role proposal revision to one home write.
+
+    `create` has no before document or base revision; `update` replaces the
+    file whose exact bytes are `before_document` (revision `base_revision`).
+    """
+
+    operation: Literal["create", "update"]
+    kind: Literal["skill", "role"]
+    name: str
+    before_document: str | None
+    after_document: str
+    base_revision: str | None
+    after_revision: str
+
+
+TargetPlan = _MemoryTargetPlan | _LibraryTargetPlan
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalClaim:
+    """Committed `approved` claim awaiting pre-write checks and its zeta write."""
 
     proposal_db_id: int
     proposal_id: str
@@ -2800,12 +2889,7 @@ class MemoryApprovalClaim:
     target_kind: str
     target_name: str
     content_hash: str
-    base_revision: str
-    operation: Literal["add", "update"]
-    memory_kind: str
-    memory_target: str | None
-    before_content: str | None
-    content: str
+    plan: TargetPlan
     operator_event_id: str
     audit_id: str | None
     approved_transition_id: int
@@ -2819,17 +2903,43 @@ class MemoryApprovalClaim:
             else self.approved_transition_id
         )
 
+    @property
+    def operation(self) -> str:
+        return self.plan.operation
+
+    @property
+    def base_revision(self) -> str | None:
+        return self.plan.base_revision
+
+    @property
+    def memory_kind(self) -> str | None:
+        return self.plan.kind if isinstance(self.plan, _MemoryTargetPlan) else None
+
+    @property
+    def memory_target(self) -> str | None:
+        return self.plan.entry_id if isinstance(self.plan, _MemoryTargetPlan) else None
+
+    @property
+    def before_content(self) -> str | None:
+        return self.plan.before_content
+
+    @property
+    def content(self) -> str:
+        return self.plan.content
+
 
 @dataclass(frozen=True, slots=True)
-class MemoryApprovalOutcome:
-    """Committed claim or idempotent replay."""
+class ApprovalOutcome:
+    """Committed claim, idempotent replay, or a library claim whose earlier
+    dispatch must be reconciled by a read before anything else."""
 
-    claim: MemoryApprovalClaim | None = None
+    claim: ApprovalClaim | None = None
     replay_receipt: dict[str, object] | None = None
+    reconcile: ApprovalClaim | None = None
 
 
 @dataclass(frozen=True, slots=True)
-class _MemoryApprovalRefusal:
+class _ApprovalRefusal:
     """Refusal whose terminal transition committed before it left SQLite."""
 
     code: str
@@ -2981,6 +3091,136 @@ def _validate_memory_revision(
     )
 
 
+# NM-265 S6: `prompt` is the learned part of the home AGENTS.md, one fixed
+# target that the library seam serves like an item (`zeta_instructions`).
+PROMPT_KIND = "prompt"
+PROMPT_TARGET = "home_instructions"
+LIBRARY_KINDS = ("skill", "role", PROMPT_KIND)
+# When an applied library change takes effect, shown in the receipt: a skill at
+# the resident session's next turn, a role brief only for child runs started
+# later, the prompt once the idle resident refreshes it (an activation receipt
+# then records `resident_active`, or `restart_needed`).
+ACTIVATION = {
+    "skill": "next_turn",
+    "role": "future_child_runs",
+    PROMPT_KIND: "resident_after_idle_refresh",
+}
+ACTIVE_SCOPE = "resident_active"
+RESTART_SCOPE = "restart_needed"
+APPROVABLE_KINDS = ("memory", *LIBRARY_KINDS)
+_LIBRARY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", re.ASCII)
+
+
+def _validate_library_revision(
+    target_kind: object,
+    target_name: object,
+    *,
+    before_document: object,
+    after_document: object,
+    base_revision: object,
+    diff: object,
+) -> _LibraryTargetPlan:
+    """Validate a skill/role revision and derive its one home write.
+
+    The name is a zeta resource name, never a path. An update's base revision
+    is the SHA-256 of the exact before bytes, so the restore revision of a
+    rollback is known before any write.
+    """
+    from .zeta_library import revision_of
+
+    before, after, _ = validate_revision_documents(
+        before_document=before_document, after_document=after_document, diff=diff
+    )
+    if target_kind not in LIBRARY_KINDS:
+        raise ImprovementError("invalid_library_target", "not a library target")
+    if (
+        type(target_name) is not str
+        or not _LIBRARY_NAME_RE.fullmatch(target_name)
+        or ".." in target_name
+    ):
+        raise ImprovementError("invalid_library_target", "invalid library target_name")
+    if after is None or _document_is_blank(after):
+        raise ImprovementError("invalid_library_target", "after_document is required")
+    if target_kind == PROMPT_KIND:
+        _validate_prompt_documents(target_name, before, after)
+    if before is None:
+        if base_revision is not None:
+            raise ImprovementError(
+                "invalid_library_target",
+                "a new skill or role brief must not name a base_revision",
+            )
+        operation = "create"
+    else:
+        if (
+            type(base_revision) is not str
+            or not _MEMORY_REVISION_RE.fullmatch(base_revision)
+            or base_revision != revision_of(before)
+        ):
+            raise ImprovementError(
+                "invalid_library_target",
+                "base_revision must be the revision of before_document",
+            )
+        if before == after:
+            raise ImprovementError(
+                "invalid_library_target", "after_document makes no change"
+            )
+        operation = "update"
+    return _LibraryTargetPlan(
+        operation=operation,
+        kind=target_kind,
+        name=target_name,
+        before_document=before,
+        after_document=after,
+        base_revision=base_revision,
+        after_revision=revision_of(after),
+    )
+
+
+def _validate_prompt_documents(target_name, before, after) -> None:
+    """A prompt proposal changes only the learned part: the fixed target, and
+    documents that can never impersonate or replace a base section."""
+    from nm_core.agent import OverlayError, check_learned
+
+    if target_name != PROMPT_TARGET:
+        raise ImprovementError(
+            "invalid_library_target", f"a prompt target_name is {PROMPT_TARGET}"
+        )
+    try:
+        for document in (before or "", after):
+            check_learned(document)
+    except OverlayError as exc:
+        if exc.code == "malformed":
+            # Stored bytes are the written bytes: the plan's after_revision
+            # must name exactly what lands in the file.
+            raise ImprovementError(
+                "invalid_library_target",
+                "the learned text must end in exactly one newline",
+            ) from None
+        raise ImprovementError(
+            "protected_rules", "prompt change would touch protected rules"
+        ) from None
+
+
+def _validate_plan(rev) -> TargetPlan:
+    """The write plan of one stored revision, by target kind."""
+    if rev["target_kind"] == "memory":
+        return _validate_memory_revision(
+            rev["target_name"],
+            before_document=rev["before_document"],
+            after_document=rev["after_document"],
+            base_revision=rev["base_revision"],
+            diff=rev["diff"],
+        )
+    return _validate_library_revision(
+        rev["target_kind"],
+        rev["target_name"],
+        before_document=rev["before_document"],
+        after_document=rev["after_document"],
+        base_revision=rev["base_revision"],
+        diff=rev["diff"],
+    )
+
+
 def _validate_audit_id(audit_id: object) -> str | None:
     if audit_id is None:
         return None
@@ -2992,7 +3232,10 @@ def _validate_audit_id(audit_id: object) -> str | None:
 
 
 def _verify_operator_approval_event(
-    db, active_event: ActiveEvent | Delivery | None
+    db,
+    active_event: ActiveEvent | Delivery | None,
+    *,
+    parse: Callable[[object], tuple[str, int, str]] = parse_approval_command,
 ) -> tuple[str, str, str, int, str]:
     """Verify the stored active event is a standalone operator command."""
     from .main_thread import Delivery
@@ -3038,7 +3281,7 @@ def _verify_operator_approval_event(
                 "joined iMessages cannot approve a proposal; send one standalone command",
             )
 
-    public_id, revision, lowered_cmd = parse_approval_command(row["text"])
+    public_id, revision, lowered_cmd = parse(row["text"])
     return event_id, channel, public_id, revision, lowered_cmd
 
 
@@ -3096,8 +3339,12 @@ def proposal_activity_event(
     audit_id: str | None = None,
     memory_id: str | None = None,
     memory_revision: str | None = None,
+    target_revision: str | None = None,
+    activation: str | None = None,
 ) -> dict[str, object]:
-    """Project one proposal lifecycle transition into strict metadata-only activity."""
+    """Project one proposal lifecycle transition into strict metadata-only activity.
+
+    `activation` (prompt only) is `pending`, `active`, or `failed`."""
     if type(proposal_id) is not str or not _PROPOSAL_ID_RE.fullmatch(proposal_id):
         raise ImprovementError("invalid_params", "invalid proposal id")
     if type(revision) is not int or revision < 1:
@@ -3114,11 +3361,14 @@ def proposal_activity_event(
         target_name, "target_name", MAX_TARGET_NAME_CHARS
     )
     iso_at = _parse_iso_utc(occurred_at, "occurred_at")
-    kind = "improvement_applied" if state == "applied" else "improvement_failed"
+    kind = {
+        "applied": "improvement_applied",
+        "rolled_back": "improvement_rolled_back",
+    }.get(state, "improvement_failed")
     title = (
         f"improvement {proposal_id} r{revision} applied ({target_kind})"
         if state == "applied"
-        else f"improvement {proposal_id} r{revision} {state} ({target_kind})"
+        else f"improvement {proposal_id} r{revision} {state.replace('_', ' ')} ({target_kind})"
     )
     external_id = f"{kind}:{proposal_id}:r{revision}:{transition_id}"
     extra: dict[str, str | int | bool | None] = {
@@ -3134,6 +3384,16 @@ def proposal_activity_event(
         "memory_id": memory_id,
         "memory_revision": memory_revision,
     }
+    if target_revision is not None:
+        if type(target_revision) is not str or not _MEMORY_REVISION_RE.fullmatch(
+            target_revision
+        ):
+            raise ImprovementError("invalid_params", "invalid target revision")
+        extra["target_revision"] = target_revision
+    if activation is not None:
+        if activation not in ("pending", "active", "failed"):
+            raise ImprovementError("invalid_params", "invalid activation")
+        extra["activation"] = activation
     encoded_extra = json.dumps(extra, separators=(",", ":"), allow_nan=False)
     if len(encoded_extra.encode("utf-8")) > MAX_ACTIVITY_EXTRA_BYTES:
         raise ImprovementError(
@@ -3157,18 +3417,20 @@ def proposal_activity_event(
 
 
 def _reconcile_detail(
-    claim: MemoryApprovalClaim,
+    claim: ApprovalClaim,
     *,
     reason: str,
     after_rev: str | None = None,
 ) -> str:
     """Fixed metadata-only reconciliation note; never includes documents or body text."""
     after_tag = after_rev[:12] if after_rev else "unknown"
+    base_tag = claim.base_revision[:12] if claim.base_revision else "none"
     target = claim.target_name[:96]
+    where = "memory" if claim.target_kind == "memory" else "the library item"
     return (
         f"reconcile: op={claim.operation} target={target} "
-        f"base={claim.base_revision[:12]} after={after_tag} "
-        f"reason={reason}; inspect memory before reconciling."
+        f"base={base_tag} after={after_tag} "
+        f"reason={reason}; inspect {where} before reconciling."
     )
 
 
@@ -3221,7 +3483,8 @@ def _is_retryable_blocked(latest, *, has_unknown_blocked: bool) -> bool:
         return False
     prev_ev = latest["operator_event_id"]
     return (
-        latest["from_state"] == "approved"
+        # `blocked -> blocked`: a library read found no effect of an unknown write.
+        latest["from_state"] in ("approved", "blocked")
         and latest["to_state"] == "blocked"
         and latest["actor"] == "system"
         and latest["result"] == "failed"
@@ -3230,22 +3493,83 @@ def _is_retryable_blocked(latest, *, has_unknown_blocked: bool) -> bool:
     )
 
 
-def begin_memory_approval(
+def _latest_transition(db, proposal_db_id: int, revision: int):
+    return db.execute(
+        """SELECT * FROM improvement_transitions
+           WHERE proposal_id=? AND proposal_revision=?
+           ORDER BY id DESC LIMIT 1""",
+        (proposal_db_id, revision),
+    ).fetchone()
+
+
+def _is_write_started(latest) -> bool:
+    """True iff `latest` is the write-started barrier of an approval."""
+    return (
+        latest is not None
+        and latest["actor"] == "system"
+        and latest["from_state"] == "approved"
+        and latest["to_state"] == "approved"
+        and latest["result"] == "unknown"
+    )
+
+
+def _applied_receipt(db, prop, rev, plan: TargetPlan) -> dict[str, object]:
+    """The original terminal receipt of an applied revision (no writes)."""
+    applied_row = db.execute(
+        """SELECT * FROM improvement_transitions
+           WHERE proposal_id=? AND proposal_revision=?
+             AND to_state='applied' AND result='done' AND from_state != 'applied'
+           ORDER BY id ASC LIMIT 1""",
+        (prop["id"], rev["revision"]),
+    ).fetchone()
+    if applied_row is None or (
+        not applied_row["target_revision_after"]
+        if isinstance(plan, _LibraryTargetPlan)
+        else not applied_row["memory_id"] or not applied_row["memory_revision"]
+    ):
+        raise ImprovementError(
+            "invalid_state", "applied proposal is missing its apply receipt"
+        )
+    return _approval_receipt(
+        proposal_id=prop["public_id"],
+        revision=rev["revision"],
+        state="applied",
+        target_kind=rev["target_kind"],
+        target_name=rev["target_name"],
+        operation=plan.operation,
+        memory_kind=plan.kind if isinstance(plan, _MemoryTargetPlan) else None,
+        memory_id=applied_row["memory_id"],
+        memory_revision=applied_row["memory_revision"],
+        target_revision_before=applied_row["target_revision_before"],
+        target_revision_after=applied_row["target_revision_after"],
+        operator_event_id=applied_row["operator_event_id"],
+        audit_id=applied_row["audit_id"],
+        transition_id=applied_row["id"],
+        activation_scope=applied_row["activation_scope"],
+        already_applied=True,
+    )
+
+
+def begin_approval(
     active_event: ActiveEvent | Delivery | None,
     *,
     audit_id: str | None = None,
     at: datetime | None = None,
-) -> MemoryApprovalOutcome | _MemoryApprovalRefusal:
+) -> ApprovalOutcome | _ApprovalRefusal:
     """Phase 1 (atomic SQLite): verify exact operator approval and claim `approved`.
 
-    - `pending -> approved` claims the current memory proposal revision.
+    One state machine for memory, skill, and role proposals:
+
+    - `pending -> approved` claims the current proposal revision.
     - `blocked (result=failed)` is retryable ONLY on a fresh exact operator event
-      (`blocked -> approved`), re-verifying live target/CAS before apply.
+      (`blocked -> approved`), re-verifying the live target before apply.
     - Interrupted `approved` is recoverable ONLY if definitively before the
       write-started barrier and triggered by a fresh exact operator event after the
       prior event is inactive (`approved -> blocked (failed)` + `blocked -> approved`).
-    - `blocked (result=unknown)` and write-started `approved` fail closed with
-      `outcome_unknown` and perform zero writes.
+    - Memory: `blocked (result=unknown)` and write-started `approved` fail closed
+      with `outcome_unknown` and perform zero writes.
+    - Skill/role: the same states return `reconcile`: the caller reads the live
+      target and settles from what it finds; it never replays the write.
     - Already-`applied` current revision returns the original terminal receipt
       idempotently (`already_applied=True`) with zero DB writes.
     """
@@ -3274,11 +3598,13 @@ def begin_memory_approval(
         ).fetchone()
         if rev is None:
             raise ImprovementError("not_found", "proposal revision not found")
-        if rev["target_kind"] != "memory":
+        target_kind = rev["target_kind"]
+        if target_kind not in APPROVABLE_KINDS:
             raise ImprovementError(
                 "unsupported_target_kind",
-                "only memory proposals can be approved in this slice",
+                "only memory, skill, role, and prompt proposals can be approved",
             )
+        library = target_kind in LIBRARY_KINDS
         stored_cmd = rev["approval_command"]
         expected_cmd = f"approve {public_id} r{parsed_rev}"
         if (
@@ -3292,16 +3618,23 @@ def begin_memory_approval(
                 "stored approval command does not match this proposal revision",
             )
         state = prop["state"]
-        unknown_blocked = _has_unknown_blocked(db, prop["id"], parsed_rev)
-        latest = db.execute(
-            """SELECT * FROM improvement_transitions
-               WHERE proposal_id=? AND proposal_revision=?
-               ORDER BY id DESC LIMIT 1""",
-            (prop["id"], parsed_rev),
-        ).fetchone()
+        # A library claim settles an unknown dispatch by a read, so only its
+        # latest transition counts; memory keeps any unknown as final.
+        unknown_blocked = not library and _has_unknown_blocked(
+            db, prop["id"], parsed_rev
+        )
+        latest = _latest_transition(db, prop["id"], parsed_rev)
+        reconcile = False
 
         if state == "approved":
-            if not _is_pre_write_interrupted_approved(
+            if (
+                library
+                and _is_write_started(latest)
+                and latest["operator_event_id"] != event_id
+                and not _event_is_active(db, latest["operator_event_id"])
+            ):
+                reconcile = True
+            elif not _is_pre_write_interrupted_approved(
                 db,
                 latest,
                 event_id=event_id,
@@ -3309,7 +3642,7 @@ def begin_memory_approval(
             ):
                 raise ImprovementError(
                     "outcome_unknown",
-                    "memory apply is already in progress or its outcome is unknown; inspect improvement.get and memory",
+                    "apply is already in progress or its outcome is unknown; inspect improvement.get and the target",
                 )
             from_state = "blocked"
             expected_db_state = "approved"
@@ -3318,16 +3651,18 @@ def begin_memory_approval(
             if unknown_blocked or (
                 latest is not None and latest["result"] == "unknown"
             ):
-                raise ImprovementError(
-                    "outcome_unknown",
-                    "prior memory apply outcome is unknown; inspect improvement.get and memory",
-                )
-            if not _is_retryable_blocked(latest, has_unknown_blocked=unknown_blocked):
+                if not library:
+                    raise ImprovementError(
+                        "outcome_unknown",
+                        "prior memory apply outcome is unknown; inspect improvement.get and memory",
+                    )
+                reconcile = True
+            elif not _is_retryable_blocked(latest, has_unknown_blocked=unknown_blocked):
                 raise ImprovementError(
                     "invalid_state",
                     "proposal is blocked and must be verified or revised before approval",
                 )
-            if latest["operator_event_id"] == event_id:
+            elif latest["operator_event_id"] == event_id:
                 raise ImprovementError(
                     "invalid_state",
                     "proposal is blocked; send a fresh exact operator approval command to retry",
@@ -3348,15 +3683,9 @@ def begin_memory_approval(
             approve_detail = "Exact operator approval command verified."
 
         try:
-            plan = _validate_memory_revision(
-                rev["target_name"],
-                before_document=rev["before_document"],
-                after_document=rev["after_document"],
-                base_revision=rev["base_revision"],
-                diff=rev["diff"],
-            )
+            plan = _validate_plan(rev)
             expected_hash = compute_content_hash(
-                target_kind="memory",
+                target_kind=target_kind,
                 target_name=rev["target_name"],
                 base_revision=rev["base_revision"],
                 before_document=rev["before_document"],
@@ -3381,49 +3710,40 @@ def begin_memory_approval(
                 """INSERT INTO improvement_transitions (
                     proposal_id, proposal_revision, actor, operator_event_id,
                     from_state, to_state, audit_id, result, detail, created_at
-                ) VALUES (?, ?, 'system', ?, 'pending', 'failed', ?, 'failed',
-                          'Stored memory proposal content failed validation.', ?)""",
-                (prop["id"], parsed_rev, event_id, clean_audit_id, now),
+                ) VALUES (?, ?, 'system', ?, 'pending', 'failed', ?, 'failed', ?, ?)""",
+                (
+                    prop["id"],
+                    parsed_rev,
+                    event_id,
+                    clean_audit_id,
+                    f"Stored {target_kind} proposal content failed validation.",
+                    now,
+                ),
             )
             # Commit the terminal transition before reporting the refusal to the caller.
-            return _MemoryApprovalRefusal(exc.code, str(exc))
+            return _ApprovalRefusal(exc.code, str(exc))
 
         if state == "applied":
-            applied_row = db.execute(
-                """SELECT * FROM improvement_transitions
-                   WHERE proposal_id=? AND proposal_revision=?
-                     AND to_state='applied' AND result='done'
-                   ORDER BY id ASC LIMIT 1""",
-                (prop["id"], parsed_rev),
-            ).fetchone()
-            if (
-                applied_row is None
-                or not applied_row["memory_id"]
-                or not applied_row["memory_revision"]
-            ):
-                raise ImprovementError(
-                    "invalid_state", "applied proposal is missing its apply receipt"
-                )
-            return MemoryApprovalOutcome(
-                replay_receipt=_approval_receipt(
-                    proposal_id=public_id,
-                    revision=parsed_rev,
-                    state="applied",
-                    target_kind="memory",
-                    target_name=rev["target_name"],
-                    operation=plan.operation,
-                    memory_kind=plan.kind,
-                    memory_id=applied_row["memory_id"],
-                    memory_revision=applied_row["memory_revision"],
-                    target_revision_before=applied_row["target_revision_before"],
-                    target_revision_after=applied_row["target_revision_after"],
-                    operator_event_id=applied_row["operator_event_id"],
-                    audit_id=applied_row["audit_id"],
-                    transition_id=applied_row["id"],
-                    activation_scope=applied_row["activation_scope"],
-                    already_applied=True,
-                )
+            return ApprovalOutcome(replay_receipt=_applied_receipt(db, prop, rev, plan))
+
+        def claim(approved_id: int, started_id: int | None = None) -> ApprovalClaim:
+            return ApprovalClaim(
+                proposal_db_id=prop["id"],
+                proposal_id=public_id,
+                revision=parsed_rev,
+                target_kind=target_kind,
+                target_name=rev["target_name"],
+                content_hash=expected_hash,
+                plan=plan,
+                operator_event_id=event_id,
+                audit_id=clean_audit_id,
+                approved_transition_id=approved_id,
+                write_started_transition_id=started_id,
             )
+
+        if reconcile:
+            # The earlier dispatch may or may not have written: read first.
+            return ApprovalOutcome(reconcile=claim(latest["id"], latest["id"]))
 
         if state == "approved":
             db.execute(
@@ -3438,7 +3758,7 @@ def begin_memory_approval(
                     latest["operator_event_id"],
                     plan.base_revision,
                     latest["audit_id"],
-                    "Prior approval interrupted before memory write started.",
+                    "Prior approval interrupted before the write started.",
                     now,
                 ),
             )
@@ -3468,30 +3788,12 @@ def begin_memory_approval(
         )
         if updated.rowcount != 1:
             raise ImprovementError("conflict", "proposal state changed during approval")
-        return MemoryApprovalOutcome(
-            claim=MemoryApprovalClaim(
-                proposal_db_id=prop["id"],
-                proposal_id=public_id,
-                revision=parsed_rev,
-                target_kind="memory",
-                target_name=rev["target_name"],
-                content_hash=expected_hash,
-                base_revision=plan.base_revision,
-                operation=plan.operation,
-                memory_kind=plan.kind,
-                memory_target=plan.entry_id,
-                before_content=plan.before_content,
-                content=plan.content,
-                operator_event_id=event_id,
-                audit_id=clean_audit_id,
-                approved_transition_id=approved_cur.lastrowid,
-            )
-        )
+        return ApprovalOutcome(claim=claim(approved_cur.lastrowid))
 
 
-def mark_memory_write_started(
-    claim: MemoryApprovalClaim, *, at: datetime | None = None
-) -> MemoryApprovalClaim:
+def mark_write_started(
+    claim: ApprovalClaim, *, at: datetime | None = None
+) -> ApprovalClaim:
     """Phase 2B (atomic SQLite): verify `approved` ownership and log write-started barrier.
 
     Commits an append-only `approved -> approved (actor='system', result='unknown')`
@@ -3540,15 +3842,15 @@ def mark_memory_write_started(
                 claim.operator_event_id,
                 claim.base_revision,
                 claim.audit_id,
-                "Dispatched memory CAS write to zeta serve; outcome pending.",
+                f"Dispatched {claim.target_kind} CAS write to zeta serve; outcome pending.",
                 now,
             ),
         )
         return replace(claim, write_started_transition_id=started_cur.lastrowid)
 
 
-def finish_memory_approval(
-    claim: MemoryApprovalClaim,
+def finish_approval(
+    claim: ApprovalClaim,
     *,
     outcome: Literal["applied", "needs_revision", "blocked", "failed"],
     result: Literal["done", "stale", "failed", "unknown"],
@@ -3585,7 +3887,20 @@ def finish_memory_approval(
         or not _MEMORY_REVISION_RE.fullmatch(target_revision_after)
     ):
         raise ImprovementError("invalid_params", "invalid target_revision_after")
-    if outcome == "applied":
+    library = isinstance(claim.plan, _LibraryTargetPlan)
+    if outcome == "applied" and library:
+        # The installed revision must be the hash of the exact approved bytes.
+        if (
+            result != "done"
+            or memory_id is not None
+            or memory_revision is not None
+            or target_revision_after != claim.plan.after_revision
+        ):
+            raise ImprovementError(
+                "invalid_params",
+                "applied library outcome requires done result and the revision of the approved document",
+            )
+    elif outcome == "applied":
         if (
             result != "done"
             or memory_id is None
@@ -3618,7 +3933,14 @@ def finish_memory_approval(
 
     safe_detail = _normalize_optional_text(detail, "detail", 300)
     now = _utc_now(at)
-    activation_scope = "next_turn" if outcome == "applied" else None
+    activation_scope = (
+        (ACTIVATION[claim.target_kind] if library else "next_turn")
+        if outcome == "applied"
+        else None
+    )
+    activation = (
+        "pending" if claim.target_kind == PROMPT_KIND and outcome == "applied" else None
+    )
 
     with closing(connect("agent")) as db, transaction(db, write=True):
         _ensure_schema(db)
@@ -3636,7 +3958,14 @@ def finish_memory_approval(
                ORDER BY id DESC LIMIT 1""",
             (claim.proposal_db_id, claim.revision),
         ).fetchone()
-        if prop["state"] != "approved":
+        # A library claim settles a `blocked (unknown)` dispatch from `blocked`.
+        from_state = prop["state"]
+        in_flight = (
+            from_state in (("approved", "blocked") if library else ("approved",))
+            and latest is not None
+            and latest["id"] == claim.expected_latest_transition_id
+        )
+        if not in_flight:
             if (
                 latest is not None
                 and prop["state"] == outcome
@@ -3678,15 +4007,19 @@ def finish_memory_approval(
                     audit_id=latest["audit_id"],
                     memory_id=latest["memory_id"],
                     memory_revision=latest["memory_revision"],
+                    target_revision=(
+                        latest["target_revision_after"] if library else None
+                    ),
+                    activation=activation,
                 )
                 return receipt, activity
+            if prop["state"] == "approved":
+                raise ImprovementError(
+                    "invalid_state",
+                    "proposal approval claim is no longer the active in-flight claim",
+                )
             raise ImprovementError(
                 "invalid_state", "conflicting proposal completion replay"
-            )
-        if latest is None or latest["id"] != claim.expected_latest_transition_id:
-            raise ImprovementError(
-                "invalid_state",
-                "proposal approval claim is no longer the active in-flight claim",
             )
 
         cur = db.execute(
@@ -3695,11 +4028,12 @@ def finish_memory_approval(
                 from_state, to_state, target_revision_before, target_revision_after,
                 memory_id, memory_revision, activation_scope, audit_id,
                 result, detail, created_at
-            ) VALUES (?, ?, 'system', ?, 'approved', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            ) VALUES (?, ?, 'system', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 claim.proposal_db_id,
                 claim.revision,
                 claim.operator_event_id,
+                from_state,
                 outcome,
                 claim.base_revision,
                 target_revision_after,
@@ -3714,7 +4048,7 @@ def finish_memory_approval(
         )
         transition_id = cur.lastrowid
         _set_proposal_outcome(
-            db, claim.proposal_db_id, claim.revision, "approved", outcome, now
+            db, claim.proposal_db_id, claim.revision, from_state, outcome, now
         )
 
         receipt = _approval_receipt(
@@ -3748,6 +4082,8 @@ def finish_memory_approval(
             audit_id=claim.audit_id,
             memory_id=memory_id,
             memory_revision=memory_revision,
+            target_revision=target_revision_after if library else None,
+            activation=activation,
         )
         return receipt, activity
 
@@ -3767,7 +4103,7 @@ async def _emit_activity_off_loop(
 
 
 async def _verify_live_memory_target(
-    claim: MemoryApprovalClaim, memory_client
+    claim: ApprovalClaim, memory_client
 ) -> _ApplyOutcome | None:
     """Single pre-write live target/base verifier while proposal is `approved`.
 
@@ -3890,7 +4226,7 @@ async def _verify_live_memory_target(
 
 
 def _map_memory_write_outcome(
-    claim: MemoryApprovalClaim,
+    claim: ApprovalClaim,
     *,
     written: object = None,
     error: Exception | None = None,
@@ -4010,7 +4346,7 @@ def _map_memory_write_outcome(
 
 
 async def _commit_apply_outcome(
-    claim: MemoryApprovalClaim,
+    claim: ApprovalClaim,
     mapped: _ApplyOutcome,
     *,
     emit_activity: Callable[[dict[str, object]], object] | None = None,
@@ -4018,7 +4354,7 @@ async def _commit_apply_outcome(
 ) -> dict[str, object]:
     try:
         receipt, activity = await asyncio.to_thread(
-            finish_memory_approval,
+            finish_approval,
             claim,
             outcome=mapped.outcome,
             result=mapped.result,
@@ -4079,26 +4415,27 @@ async def _commit_apply_outcome(
     return reply
 
 
-async def approve_memory_proposal(
+async def approve_proposal(
     active_event: ActiveEvent | Delivery | None,
     memory_client,
+    library_client=None,
     *,
     audit_id: str | None = None,
     emit_activity: Callable[[dict[str, object]], object] | None = None,
     at: datetime | None = None,
 ) -> dict[str, object]:
-    """Approve and apply one exact `memory` proposal via zeta Serve.
+    """Approve and apply one exact memory, skill, or role proposal via zeta Serve.
 
     All blocking SQLite and activity calls execute off the event loop via
-    `asyncio.to_thread`. Zeta memory reads and CAS writes go strictly through
-    the existing `Memory` Serve controller interface.
+    `asyncio.to_thread`. Memory goes through the `Memory` controller seam;
+    skills and role briefs through the `ZetaLibrary` seam (home scope only).
     """
     from .zeta_client import Problem
 
     # Phase 1: Atomic SQLite claim (`pending` / retryable `blocked` / pre-write `approved` -> `approved`).
     try:
         phase1 = await asyncio.to_thread(
-            begin_memory_approval, active_event, audit_id=audit_id, at=at
+            begin_approval, active_event, audit_id=audit_id, at=at
         )
     except ImprovementError as exc:
         reply: dict[str, object] = {"error": exc.code, "detail": str(exc)}
@@ -4112,12 +4449,26 @@ async def approve_memory_proposal(
             "detail": str(exc),
         }
 
-    if isinstance(phase1, _MemoryApprovalRefusal):
+    if isinstance(phase1, _ApprovalRefusal):
         return {"error": phase1.code, "detail": phase1.detail}
     if phase1.replay_receipt is not None:
         return phase1.replay_receipt
+    if phase1.reconcile is not None:
+        return await _library_exclusive(
+            phase1.reconcile.proposal_db_id,
+            lambda: _settle_library_apply(
+                phase1.reconcile, library_client, emit_activity=emit_activity, at=at
+            ),
+        )
     claim = phase1.claim
     assert claim is not None
+    if isinstance(claim.plan, _LibraryTargetPlan):
+        return await _library_exclusive(
+            claim.proposal_db_id,
+            lambda: _apply_library(
+                claim, library_client, emit_activity=emit_activity, at=at
+            ),
+        )
 
     # Phase 2A: Live read-only target/base verification while `approved` (before write start).
     pre_outcome = await _verify_live_memory_target(claim, memory_client)
@@ -4127,20 +4478,10 @@ async def approve_memory_proposal(
         )
 
     # Phase 2B: Atomic SQLite write-started barrier right before external write RPC.
-    try:
-        claim = await asyncio.to_thread(mark_memory_write_started, claim, at=at)
-    except ImprovementError as exc:
-        return {
-            "error": exc.code,
-            "read_after": "improvement.get",
-            "detail": str(exc),
-        }
-    except DatabaseBusy:
-        return {
-            "error": "database_busy",
-            "read_after": "improvement.get",
-            "detail": "Database busy before memory write; inspect improvement.get.",
-        }
+    started = await _write_started(claim, at=at)
+    if isinstance(started, dict):
+        return started
+    claim = started
 
     # Phase 2C: Execute zeta Serve CAS write using exact `claim.base_revision`.
     try:
@@ -4160,3 +4501,1062 @@ async def approve_memory_proposal(
     return await _commit_apply_outcome(
         claim, mapped, emit_activity=emit_activity, at=at
     )
+
+
+async def _write_started(
+    claim: ApprovalClaim, *, at: datetime | None
+) -> ApprovalClaim | dict[str, object]:
+    try:
+        return await asyncio.to_thread(mark_write_started, claim, at=at)
+    except ImprovementError as exc:
+        return {
+            "error": exc.code,
+            "read_after": "improvement.get",
+            "detail": str(exc),
+        }
+    except DatabaseBusy:
+        return {
+            "error": "database_busy",
+            "read_after": "improvement.get",
+            "detail": "Database busy before the write; inspect improvement.get.",
+        }
+
+
+# ---- NM-265 S5: skills and role briefs through the zeta library seam ----
+
+# Proposal ids with a library apply, reconcile, or rollback running in this
+# process. One event loop owns it, so the check and add need no lock. It keeps
+# a reconcile read from settling a write that is still in flight.
+_LIBRARY_IN_FLIGHT: set[int] = set()
+
+
+async def _library_exclusive(proposal_db_id: int, run) -> dict[str, object]:
+    if proposal_db_id in _LIBRARY_IN_FLIGHT:
+        return {
+            "error": "outcome_unknown",
+            "read_after": "improvement.get",
+            "detail": "a change to this item is already running; read improvement.get after it ends.",
+        }
+    _LIBRARY_IN_FLIGHT.add(proposal_db_id)
+    try:
+        return await run()
+    finally:
+        _LIBRARY_IN_FLIGHT.discard(proposal_db_id)
+
+
+def _unsettled(detail: str) -> _ApplyOutcome:
+    return _ApplyOutcome(
+        outcome="blocked",
+        result="failed",
+        error_code="library_unavailable",
+        detail=detail,
+    )
+
+
+def _library_pre_write_outcome(exc) -> _ApplyOutcome:
+    """A read refusal before the write: nothing was written."""
+    if exc.code == "packaged_read_only":
+        return _ApplyOutcome(
+            outcome="failed",
+            result="failed",
+            error_code="packaged_read_only",
+            detail="A packaged skill or role brief is read-only; nothing was written.",
+        )
+    if exc.code in _PROMPT_REFUSALS:
+        return replace(_unsettled(_PROMPT_REFUSALS[exc.code]), error_code=exc.code)
+    code = exc.code if exc.code in ("library_unsupported", "library_busy") else None
+    return replace(
+        _unsettled(
+            "The library could not be read before the write; retry with a fresh exact approval command."
+        ),
+        error_code=code or "library_unavailable",
+    )
+
+
+# Prompt refusals before any write: the live file is not one this workflow can
+# write over (fixed text only; no document or zeta detail).
+_PROMPT_REFUSALS = {
+    "protected_rules": "Prompt change would touch protected rules; nothing was written.",
+    "prompt_unreadable": "The prompt file is redacted, unsafe, or has no learned part; nothing was written. Run bin/nm up agent, then send a fresh exact approval command.",
+}
+
+
+def _round_trip(item) -> bool:
+    """A home file zeta returns whole and unmasked, so its bytes are known."""
+    return (
+        item.source == "home"
+        and item.editable is True
+        and item.redacted is False
+        and item.truncated is False
+        and isinstance(item.document, str)
+    )
+
+
+async def _verify_live_library_target(
+    claim: ApprovalClaim, library
+) -> _ApplyOutcome | None:
+    """Pre-write check while `approved`: the home target is still exactly the
+    reviewed before state. `None` means go ahead."""
+    from .zeta_client import Problem
+
+    plan = claim.plan
+    try:
+        item = await library.read(plan.kind, plan.name)
+        effective = (
+            await library.read(plan.kind, plan.name, scope="effective")
+            if plan.operation == "create" and item is None
+            else None
+        )
+    except Problem as exc:
+        return _library_pre_write_outcome(exc)
+    stale = _ApplyOutcome(
+        outcome="needs_revision",
+        result="stale",
+        error_code="conflict",
+        detail="The target changed since this proposal was drafted; review a new revision.",
+        target_revision_after=item.revision if item is not None else None,
+    )
+    if plan.operation == "create":
+        if item is not None:
+            return stale
+        if effective is not None and effective.source == "packaged":
+            return _library_pre_write_outcome(
+                Problem(422, "packaged_read_only", "packaged")
+            )
+        if effective is not None:
+            return stale
+        return None
+    if item is None or item.revision != plan.base_revision:
+        return stale
+    if not _round_trip(item):
+        return _ApplyOutcome(
+            outcome="failed",
+            result="failed",
+            error_code="not_round_trip",
+            detail="zeta gives no exact editable copy of this skill or role brief; nothing was written.",
+        )
+    if item.document != plan.before_document:
+        return stale
+    return None
+
+
+async def _library_state(claim_plan: _LibraryTargetPlan, library, *, after: bool):
+    """Read the home target and name which side of one write it is on:
+    `after` (exact written bytes), `before` (exact prior bytes, or absent for a
+    create), or `other`. `after=False` reads it for a rollback, where the sides swap."""
+    from .zeta_client import Problem
+
+    try:
+        item = await library.read(claim_plan.kind, claim_plan.name)
+    except Problem:
+        return "other", None
+    return _library_side(claim_plan, item, after=after)
+
+
+def _library_side(plan: _LibraryTargetPlan, item, *, after: bool):
+    """Which side of one write a successful home read `item` is on."""
+    installed = (
+        item is not None
+        and _round_trip(item)
+        and item.revision == plan.after_revision
+        and item.document == plan.after_document
+    )
+    if plan.operation == "create":
+        prior = item is None
+    else:
+        prior = (
+            item is not None
+            and _round_trip(item)
+            and item.revision == plan.base_revision
+            and item.document == plan.before_document
+        )
+    revision = item.revision if item is not None else None
+    if installed:
+        return ("after" if after else "before"), revision
+    if prior:
+        return ("before" if after else "after"), revision
+    return "other", revision
+
+
+async def _reconciled_apply(
+    claim: ApprovalClaim, library, reason: str
+) -> _ApplyOutcome:
+    """Settle an apply whose write outcome is unknown by one read; never a write."""
+    side, revision = await _library_state(claim.plan, library, after=True)
+    if side == "after":
+        return _ApplyOutcome(
+            outcome="applied",
+            result="done",
+            detail="Applied library change confirmed by reading the installed document.",
+            target_revision_after=claim.plan.after_revision,
+        )
+    if side == "before":
+        return _ApplyOutcome(
+            outcome="blocked",
+            result="failed",
+            error_code="not_applied",
+            detail="The write did not change the library item; send a fresh exact approval command to retry.",
+        )
+    return _ApplyOutcome(
+        outcome="blocked",
+        result="unknown",
+        error_code="outcome_unknown",
+        detail=_reconcile_detail(claim, reason=reason, after_rev=revision),
+        target_revision_after=None,
+        reconcile_reason=reason,
+    )
+
+
+def _map_library_write_outcome(
+    claim: ApprovalClaim, *, error=None, revision: object = None
+) -> _ApplyOutcome | None:
+    """A typed write outcome, or None when only a read can tell what happened."""
+    if error is not None:
+        code = getattr(error, "code", None)
+        if code in ("secret_detected", "invalid_document", "packaged_read_only"):
+            return _ApplyOutcome(
+                outcome="failed",
+                result="failed",
+                error_code=code,
+                detail="zeta refused the document before writing; nothing was saved.",
+            )
+        if code in ("library_stale", "not_found"):
+            return _ApplyOutcome(
+                outcome="needs_revision",
+                result="stale",
+                error_code="conflict",
+                detail="The target changed before the write; review a new revision.",
+            )
+        if code in (
+            "library_busy",
+            "library_unsupported",
+            "invalid",
+            *_PROMPT_REFUSALS,
+        ):
+            return replace(
+                _unsettled(
+                    "zeta refused the write before any change; retry with a fresh exact approval command."
+                ),
+                error_code=code,
+            )
+        return None
+    if revision == claim.plan.after_revision:
+        return _ApplyOutcome(
+            outcome="applied",
+            result="done",
+            detail="Applied library change via zeta serve.",
+            target_revision_after=claim.plan.after_revision,
+        )
+    return None
+
+
+async def _apply_library(
+    claim: ApprovalClaim,
+    library,
+    *,
+    emit_activity: Callable[[dict[str, object]], object] | None,
+    at: datetime | None,
+) -> dict[str, object]:
+    from .zeta_client import Problem
+
+    plan = claim.plan
+    pre_outcome = await _verify_live_library_target(claim, library)
+    if pre_outcome is not None:
+        return await _commit_apply_outcome(
+            claim, pre_outcome, emit_activity=emit_activity, at=at
+        )
+    started = await _write_started(claim, at=at)
+    if isinstance(started, dict):
+        return started
+    claim = started
+    try:
+        revision = await library.write(
+            plan.kind, plan.name, plan.after_document, revision=plan.base_revision
+        )
+    except Problem as exc:
+        mapped = _map_library_write_outcome(claim, error=exc)
+    else:
+        mapped = _map_library_write_outcome(claim, revision=revision)
+    if mapped is None:
+        mapped = await _reconciled_apply(claim, library, "write_outcome_unknown")
+    return await _commit_apply_outcome(
+        claim, mapped, emit_activity=emit_activity, at=at
+    )
+
+
+async def _settle_library_apply(
+    claim: ApprovalClaim,
+    library,
+    *,
+    emit_activity: Callable[[dict[str, object]], object] | None,
+    at: datetime | None,
+) -> dict[str, object]:
+    """A fresh exact approval met an apply with an unknown outcome: read and
+    settle it. A still-unknown target adds no transition and writes nothing."""
+    mapped = await _reconciled_apply(claim, library, "earlier_write_unknown")
+    if mapped.result == "unknown":
+        return {
+            "error": "outcome_unknown",
+            "read_after": "improvement.get",
+            "detail": mapped.detail,
+        }
+    return await _commit_apply_outcome(
+        claim, mapped, emit_activity=emit_activity, at=at
+    )
+
+
+# ---- rollback of an applied skill or role brief ----
+
+_ROLLBACK_CMD_RE = re.compile(r"^rollback (imp-[0-9]{1,18})$", re.ASCII)
+
+
+def parse_rollback_command(raw_text: object) -> tuple[str, int, str]:
+    """Parse one exact standalone `rollback IMP-<id>` operator command, with
+    the same trimming and case rules as `parse_approval_command`."""
+    refused = ImprovementError(
+        "rollback_text_mismatch",
+        "active message is not an exact standalone rollback command",
+    )
+    if type(raw_text) is not str:
+        raise refused
+    lowered = raw_text.strip(_ASCII_EDGE_WS).lower()
+    if not lowered.isascii():
+        raise refused
+    match = _ROLLBACK_CMD_RE.fullmatch(lowered)
+    if match is None:
+        raise refused
+    return match.group(1).upper(), 0, lowered
+
+
+@dataclass(frozen=True, slots=True)
+class RollbackClaim:
+    """One authorized rollback of the current applied library revision."""
+
+    proposal_db_id: int
+    proposal_id: str
+    revision: int
+    target_kind: str
+    target_name: str
+    plan: _LibraryTargetPlan
+    applied_transition_id: int
+    operator_event_id: str | None
+    audit_id: str | None
+    latest_transition_id: int
+    # True: the latest transition is a rollback whose outcome is unknown.
+    reconcile: bool = False
+
+    @property
+    def operation(self) -> str:
+        return "delete" if self.plan.operation == "create" else "restore"
+
+
+def _is_rollback_unknown(latest) -> bool:
+    return (
+        latest is not None
+        and latest["rollback_of_id"] is not None
+        and latest["from_state"] == "applied"
+        and latest["to_state"] == "applied"
+        and latest["result"] == "unknown"
+    )
+
+
+def _rollback_receipt(claim: RollbackClaim, row, *, already: bool) -> dict:
+    """Metadata-only rollback receipt; never documents or diffs."""
+    return {
+        "proposal_id": claim.proposal_id,
+        "revision": claim.revision,
+        "state": row["to_state"],
+        "target_kind": claim.target_kind,
+        "target_name": claim.target_name,
+        "operation": claim.operation,
+        "target_revision_before": row["target_revision_before"],
+        "target_revision_after": row["target_revision_after"],
+        "operator_event_id": row["operator_event_id"],
+        "audit_id": row["audit_id"],
+        "transition_id": row["id"],
+        "rollback_of_id": row["rollback_of_id"],
+        "already_rolled_back": already,
+    }
+
+
+def _rollback_authority(db, active_event, web_revision):
+    """(public id, revision or None, operator event id or None)."""
+    if web_revision is not None:
+        return None, web_revision, None
+    event_id, _channel, public_id, _rev, _cmd = _verify_operator_approval_event(
+        db, active_event, parse=parse_rollback_command
+    )
+    return public_id, None, event_id
+
+
+def begin_rollback(
+    active_event: ActiveEvent | Delivery | None = None,
+    *,
+    proposal_id: str | None = None,
+    revision: int | None = None,
+    audit_id: str | None = None,
+) -> RollbackClaim | dict[str, object]:
+    """Phase 1 (read-only SQLite): verify authority and the applied receipt.
+
+    Agent path: the active web/iMessage event is exactly `rollback IMP-<id>`.
+    Web path: the operator's confirmed request names `proposal_id` and the
+    `revision` it showed. A rolled-back revision returns its first receipt.
+    """
+    clean_audit_id = _validate_audit_id(audit_id)
+    web = proposal_id is not None
+    if web and (
+        type(proposal_id) is not str
+        or not _PROPOSAL_ID_RE.fullmatch(proposal_id)
+        or type(revision) is not int
+        or revision < 1
+    ):
+        raise ImprovementError("invalid_params", "invalid proposal id or revision")
+    with closing(connect("agent")) as db, transaction(db):
+        _ensure_schema(db)
+        public_id, web_revision, event_id = _rollback_authority(
+            db, active_event, revision if web else None
+        )
+        public_id = proposal_id if web else public_id
+        prop = db.execute(
+            "SELECT * FROM improvement_proposals WHERE public_id=?", (public_id,)
+        ).fetchone()
+        if prop is None:
+            raise ImprovementError("not_found", "improvement proposal not found")
+        current = prop["current_revision"]
+        if web_revision is not None and web_revision != current:
+            raise ImprovementError(
+                "stale_revision", "proposal revision is stale; read it again"
+            )
+        rev = db.execute(
+            """SELECT * FROM improvement_proposal_revisions
+               WHERE proposal_id=? AND revision=?""",
+            (prop["id"], current),
+        ).fetchone()
+        if rev is None:
+            raise ImprovementError("not_found", "proposal revision not found")
+        if rev["target_kind"] not in LIBRARY_KINDS:
+            raise ImprovementError(
+                "unsupported_target_kind",
+                "only skill and role proposals roll back here; memory has its own undo",
+            )
+        if prop["state"] not in ("applied", "rolled_back"):
+            raise ImprovementError("invalid_state", "proposal is not applied")
+        plan = _validate_plan(rev)
+        expected_hash = compute_content_hash(
+            target_kind=rev["target_kind"],
+            target_name=rev["target_name"],
+            base_revision=rev["base_revision"],
+            before_document=rev["before_document"],
+            after_document=rev["after_document"],
+            diff=rev["diff"],
+        )
+        if not secrets.compare_digest(str(rev["content_hash"]), expected_hash):
+            raise ImprovementError(
+                "content_hash_mismatch",
+                "proposal content hash does not match stored revision documents",
+            )
+        applied = db.execute(
+            """SELECT * FROM improvement_transitions
+               WHERE proposal_id=? AND proposal_revision=?
+                 AND to_state='applied' AND result='done' AND from_state != 'applied'
+               ORDER BY id ASC""",
+            (prop["id"], current),
+        ).fetchall()
+        if len(applied) != 1 or applied[0]["target_revision_after"] != (
+            plan.after_revision
+        ):
+            raise ImprovementError(
+                "invalid_state", "applied proposal has no exact apply receipt"
+            )
+        latest = _latest_transition(db, prop["id"], current)
+        claim = RollbackClaim(
+            proposal_db_id=prop["id"],
+            proposal_id=public_id,
+            revision=current,
+            target_kind=rev["target_kind"],
+            target_name=rev["target_name"],
+            plan=plan,
+            applied_transition_id=applied[0]["id"],
+            operator_event_id=event_id,
+            audit_id=clean_audit_id,
+            latest_transition_id=latest["id"],
+        )
+        if prop["state"] == "rolled_back":
+            done = db.execute(
+                """SELECT * FROM improvement_transitions
+                   WHERE proposal_id=? AND proposal_revision=?
+                     AND to_state='rolled_back' AND result='done'
+                   ORDER BY id ASC LIMIT 1""",
+                (prop["id"], current),
+            ).fetchone()
+            if done is None:
+                raise ImprovementError(
+                    "invalid_state", "rolled back proposal has no rollback receipt"
+                )
+            return _rollback_receipt(claim, done, already=True)
+        if _is_rollback_unknown(latest):
+            prior = latest["operator_event_id"]
+            if prior is not None and (prior == event_id or _event_is_active(db, prior)):
+                raise ImprovementError(
+                    "outcome_unknown",
+                    "a rollback is already running or its outcome is unknown; inspect improvement.get",
+                )
+            return replace(claim, reconcile=True)
+        return claim
+
+
+def mark_rollback_started(
+    claim: RollbackClaim, active_event=None, *, at: datetime | None = None
+) -> int:
+    """Phase 2 (atomic SQLite): re-verify and commit the rollback barrier
+    (`applied -> applied`, result `unknown`) right before the zeta write."""
+    now = _utc_now(at)
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        _ensure_schema(db)
+        if claim.operator_event_id is not None:
+            event_id = _rollback_authority(db, active_event, None)[2]
+            if event_id != claim.operator_event_id:
+                raise ImprovementError("conflict", "active event changed")
+        prop = db.execute(
+            "SELECT state, current_revision FROM improvement_proposals WHERE id=?",
+            (claim.proposal_db_id,),
+        ).fetchone()
+        latest = _latest_transition(db, claim.proposal_db_id, claim.revision)
+        if (
+            prop is None
+            or prop["state"] != "applied"
+            or prop["current_revision"] != claim.revision
+            or latest is None
+            or latest["id"] != claim.latest_transition_id
+        ):
+            raise ImprovementError(
+                "conflict", "proposal changed before the rollback write"
+            )
+        cur = db.execute(
+            """INSERT INTO improvement_transitions (
+                proposal_id, proposal_revision, actor, operator_event_id,
+                from_state, to_state, target_revision_before, audit_id,
+                result, detail, rollback_of_id, created_at
+            ) VALUES (?, ?, 'operator', ?, 'applied', 'applied', ?, ?, 'unknown', ?, ?, ?)""",
+            (
+                claim.proposal_db_id,
+                claim.revision,
+                claim.operator_event_id,
+                claim.plan.after_revision,
+                claim.audit_id,
+                f"Dispatched {claim.target_kind} rollback to zeta serve; outcome pending.",
+                claim.applied_transition_id,
+                now,
+            ),
+        )
+        db.execute(
+            "UPDATE improvement_proposals SET updated_at=? WHERE id=?",
+            (now, claim.proposal_db_id),
+        )
+        return cur.lastrowid
+
+
+def finish_rollback(
+    claim: RollbackClaim,
+    *,
+    expected_latest_id: int,
+    outcome: Literal["rolled_back", "applied"],
+    result: Literal["done", "stale", "failed", "unknown"],
+    target_revision_after: str | None = None,
+    detail: str = "",
+    at: datetime | None = None,
+) -> tuple[dict[str, object], dict[str, object] | None]:
+    """Phase 3 (atomic SQLite): settle a rollback barrier.
+
+    `rolled_back` needs `done` and the exact restored revision (the base
+    revision for a restore, none for a delete). `applied` records a rollback
+    that changed nothing (`stale`/`failed`) or is still `unknown`."""
+    restored = claim.plan.base_revision if claim.plan.operation == "update" else None
+    if outcome == "rolled_back":
+        if result != "done" or target_revision_after != restored:
+            raise ImprovementError(
+                "invalid_params",
+                "rolled back outcome requires the exact restored revision",
+            )
+    elif outcome != "applied" or result == "done":
+        raise ImprovementError("invalid_params", "unsupported rollback outcome")
+    safe_detail = _normalize_optional_text(detail, "detail", 300)
+    now = _utc_now(at)
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        _ensure_schema(db)
+        prop = db.execute(
+            "SELECT state, current_revision FROM improvement_proposals WHERE id=?",
+            (claim.proposal_db_id,),
+        ).fetchone()
+        latest = _latest_transition(db, claim.proposal_db_id, claim.revision)
+        if (
+            prop is None
+            or prop["state"] != "applied"
+            or prop["current_revision"] != claim.revision
+            or latest is None
+            or latest["id"] != expected_latest_id
+            or not _is_rollback_unknown(latest)
+        ):
+            raise ImprovementError(
+                "invalid_state", "rollback is no longer the active in-flight change"
+            )
+        cur = db.execute(
+            """INSERT INTO improvement_transitions (
+                proposal_id, proposal_revision, actor, operator_event_id,
+                from_state, to_state, target_revision_before, target_revision_after,
+                audit_id, result, detail, rollback_of_id, created_at
+            ) VALUES (?, ?, 'system', ?, 'applied', ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                claim.proposal_db_id,
+                claim.revision,
+                claim.operator_event_id,
+                outcome,
+                claim.plan.after_revision,
+                target_revision_after,
+                claim.audit_id,
+                result,
+                safe_detail,
+                claim.applied_transition_id,
+                now,
+            ),
+        )
+        if outcome == "rolled_back":
+            _set_proposal_outcome(
+                db, claim.proposal_db_id, claim.revision, "applied", "rolled_back", now
+            )
+        row = db.execute(
+            "SELECT * FROM improvement_transitions WHERE id=?", (cur.lastrowid,)
+        ).fetchone()
+        receipt = _rollback_receipt(claim, row, already=False)
+        activity = (
+            proposal_activity_event(
+                proposal_id=claim.proposal_id,
+                revision=claim.revision,
+                transition_id=cur.lastrowid,
+                target_kind=claim.target_kind,
+                target_name=claim.target_name,
+                state="rolled_back",
+                result="done",
+                occurred_at=now,
+                operator_event_id=claim.operator_event_id,
+                audit_id=claim.audit_id,
+                target_revision=target_revision_after,
+                activation="pending" if claim.target_kind == PROMPT_KIND else None,
+            )
+            if outcome == "rolled_back"
+            else None
+        )
+        return receipt, activity
+
+
+async def _rollback_write(claim: RollbackClaim, library):
+    """Dispatch exactly one rollback write; (outcome, result, revision, code)
+    or None when only a read can tell what happened."""
+    from .zeta_client import Problem
+
+    plan = claim.plan
+    restored = plan.base_revision if plan.operation == "update" else None
+    try:
+        if plan.operation == "create":
+            await library.delete(plan.kind, plan.name, revision=plan.after_revision)
+            revision = None
+        else:
+            revision = await library.write(
+                plan.kind, plan.name, plan.before_document, revision=plan.after_revision
+            )
+    except Problem as exc:
+        if exc.code in ("library_stale", "not_found"):
+            return "applied", "stale", None, "conflict"
+        if exc.code in (
+            "secret_detected",
+            "invalid_document",
+            "packaged_read_only",
+            "library_busy",
+            "library_unsupported",
+            "invalid",
+            *_PROMPT_REFUSALS,
+        ):
+            return "applied", "failed", None, exc.code
+        return None
+    if revision != restored:
+        return None
+    return "rolled_back", "done", restored, None
+
+
+async def rollback_proposal(
+    library,
+    active_event: ActiveEvent | Delivery | None = None,
+    *,
+    proposal_id: str | None = None,
+    revision: int | None = None,
+    audit_id: str | None = None,
+    emit_activity: Callable[[dict[str, object]], object] | None = None,
+    at: datetime | None = None,
+) -> dict[str, object]:
+    """Roll back the current applied skill/role revision to its exact before
+    state: restore the saved before document, or delete a created file, only
+    while the installed revision is the one this proposal applied."""
+    try:
+        claim = await asyncio.to_thread(
+            begin_rollback,
+            active_event,
+            proposal_id=proposal_id,
+            revision=revision,
+            audit_id=audit_id,
+        )
+    except ImprovementError as exc:
+        return {"error": exc.code, "detail": str(exc), "read_after": "improvement.get"}
+    except DatabaseBusy as exc:
+        return {
+            "error": "database_busy",
+            "read_after": "improvement.get",
+            "detail": str(exc),
+        }
+    if isinstance(claim, dict):
+        return claim
+    return await _library_exclusive(
+        claim.proposal_db_id,
+        lambda: _run_rollback(claim, library, active_event, emit_activity, at),
+    )
+
+
+async def _run_rollback(claim, library, active_event, emit_activity, at):
+    def reply(code, detail, **extra):
+        return {
+            "error": code,
+            "read_after": "improvement.get",
+            "detail": detail,
+            **extra,
+        }
+
+    if claim.reconcile:
+        expected = claim.latest_transition_id
+        side, _rev = await _library_state(claim.plan, library, after=False)
+        if side == "other":
+            return reply(
+                "outcome_unknown",
+                "the rollback outcome is still unknown; inspect the target.",
+            )
+    else:
+        from .zeta_client import Problem
+
+        try:
+            item = await library.read(claim.plan.kind, claim.plan.name)
+        except Problem as exc:
+            # Unreadable is not changed: nothing is known about the file yet.
+            return reply(
+                _library_pre_write_outcome(exc).error_code,
+                "the library could not be read before the rollback; nothing was changed. retry the rollback.",
+            )
+        side, _rev = _library_side(claim.plan, item, after=False)
+        if side != "before":
+            # Not the exact applied bytes (changed or removed).
+            return reply(
+                "conflict",
+                "the installed target is not the applied revision; nothing was changed.",
+            )
+        try:
+            expected = await asyncio.to_thread(
+                mark_rollback_started, claim, active_event, at=at
+            )
+        except ImprovementError as exc:
+            return reply(exc.code, str(exc))
+        except DatabaseBusy:
+            return reply("database_busy", "database busy before the rollback write.")
+        written = await _rollback_write(claim, library)
+        if written is not None:
+            outcome, result, revision, code = written
+            return await _settle_rollback(
+                claim, expected, outcome, result, revision, code, emit_activity, at
+            )
+        side, _rev = await _library_state(claim.plan, library, after=False)
+    restored = claim.plan.base_revision if claim.plan.operation == "update" else None
+    if side == "after":
+        return await _settle_rollback(
+            claim, expected, "rolled_back", "done", restored, None, emit_activity, at
+        )
+    if side == "before":
+        return await _settle_rollback(
+            claim,
+            expected,
+            "applied",
+            "failed",
+            None,
+            "not_rolled_back",
+            emit_activity,
+            at,
+        )
+    if claim.reconcile:
+        return reply("outcome_unknown", "the rollback outcome is still unknown.")
+    return await _settle_rollback(
+        claim,
+        expected,
+        "applied",
+        "unknown",
+        None,
+        "outcome_unknown",
+        emit_activity,
+        at,
+    )
+
+
+async def _settle_rollback(
+    claim, expected, outcome, result, revision, code, emit_activity, at
+):
+    details = {
+        "done": "Rolled back to the exact saved before state via zeta serve.",
+        "stale": "The installed item changed before the rollback write; nothing was changed.",
+        "failed": "zeta refused the rollback or it made no change; nothing was changed.",
+        "unknown": "Rollback outcome unknown; inspect the target before retrying.",
+    }
+    try:
+        receipt, activity = await asyncio.to_thread(
+            finish_rollback,
+            claim,
+            expected_latest_id=expected,
+            outcome=outcome,
+            result=result,
+            target_revision_after=revision,
+            detail=details[result],
+            at=at,
+        )
+    except ImprovementError as exc:
+        return {"error": exc.code, "read_after": "improvement.get", "detail": str(exc)}
+    except DatabaseBusy:
+        return {
+            "error": "outcome_unknown",
+            "read_after": "improvement.get",
+            "detail": "database busy after the rollback write; inspect improvement.get.",
+        }
+    await _emit_activity_off_loop(emit_activity, activity)
+    if outcome == "rolled_back":
+        return receipt
+    return {
+        "error": code or "invalid_state",
+        "read_after": "improvement.get",
+        "detail": details[result],
+        "transition_id": receipt["transition_id"],
+    }
+
+
+# ---- NM-265 S6: activation of an applied or rolled-back prompt change ----
+#
+# A prompt write changes only the file; the resident session keeps its prompt
+# until zeta refreshes it while idle. The runner calls `activate_prompt` at
+# each idle pass before it dispatches the next event: the latest prompt change
+# with no activation receipt after it is refreshed on the owner connection and
+# then gets one append-only system receipt (`applied -> applied` or
+# `rolled_back -> rolled_back`). Busy, detached, or changing states leave it
+# pending for the next idle pass; nothing times out.
+
+
+@dataclass(frozen=True, slots=True)
+class PendingActivation:
+    proposal_db_id: int
+    proposal_id: str
+    revision: int
+    state: str
+    # The learned revision the change installed (None: the learned part is empty).
+    learned_revision: str | None
+    change_id: int
+
+
+_PROMPT_CHANGES = """
+    SELECT t.id, t.proposal_id, t.proposal_revision, t.to_state,
+           t.target_revision_after, t.activation_scope, t.from_state, t.result
+    FROM improvement_transitions t
+    JOIN improvement_proposal_revisions r
+      ON r.proposal_id = t.proposal_id AND r.revision = t.proposal_revision
+    WHERE r.target_kind = 'prompt' AND t.result IN ('done', 'failed') AND (
+        (t.result = 'done' AND t.to_state = 'applied' AND t.from_state != 'applied')
+        OR (t.result = 'done' AND t.to_state = 'rolled_back' AND t.from_state = 'applied')
+        OR (t.from_state = t.to_state AND t.activation_scope IN (?, ?))
+    )
+"""
+
+
+def _is_activation(row) -> bool:
+    return row["from_state"] == row["to_state"] and row["activation_scope"] in (
+        ACTIVE_SCOPE,
+        RESTART_SCOPE,
+    )
+
+
+def _pending_activation(db) -> PendingActivation | None:
+    if not _table_exists(db, "improvement_transitions"):
+        return None
+    latest = db.execute(
+        _PROMPT_CHANGES + " ORDER BY t.id DESC LIMIT 1", (ACTIVE_SCOPE, RESTART_SCOPE)
+    ).fetchone()
+    if latest is None or _is_activation(latest):
+        return None
+    public_id = db.execute(
+        "SELECT public_id FROM improvement_proposals WHERE id=?",
+        (latest["proposal_id"],),
+    ).fetchone()["public_id"]
+    return PendingActivation(
+        proposal_db_id=latest["proposal_id"],
+        proposal_id=public_id,
+        revision=latest["proposal_revision"],
+        state=latest["to_state"],
+        learned_revision=latest["target_revision_after"],
+        change_id=latest["id"],
+    )
+
+
+def pending_activation() -> PendingActivation | None:
+    """The latest prompt change still waiting for the resident to load it."""
+    with closing(connect("agent")) as db:
+        return _pending_activation(db)
+
+
+def record_activation(
+    pending: PendingActivation, *, active: bool, at: datetime | None = None
+) -> dict[str, object] | None:
+    """Append the one activation receipt; None (and nothing written) when
+    another change or an in-flight write came after `pending`."""
+    now = _utc_now(at)
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        _ensure_schema(db)
+        if _pending_activation(db) != pending:
+            return None
+        prop = db.execute(
+            "SELECT state, current_revision FROM improvement_proposals WHERE id=?",
+            (pending.proposal_db_id,),
+        ).fetchone()
+        in_flight = db.execute(
+            """SELECT 1 FROM improvement_transitions
+               WHERE proposal_id=? AND id > ? AND result='unknown' LIMIT 1""",
+            (pending.proposal_db_id, pending.change_id),
+        ).fetchone()
+        if (
+            prop is None
+            or prop["state"] != pending.state
+            or prop["current_revision"] != pending.revision
+            or in_flight is not None
+        ):
+            return None
+        detail = (
+            "The idle resident session loaded the prompt change."
+            if active
+            else "Restart the agent to load prompt changes."
+        )
+        cur = db.execute(
+            """INSERT INTO improvement_transitions (
+                proposal_id, proposal_revision, actor, from_state, to_state,
+                target_revision_after, activation_scope, result, detail, created_at
+            ) VALUES (?, ?, 'system', ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                pending.proposal_db_id,
+                pending.revision,
+                pending.state,
+                pending.state,
+                pending.learned_revision,
+                ACTIVE_SCOPE if active else RESTART_SCOPE,
+                "done" if active else "failed",
+                detail,
+                now,
+            ),
+        )
+        db.execute(
+            "UPDATE improvement_proposals SET updated_at=? WHERE id=?",
+            (now, pending.proposal_db_id),
+        )
+        return proposal_activity_event(
+            proposal_id=pending.proposal_id,
+            revision=pending.revision,
+            transition_id=cur.lastrowid,
+            target_kind=PROMPT_KIND,
+            target_name=PROMPT_TARGET,
+            state=pending.state,
+            result="done" if active else "failed",
+            occurred_at=now,
+            target_revision=pending.learned_revision,
+            activation="active" if active else "failed",
+        )
+
+
+def _activation_facts(db, proposal_db_id: int, state: str) -> str | None:
+    """`pending`, `active`, or `failed` for a prompt proposal's latest change:
+    any later activation receipt (of any prompt proposal) counts, because a
+    refresh loads the whole file."""
+    if state not in ("applied", "rolled_back"):
+        return None
+    change = db.execute(
+        _PROMPT_CHANGES + " AND t.proposal_id = ? ORDER BY t.id DESC LIMIT 1",
+        (ACTIVE_SCOPE, RESTART_SCOPE, proposal_db_id),
+    ).fetchone()
+    while change is not None and _is_activation(change):
+        change = db.execute(
+            _PROMPT_CHANGES
+            + " AND t.proposal_id = ? AND t.id < ? ORDER BY t.id DESC LIMIT 1",
+            (ACTIVE_SCOPE, RESTART_SCOPE, proposal_db_id, change["id"]),
+        ).fetchone()
+    if change is None:
+        return None
+    receipt = db.execute(
+        _PROMPT_CHANGES + " AND t.id > ? ORDER BY t.id DESC",
+        (ACTIVE_SCOPE, RESTART_SCOPE, change["id"]),
+    ).fetchall()
+    receipts = [r for r in receipt if _is_activation(r)]
+    if any(r["activation_scope"] == ACTIVE_SCOPE for r in receipts):
+        return "active"
+    return "failed" if receipts else "pending"
+
+
+async def activate_prompt(
+    client,
+    session_id: str,
+    *,
+    emit_activity: Callable[[dict[str, object]], object] | None = None,
+) -> str | None:
+    """Load the latest prompt change into the idle resident session on its
+    owner `client`. Returns `active`, `failed`, or None (still pending).
+
+    Only proof counts: `active` needs zeta's `active_revision` to equal the
+    file revision whose learned part is the one the change wrote. A resident
+    that already runs it (after a restart, resume rebuilds the prompt from the
+    file) settles without a refresh."""
+    from .zeta_client import Problem, Rejected
+    from .zeta_instructions import owner_read, refresh
+
+    pending = await asyncio.to_thread(pending_activation)
+    if pending is None:
+        return None
+    try:
+        current = await owner_read(client)
+        expected = pending.learned_revision or revision_of_empty()
+        if current.learned_revision != expected:
+            # Another write is on its way, or the file changed elsewhere.
+            _LOG.info("prompt activation waits: learned part is not the change")
+            return None
+        active = current.active_revision == current.file_revision
+        if not active:
+            active = await refresh(client, session_id) == current.file_revision
+            if not active:
+                return None
+    except Rejected as exc:
+        if exc.safe_code == "home_instruction_not_applicable":
+            active = False  # home_instruction_not_applicable: a custom prompt recipe
+        else:
+            # refresh busy (a turn or wake), no owned session, or the lock:
+            # the next idle pass tries again.
+            _LOG.info("prompt activation pending code=%s", exc.safe_code or exc.code)
+            return None
+    except Problem as exc:
+        _LOG.info("prompt activation pending code=%s", exc.code)
+        return None
+    except KeyError, TypeError, ValueError:
+        _LOG.info("prompt activation pending: invalid engine reply")
+        return None
+    activity = await asyncio.to_thread(record_activation, pending, active=active)
+    if activity is None:
+        return None
+    await _emit_activity_off_loop(emit_activity, activity)
+    return "active" if active else "failed"
+
+
+def revision_of_empty() -> str:
+    from .zeta_library import revision_of
+
+    return revision_of("")
