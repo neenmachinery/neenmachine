@@ -1,81 +1,16 @@
-import { MutationObserver, onlineManager, queryOptions, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient, type QueryFunctionContext } from '@tanstack/react-query'
+import { MutationObserver, onlineManager, queryOptions, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { isWriteRefusal, UnknownWrite } from '../api'
 import { store, stored } from '../storage'
 import { ArtifactRefusal } from './artifactCommands'
 import { useArtifactsOnline } from './artifactsQuery'
-import { addNote, deleteNote, deleteVersion, listNotes, listPages, listVersions, publishPage, resolveNote, restoreVersion, revokePage, searchPages, setPageState, type NoteAnchor, type PageHit, type PageNote, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
-
-// One pending or failed open attempt per page, scoped to the query client and independent of mutation-cache lifetime.
-type UnsavedOpen = { readonly at: string; readonly status: 'pending' | 'failed' }
-type UnsavedOpens = ReadonlyMap<string, UnsavedOpen>
-const openStores = new WeakMap<QueryClient, ReturnType<typeof createOpenStore>>()
-
-function createOpenStore() {
-  let markers: UnsavedOpens = new Map()
-  const listeners = new Set<() => void>()
-  const update = (next: UnsavedOpens) => {
-    markers = next
-    for (const notify of listeners) notify()
-  }
-  return {
-    snapshot: () => markers,
-    subscribe: (notify: () => void) => { listeners.add(notify); return () => { listeners.delete(notify) } },
-    start: (id: string, at: string) => {
-      const attempt: UnsavedOpen = { at, status: 'pending' }
-      update(new Map(markers).set(id, attempt))
-      return attempt
-    },
-    fail: (id: string, attempt: UnsavedOpen) => {
-      if (markers.get(id) !== attempt) return
-      update(new Map(markers).set(id, { at: attempt.at, status: 'failed' }))
-    },
-    saved: (id: string, attempt: UnsavedOpen) => {
-      if (markers.get(id) !== attempt) return
-      const next = new Map(markers)
-      next.delete(id)
-      update(next)
-    },
-    reconcile: (settled: UnsavedOpens) => {
-      const next = new Map(markers)
-      for (const [id, attempt] of settled) {
-        if (attempt.status === 'failed' && markers.get(id) === attempt) next.delete(id)
-      }
-      if (next.size !== markers.size) update(next)
-    },
-  }
-}
-
-function unsavedOpens(client: QueryClient) {
-  let store = openStores.get(client)
-  if (!store) { store = createOpenStore(); openStores.set(client, store) }
-  return store
-}
+import { type LibraryRead, libraryQuery, unsavedOpens, type UnsavedOpens } from './pagesLibrary'
+import { addNote, deleteNote, deleteVersion, listNotes, listVersions, publishPage, resolveNote, restoreVersion, revokePage, searchPages, setPageState, type NoteAnchor, type PageHit, type PageNote, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
 
 export function useUnsavedOpens(): UnsavedOpens {
   const { subscribe, snapshot } = unsavedOpens(useQueryClient())
   return useSyncExternalStore(subscribe, snapshot)
 }
-
-export async function readPageLibrary({ client, signal }: QueryFunctionContext) {
-  const opens = unsavedOpens(client)
-  // This response cannot reconcile a failure that settled after the request began.
-  const settled = opens.snapshot()
-  const library = await listPages(signal)
-  signal.throwIfAborted()
-  opens.reconcile(settled)
-  return library
-}
-
-const pages = queryOptions({
-  queryKey: ['pages'],
-  queryFn: readPageLibrary,
-  staleTime: 15_000,
-  gcTime: 10 * 60_000,
-  retry: false,
-  refetchOnWindowFocus: 'always',
-  refetchOnReconnect: 'always',
-})
 
 // The longest text search the server takes: `max_length` of `q` on GET /artifacts/api/pages (list_pages in the
 // artifacts service app.py). Change both together.
@@ -132,8 +67,10 @@ export function useTextSearch(box: string, url: string): TextSearch {
 
 export const pagesOffline = 'offline. reconnect to publish, replace, or revoke a page.'
 
-export function usePages(enabled = true) {
-  const query = useQuery({ ...pages, enabled })
+// `route`: the /pages route data. A read its loader started is this observer's first read, so a failed one is not read
+// again on mount; every other observer keeps the library's own rules and reads a failed list again.
+export function usePages(enabled = true, route?: LibraryRead) {
+  const query = useQuery({ ...libraryQuery, enabled, retryOnMount: !route?.started })
   const online = useArtifactsOnline()
   return { query, online }
 }
@@ -174,9 +111,9 @@ type Write = { source: PageSource; replace?: PublishedPage } | { revoke: Publish
 
 async function refresh(client: QueryClient) {
   if (!onlineManager.isOnline()) return
-  await client.cancelQueries(pages)
-  await client.invalidateQueries({ queryKey: pages.queryKey, refetchType: 'none' })
-  await client.fetchQuery(pages).catch(() => {})
+  await client.cancelQueries(libraryQuery)
+  await client.invalidateQueries({ queryKey: libraryQuery.queryKey, refetchType: 'none' })
+  await client.fetchQuery(libraryQuery).catch(() => {})
 }
 
 // The page whose history a write changes (restore, undo, delete): one such write per page at a time in this tab.
@@ -218,14 +155,14 @@ async function failed(client: QueryClient, write: Write, error: unknown): Promis
 
 // The library shows the saved page at the top, or drops the revoked one, then reads the list again.
 async function showInLibrary(client: QueryClient, write: Write, saved: PublishedPage | null) {
-  await client.cancelQueries(pages)
+  await client.cancelQueries(libraryQuery)
   const id = 'revoke' in write ? write.revoke.id : saved!.id
-  client.setQueryData(pages.queryKey, current => current && [
+  client.setQueryData(libraryQuery.queryKey, current => current && [
     ...(saved ? [saved] : []), ...current.filter(page => page.id !== id),
   ])
   // A revoked page's notes went with it.
   if ('revoke' in write) client.removeQueries({ queryKey: notesKey(id) })
-  void client.invalidateQueries({ queryKey: pages.queryKey })
+  void client.invalidateQueries({ queryKey: libraryQuery.queryKey })
 }
 
 export function pageWrites(client: QueryClient) {
@@ -270,7 +207,7 @@ export class AlreadyDone extends Error {
 export const usePageWrite = () => useMutation(pageWrites(useQueryClient()))
 
 const setPage = (client: QueryClient, id: string, update: (page: PublishedPage) => PublishedPage) =>
-  client.setQueryData(pages.queryKey, current => current?.map(page => page.id === id ? update(page) : page))
+  client.setQueryData(libraryQuery.queryKey, current => current?.map(page => page.id === id ? update(page) : page))
 
 // Every reading-state write (open, done, and any later field) shares one scope, so they reach the server one after
 // another in the order they were made, and their replies land in that order.
@@ -295,11 +232,11 @@ export function usePageState() {
       const at = new Date().toISOString()
       if ('opened' in change) {
         const attempt = unsavedOpens(client).start(page.id, at)
-        await client.cancelQueries(pages)
+        await client.cancelQueries(libraryQuery)
         return { attempt }
       }
-      await client.cancelQueries(pages)
-      const before = client.getQueryData(pages.queryKey)?.find(row => row.id === page.id)
+      await client.cancelQueries(libraryQuery)
+      const before = client.getQueryData(libraryQuery.queryKey)?.find(row => row.id === page.id)
       setPage(client, page.id, row => ({ ...row, done_at: change.done ? at : null }))
       return { before }
     },

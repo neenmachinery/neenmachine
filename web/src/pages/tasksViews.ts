@@ -1,6 +1,6 @@
 import { mutationOptions, type QueryClient, queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, get, isPage, isSavedView, type Page, request, type SavedView } from './tasksApi'
-import type { Filters } from './tasksFilters'
+import type { Filters } from './tasksLoader'
 
 const key = ['task-views'] as const
 export const savedViews = queryOptions({

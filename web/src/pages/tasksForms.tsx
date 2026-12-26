@@ -8,7 +8,8 @@ import { Markdown } from '../Markdown'
 import { NameField, Input, Button, Note, buttonStyle, composing } from '../ui'
 import { ApiError, type Arc, arcStatuses, type ArcStatus, type Doc, failure, formatLinks, get, invalidField, isArc, isDoc, isPage, isProject, isTicket, type Page, parseLabels, parseLinks, priorities, type Priority, type Project, projectPath, request, type Status, statuses, type Ticket, type TrashEntry, writeFailure } from './tasksApi'
 import { moveToTrash } from './tasksTrashQuery'
-import { pageSize, NEW, statusName, plural, taskTrashPath } from './tasksFilters'
+import { statusName, plural, taskTrashPath } from './tasksFilters'
+import { pageSize, NEW } from './tasksLoader'
 
 // Delete moves an item to Trash, so an item the API no longer finds is there: the way back is Trash, searched for `q`.
 export function RestoreFromTrash({ q, label = 'restore it from trash' }: { q: string; label?: string }) {

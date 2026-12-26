@@ -1,81 +1,18 @@
 import { FilterDisclosure } from '../FilterDisclosure'
 import { useQueryClient } from '@tanstack/react-query'
-import { feedRunning, isGoneChange, preloadTicketList, refreshTickets, useTaskChangeListener, useTaskChanges } from './tasksQuery'
+import { isGoneChange, refreshTickets, useTaskChangeListener, useTaskChanges } from './tasksQuery'
 import { type MouseEvent, type Ref, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
-import { data, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator } from 'react-router'
+import { type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator } from 'react-router'
 import { notice } from '../notice'
 import { Button, type ChoiceOption, PageHeader, Glyph, Note } from '../ui'
 import { selectRow, setUrlParams, type ParamChanges, useUrlParams, useUrlSearch } from '../urlParams'
-import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query, unreachable, type TrashEntry } from './tasksApi'
-import { TaskViewSwitcher, TicketFilters, ticketFilterCount, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, plural } from './tasksFilters'
+import { type Doc, type Page, type Project, unreachable, type TrashEntry } from './tasksApi'
+import { TaskViewSwitcher, TicketFilters, ticketFilterCount, statusName, plural } from './tasksFilters'
+import { NEW, isTicketView, type loadTasks, readFilters } from './tasksLoader'
 import { hasTaskDraft, TaskDraftGuard, TaskDraftScope, useTaskDraftScope } from './tasksForms'
 import { Projects, Tickets, Docs } from './tasksLists'
 import { TasksTrash } from './tasksTrash'
 import { focusIn, offerUndo } from './tasksTrashQuery'
-
-// A list that cannot exist (docs without a project) or whose project is gone is null.
-async function orMissing<T>(load: Promise<T>, codes = ['project_not_found']): Promise<T | null> {
-  try {
-    return await load
-  } catch (error) {
-    if (error instanceof ApiError && codes.includes(error.code)) return null
-    throw error
-  }
-}
-
-export async function loader(args: LoaderFunctionArgs) {
-  const filters = readFilters(new URL(args.request.url).searchParams)
-  try {
-    return await loadTasks(args.request.signal, filters)
-  } catch (error) {
-    if (args.request.signal.aborted) throw error
-    // Keep service outages in the route's data region, not in the app error boundary.
-    if (error instanceof TypeError || (error instanceof ApiError && error.status >= 500)) return { filters, unavailable: true as const }
-    if (error instanceof ApiError) throw data(error.message, { status: error.status })
-    throw data('the tasks service sent a response this page cannot read.', { status: 500 })
-  }
-}
-
-async function loadTasks(signal: AbortSignal, filters: ReturnType<typeof readFilters>) {
-  const { view, project, q } = filters
-  if (view === 'trash') return { filters, trash: true as const }
-  // The change feed's first cursor, read beside the loader's reads and before any ticket query of this page,
-  // once per page mount (a running feed keeps its own). The feed reads it itself if this fails.
-  const reading = feedRunning() ? null : get<ChangePage>('/changes', isChangePage, signal).then(({ next_cursor }) => next_cursor, () => null)
-  if (view === 'projects') {
-    const path = `/projects?${query({ q, archived: filters.archived ? 'all' : undefined, limit: String(pageSize) })}`
-    const list = await get<Page<Project>>(path, isPage(isProject), signal)
-    return { filters, trash: false as const, path, cursor: await reading, projects: [] as Project[], arcs: undefined as Arc[] | undefined, list }
-  }
-  const tickets = isTicketView(view)
-  const path = tickets
-    ? ticketListPath(filters)
-    : `${projectPath(project)}/docs?${query({ q, limit: String(pageSize) })}`
-  // Start the ticket page as soon as the initial change cursor is established (or at once when a feed
-  // already owns the cursor), in parallel with independent project and arc reads.
-  let cancelled = false
-  let cancelPreload: (() => void) | undefined
-  const startTickets = () => {
-    if (!cancelled && !signal.aborted) cancelPreload = preloadTicketList(path, signal)?.cancel
-  }
-  if (tickets) {
-    if (reading) void reading.then(startTickets)
-    else startTickets()
-  }
-  // shortcut: the project pickers load the first 500 projects; page them when there are more.
-  try {
-    const [projects, rows, arcs] = await Promise.all([
-      get<Page<Project>>('/projects?archived=all&limit=500', isPage(isProject), signal),
-      tickets || !project ? null : orMissing(get<Page<Doc>>(path, isPage(isDoc), signal)),
-      tickets && project ? orMissing(get<Page<Arc>>(`${projectPath(project)}/arcs?limit=${pageSize}`, isPage(isArc), signal)) : null,
-    ])
-    return { filters, trash: false as const, path, cursor: await reading, projects: projects.items, arcs: arcs?.items, list: rows }
-  } catch (error) {
-    cancelled = true
-    cancelPreload?.()
-    throw error
-  }
-}
 
 // Moving the selection (`?id=`) keeps the loaded rows and their "more" pages; other changes reload.
 export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
@@ -89,7 +26,7 @@ export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate 
 }
 
 export function Component() {
-  const data = useLoaderData<typeof loader>()
+  const data = useLoaderData<typeof loadTasks>()
   const trash = 'trash' in data && data.trash
   const previousTrash = useRef(trash)
   const { search } = useLocation()
@@ -130,7 +67,7 @@ function TasksUnavailable({ filters }: { filters: ReturnType<typeof readFilters>
   </main>
 }
 
-function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loader>>, { trash: false }> }) {
+function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loadTasks>>, { trash: false }> }) {
   const drafts = useTaskDraftScope()
   const { filters } = data
   const params = useUrlParams()

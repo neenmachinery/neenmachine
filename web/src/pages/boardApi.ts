@@ -1,3 +1,4 @@
+import type { LoaderFunctionArgs } from 'react-router'
 import { parseElement, type CanonicalElement } from '../boardScene'
 
 type RecordValue = Record<string, unknown>
@@ -117,6 +118,11 @@ export const trashBoard = (board: string) => send(boardUrl(board), 'DELETE').the
 export const restoreBoard = (board: string) => send(`${trashUrl(board)}/restore`, 'POST').then(r => r.json()).then(summary)
 export const purgeBoard = (board: string) => send(trashUrl(board), 'DELETE')
 export const listTrash = (limit = 50, offset = 0, signal?: AbortSignal) => json(`/board/api/trash?limit=${limit}&offset=${offset}`, signal, v => { const r = obj(v); return { items: array(r.items, trashed), total: integer(r.total), offset: integer(r.offset) } })
+
+// The page size of the board list and the trash, and their route loaders (main.tsx runs them beside the page chunk).
+export const PAGE_SIZE = 50
+export const loadBoards = ({ request }: LoaderFunctionArgs) => listBoards(PAGE_SIZE, 0, request.signal)
+export const loadTrash = ({ request }: LoaderFunctionArgs) => listTrash(PAGE_SIZE, 0, request.signal)
 // A board moved to trash answers every per-board route with this code.
 export const isTrashed = (e: unknown) => e instanceof BoardFailure && e.code === 'board_trashed'
 export const renameBoard = (board: string, title: string) => json(boardUrl(board), undefined, summary, { title }, 'PATCH')

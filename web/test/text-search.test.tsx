@@ -3,7 +3,8 @@ import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { continueShelf } from '../src/pages/pageFilters'
-import { maxTextQuery, pageWrites, readPageLibrary, usePages, usePageState, useTextSearch, useUnsavedOpens } from '../src/pages/pagesQuery'
+import { readPageLibrary } from '../src/pages/pagesLibrary'
+import { maxTextQuery, pageWrites, usePages, usePageState, useTextSearch, useUnsavedOpens } from '../src/pages/pagesQuery'
 import { useGlobals } from './globals'
 
 // Just enough DOM for react-dom to mount a component that renders nothing.
