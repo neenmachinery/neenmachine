@@ -23,11 +23,13 @@ FONT_DIRS = (WEB / "src/assets/fonts", WEB / "kit/v2/fonts")
 STYLESHEETS = (WEB / "src/app.css", WEB / "kit/v2/nm-page.css")
 WEIGHTS = ("Regular", "Medium")
 
-# Latin-1, the UI punctuation, arrows, keyboard symbols, box drawing, shapes, and checks.
+# Latin-1, precomposed Latin Extended Additional, the UI punctuation, arrows, math
+# operators, keyboard symbols, box drawing, shapes, and checks. U+1E00-1EFF keeps a base
+# with stacked marks in the subset; U+2200-22FF covers math in page titles.
 FIRST_USE = (
-    "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, "
-    "U+2074, U+20AC, U+2122, U+2190-21FF, U+2212, U+2215, U+2318, U+2325, U+232B, U+238B, "
-    "U+23CE, U+2500-257F, U+25A0-25FF, U+2713-2717"
+    "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+1E00-1EFF, "
+    "U+2000-206F, U+2074, U+20AC, U+2122, U+2190-21FF, U+2200-22FF, U+2318, U+2325, U+232B, "
+    "U+238B, U+23CE, U+2500-257F, U+25A0-25FF, U+2713-2717"
 )
 # Combining marks are in both faces. The browser shapes a base and its marks with one face
 # only, so a mark must be in the face of its base: decomposed "e\u0301" in the subset,
@@ -70,6 +72,8 @@ def make_subset(full: pathlib.Path, out: pathlib.Path) -> None:
     options = subset.Options()
     options.layout_features = ["*"]
     options.flavor = "woff2"
+    # Keep the post table glyph names: without them (format 3) text anti-aliases differently.
+    options.glyph_names = True
     font = subset.load_font(str(full), options)
     subsetter = subset.Subsetter(options)
     subsetter.populate(unicodes=sorted(codepoints(SUBSET)))
