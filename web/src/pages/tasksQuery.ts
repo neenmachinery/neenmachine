@@ -2,7 +2,9 @@ import { isWriteRefusal, UnknownWrite } from '../api'
 import { focusManager, type InfiniteData, infiniteQueryOptions, keepPreviousData, mutationOptions, onlineManager, type Query, type QueryFilters, queryOptions, type QueryClient, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { FieldPatches } from '../fieldPatches'
-import { ApiError, type Arc, arcPath, type ChangePage, failure, get, isArc, isChangePage, isProject, isTicket, isTicketPage, type Project, projectPath, request, type Priority, type Status, type TaskChange, type Ticket, type TicketPage, type TicketSummary, ticketPath } from './tasksApi'
+import { data, type LoaderFunctionArgs } from 'react-router'
+import { ApiError, type Arc, arcPath, type ChangePage, type Doc, failure, get, isArc, isChangePage, isDoc, isPage, isProject, isTicket, isTicketPage, type Page, type Project, projectPath, query, request, type Priority, type Status, type TaskChange, type Ticket, type TicketPage, type TicketSummary, ticketPath } from './tasksApi'
+import { isTicketView, pageSize, readFilters, ticketListPath } from './tasksFilters'
 
 import { refreshViews } from './tasksViews'
 
@@ -841,4 +843,69 @@ export function useTaskChanges(start: number | null, dirty: (key: string) => boo
     // The first cursor only: later loader runs do not restart this tab's feed.
   }, [client])
   return { ...state, retry: () => feed.current?.poll() ?? Promise.resolve(), showUpdates: () => feed.current?.showUpdates() ?? Promise.resolve() }
+}
+
+// A list that cannot exist (docs without a project) or whose project is gone is null.
+async function orMissing<T>(load: Promise<T>, codes = ['project_not_found']): Promise<T | null> {
+  try {
+    return await load
+  } catch (error) {
+    if (error instanceof ApiError && codes.includes(error.code)) return null
+    throw error
+  }
+}
+
+// The /tasks route loader. main.tsx runs it beside the page chunk.
+export async function loadTasks(args: LoaderFunctionArgs) {
+  const filters = readFilters(new URL(args.request.url).searchParams)
+  try {
+    return await readTasks(args.request.signal, filters)
+  } catch (error) {
+    if (args.request.signal.aborted) throw error
+    // Keep service outages in the route's data region, not in the app error boundary.
+    if (error instanceof TypeError || (error instanceof ApiError && error.status >= 500)) return { filters, unavailable: true as const }
+    if (error instanceof ApiError) throw data(error.message, { status: error.status })
+    throw data('the tasks service sent a response this page cannot read.', { status: 500 })
+  }
+}
+
+async function readTasks(signal: AbortSignal, filters: ReturnType<typeof readFilters>) {
+  const { view, project, q } = filters
+  if (view === 'trash') return { filters, trash: true as const }
+  // The change feed's first cursor, read beside the loader's reads and before any ticket query of this page,
+  // once per page mount (a running feed keeps its own). The feed reads it itself if this fails.
+  const reading = feedRunning() ? null : get<ChangePage>('/changes', isChangePage, signal).then(({ next_cursor }) => next_cursor, () => null)
+  if (view === 'projects') {
+    const path = `/projects?${query({ q, archived: filters.archived ? 'all' : undefined, limit: String(pageSize) })}`
+    const list = await get<Page<Project>>(path, isPage(isProject), signal)
+    return { filters, trash: false as const, path, cursor: await reading, projects: [] as Project[], arcs: undefined as Arc[] | undefined, list }
+  }
+  const tickets = isTicketView(view)
+  const path = tickets
+    ? ticketListPath(filters)
+    : `${projectPath(project)}/docs?${query({ q, limit: String(pageSize) })}`
+  // Start the ticket page as soon as the initial change cursor is established (or at once when a feed
+  // already owns the cursor), in parallel with independent project and arc reads.
+  let cancelled = false
+  let cancelPreload: (() => void) | undefined
+  const startTickets = () => {
+    if (!cancelled && !signal.aborted) cancelPreload = preloadTicketList(path, signal)?.cancel
+  }
+  if (tickets) {
+    if (reading) void reading.then(startTickets)
+    else startTickets()
+  }
+  // shortcut: the project pickers load the first 500 projects; page them when there are more.
+  try {
+    const [projects, rows, arcs] = await Promise.all([
+      get<Page<Project>>('/projects?archived=all&limit=500', isPage(isProject), signal),
+      tickets || !project ? null : orMissing(get<Page<Doc>>(path, isPage(isDoc), signal)),
+      tickets && project ? orMissing(get<Page<Arc>>(`${projectPath(project)}/arcs?limit=${pageSize}`, isPage(isArc), signal)) : null,
+    ])
+    return { filters, trash: false as const, path, cursor: await reading, projects: projects.items, arcs: arcs?.items, list: rows }
+  } catch (error) {
+    cancelled = true
+    cancelPreload?.()
+    throw error
+  }
 }

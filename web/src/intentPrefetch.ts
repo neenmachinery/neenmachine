@@ -18,13 +18,20 @@ export function intentPrefetch(start: () => unknown) {
   }
 }
 
-export function lazyRoute<T>(importModule: () => Promise<T>) {
+function once<T>(importModule: () => Promise<T>) {
   let module: Promise<T> | undefined
-  const load = () => module ??= importModule().catch((error: unknown) => {
+  return () => module ??= importModule().catch((error: unknown) => {
     module = undefined
     throw error
   })
-  return { load, observe: intentPrefetch(load) }
+}
+
+// A route's page module, and its optional data module: the route's loader, without the page, so the router starts
+// the route's first read beside the page chunk instead of after it. Intent loads both, and never runs the loader.
+export function lazyRoute<T, D = never>(importModule: () => Promise<T>, importData?: () => Promise<D>) {
+  const load = once(importModule)
+  const data = importData && once(importData)
+  return { load, data, observe: intentPrefetch(() => Promise.all([load(), data?.()])) }
 }
 
 export function useIntent(observe?: ReturnType<typeof intentPrefetch>) {

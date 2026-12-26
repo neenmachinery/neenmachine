@@ -1,10 +1,11 @@
 import { MutationObserver, onlineManager, queryOptions, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient, type QueryFunctionContext } from '@tanstack/react-query'
 import { useMemo, useState, useSyncExternalStore } from 'react'
+import { type LoaderFunctionArgs, replace } from 'react-router'
 import { isWriteRefusal, UnknownWrite } from '../api'
 import { store, stored } from '../storage'
 import { ArtifactRefusal } from './artifactCommands'
 import { useArtifactsOnline } from './artifactsQuery'
-import { addNote, deleteNote, deleteVersion, listNotes, listPages, listVersions, publishPage, resolveNote, restoreVersion, revokePage, searchPages, setPageState, type NoteAnchor, type PageHit, type PageNote, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
+import { addNote, deleteNote, deleteVersion, listNotes, listPages, listVersions, pageLink, publishPage, resolveNote, restoreVersion, revokePage, searchPages, setPageState, type NoteAnchor, type PageHit, type PageNote, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
 
 // One pending or failed open attempt per page, scoped to the query client and independent of mutation-cache lifetime.
 type UnsavedOpen = { readonly at: string; readonly status: 'pending' | 'failed' }
@@ -128,6 +129,18 @@ export function useTextSearch(box: string, url: string): TextSearch {
   const state = searchState(length, !!query.data, failed, online)
   const retry = () => { setRetried(q); return query.refetch().finally(() => setRetried(undefined)) }
   return { state, length, hits: state === 'answer' ? query.data! : [], matchesPublished, retry, retrying: query.isFetching }
+}
+
+// The /pages route loader; main.tsx runs it beside the page chunk. Old links opened a page in a side panel with `?id=`;
+// the reader at /pages/:id is the only way to open one now. The old entry is replaced, so back from the reader does not
+// land on it and redirect again. Otherwise it starts the library's first read: a list that is cached, or that a page
+// already watches, keeps the library's own refetch rules.
+export function loadLibrary({ request }: LoaderFunctionArgs, client: QueryClient) {
+  const id = new URL(request.url).searchParams.get('id')
+  if (id) return replace(pageLink(id))
+  const library = client.getQueryCache().find({ queryKey: pages.queryKey, exact: true })
+  if (!library || (library.state.data === undefined && library.getObserversCount() === 0)) void client.prefetchQuery(pages)
+  return null
 }
 
 export const pagesOffline = 'offline. reconnect to publish, replace, or revoke a page.'

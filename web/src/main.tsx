@@ -2,7 +2,7 @@ import './app.css'
 import { focusManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { createBrowserRouter, type DataStrategyFunction, isRouteErrorResponse, Link, matchPath, Outlet, useLocation, useRouteError } from 'react-router'
+import { createBrowserRouter, type DataStrategyFunction, isRouteErrorResponse, type LoaderFunction, type LoaderFunctionArgs, Link, matchPath, Outlet, useLocation, useRouteError } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
 import { AppShell, Caps } from './AppShell'
 import { dashboardQuery } from './pages/dashboardQuery'
@@ -13,28 +13,31 @@ import { type Shape, SkeletonPage } from './Skeleton'
 import { shortcuts } from './shortcuts'
 import { buttonStyle, PageState, Note, watchInputKind } from './ui'
 
-type Page = { path: string; name: string; lazy: () => Promise<object>; shape?: Shape }
+// `data`: the route's loader in a module without the page, for a loader that reads; the router runs it beside the page
+// chunk. It gets the app's query client to start a page's first query there.
+type RouteData = (args: LoaderFunctionArgs, client: QueryClient) => unknown
+type Page = { path: string; name: string; lazy: () => Promise<object>; data?: () => Promise<RouteData>; shape?: Shape }
 
-// Each page module exports `Component` and an optional `loader`. `bin/nm new` appends here.
+// Each page module exports `Component` and an optional `loader` that does not read. `bin/nm new` appends here.
 const home: Page = { path: '/', name: 'home', shape: 'home', lazy: () => import('./pages/dashboard') }
 const pages: Page[] = [
   { path: '/activity', name: 'activity', lazy: () => import('./pages/activity') },
   { path: '/agent', name: 'agent', shape: 'chat', lazy: () => import('./pages/AgentMain') },
   { path: '/artifacts', name: 'artifacts', shape: 'finder', lazy: () => import('./pages/artifacts') },
-  { path: '/board', name: 'board', lazy: () => import('./pages/boards') },
+  { path: '/board', name: 'board', lazy: () => import('./pages/boards'), data: () => import('./pages/boardApi').then((module) => module.loadBoards) },
   { path: '/documents', name: 'documents', lazy: () => import('./pages/documents') },
   { path: '/health', name: 'machine health', lazy: () => import('./pages/machineHealth') },
   { path: '/media', name: 'media', lazy: () => import('./pages/media') },
-  { path: '/pages', name: 'pages', lazy: () => import('./pages/pages') },
+  { path: '/pages', name: 'pages', lazy: () => import('./pages/pages'), data: () => import('./pages/pagesQuery').then((module) => module.loadLibrary) },
   { path: '/relay', name: 'relay', shape: 'chat', lazy: () => import('./pages/relay') },
-  { path: '/tasks', name: 'tasks', shape: 'tasks', lazy: () => import('./pages/tasks') },
+  { path: '/tasks', name: 'tasks', shape: 'tasks', lazy: () => import('./pages/tasks'), data: () => import('./pages/tasksQuery').then((module) => module.loadTasks) },
   { path: '/timeline', name: 'timeline', lazy: () => import('./pages/timeline') },
 ]
 
 // Detail routes: pages that are not in the nav.
 const details: Page[] = [
   { path: '/artifacts/:id', name: 'artifacts', lazy: () => import('./pages/artifact') },
-  { path: '/board/trash', name: 'board trash', lazy: () => import('./pages/boardTrash') },
+  { path: '/board/trash', name: 'board trash', lazy: () => import('./pages/boardTrash'), data: () => import('./pages/boardApi').then((module) => module.loadTrash) },
   { path: '/board/:id', name: 'board', lazy: () => import('./pages/board') },
   { path: '/pages/:id', name: 'pages', lazy: () => import('./pages/pageReader') },
   { path: '/timeline/profile/:handle', name: 'timeline', lazy: () => import('./pages/timeline').then((module) => ({ Component: module.ProfileComponent })) },
@@ -44,8 +47,10 @@ const details: Page[] = [
 const destinations = [home, ...pages].map(register)
 const routes = [...destinations, ...details.map(register)]
 
-function register({ path, name, shape = 'list-detail', lazy }: Page) {
-  return { path, name, shape, ...lazyRoute(lazy) }
+function register({ path, name, shape = 'list-detail', lazy, data }: Page) {
+  const { load, data: loadData, observe } = lazyRoute(lazy, data)
+  const loader: LoaderFunction | undefined = loadData && (async (args) => (await loadData())(args, queryClient))
+  return { path, name, shape, load, loader, observe }
 }
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: true } } })
@@ -100,8 +105,8 @@ const router = createBrowserRouter([
   {
     Component: Layout,
     children: [
-      ...routes.map(({ path, name, shape, load }) => ({
-        id: path, path, lazy: load,
+      ...routes.map(({ path, name, shape, load, loader }) => ({
+        id: path, path, lazy: load, loader,
         HydrateFallback: function RouteSkeleton() {
           return <SkeletonPage name={name} shape={shape} search={useLocation().search} />
         },

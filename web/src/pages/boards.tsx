@@ -1,17 +1,15 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
-import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate } from 'react-router'
+import { Link, useLoaderData, useNavigate } from 'react-router'
 import { ListMore, ListRows } from '../ListDetail'
 import { actsOnOnePress } from '../onePress'
 import { Ago } from '../Time'
 import { buttonStyle, Button, Glyph, IconButton, NameField, ListRow, Note, PageHeader, StatusBadge } from '../ui'
-import { createBoard, listBoards, type BoardSummary } from './boardApi'
-import { boardTrashPath, moveBoardToTrash, PAGE_SIZE, usePages, useRowFocus } from './boardTrash'
-
-export const loader = ({ request }: LoaderFunctionArgs) => listBoards(PAGE_SIZE, 0, request.signal)
+import { createBoard, listBoards, type loadBoards, PAGE_SIZE, type BoardSummary } from './boardApi'
+import { boardTrashPath, moveBoardToTrash, usePages, useRowFocus } from './boardTrash'
 
 export function Component() {
   const navigate = useNavigate()
-  const pages = usePages(useLoaderData<typeof loader>(), (offset) => listBoards(PAGE_SIZE, offset))
+  const pages = usePages(useLoaderData<typeof loadBoards>(), (offset) => listBoards(PAGE_SIZE, offset))
   const [title, setTitle] = useState('')
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState('')

@@ -1,14 +1,13 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate } from 'react-router'
+import { Link, useLoaderData, useNavigate } from 'react-router'
 import { Dialog, openDialog } from '../Dialog'
 import { ListMore, ListRows } from '../ListDetail'
 import { focusLost, notice } from '../notice'
 import { actsOnOnePress, isSecondPress } from '../onePress'
 import { Ago } from '../Time'
 import { buttonStyle, Button, ContentHeader, Note, StatusBadge } from '../ui'
-import { BoardFailure, type BoardSummary, listTrash, purgeBoard, restoreBoard, type TrashedBoard, trashBoard } from './boardApi'
+import { BoardFailure, type BoardSummary, listTrash, type loadTrash, PAGE_SIZE, purgeBoard, restoreBoard, type TrashedBoard, trashBoard } from './boardApi'
 
-export const PAGE_SIZE = 50
 // Its own path, so the shell moves focus to its heading like any page change.
 export const boardTrashPath = '/board/trash'
 type Page<T> = { items: T[]; total: number; offset: number }
@@ -128,12 +127,10 @@ const purges = (iso: string) => {
   return days <= 0 ? 'purges today' : `purges in ${days} ${days === 1 ? 'day' : 'days'}`
 }
 
-export const loader = ({ request }: LoaderFunctionArgs) => listTrash(PAGE_SIZE, 0, request.signal)
-
 // /board/trash: boards moved to trash, newest first. Restore brings one back; delete permanently is final.
 export function Component() {
   const navigate = useNavigate()
-  const pages = usePages(useLoaderData<typeof loader>(), (offset) => listTrash(PAGE_SIZE, offset))
+  const pages = usePages(useLoaderData<typeof loadTrash>(), (offset) => listTrash(PAGE_SIZE, offset))
   const list = useRef<HTMLUListElement>(null)
   const close = useRef<HTMLAnchorElement>(null)
   const focus = useRowFocus(list, pages.items, () => close.current)
