@@ -399,6 +399,7 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
             "yolo": True,
             "anthropic": {"oauth_compat": True},
             "memory": {"auto": True, "model": memory_model},
+            "agents": {"explicit_finish": True},
         }
     dispatch = rules.split("# Relay node dispatch\n", 1)[1].split("\n# ", 1)[0]
     for term in (

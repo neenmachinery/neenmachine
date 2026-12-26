@@ -3,7 +3,7 @@ fresh review of its exact head. Merging stays outside the agent.
 
 ```
 approve IMP-n rR ─► begin()        pending -> approved, worker row (spawn_pending)
-runner idle slot ─► spawn_pending() child_run_spawn {worktree, operation_id}
+runner idle slot ─► spawn_pending() git fetch, then child_run_spawn {worktree, operation_id}
 replay rows      ─► capture()       structured completion: head_sha, verdict
 poll() >= 60 s   ─► reconcile()     GET the PR, the reviewer row per exact head,
                                     GET PR CI on that head, merged / closed facts
@@ -79,8 +79,11 @@ def _number(public_id: str) -> str:
     return match.group(1)
 
 
-def branch_name(public_id: str, revision: int) -> str:
-    return f"imp-{_number(public_id)}-r{revision}"
+def branch_name(public_id: str, revision: int, attempt: int = 1) -> str:
+    """The worker branch; a retry gets its own, since a failed attempt can
+    leave its branch behind in the repository."""
+    stem = f"imp-{_number(public_id)}-r{revision}"
+    return stem if attempt == 1 else f"{stem}-{attempt}"
 
 
 def operation_id(
@@ -149,8 +152,7 @@ _PUBLIC_TEXT = (
 )
 
 
-def render_worker_task(rev, public_id: str, revision: int) -> str:
-    branch = branch_name(public_id, revision)
+def render_worker_task(rev, public_id: str, revision: int, branch: str) -> str:
     return (
         f"task: implement one approved neenmachine change, proposal {public_id} "
         f"r{revision}.\n"
@@ -178,9 +180,15 @@ def render_worker_task(rev, public_id: str, revision: int) -> str:
 
 
 def render_reviewer_task(
-    rev, public_id: str, revision: int, *, head: str, pr_number: int, base_sha: str
+    rev,
+    public_id: str,
+    revision: int,
+    *,
+    branch: str,
+    head: str,
+    pr_number: int,
+    base_sha: str,
 ) -> str:
-    branch = branch_name(public_id, revision)
     return (
         f"task: fresh review of exact head {head} on branch {branch} (PR "
         f"#{pr_number}) of {CODE_REPO}, base {base_sha}. your cwd is a new "
@@ -230,12 +238,15 @@ def _task_for(db, child) -> str:
         (child["proposal_id"],),
     ).fetchone()["public_id"]
     if child["role"] == "worker":
-        return render_worker_task(rev, public_id, child["proposal_revision"])
+        return render_worker_task(
+            rev, public_id, child["proposal_revision"], child["branch"]
+        )
     worker = _latest_child(db, child["proposal_id"], child["proposal_revision"])
     return render_reviewer_task(
         rev,
         public_id,
         child["proposal_revision"],
+        branch=child["branch"],
         head=child["head_sha"],
         pr_number=child["pr_number"],
         base_sha=worker["base_sha"] if worker else "",
@@ -266,6 +277,10 @@ def _insert_child(
     pr_number: int | None = None,
 ) -> str:
     op = operation_id(public_id, revision, role, attempt, head)
+    if role == "worker":
+        branch = branch_name(public_id, revision, attempt)
+    else:
+        branch = _latest_child(db, pid, revision)["branch"]
     db.execute(
         """INSERT INTO improvement_code_children (
                operation_id, proposal_id, proposal_revision, role, attempt,
@@ -280,7 +295,7 @@ def _insert_child(
             attempt,
             head,
             pr_number,
-            branch_name(public_id, revision),
+            branch,
             worktree_name(public_id, revision, role, attempt, head),
             BASE_REF if role == "worker" else head,
             repository,
@@ -528,12 +543,10 @@ def begin(
                 pid=pid,
                 public_id=public_id,
                 revision=parsed_rev,
-                role=retry["role"],
+                role="worker",
                 attempt=retry["attempt"] + 1,
                 repository=repository,
                 now=now,
-                head=retry["head_sha"],
-                pr_number=retry["pr_number"],
             )
         return _receipt(
             public_id,
@@ -547,19 +560,16 @@ def begin(
 
 
 def _retry_child(db, pid: int, revision: int):
-    """The child a fresh approval starts again: a refused spawn, or a reviewer
-    whose run gave no usable verdict. None when only GitHub is re-read."""
+    """The worker a fresh approval starts again (its spawn was refused). None
+    when only GitHub is re-read: a reviewer is retried by the next GitHub
+    round, for the PR head it reads then (`_apply`), never for an old head."""
     child = db.execute(
         """SELECT * FROM improvement_code_children
            WHERE proposal_id=? AND proposal_revision=?
            ORDER BY updated_at DESC, rowid DESC LIMIT 1""",
         (pid, revision),
     ).fetchone()
-    if child is None:
-        return None
-    if child["state"] == "refused":
-        return child
-    if child["role"] == "reviewer" and child["state"] == "ended":
+    if child is not None and child["role"] == "worker" and child["state"] == "refused":
         return child
     return None
 
@@ -567,9 +577,55 @@ def _retry_child(db, pid: int, revision: int):
 # ---- spawn (runner idle slot) ------------------------------------------------
 
 
-def spawn_work() -> list[dict]:
+def _pending_repositories() -> set[str]:
+    """The repositories with a spawn to send, read without a write lock."""
+    with closing(connect("agent")) as db:
+        improvements._ensure_schema(db)
+        return {
+            row["repository"]
+            for row in db.execute(
+                """SELECT DISTINCT repository FROM improvement_code_children
+                   WHERE state IN ('spawn_pending', 'spawn_unknown')"""
+            )
+        }
+
+
+def fetch_base(repository: str) -> str | None:
+    """`git fetch origin` once (the public repository, no credential), then the
+    fetched `origin/main` SHA. None on any failure: the rows wait."""
+    try:
+        subprocess.run(
+            ["git", "-C", repository, "fetch", "--quiet", "origin"],
+            capture_output=True,
+            timeout=120,
+            check=True,
+        )
+        sha = subprocess.run(
+            [
+                "git",
+                "-C",
+                repository,
+                "rev-parse",
+                "--verify",
+                f"{BASE_REF}^{{commit}}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout.strip()
+    except OSError, subprocess.SubprocessError:
+        _LOG.warning("code flow fetch failed")
+        return None
+    return sha if _SHA.fullmatch(sha) else None
+
+
+def spawn_work(bases: dict[str, str]) -> list[dict]:
     """The pending spawn requests, each re-rendered and checked; a drifted or
-    failing render is refused here and never sent."""
+    failing render is refused here and never sent.
+
+    `bases` maps each repository to its just-fetched `origin/main` SHA. A
+    worker's base is pinned to it once, so a resend is the same request."""
     now = improvements._utc_now()
     requests = []
     with closing(connect("agent")) as db, transaction(db, write=True):
@@ -589,7 +645,17 @@ def spawn_work() -> list[dict]:
             except ImprovementError as exc:
                 _refuse(db, child, exc.code, now)
                 continue
-            worktree = {"name": child["worktree_name"], "base": child["base"]}
+            base = child["base"]
+            if base == BASE_REF:
+                if child["repository"] not in bases:
+                    continue  # not fetched this pass: the next idle pass
+                base = bases[child["repository"]]
+                db.execute(
+                    """UPDATE improvement_code_children SET base=?, updated_at=?
+                       WHERE operation_id=?""",
+                    (base, now, child["operation_id"]),
+                )
+            worktree = {"name": child["worktree_name"], "base": base}
             if child["role"] == "worker":
                 worktree["branch"] = child["branch"]
             worktree["repository"] = child["repository"]
@@ -650,8 +716,17 @@ async def spawn_pending(client, session: str) -> int:
     """
     from .zeta_client import Rejected
 
+    repositories = await asyncio.to_thread(_pending_repositories)
+    if not repositories:
+        return 0
+    bases = {}
+    for repository in sorted(repositories):
+        sha = await asyncio.to_thread(fetch_base, repository)
+        if sha is None:
+            return 0  # stale bases are not sent; the next idle pass fetches again
+        bases[repository] = sha
     sent = 0
-    for request in await asyncio.to_thread(spawn_work):
+    for request in await asyncio.to_thread(spawn_work, bases):
         operation = request["operation_id"]
         await asyncio.to_thread(_mark, operation, state="spawn_unknown")
         try:
@@ -682,8 +757,43 @@ async def spawn_pending(client, session: str) -> int:
         await asyncio.to_thread(
             _mark, operation, state="spawned", run_id=run_id, base_sha=base_sha
         )
+        if data["duplicate"]:
+            # The run may have ended before this binding; its completion row
+            # may already be behind the replay cursor.
+            try:
+                await _recover_completion(client, session, run_id)
+            except Rejected as exc:
+                _LOG.warning("code flow completion read failed: %s", exc.safe_code)
         sent += 1
     return sent
+
+
+# Newest history pages read to find the completion of a re-bound run.
+RECOVERY_PAGES = 20
+
+
+async def _recover_completion(client, session: str, run_id: str) -> bool:
+    """Capture the completion of `run_id` if it is in recent history."""
+    page = await client.call("session_history", session_id=session)
+    for _ in range(RECOVERY_PAGES):
+        rows = page.get("messages") if isinstance(page, dict) else None
+        found = [
+            data
+            for data in completions(rows if isinstance(rows, list) else [])
+            if data["child_instance_id"] == run_id
+        ]
+        if found:
+            return bool(await asyncio.to_thread(capture, found[-1:]))
+        before = page.get("next_before")
+        if type(before) is not int:
+            return False
+        page = await client.call(
+            "session_history",
+            session_id=session,
+            before=before,
+            history_validator=page.get("history_validator"),
+        )
+    return False
 
 
 # ---- completion capture (structured, never transcript text) -----------------
@@ -801,7 +911,8 @@ def _snapshot() -> list[dict]:
             facts = _facts(db, row["id"], row["revision"])
             # Blocked or needs_revision: only a recorded PR's merge or close matters.
             if row["state"] in ("approved", "review_ready") or facts["pr"]["number"]:
-                out.append({**dict(row), **facts})
+                branch = _latest_child(db, row["id"], row["revision"])["branch"]
+                out.append({**dict(row), **facts, "branch": branch})
         return out
 
 
@@ -836,7 +947,7 @@ def _facts(db, pid: int, revision: int) -> dict:
 
 def _read_github(github: GitHub, item: dict) -> dict:
     """GET the bound PR (by number once known, else by branch) and its CI."""
-    branch = branch_name(item["public_id"], item["revision"])
+    branch = item["branch"]
     if item["pr"]["number"] is None:
         listed = github.repo_json(
             CODE_REPO,
@@ -895,6 +1006,16 @@ def _accepted_verdict(child, head: str) -> str | None:
     ):
         return child["verdict"]
     return None
+
+
+def _approved_again(db, pid: int, revision: int) -> bool:
+    """The latest transition is an operator approval: a retry was asked for."""
+    latest = improvements._latest_transition(db, pid, revision)
+    return (
+        latest is not None
+        and latest["actor"] == "operator"
+        and latest["to_state"] == "approved"
+    )
 
 
 def _apply(item: dict, read: dict, *, at: datetime | None) -> bool:
@@ -1010,9 +1131,25 @@ def _apply(item: dict, read: dict, *, at: datetime | None) -> bool:
             return True
         if reviewer["state"] in ("spawn_pending", "spawn_unknown", "spawned"):
             return False
+        verdict = _accepted_verdict(reviewer, head)
+        if verdict is None and _approved_again(db, pid, revision):
+            # A fresh approval after a refused or failed review: review the
+            # head GitHub shows now (a moved head got attempt 1 above).
+            _insert_child(
+                db,
+                pid=pid,
+                public_id=public_id,
+                revision=revision,
+                role="reviewer",
+                attempt=reviewer["attempt"] + 1,
+                repository=worker["repository"],
+                now=now,
+                head=head,
+                pr_number=pr["number"],
+            )
+            return True
         if reviewer["state"] == "refused":
             return False  # already blocked by the refusal
-        verdict = _accepted_verdict(reviewer, head)
         if verdict is None:
             _block(db, pid, revision, state, "review_failed_to_run", now)
             return False
@@ -1091,7 +1228,7 @@ async def poll(
                 timeout = max(1.0, interval - (clock() - last))
             if spawns:
                 timeout = interval if timeout is None else min(timeout, interval)
-        except (GitHubError, ImprovementError, DatabaseBusy, sqlite3.Error) as exc:
+        except Exception as exc:  # noqa: BLE001 - one bad round never stops the poller
             _LOG.warning("code flow round failed: %s", type(exc).__name__)
             timeout = interval
         waiters = {

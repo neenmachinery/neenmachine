@@ -2,7 +2,7 @@
 name: nm-code-worker
 description: Host-started worker for one approved neenmachine code proposal. Implements the brief in its own new worktree, pushes its one branch, and opens one PR to main. Never merges.
 allow_delegation: false
-accepts_follow_ups: false
+accepts_follow_ups: true
 explicit_finish: true
 requires_cwd: true
 ---

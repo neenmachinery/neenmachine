@@ -14,10 +14,12 @@ import ast
 import asyncio
 import json
 import os
+import tomllib
 from contextlib import closing
 from pathlib import Path
 
 import pytest
+import yaml
 from nm_core.agent import (
     CHILD_RUN_SPAWN_REPOSITORY,
     CODE_AGENT_PROFILES,
@@ -40,6 +42,7 @@ from test_native_agent_main_thread import rows
 H1 = "a" * 40
 H2 = "b" * 40
 BASE = "c" * 40
+MAIN = "e" * 40  # origin/main after the pre-spawn fetch
 MERGE = "d" * 40
 REPO = "/checkouts/machine"
 BRIEF = "Show the queue length in the status line."
@@ -51,6 +54,13 @@ def _isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     improvements.initialize()
     monkeypatch.setattr(code_flow, "repository_root", lambda: REPO)
+    monkeypatch.setattr(
+        code_flow, "fetch_base", lambda repo: FETCHES.append(repo) or MAIN
+    )
+    FETCHES.clear()
+
+
+FETCHES: list[str] = []
 
 
 def credential(tmp_path, mode=0o600):
@@ -108,14 +118,20 @@ def proposal(public_id="IMP-001"):
 
 
 class FakeZeta:
-    """child_run_spawn only; replies by a queue of outcomes."""
+    """child_run_spawn replies by a queue of outcomes; session_history serves
+    `history` as one newest page."""
 
-    def __init__(self, *outcomes):
+    def __init__(self, *outcomes, history=()):
         self.calls = []
+        self.reads = []
         self.outcomes = list(outcomes)
+        self.history = list(history)
         self.runs = 0
 
     async def call(self, method, **params):
+        if method == "session_history":
+            self.reads.append(params)
+            return {"messages": self.history, "next_before": None}
         assert method == "child_run_spawn", method
         self.calls.append(params)
         outcome = self.outcomes.pop(0) if self.outcomes else "ok"
@@ -189,27 +205,29 @@ class FakeGitHub:
         ]
 
 
-def complete(run_id, *, status="completed", report="done", head=H1, verdict=None):
-    return code_flow.capture(
-        code_flow.completions(
-            [
-                {"id": "x", "role": "user"},
-                {
-                    "id": f"n-{run_id}",
-                    "role": "system",
-                    "notification": {
-                        "kind": "agent_completion",
-                        "child_instance_id": run_id,
-                        "status": status,
-                        "report_status": report,
-                        "summary": "PRIVATE SUMMARY TEXT",
-                        "head_sha": head,
-                        "verdict": verdict,
-                    },
-                },
-            ]
-        )
-    )
+def completion_rows(
+    run_id, *, status="completed", report="done", head=H1, verdict=None
+):
+    return [
+        {"id": "x", "role": "user"},
+        {
+            "id": f"n-{run_id}",
+            "role": "system",
+            "notification": {
+                "kind": "agent_completion",
+                "child_instance_id": run_id,
+                "status": status,
+                "report_status": report,
+                "summary": "PRIVATE SUMMARY TEXT",
+                "head_sha": head,
+                "verdict": verdict,
+            },
+        },
+    ]
+
+
+def complete(run_id, **fields):
+    return code_flow.capture(code_flow.completions(completion_rows(run_id, **fields)))
 
 
 async def approved_and_spawned(tmp_path, main, service):
@@ -348,19 +366,21 @@ def test_spawn_sends_exact_request_once_and_records_the_run(tmp_path):
         assert call["agent_type"] == "nm-code-worker"
         assert call["background"] is True
         assert call["operation_id"] == "nm265:IMP-001:r1:worker:1"
+        # The base is the origin/main SHA fetched just before the spawn.
         assert call["worktree"] == {
             "name": "imp-001-r1-worker-1",
-            "base": "origin/main",
+            "base": MAIN,
             "branch": "imp-001-r1",
             "repository": REPO,
         }
         assert "cwd" not in call
+        assert FETCHES == [REPO]
         [worker] = children()
         assert worker["state"] == "spawned" and worker["run_id"] == "run-1"
-        assert worker["base_sha"] == BASE
-        # Nothing left to send.
+        assert worker["base"] == MAIN and worker["base_sha"] == BASE
+        # Nothing left to send, and nothing pending means no fetch.
         assert await code_flow.spawn_pending(zeta, "root") == 0
-        assert len(zeta.calls) == 1
+        assert len(zeta.calls) == 1 and FETCHES == [REPO]
 
     run(check)
 
@@ -400,8 +420,48 @@ def test_refused_spawn_blocks_and_a_fresh_approval_retries_with_a_new_operation(
         assert reply["state"] == "approved"
         ops = [c["operation_id"] for c in children()]
         assert ops == ["nm265:IMP-001:r1:worker:1", "nm265:IMP-001:r1:worker:2"]
+        # Attempt 1 may have left its branch: the retry gets its own.
+        assert [c["branch"] for c in children()] == ["imp-001-r1", "imp-001-r1-2"]
         await code_flow.spawn_pending(zeta, "root")
         assert zeta.calls[-1]["operation_id"] == "nm265:IMP-001:r1:worker:2"
+        assert zeta.calls[-1]["worktree"]["branch"] == "imp-001-r1-2"
+        assert "imp-001-r1-2" in zeta.calls[-1]["task"]
+
+    run(check)
+
+
+def test_failed_fetch_leaves_the_spawn_pending_and_sends_nothing(tmp_path, monkeypatch):
+    async def check():
+        main, service, *_ = await setup()
+        credential(tmp_path)
+        seed()
+        await approve(main, service)
+        monkeypatch.setattr(code_flow, "fetch_base", lambda repo: None)
+        zeta = FakeZeta()
+        assert await code_flow.spawn_pending(zeta, "root") == 0
+        assert zeta.calls == []
+        [worker] = children()
+        assert worker["state"] == "spawn_pending" and worker["base"] == "origin/main"
+        assert proposal()["state"] == "approved"
+
+    run(check)
+
+
+def test_duplicate_spawn_of_an_ended_run_captures_its_completion(tmp_path):
+    async def check():
+        main, service, *_ = await setup()
+        credential(tmp_path)
+        seed()
+        await approve(main, service)
+        # The first send was lost; the run ended and its completion row passed
+        # the replay cursor before the retry bound the run id.
+        assert complete("run-1") == 0
+        zeta = FakeZeta("duplicate", history=completion_rows("run-1"))
+        assert await code_flow.spawn_pending(zeta, "root") == 1
+        [worker] = children()
+        assert worker["state"] == "ended" and worker["report_head_sha"] == H1
+        assert zeta.reads == [{"session_id": "root"}]
+        assert code_flow.reconcile(FakeGitHub()) is True  # reviewer queued
 
     run(check)
 
@@ -578,13 +638,33 @@ def test_verdict_counts_only_for_the_exact_head(tmp_path, verdict, head):
         assert detail["state"] == "blocked"
         assert detail["code"]["blocked_reason"] == "review_failed_to_run"
         assert detail["pr"]["review_verdict"] is None
-        # A fresh exact approval starts a new reviewer of the same head.
+        # A fresh exact approval: the next GitHub round reviews the same head.
         await approve(main, service, msg="ev-2")
+        assert code_flow.reconcile(FakeGitHub(ci={H1: "success"})) is True
         reviewers = [c for c in children() if c["role"] == "reviewer"]
         assert [r["operation_id"] for r in reviewers] == [
             f"nm265:IMP-001:r1:review:{H1}:1",
             f"nm265:IMP-001:r1:review:{H1}:2",
         ]
+
+    run(check)
+
+
+def test_review_retry_after_the_head_moved_reviews_only_the_new_head(tmp_path):
+    async def check():
+        main, service, *_ = await setup()
+        zeta, _ = await reviewed(tmp_path, main, service, verdict=None)
+        assert proposal()["code"]["blocked_reason"] == "review_failed_to_run"
+        await approve(main, service, msg="ev-2")
+        github = FakeGitHub([pull(7, H2)], ci={H2: "success"})
+        assert code_flow.reconcile(github) is True
+        reviewers = [c for c in children() if c["role"] == "reviewer"]
+        assert [r["operation_id"] for r in reviewers] == [
+            f"nm265:IMP-001:r1:review:{H1}:1",
+            f"nm265:IMP-001:r1:review:{H2}:1",
+        ]
+        await code_flow.spawn_pending(zeta, "root")
+        assert zeta.calls[-1]["worktree"]["base"] == H2
 
     run(check)
 
@@ -714,20 +794,69 @@ def test_poller_reads_github_at_most_once_per_interval_and_wakes_for_spawns(tmp_
     run(check)
 
 
+def test_poller_survives_an_unexpected_error(tmp_path, monkeypatch):
+    async def check():
+        calls = []
+
+        def boom():
+            calls.append(1)
+            raise RuntimeError("private text")
+
+        monkeypatch.setattr(code_flow, "_has_open_runs", boom)
+        stop, kick = asyncio.Event(), asyncio.Event()
+        task = asyncio.create_task(
+            code_flow.poll(stop, kick=kick, wake=lambda: None, ready=lambda: True)
+        )
+        for _ in range(3):
+            for _ in range(50):
+                await asyncio.sleep(0.01)
+                if len(calls) and not kick.is_set():
+                    break
+            kick.set()
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if len(calls) >= 2:
+                break
+        assert len(calls) >= 2 and not task.done()
+        stop.set()
+        await asyncio.wait_for(task, 5)
+
+    run(check)
+
+
 # ---- provisioning --------------------------------------------------------------
 
 
-def test_provisioned_profiles_finish_explicitly_and_reviewer_cannot_edit(monkeypatch):
+def _frontmatter(text: str) -> dict:
+    """The profile metadata as zeta's discovery reads it (`yaml.safe_load`)."""
+    lines = text.splitlines()
+    assert lines[0] == "---"
+    return yaml.safe_load("\n".join(lines[1 : lines.index("---", 1)]))
+
+
+def test_provisioned_profiles_can_call_finish(monkeypatch):
+    # zeta (pin 5c97a4e82) `agent/explicit_finish.py` `eligible()`: a native
+    # child gets the `finish` tool only when the home's `[agents]
+    # explicit_finish` is true AND its profile sets `explicit_finish` and
+    # `accepts_follow_ups`, and it runs in the background. Without `finish`
+    # a completion has no report_status, head_sha, or verdict.
     monkeypatch.setenv("NM_AGENT_PROVIDER", "claude")
     result = provision.settings(8107, storage_encryption=_Encryption())
-    worker, reviewer = (result[name] for name in CODE_AGENT_PROFILES)
-    for text, name in ((worker, "nm-code-worker"), (reviewer, "nm-code-reviewer")):
-        head = text.split("---")[1]
-        assert f"name: {name}" in head
-        assert "explicit_finish: true" in head
-        assert "allow_delegation: false" in head
-        assert "model:" not in head
-    assert "tools: [read, bash, fetch, skill, todo]" in reviewer
+    home = tomllib.loads(result["settings.toml"])
+    assert home.get("agents", {}).get("explicit_finish") is True
+    for path, name in zip(
+        CODE_AGENT_PROFILES, ("nm-code-worker", "nm-code-reviewer"), strict=True
+    ):
+        meta = _frontmatter(result[path])
+        assert meta["name"] == name
+        assert meta.get("explicit_finish") is True
+        assert meta.get("accepts_follow_ups") is True
+        assert meta.get("allow_delegation") is False
+        # No harness or model: a native child of the configured provider.
+        assert not {"harness", "model", "fallback_model"} & meta.keys()
+    # `finish` is a runtime tool zeta adds to the reviewer's narrowed list.
+    reviewer = _frontmatter(result[CODE_AGENT_PROFILES[1]])
+    assert reviewer["tools"] == ["read", "bash", "fetch", "skill", "todo"]
     assert set(CODE_AGENT_PROFILES) <= set(agent_zeta.CONFIG_FILES)
     assert code_flow.WORKER_AGENT == "nm-code-worker"
     assert code_flow.REVIEWER_AGENT == "nm-code-reviewer"

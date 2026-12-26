@@ -210,7 +210,9 @@ function ApprovalCommandBox({ command, onOpenThread }: { command: string; onOpen
 // NM-265 S5: the operator's confirmed rollback of an applied skill or role revision. It writes through its own
 // short-lived engine connection, so it works while the resident agent is broken. The confirm step replaces the button.
 // A rollback cannot be canceled once sent, so the confirm step stays (with `keep it` off and Escape ignored) until it settles.
-function RollbackBox({ id, revision, target, onDone }: { id: string; revision: number; target: string; onDone: () => void }) {
+function RollbackBox({ id, revision, target, onDone }: {
+  id: string; revision: number; target: string; onDone: (already: boolean) => void
+}) {
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -231,13 +233,21 @@ function RollbackBox({ id, revision, target, onDone }: { id: string; revision: n
     setBusy(true)
     setError('')
     try {
-      await rollbackImprovement(id, revision)
+      const receipt = await rollbackImprovement(id, revision)
       setConfirming(false)
-      onDone()
+      onDone(receipt.already_rolled_back === true)
     } catch (cause) {
-      setError(failure(cause, 'the rollback is not confirmed. refresh the proposal before trying again.'))
-      // WebKit does not focus a pressed button: keep focus in the confirm step so Escape still leaves it.
-      requestAnimationFrame(() => confirm.current?.focus({ preventScroll: true }))
+      const refused = failure(cause, '')
+      if (refused) {
+        setError(refused)
+        // WebKit does not focus a pressed button: keep focus in the confirm step so Escape still leaves it.
+        requestAnimationFrame(() => confirm.current?.focus({ preventScroll: true }))
+      } else {
+        // No answer (timeout or network): the outcome is unknown, so disarm instead of offering an instant retry.
+        setError('the rollback is not confirmed. refresh the proposal to see whether it ran.')
+        setConfirming(false)
+        requestAnimationFrame(() => start.current?.focus({ preventScroll: true }))
+      }
     } finally {
       inFlight.current = false
       setBusy(false)
@@ -363,7 +373,12 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
   const [notice, setNotice] = useState('')
   const noticeLine = useRef<HTMLParagraphElement>(null)
   useEffect(() => setNotice(''), [id])
-  useEffect(() => { if (notice) noticeLine.current?.focus({ preventScroll: true }) }, [notice])
+  // The notice is at the top of the scroll region: bring it into view (a phone shows the box far below it).
+  useEffect(() => {
+    if (!notice) return
+    noticeLine.current?.focus({ preventScroll: true })
+    noticeLine.current?.scrollIntoView({ block: 'nearest' })
+  }, [notice])
 
   const shown = value ?? (latest?.id === id ? latest : undefined)
   const refreshing = !value && !error && !!shown
@@ -512,7 +527,13 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
           {approvable.has(shown.state) && shown.approval_command && <ApprovalCommandBox command={shown.approval_command} onOpenThread={onOpenThread} />}
           {shown.state === 'applied' && shown.library?.rollback_command && <RollbackBox id={shown.id} revision={shown.revision}
             target={`${shown.target_kind} ${shown.target_name}`}
-            onDone={() => { setNotice(`rolled back. ${shown.target_kind} ${shown.target_name} is restored to its state before r${shown.revision}.`); reread() }} />}
+            onDone={(already) => {
+              const target = `${shown.target_kind} ${shown.target_name}`
+              setNotice(already
+                ? `already rolled back. ${target} is at its state before r${shown.revision}.`
+                : `rolled back. ${target} is restored to its state before r${shown.revision}.`)
+              reread()
+            }} />}
         </div>
 
         {shown.pr && <DetailSection title="pull request & checks">

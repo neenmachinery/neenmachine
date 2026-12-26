@@ -2,7 +2,7 @@
 name: nm-code-reviewer
 description: Host-started fresh reviewer of one exact head of a neenmachine code-proposal PR. Read-only; reports a verdict on that head. Never edits, comments, or merges.
 allow_delegation: false
-accepts_follow_ups: false
+accepts_follow_ups: true
 explicit_finish: true
 requires_cwd: true
 tools: [read, bash, fetch, skill, todo]

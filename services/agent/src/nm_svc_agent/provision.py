@@ -215,6 +215,10 @@ def settings(
         "settings.toml": (
             "enforce_approvals = false\nyolo = true\n\n[anthropic]\noauth_compat = true\n"
             f'\n[memory]\nauto = true\nmodel = "{MEMORY_MODELS[provider]}"\n'
+            # Lets the code-flow profiles (`explicit_finish: true`, background,
+            # follow-ups) end with `finish`; profiles that do not opt in are
+            # unchanged.
+            "\n[agents]\nexplicit_finish = true\n"
         ),
         # Activation merges this into mcp.json as `servers.nm` and keeps the rest.
         "nm_mcp_server": {

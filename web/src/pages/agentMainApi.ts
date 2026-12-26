@@ -602,7 +602,7 @@ export const readImprovementProposal = (
 
 // The operator's confirmed rollback of an applied skill or role proposal revision.
 export const rollbackImprovement = (id: string, revision: number) =>
-  post<{ state: string }>(`/improvements/proposals/${encodeURIComponent(id)}/rollback`, 200,
+  post<{ state: string; already_rolled_back?: boolean }>(`/improvements/proposals/${encodeURIComponent(id)}/rollback`, 200,
     (body) => body?.state === 'rolled_back', { revision, confirm: true }, { ms: 60_000 })
 
 export const readImprovementBatches = (

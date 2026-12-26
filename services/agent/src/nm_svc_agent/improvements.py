@@ -5337,7 +5337,7 @@ async def _run_rollback(claim, library, active_event, emit_activity, at):
             # Unreadable is not changed: nothing is known about the file yet.
             return reply(
                 _library_pre_write_outcome(exc).error_code,
-                "the library could not be read before the rollback; nothing was changed. retry the rollback.",
+                "the skill or role brief could not be read before the rollback; nothing was changed. retry the rollback.",
             )
         side, _rev = _library_side(claim.plan, item, after=False)
         if side != "before":
