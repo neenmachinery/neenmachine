@@ -1182,6 +1182,9 @@ async function replayArtifactFollowups(browser, browserName) {
     await focused(column)
     await page.keyboard.press('Space')
     await page.waitForURL((url) => url.pathname === '/artifacts/other')
+    // The router pushes the URL before React commits the new route in a transition, so the finder can still be on
+    // screen here. Wait for the detail view itself.
+    await page.locator('.artifact-name').waitFor()
     // 4a. Full preview h1 holds only the file name, with breadcrumbs in nav outside h1.
     const h1 = page.getByRole('heading', { level: 1 })
     assert.equal(await h1.count(), 1, `${browserName} artifact detail: expected one h1`)
