@@ -1,16 +1,14 @@
-import { createContext, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createContext, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { Link } from 'react-router'
 import { ResizeHandle } from './AppShell'
 import { Dialog } from './Dialog'
-import { lazyRoute } from './intentPrefetch'
+import { lazyRoute, useLazyModule } from './intentPrefetch'
 import { SkeletonBody } from './Skeleton'
 import { Button, composing, focusLanding, Glyph, holdsFocus, Icon, IconButton, iconButtonStyle, Note } from './ui'
 
 // The agent pages stay out of the entry chunk. Once loaded (or prefetched on the dock button's intent), the dock
 // renders them at once, so a prefetched open keeps its first-frame composer focus.
-type AgentPages = typeof import('./pages/AgentMain')
-let agentPages: AgentPages | undefined
-const agentMain = lazyRoute(() => import('./pages/AgentMain').then((module) => agentPages = module))
+const agentMain = lazyRoute(() => import('./pages/AgentMain'))
 export const prefetchAgentDock = agentMain.observe
 
 export const PreviewDockSlot = createContext<((node: HTMLDivElement | null) => void) | null>(null)
@@ -34,14 +32,7 @@ function tabbable(root: HTMLElement) {
 }
 
 function DockMain({ fieldRef, dockControls, opener }: { fieldRef: RefObject<HTMLTextAreaElement | null>; dockControls: ReactNode; opener: () => HTMLElement | null }) {
-  const [pages, setPages] = useState(agentPages)
-  const [failed, setFailed] = useState(false)
-  useEffect(() => {
-    if (pages || failed) return
-    let live = true
-    agentMain.load().then((module) => { if (live) setPages(module) }, () => { if (live) setFailed(true) })
-    return () => { live = false }
-  }, [pages, failed])
+  const { module: pages, failed, retry } = useLazyModule(agentMain.load)
   // A late load moves focus to the composer, as the open would have, unless the reader has moved on.
   const late = useRef(!pages)
   useLayoutEffect(() => {
@@ -58,7 +49,7 @@ function DockMain({ fieldRef, dockControls, opener }: { fieldRef: RefObject<HTML
       {dockControls}
     </header>
     {failed ? <Note className="mx-gutter" role="alert">cannot load the agent. check the connection, then retry.{' '}
-      <Button onClick={() => setFailed(false)}>retry</Button></Note>
+      <Button onClick={retry}>retry</Button></Note>
       : <SkeletonBody shape="chat" status="loading agent…" />}
   </section>
 }

@@ -1,17 +1,13 @@
 import { type KeyboardEvent, type RefObject, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
-import { buttonStyle, Button, composing, focusLanding, Glyph, IconButton, Menu, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
+import { buttonStyle, Button, composing, focusLanding, Glyph, IconButton, Menu, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
 import { Link, useNavigate } from 'react-router'
 import type { ReactNode } from 'react'
 import { useAgentPageContext } from '../AgentContextRef'
+import { useLazyModule } from '../intentPrefetch'
 import { actsOnOnePress } from '../onePress'
 import { useUrlParams } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
-import { AgentHistory } from './AgentHistory'
-import { AgentImprovements } from './AgentImprovements'
-import { AgentTools } from './AgentTools'
-import { AgentMemory } from './AgentMemory'
-import { AgentRequests } from './AgentRequests'
-import { AgentWatchers } from './AgentWatchers'
+import { loadPanels, type Panel, panelOf, panels } from './agentPanels'
 import { type BlockKind, readReasoning, readStep, type SearchHit, searchMain } from './agentMainApi'
 import { MainQueue } from './MainQueue'
 import { AgentTranscript, scrollColumn } from './AgentTranscript'
@@ -182,6 +178,14 @@ function Search({ query }: { query: string }) {
   </div></div>
 }
 
+function PanelView({ panel, onClose }: { panel: Panel; onClose: () => void }) {
+  const { module, failed, retry } = useLazyModule(loadPanels)
+  if (module) return <module.AgentPanel panel={panel} onClose={onClose} />
+  const label = panels.find((row) => row.panel === panel)!.label
+  return failed ? <div className={stateColumn}><Note role="alert">cannot load {label}. check the connection, then retry.{' '}
+    <Button onClick={retry}>retry</Button></Note></div> : <ThreadState message={`loading ${label}…`} />
+}
+
 // A held Enter or Space repeats its keydown; on a queue control each repeat would act on whatever has focus
 // next. Only a fresh key press acts there.
 function ignoreHeldKeys(event: KeyboardEvent) {
@@ -189,13 +193,7 @@ function ignoreHeldKeys(event: KeyboardEvent) {
     && event.target.closest('[data-event]')) event.preventDefault()
 }
 
-// The panels that replace the thread under the header, in header order. A wide header shows each as a link; a
-// narrower one folds them into one menu so the title keeps its line.
-type Panel = 'improvements' | 'requests' | 'watchers' | 'memory' | 'tools' | 'history'
-const panels: { panel: Panel; label: string }[] = [
-  { panel: 'improvements', label: 'improvements' }, { panel: 'requests', label: 'requests' },
-  { panel: 'watchers', label: 'watchers' }, { panel: 'memory', label: 'memory' },
-  { panel: 'tools', label: 'tools' }, { panel: 'history', label: 'legacy history' }]
+// A wide header shows each panel as a link; a narrower one folds them into one menu so the title keeps its line.
 // Wide enough for the title and subtitle with its ready badge on one line beside five panel links (requests,
 // watchers, memory, tools, legacy history) and a signed-in account usage pill.
 const useMedia = (media: string) => useSyncExternalStore((change) => {
@@ -218,8 +216,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const queueColumn = useMedia('(min-width: 1100px)') && !compact
   const params = useUrlParams()
   const navigate = useNavigate()
-  // `?history` wins over `?memory`, then `?watchers`, then `?tools`, then `?requests`, then `?improvements`.
-  const panel: Panel | null = compact ? null : (['history', 'memory', 'watchers', 'tools', 'requests', 'improvements'] as const).find((name) => params.has(name)) ?? null
+  const panel = compact ? null : panelOf(params)
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState(false)
   const openers = useRef(new Map<Panel, HTMLAnchorElement>())
@@ -239,6 +236,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const shown = status(thread)
   const q = query.trim().slice(0, 200)
   const conversation = !!thread.conversationId
+  useEffect(() => { if (!compact && conversation) loadPanels().catch(() => {}) }, [compact, conversation])
   const empty = conversation && !thread.messages.length && !thread.live.length && !thread.partial
   // Compact/phone views fold the queue into one summary row and keep its slot while loaded so the composer does not shift.
   const waiting = queue.filter((item) => item.event_id !== active?.event_id).length
@@ -270,9 +268,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
       </div>} />
       {!desktop && <div className="mt-1">{badge}</div>}
     </div></>}
-    {panel === 'history' ? <AgentHistory onClose={close} /> : panel === 'memory' ? <AgentMemory onClose={close} />
-      : panel === 'watchers' ? <AgentWatchers onClose={close} /> : panel === 'tools' ? <AgentTools onClose={close} />
-      : panel === 'requests' ? <AgentRequests onClose={close} /> : panel === 'improvements' ? <AgentImprovements onClose={close} /> : <>
+    {panel ? <PanelView panel={panel} onClose={close} /> : <>
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto_auto] [main_&]:min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(16rem,22rem)] [main_&]:min-[1100px]:grid-rows-[minmax(0,1fr)_auto]">
         <div className="flex min-h-0 min-w-0 flex-col">
           {q ? <Search query={q} /> : thread.loadError && !conversation

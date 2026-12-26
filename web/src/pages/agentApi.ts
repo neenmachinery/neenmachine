@@ -133,6 +133,31 @@ export function readAccounts(signal: AbortSignal) {
     && body.providers.every((row: any) => isProvider(row?.id)))
 }
 
+// The /agent loader starts the first accounts read beside the page chunk; the account control that mounts next takes it
+// instead of reading again. None starts while a control is mounted (it reads for itself), and an aborted navigation
+// drops its read.
+type Preloaded = { promise: Promise<Accounts>; abort: AbortController }
+let preloaded: Preloaded | undefined
+let holders = 0
+export function preloadAccounts(signal: AbortSignal) {
+  if (holders || preloaded || signal.aborted) return
+  const abort = new AbortController()
+  const entry: Preloaded = { promise: readAccounts(abort.signal), abort }
+  entry.promise.catch(() => {})
+  preloaded = entry
+  signal.addEventListener('abort', () => {
+    if (preloaded !== entry) return
+    preloaded = undefined
+    abort.abort()
+  }, { once: true })
+}
+export function holdAccounts() {
+  holders++
+  const hit = preloaded
+  preloaded = undefined
+  return { hit, release: () => { holders-- } }
+}
+
 export function changeAccount(action: 'switch' | 'logout' | 'usage/refresh', account?: string) {
   return write(`/accounts/${action}`, 200, (response) => readJson<{ accounts: Account[] }>(response,
     (body) => Array.isArray(body?.accounts) && body.accounts.every(isAccount)),
