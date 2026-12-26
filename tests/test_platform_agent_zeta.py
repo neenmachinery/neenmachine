@@ -415,7 +415,7 @@ def test_agent_login_uses_pinned_executable_and_private_environment(
     assert agent_zeta.login(tmp_path, data, provider, account) == 7
     env = {
         "HOME": str(data / "agent/home"),
-        "PATH": "/usr/bin:/bin",
+        "PATH": f"/opt/homebrew/bin:{Path.home() / '.bun' / 'bin'}:/usr/bin:/bin",
         "ZETA_HOME": str(data / "agent/zeta"),
         "ZETA_ACCOUNT_HOME": str(data / "agent/accounts"),
     }
@@ -449,7 +449,7 @@ def test_agent_relay_enroll_reads_token_in_zeta_at_the_gateway_origin(
     assert agent_zeta.relay_enroll(tmp_path, data, "nm-agent", gateway) == 0
     env = {
         "HOME": str(data / "agent/home"),
-        "PATH": "/usr/bin:/bin",
+        "PATH": f"/opt/homebrew/bin:{Path.home() / '.bun' / 'bin'}:/usr/bin:/bin",
         "ZETA_HOME": str(data / "agent/zeta"),
         "ZETA_ACCOUNT_HOME": str(data / "agent/accounts"),
     }

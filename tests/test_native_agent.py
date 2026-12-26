@@ -349,7 +349,7 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         "ZETA_HOME": "/scratch/data/agent/zeta",
         "ZETA_ACCOUNT_HOME": "/scratch/data/agent/accounts",
         "HOME": "/scratch/data/agent/home",
-        "PATH": "/usr/bin:/bin",
+        "PATH": f"/opt/homebrew/bin:{Path.home() / '.bun' / 'bin'}:/usr/bin:/bin",
     }
 
     def render(provider):

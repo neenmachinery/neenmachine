@@ -1,5 +1,7 @@
 """Native agent configuration shared by the platform and service."""
 
+from pathlib import Path
+
 ACCOUNT_PROVIDERS = {"claude": "anthropic", "codex": "codex"}
 
 
@@ -10,11 +12,12 @@ def socket_path(data):
 def zeta_environment(data):
     """The private environment of the hosted zeta: its own home and account
     store, never the operator's ~/.zeta."""
+    bun_bin = str(Path.home() / ".bun" / "bin")
     return {
         "ZETA_HOME": str(data / "agent" / "zeta"),
         "ZETA_ACCOUNT_HOME": str(data / "agent" / "accounts"),
         "HOME": str(data / "agent" / "home"),
-        "PATH": "/usr/bin:/bin",
+        "PATH": f"/opt/homebrew/bin:{bun_bin}:/usr/bin:/bin",
     }
 
 
