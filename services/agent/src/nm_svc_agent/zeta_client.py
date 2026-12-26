@@ -433,6 +433,10 @@ class MainThreadRunner:
     runner rechecks at that time or at the next local wake; it never holds an
     event that is already dispatching or running. `MainThread.claim_next`
     unconditionally joins consecutive same-chat iMessage texts at claim.
+
+    The optional `outbox_ready` is called with no arguments after `message()`
+    commits its outbox row, so the channel sends it now instead of at its next
+    tick.
     """
 
     def __init__(
@@ -444,10 +448,12 @@ class MainThreadRunner:
         revision=None,
         publish=None,
         hold=None,
+        outbox_ready=None,
         memory=None,
     ):
         self.thread = thread
         self._hold = hold
+        self._outbox_ready = outbox_ready
         self._hold_timer = None
         self.path = path
         self._memory = memory
@@ -699,6 +705,8 @@ class MainThreadRunner:
             if exc.code == "outcome_unknown":
                 return {"error": exc.code, "read_after": validated.read_after}
             return {"error": exc.code}
+        if self._outbox_ready is not None:
+            self._outbox_ready()
         return {"id": id, "attachments": len(files)}
 
     async def _reply_target(self, active, write):
