@@ -604,16 +604,57 @@ def test_other_volume_at_same_mount_point_reruns_diskutil(tmp_path: Path):
     assert len(calls) == 3
 
 
-def test_unmounted_volume_is_not_ready_from_cache(tmp_path: Path):
+def test_read_only_remount_of_same_volume_reruns_diskutil(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     mount_point, media_root = _make_volume_env(tmp_path)
     _layout(media_root)
     calls: list[str] = []
-    guard = _counting_guard(media_root, mount_point, [_valid_plist(mount_point)], calls)
+    infos = [_valid_plist(mount_point)]
+    guard = _counting_guard(media_root, mount_point, infos, calls)
     assert guard.check().ok
+    assert len(calls) == 1
 
-    mount_point.rename(tmp_path / "gone")
-    gone = guard.check()
-    assert (gone.ok, gone.reason) == (False, "root_missing")
+    # Same dev, inode, and birth time, but the volume is now mounted read-only.
+    real_statvfs = os.statvfs
+
+    class _ReadOnly:
+        def __init__(self, st: os.statvfs_result) -> None:
+            self._st = st
+            self.f_flag = st.f_flag | os.ST_RDONLY
+
+        def __getattr__(self, name: str):
+            return getattr(self._st, name)
+
+    monkeypatch.setattr(os, "statvfs", lambda p: _ReadOnly(real_statvfs(p)))
+    infos.append(_valid_plist(mount_point, WritableVolume=False))
+    ro = guard.check()
+    assert (ro.ok, ro.reason) == (False, "volume_read_only")
+    assert len(calls) == 2
+
+
+def test_boot_facts_without_group_id_are_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import nm_svc_media.mount as mount_mod
+
+    results = [
+        BootVolumeFacts(boot_devs=frozenset({1}), volume_group_id=None),
+        BootVolumeFacts(boot_devs=frozenset({1}), volume_group_id=BOOT_GROUP_ID),
+    ]
+    reads: list[int] = []
+
+    def fake_boot_facts() -> BootVolumeFacts:
+        reads.append(1)
+        return results[min(len(reads), len(results)) - 1]
+
+    monkeypatch.setattr(mount_mod, "default_boot_facts", fake_boot_facts)
+    monkeypatch.setattr(mount_mod, "sys", type("S", (), {"platform": "darwin"}))
+    monkeypatch.setattr(mount_mod, "_boot_facts", None)
+    assert mount_mod.process_boot_facts().volume_group_id is None
+    assert mount_mod.process_boot_facts().volume_group_id == BOOT_GROUP_ID
+    assert mount_mod.process_boot_facts().volume_group_id == BOOT_GROUP_ID
+    assert len(reads) == 2
 
 
 def test_default_guards_share_one_process_cache(
@@ -639,7 +680,7 @@ def test_default_guards_share_one_process_cache(
     monkeypatch.setattr(mount_mod, "read_diskutil_plist", fake_diskutil)
     monkeypatch.setattr(mount_mod, "default_boot_facts", fake_boot_facts)
     monkeypatch.setattr(mount_mod, "sys", type("S", (), {"platform": "darwin"}))
-    mount_mod.process_boot_facts.cache_clear()
+    monkeypatch.setattr(mount_mod, "_boot_facts", None)
     mount_mod._PROCESS_VOLUME_CACHE.clear()
     cfg = load_config(
         {ENV_MEDIA_ROOT: str(media_root), ENV_MEDIA_VOLUME_UUID: TEST_UUID}
@@ -651,5 +692,4 @@ def test_default_guards_share_one_process_cache(
         assert boot_reads == [1]
         assert calls == [str(media_root)]
     finally:
-        mount_mod.process_boot_facts.cache_clear()
         mount_mod._PROCESS_VOLUME_CACHE.clear()

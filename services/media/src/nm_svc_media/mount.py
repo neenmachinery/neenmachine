@@ -20,7 +20,6 @@ import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Self
 from xml.parsers.expat import ExpatError
@@ -162,23 +161,47 @@ def default_boot_facts(
     return BootVolumeFacts(boot_devs=frozenset(devs), volume_group_id=group_id)
 
 
-@cache
+_boot_facts_lock = threading.Lock()
+_boot_facts: BootVolumeFacts | None = None
+
+
 def process_boot_facts() -> BootVolumeFacts:
-    """Host boot volume facts, read once per process (they do not change while running)."""
-    return default_boot_facts()
+    """Host boot volume facts, read once per process (they do not change while running).
+
+    A macOS read without the boot volume group id is a failed read: it is not kept,
+    so the next call reads again.
+    """
+    global _boot_facts
+    with _boot_facts_lock:
+        if _boot_facts is not None:
+            return _boot_facts
+    facts = default_boot_facts()
+    if sys.platform != "darwin" or facts.volume_group_id is not None:
+        with _boot_facts_lock:
+            _boot_facts = facts
+    return facts
 
 
 @dataclass(frozen=True, slots=True)
 class _MountIdentity:
-    """Cheap `lstat` identity of a verified mount point (a remount or other drive differs)."""
+    """Cheap identity of a verified mount point (a remount or other drive differs).
+
+    `read_only` is the live `statvfs` read-only bit, so a read-only remount of the
+    same volume is a miss; `None` (statvfs failed) never matches.
+    """
 
     dev: int
     ino: int
     birthtime: float | None
+    read_only: bool | None
 
     @classmethod
-    def of(cls, st: os.stat_result) -> _MountIdentity:
-        return cls(st.st_dev, st.st_ino, getattr(st, "st_birthtime", None))
+    def of(cls, path: PurePosixPath, st: os.stat_result) -> _MountIdentity:
+        try:
+            read_only: bool | None = bool(os.statvfs(str(path)).f_flag & os.ST_RDONLY)
+        except OSError:
+            read_only = None
+        return cls(st.st_dev, st.st_ino, getattr(st, "st_birthtime", None), read_only)
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,7 +217,7 @@ class VolumeInfoCache:
     """Last diskutil info that validated, reused while the volume identity is unchanged.
 
     A hit needs the same root path, the same root `st_dev`, and the same mount-point
-    `st_dev`, inode, and birth time. Any change (unmount, remount, other drive) is a
+    `st_dev`, inode, birth time, and live read-only bit. Any change (unmount, remount, other drive) is a
     miss, so diskutil runs again. A hit only skips the diskutil call: every
     validation still runs on the cached info with fresh `lstat` results.
     """
@@ -212,7 +235,8 @@ class VolumeInfoCache:
             mount_stat = os.lstat(str(entry.mount_point))
         except OSError:
             return None
-        if _MountIdentity.of(mount_stat) != entry.mount_identity:
+        identity = _MountIdentity.of(entry.mount_point, mount_stat)
+        if identity.read_only is None or identity != entry.mount_identity:
             return None
         return entry.info
 
@@ -228,7 +252,7 @@ class VolumeInfoCache:
             root=root,
             root_dev=root_dev,
             mount_point=mount_point,
-            mount_identity=_MountIdentity.of(mount_stat),
+            mount_identity=_MountIdentity.of(mount_point, mount_stat),
             info=info,
         )
         with self._lock:
