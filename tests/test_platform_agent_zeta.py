@@ -201,6 +201,32 @@ def test_ready_reports_helper_failure(tmp_path, monkeypatch, script, reason):
         pytest.fail("accepted a broken probe helper response")
 
 
+def test_settings_helper_prints_stderr_tail_on_success(tmp_path, monkeypatch, capsys):
+    popen = subprocess.Popen
+    payload = {
+        "settings.toml": "settings",
+        "nm_mcp_server": {"url": "managed"},
+        "AGENTS.md": "rules",
+    }
+
+    def fake_helper(args, **kwargs):
+        assert args[4:] == ["settings", "8100"]
+        script = (
+            "import sys; "
+            "sys.stderr.write('relay node dispatch dormant: sender_conflict\\n'); "
+            "sys.stderr.flush(); "
+            f"print({json.dumps(payload)!r})"
+        )
+        return popen([sys.executable, "-I", "-c", script], **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", fake_helper)
+    result = agent_zeta._service(tmp_path, "settings", "8100", timeout=5)
+    assert result == payload
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "agent: relay node dispatch dormant: sender_conflict\n"
+
+
 def test_platform_does_not_import_service_packages():
     source = Path(agent_zeta.__file__).resolve().parents[1]
     for path in source.rglob("*.py"):
