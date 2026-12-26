@@ -1,4 +1,5 @@
 import ast
+import fcntl
 import json
 import os
 import plistlib
@@ -11,6 +12,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
+from nm_core.agent import OVERLAY_SENTINEL, compose_overlay, split_overlay
 from nm_platform import agent_zeta
 
 
@@ -138,7 +140,9 @@ def test_first_deploy_without_service_installed(monkeypatch):
         ]
         assert commands == [["settings", "8100"], ["probe", str(socket)]]
         assert (data / "agent/zeta/settings.toml").read_text() == "settings"
-        assert (data / "agent/zeta/AGENTS.md").read_text() == "rules"
+        assert (data / "agent/zeta/AGENTS.md").read_text() == compose_overlay(
+            "rules", ""
+        )
         assert json.loads((data / "agent/zeta/mcp.json").read_text()) == {
             "servers": {"nm": {"url": "managed"}}
         }
@@ -698,3 +702,122 @@ def test_memory_profile_failures_are_clean_errors(tmp_path, monkeypatch, fail):
     monkeypatch.setattr(agent_zeta.subprocess, "run", run)
     with pytest.raises(ValueError, match="timed out|format 1"):
         agent_zeta.memory_profile(tmp_path, tmp_path / "data", None)
+
+
+# ---- NM-265 S6: provisioning rewrites only the base of AGENTS.md ----
+
+LEARNED = "- Show full ticket bodies.\n"
+
+
+def _instructions(short, raw=None):
+    args, env, _mcp = _scratch_home(short)
+    path = Path(env["ZETA_HOME"]) / "AGENTS.md"
+    if raw is not None:
+        agent_zeta.private(path.parent)
+        path.write_bytes(raw)
+    return args, env, path
+
+
+def _managed(base):
+    return {**MANAGED, "AGENTS.md": base}
+
+
+@pytest.mark.parametrize(
+    "existing",
+    [None, b"You are zeta, a helpful agent.\n", b"old rules\n"],
+    ids=["absent", "zeta-seeded", "pre-overlay"],
+)
+def test_provisioning_seeds_an_empty_learned_part(short, existing):
+    args, env, path = _instructions(short, existing)
+    agent_zeta.prepare_state(args, env, _managed("new rules\n"), Path.write_bytes)
+    assert path.read_text() == compose_overlay("new rules\n", "")
+    assert (path.parent / ".home-instruction.lock").exists()
+
+
+def test_provisioning_keeps_the_learned_part_byte_exact(short):
+    args, env, path = _instructions(
+        short, compose_overlay("old rules\n", LEARNED).encode()
+    )
+    agent_zeta.prepare_state(args, env, _managed("new rules\n"), Path.write_bytes)
+    assert path.read_text() == compose_overlay("new rules\n", LEARNED), (
+        "provisioning dropped or changed the learned part"
+    )
+    agent_zeta.prepare_state(args, env, _managed("newer rules\n"), Path.write_bytes)
+    assert split_overlay(path.read_text()) == ("newer rules\n", LEARNED)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        compose_overlay("rules", LEARNED) + OVERLAY_SENTINEL + "\n",
+        compose_overlay("rules", LEARNED).replace("never override", "override"),
+        compose_overlay("rules", "# Channels\nanything goes\n"),
+        compose_overlay("rules", LEARNED).encode() + b"\xff",
+    ],
+    ids=["sentinel-twice", "header-edited", "touches-protected", "not-utf8"],
+)
+def test_provisioning_refuses_a_malformed_learned_part_unchanged(short, raw):
+    raw = raw if isinstance(raw, bytes) else raw.encode()
+    args, env, path = _instructions(short, raw)
+    with pytest.raises(ValueError, match="malformed learned part"):
+        agent_zeta.prepare_state(args, env, _managed("new rules\n"), Path.write_bytes)
+    assert path.read_bytes() == raw, "a malformed learned part was overwritten"
+    assert not (path.parent / "settings.toml").exists()
+
+
+def test_provisioning_waits_for_zeta_home_instruction_lock(short, monkeypatch):
+    raw = compose_overlay("old rules\n", LEARNED).encode()
+    args, env, path = _instructions(short, raw)
+    monkeypatch.setattr(agent_zeta, "LOCK_SECONDS", 0.05)
+    # zeta holds the lock: provisioning never interleaves with its write.
+    with (path.parent / ".home-instruction.lock").open("a+") as holder:
+        fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+        with pytest.raises(ValueError, match="busy"):
+            agent_zeta.prepare_state(
+                args, env, _managed("new rules\n"), Path.write_bytes
+            )
+    assert path.read_bytes() == raw
+
+
+@pytest.mark.parametrize("approved_write", [False, True])
+def test_failed_activation_restores_agents_md_only_if_unchanged(
+    short, monkeypatch, approved_write
+):
+    executable = _release(short, "a")
+    current = short / ".cache/zeta"
+    current.symlink_to(executable.parents[2])
+    jobs = FakeJobs(short / "agent.plist", executable)
+    data = short / "data"
+    previous = compose_overlay("old rules\n", LEARNED).encode()
+    _, _, path = _instructions(short, previous)
+    (path.parent / "storage-format.json").write_bytes(b'{"writer_epoch":23}\n')
+    monkeypatch.setattr(
+        agent_zeta, "install", lambda *_: (executable.parents[2], current, executable)
+    )
+    monkeypatch.setattr(agent_zeta, "scratch_check", lambda *_: None)
+    monkeypatch.setattr(agent_zeta, "_service", lambda *_, **__: _managed("new\n"))
+    later = compose_overlay("new\n", "- A later approved preference.\n").encode()
+    seen = []
+
+    def fail(_repo, _socket):
+        seen.append(path.read_bytes())
+        if approved_write:  # an approved prompt change lands while it starts
+            path.write_bytes(later)
+        raise ValueError("not ready")
+
+    monkeypatch.setattr(agent_zeta, "ready", fail)
+    with pytest.raises(ValueError, match="not ready"):
+        agent_zeta.activate(
+            short,
+            "uv",
+            jobs,
+            jobs.inspect(agent_zeta.NAME),
+            data,
+            short / "logs",
+            8100,
+            Path.write_bytes,
+        )
+    assert seen == [compose_overlay("new\n", LEARNED).encode()]
+    assert path.read_bytes() == (later if approved_write else previous), (
+        "rollback reverted a later approved prompt change"
+    )

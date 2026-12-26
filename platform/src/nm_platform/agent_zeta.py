@@ -17,8 +17,13 @@ from tempfile import TemporaryDirectory
 
 from nm_core.agent import (
     ACCOUNT_PROVIDERS,
+    OVERLAY_SENTINEL,
+    OverlayError,
+    check_learned,
+    compose_overlay,
     mcp_env_path,
     socket_path,
+    split_overlay,
     workspace_path,
     zeta_environment,
 )
@@ -29,8 +34,10 @@ from .render import agent_plist
 NAME = "agent-zeta"
 REMOTE = "https://github.com/hwang2409/zeta"
 SHA = re.compile(r"[0-9a-f]{40}")
-# Provisioning owns these home files whole; in mcp.json it owns only `servers.nm`.
-CONFIG_FILES = ("settings.toml", "AGENTS.md")
+# Provisioning owns these home files whole; in mcp.json it owns only `servers.nm`,
+# and in AGENTS.md only the base before the learned part (NM-265 S6).
+CONFIG_FILES = ("settings.toml",)
+INSTRUCTIONS_FILE = "AGENTS.md"
 MCP_FILE = "mcp.json"
 
 
@@ -116,8 +123,11 @@ def _service(repo, step, value, *, timeout):
     else:
         valid = (
             isinstance(result, dict)
-            and result.keys() == {*CONFIG_FILES, "nm_mcp_server"}
-            and all(isinstance(result[name], str) for name in CONFIG_FILES)
+            and result.keys() == {*CONFIG_FILES, INSTRUCTIONS_FILE, "nm_mcp_server"}
+            and all(
+                isinstance(result[name], str)
+                for name in (*CONFIG_FILES, INSTRUCTIONS_FILE)
+            )
             and isinstance(result["nm_mcp_server"], dict)
         )
     if not valid:
@@ -355,10 +365,11 @@ def launch(executable, data, provider, model):
 
 
 def prepare_state(args, env, settings, replace):
-    """Write the managed home files; (mcp.json before, mcp.json written).
+    """Write the managed home files; ((mcp.json), (AGENTS.md)) as
+    (before, written) pairs.
 
-    Both mcp.json values are read and written under zeta's lock, so a failed
-    activation can restore only its own write (restore_mcp).
+    mcp.json and AGENTS.md are each read and written under zeta's own lock for
+    that file, so a failed activation can restore only its own write (restore).
     """
     for path in [
         args[3],
@@ -370,48 +381,95 @@ def prepare_state(args, env, settings, replace):
         path = Path(path)
         private(path.parent if path == Path(args[3]) else path)
     home = Path(env["ZETA_HOME"])
-    with _mcp_lock(home):
+    with _zeta_lock(home, MCP_LOCK):
         mcp = _merge_mcp(home / MCP_FILE, settings["nm_mcp_server"], replace)
+    try:
+        with _zeta_lock(home, INSTRUCTIONS_LOCK):
+            instructions = _merge_instructions(
+                home / INSTRUCTIONS_FILE, settings[INSTRUCTIONS_FILE], replace
+            )
+    except OSError, ValueError:
+        restore(home, MCP_FILE, MCP_LOCK, mcp, replace)
+        raise
+    written = (mcp, instructions)
     try:
         for name in CONFIG_FILES:
             replace(home / name, settings[name].encode())
     except OSError:
-        restore_mcp(home, mcp, replace)
+        restore_written(home, written, replace)
         raise
-    return mcp
+    return written
 
 
-def restore_mcp(home, mcp, replace):
-    """Put back mcp.json as it was, unless someone wrote it after provisioning."""
-    before, written = mcp
-    path = home / MCP_FILE
+def restore_written(home, written, replace):
+    mcp, instructions = written
+    restore(home, MCP_FILE, MCP_LOCK, mcp, replace)
+    restore(home, INSTRUCTIONS_FILE, INSTRUCTIONS_LOCK, instructions, replace)
+
+
+def restore(home, name, lock, pair, replace):
+    """Put back a merged file as it was, unless someone wrote it after
+    provisioning (zeta's tools view, or an approved prompt change)."""
+    before, written = pair
+    path = home / name
     try:
-        with _mcp_lock(home):
+        with _zeta_lock(home, lock):
             current = path.read_bytes() if path.exists() else None
             if current != written:
-                print("agent: kept mcp.json, changed after provisioning wrote it")
+                print(f"agent: kept {name}, changed after provisioning wrote it")
             elif before is None:
                 path.unlink()
             else:
                 replace(path, before)
     except ValueError:
-        print("agent: kept mcp.json, zeta was writing it")
+        print(f"agent: kept {name}, zeta was writing it")
+
+
+# zeta takes these exclusive flocks for every write of mcp.json (MCP
+# management) and of AGENTS.md (home instructions).
+MCP_LOCK = f".{MCP_FILE}.lock"
+INSTRUCTIONS_LOCK = ".home-instruction.lock"
+LOCK_SECONDS = 5
 
 
 @contextmanager
-def _mcp_lock(home):
-    # zeta's MCP management takes this exclusive flock for every mcp.json write.
-    with (home / f".{MCP_FILE}.lock").open("a+") as handle:
-        deadline = time.monotonic() + 5
+def _zeta_lock(home, lock):
+    with (home / lock).open("a+") as handle:
+        deadline = time.monotonic() + LOCK_SECONDS
         while True:
             try:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    raise ValueError("zeta mcp.json is busy; retry") from None
+                    raise ValueError(f"zeta {lock[1:-5]} is busy; retry") from None
                 time.sleep(0.01)
         yield
+
+
+def _merge_instructions(path, base, replace):
+    """Write the new base with the live learned part byte-exact; (before, written).
+
+    A file without the sentinel (zeta's seeded identity, or a release before
+    the learned part) has no learned part. A malformed or tampered learned
+    part refuses: it is never dropped silently, and never kept unchecked.
+    """
+    current = path.read_bytes() if path.exists() else None
+    learned = ""
+    if current is not None:
+        try:
+            text = current.decode("utf-8")
+            if OVERLAY_SENTINEL in text:
+                learned = split_overlay(text)[1]
+                check_learned(learned)
+        except UnicodeDecodeError, OverlayError:
+            raise ValueError(
+                "zeta AGENTS.md has a malformed learned part; roll back the "
+                "prompt change in /agent or fix the file, then retry"
+            ) from None
+    written = compose_overlay(base, learned).encode()
+    replace(path, written)
+    return current, written
 
 
 def _merge_mcp(path, server, replace):
@@ -592,15 +650,17 @@ def _activate_job(
     if not agent.exists():
         private(agent)
     home = private(Path(env["ZETA_HOME"]))
-    if any((home / p).is_symlink() for p in (*CONFIG_FILES, MCP_FILE)):
+    if any(
+        (home / p).is_symlink() for p in (*CONFIG_FILES, INSTRUCTIONS_FILE, MCP_FILE)
+    ):
         raise ValueError("zeta config files must not be symlinks")
     files = [home / name for name in CONFIG_FILES]
     saved = {p: p.read_bytes() if p.exists() else None for p in files}
-    mcp = None
+    written = None
     try:
         # A shared or malformed secret file fails here, not in a restart loop.
         mcp_env.read(mcp_env_path(data))
-        mcp = prepare_state(args, env, settings, replace)
+        written = prepare_state(args, env, settings, replace)
         content = agent_plist(NAME, [*_loader(repo, data), *args], repo, logs, env)
         jobs.up(NAME, path, state, content)
         ready(repo, Path(args[3]))
@@ -610,8 +670,8 @@ def _activate_job(
                 p.unlink(missing_ok=True)
             else:
                 replace(p, contents)
-        if mcp is not None:
-            restore_mcp(home, mcp, replace)
+        if written is not None:
+            restore_written(home, written, replace)
         failed_state = jobs.inspect(NAME)[1]
         # A previous release may not support this home's writer epoch.
         if (
