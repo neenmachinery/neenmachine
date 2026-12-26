@@ -86,19 +86,20 @@ def test_generic_mcp_tools_describe_and_fail_closed(mcp, monkeypatch):
         ]
         message, *generic = definitions
         size = len(json.dumps(generic))
-        assert size < 3200 and (size + 3) // 4 <= 800
+        assert size < 3300 and (size + 3) // 4 <= 825
         assert len(json.dumps(message)) < 1200
         query, write, describe = [
             entry["inputSchema"]["properties"] for entry in generic
         ]
         reads, writes = query["resource"]["enum"], write["action"]["enum"]
-        assert len(reads) == 36 and len(writes) == 29
+        assert len(reads) == 36 and len(writes) == 30
         assert "improvement.review" in reads
         assert {
             "reply.react",
             "improvement.record",
             "improvement.propose",
             "improvement.approve",
+            "improvement.rollback",
         } <= set(writes)
         assert {
             "documents.list",

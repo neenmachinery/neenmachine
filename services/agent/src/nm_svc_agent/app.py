@@ -43,6 +43,8 @@ async def lifespan(app):
     )
     app.state.main_thread = service
     app.state.memory = service.runner.memory
+    # Short-lived controllers: the direct web rollback needs no healthy resident.
+    app.state.library = service.runner.library
     app.state.requests = Requests(socket_path(data_dir()))
     app.state.mcp_sign_in = McpSignIn(socket_path(data_dir()))
     # The Linq webhook listener: its own loopback port, never behind Caddy. It

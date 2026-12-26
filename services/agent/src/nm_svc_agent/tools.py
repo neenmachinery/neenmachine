@@ -158,7 +158,21 @@ def failure(code, name=None, *, issues=(), read_after=None, detail=None):
             "joined_event_refused": "Joined iMessages cannot approve a proposal; send one standalone exact approval command.",
             "stale_revision": "The proposal revision is stale; review the current revision before approving.",
             "content_hash_mismatch": "The proposal content hash does not match; revise and review again.",
-            "unsupported_target_kind": "Only memory proposals can be approved in this slice.",
+            "unsupported_target_kind": (
+                "Only skill and role proposals can be rolled back; memory has its own undo."
+                if name == improvement_tools.ROLLBACK
+                else "Only memory, skill, and role proposals can be approved."
+            ),
+            "rollback_text_mismatch": "The active message is not an exact standalone rollback command (`rollback IMP-<id>`).",
+            "invalid_library_target": "The skill or role proposal target, documents, or base revision is invalid.",
+            "packaged_read_only": "A packaged skill or role brief is read-only; nothing was written.",
+            "invalid_document": "zeta refused the document; nothing was saved.",
+            "not_round_trip": "zeta gives no exact editable copy of this skill or role brief; nothing was written.",
+            "not_applied": "The write made no change; send a fresh exact approval command to retry.",
+            "not_rolled_back": "The rollback made no change; send a fresh exact rollback command to retry.",
+            "library_busy": "The library is busy; inspect the proposal before retrying.",
+            "library_unsupported": "This engine cannot change skills or role briefs safely.",
+            "library_unavailable": "The library could not be reached before the write; nothing was written.",
             "invalid_memory_target": "The memory proposal target or base revision is invalid.",
             "secret_refused": "Zeta refused the change because it looks like a secret; nothing was saved.",
             "memory_busy": "Memory is busy; inspect the proposal before retrying.",

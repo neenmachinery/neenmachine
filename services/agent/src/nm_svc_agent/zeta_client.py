@@ -451,6 +451,7 @@ class MainThreadRunner:
         self._hold_timer = None
         self.path = path
         self._memory = memory
+        self._library = None
         self._client = None
         self.last_reconnect_at = None
         # Root budget clear (cleared, none, failed) and relay sender sync
@@ -495,6 +496,14 @@ class MainThreadRunner:
 
             self._memory = Memory(self.path, self)
         return self._memory
+
+    @property
+    def library(self):
+        if self._library is None:
+            from .zeta_library import ZetaLibrary
+
+            self._library = ZetaLibrary(self.path)
+        return self._library
 
     def connection_status(self):
         client = self._client
@@ -651,7 +660,9 @@ class MainThreadRunner:
         elif isinstance(validated, improvement_tools.ImprovementWrite):
             effect = partial(asyncio.to_thread, validated.run, active)
         elif isinstance(validated, improvement_tools.ImprovementAsyncWrite):
-            effect = partial(validated.run, active, self.memory, audit_id=id)
+            effect = partial(
+                validated.run, active, self.memory, self.library, audit_id=id
+            )
         else:
             effect = partial(
                 asyncio.to_thread, self.tools.registry.execute_write, validated

@@ -81,6 +81,15 @@ REQUESTS_FEATURES = (
     "projects",
     "state_read_v1",
 )
+# Skill and role brief apply and rollback (NM-265 S5) ask for these on their
+# own controller connection, never on the resident one. Every library write
+# passes `refuse_secrets: true`, so an engine without `refuse_secrets_v1`
+# refuses the apply before any write.
+LIBRARY_FEATURES = (
+    "library_read_v1",
+    "library_write_v1",
+    "refuse_secrets_v1",
+)
 
 
 # NM-260: the engine's MCP servers. `nm` is provisioning's own server: the
