@@ -775,6 +775,31 @@ def test_pass_with_pending_or_red_ci_is_not_review_ready(tmp_path):
     run(check)
 
 
+def test_ci_while_reviewer_runs_records_only_on_change(tmp_path):
+    async def check():
+        main, service, *_ = await setup()
+        zeta = await approved_and_spawned(tmp_path, main, service)
+        complete("run-1")
+        github = FakeGitHub(ci={H1: "running"})
+        assert code_flow.reconcile(github) is True
+        await code_flow.spawn_pending(zeta, "root")
+        before = len(proposal()["transitions"])
+        assert code_flow.reconcile(github) is False
+        assert code_flow.reconcile(github) is False
+        assert len(proposal()["transitions"]) == before
+        assert proposal()["pr"]["ci_state"] == "pending"
+        github.ci[H1] = "failure"
+        assert code_flow.reconcile(github) is False
+        transitions = proposal()["transitions"]
+        assert len(transitions) == before + 1
+        assert transitions[-1]["detail"] == "code flow: ci red"
+        assert proposal()["pr"]["ci_state"] == "red"
+        assert code_flow.reconcile(github) is False
+        assert len(proposal()["transitions"]) == before + 1
+
+    run(check)
+
+
 def test_head_change_after_review_invalidates_it_and_reviews_the_new_head(tmp_path):
     async def check():
         main, service, *_ = await setup()

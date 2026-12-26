@@ -598,10 +598,12 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
         {shown.pr && <DetailSection title="pull request & checks">
           <dl className="m-0 grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 px-gutter font-mono text-xs max-[700px]:grid-cols-[minmax(0,1fr)] [&_dt]:text-muted max-[700px]:[&_dd+dt]:mt-1.5">
             {shown.pr.number != null && <><dt>pr</dt><dd className="m-0 text-fg">#{shown.pr.number}</dd></>}
-            {shown.pr.url && <><dt>url</dt><dd className="m-0 text-fg wrap-anywhere">
-              {PR_URL_RE.test(shown.pr.url)
-                ? <a href={shown.pr.url} target="_blank" rel="noopener noreferrer" className={`${inlineLink} wrap-anywhere`}>{shown.pr.url}</a>
-                : shown.pr.url}</dd></>}
+            {shown.pr.url && <>
+              <dt className={PR_URL_RE.test(shown.pr.url) ? 'min-[701px]:leading-target-pointer pointer-coarse:min-[701px]:leading-target-coarse' : undefined}>url</dt>
+              <dd className="m-0 text-fg wrap-anywhere">
+                {PR_URL_RE.test(shown.pr.url)
+                  ? <a href={shown.pr.url} target="_blank" rel="noopener noreferrer" className={`${inlineLink} wrap-anywhere`}>{shown.pr.url}</a>
+                  : shown.pr.url}</dd></>}
             {shown.pr.head_sha && <><dt>head sha</dt><dd className="m-0 text-fg wrap-anywhere">{shown.pr.head_sha}</dd></>}
             <dt>review</dt>
             <dd className="m-0 flex flex-wrap items-center gap-2">
@@ -625,7 +627,10 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
               {childLine(facts.reviewer, prEnd)}{facts.reviewer.head_sha && ` · head ${facts.reviewer.head_sha}`}
             </dd></>}
           </dl>
-          <p className="m-0 mt-2 px-gutter font-mono text-2xs text-muted">{moving ? 'merge on GitHub; ' : ''}{facts.merge_policy}</p>
+          {shown.state === 'approved' && shown.pr?.ci_state === 'red' && <p className="m-0 px-gutter font-mono text-xs text-fg">
+            ci is failing on the current head; push a fix to the PR branch.
+          </p>}
+          <p className="m-0 mt-2 px-gutter font-mono text-2xs text-muted">{shown.state === 'review_ready' ? 'merge on GitHub; ' : ''}{facts.merge_policy}</p>
         </DetailSection>}
 
         {(hasDiff || hasBefore || hasAfter) && <DetailSection title={shown.target_kind === 'code' && !hasDiff ? 'code brief' : 'diff & documents'}>
