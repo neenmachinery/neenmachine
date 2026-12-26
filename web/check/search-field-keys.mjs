@@ -16,7 +16,7 @@ const file = {
   id: 'ux-file', name: 'ux file.txt', kind: 'text', mime: 'text/plain', size: 12, sha256: 'a'.repeat(64), created_at: now, folder_id: null,
   raw_url: '/artifacts/api/files/ux-file/raw', download_url: '/artifacts/api/files/ux-file/raw?download=1',
 }
-const files = (items) => ({ '/artifacts/api/files': { folders: [], path: [], items, total: items.length }, '/artifacts/api/files/ux-file': file, '/artifacts/api/limits': { max_bytes: 2_000_000 } })
+const files = (items) => ({ '/artifacts/api/files': { folders: [], folder_total: 0, path: [], items, total: items.length }, '/artifacts/api/files/ux-file': file, '/artifacts/api/limits': { max_bytes: 2_000_000 } })
 const project = { id: '1'.repeat(32), key: 'UX', name: 'ux', description: '', archived: false, version: 1, ticket_count: 2, open_ticket_count: 2,
   doc_count: 0, arc_count: 0, created_at: now, updated_at: now, created_by: { name: 'ux', login: null }, updated_by: { name: 'ux', login: null } }
 const ticket = (n) => ({ id: n.toString(16).padStart(32, '0'), key: `UX-${n}`, number: n, title: `ux ticket ${n}`, status: 'todo', priority: 'none',

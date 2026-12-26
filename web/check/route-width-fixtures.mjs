@@ -86,7 +86,7 @@ const artifactResponses = {
   '/artifacts/api/files': request => {
     const depth = folders.findIndex(folder => folder.id === request.searchParams.get('folder')) + 1
     const items = depth === folders.length || request.searchParams.has('everywhere') ? artifacts : []
-    return { json: { folders: folders.slice(depth, depth + 1), path: folders.slice(0, depth), items, total: items.length } }
+    return { json: { folders: folders.slice(depth, depth + 1), folder_total: folders.slice(depth, depth + 1).length, path: folders.slice(0, depth), items, total: items.length } }
   },
   ...Object.fromEntries(artifacts.flatMap((artifact, i) => [[`/artifacts/api/files/${artifact.id}`, artifact], [artifact.raw_url, { contentType: artifact.mime, body: formats[i][3] }]])),
 }

@@ -341,7 +341,7 @@ function Browser() {
   })
 
   const rows = [
-    ...(data.listing?.folders ?? []).map(folderRow),
+    ...browser.folders.map(folderRow),
     ...items.map(fileRow),
   ]
   const effectiveRows = activeHold?.mode === 'list' ? activeHold.rows : rows
@@ -383,7 +383,7 @@ function Browser() {
   // The selected row may not be in the new results; without a search, the folder's list does not change.
   const setEverywhere = (on: boolean) => void setUrlParams({ everywhere: on ? '1' : '0', ...(params.has('q') && { id: null }) })
 
-  const folderCount = rows.length - items.length
+  const folderCount = q ? listing?.folder_total ?? 0 : browser.folders.length
   const uploadUrl = `${window.location.origin}${api}/files${data.folder ? `?folder=${encodeURIComponent(folder)}` : ''}`
   const hasUploads = uploads.some((upload) => upload.folder === folder)
   const moreRows = <>

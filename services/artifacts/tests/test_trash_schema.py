@@ -179,11 +179,11 @@ def test_rebuild_aborts_on_a_broken_reference(tmp_path):
 def test_interrupted_expansion_rolls_back(tmp_path):
     with closing(sqlite3.connect(tmp_path / "artifacts.db")) as db:
         db.execute(
-            "CREATE TABLE files (id TEXT PRIMARY KEY, sha256 TEXT, scratch TEXT)"
+            "CREATE TABLE files (id TEXT PRIMARY KEY, name TEXT, sha256 TEXT, scratch TEXT)"
         )
         with db:
             db.execute(
-                "INSERT INTO files (id, sha256, scratch) VALUES ('f', 'digest', 'keep me')"
+                "INSERT INTO files (id, name, sha256, scratch) VALUES ('f', 'a.txt', 'digest', 'keep me')"
             )
         before = list(db.iterdump())
 

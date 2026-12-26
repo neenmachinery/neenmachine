@@ -55,7 +55,7 @@ const fixtures = {
     kinds: { github: ['pr_opened'], linear: [], neenmachine: ['artifact_uploaded'] } },
   '/activity/api/events': { events, next: null },
   ...Object.fromEntries(events.map((event) => [`/activity/api/events/${event.id}/detail`, { event, detail: event.id === 1 ? pr : null, error: null }])),
-  '/artifacts/api/files': { path: [], folders: [folder], items: files, total: files.length },
+  '/artifacts/api/files': { path: [], folders: [folder], folder_total: 1, items: files, total: files.length },
   ...Object.fromEntries(files.map((row) => [`/artifacts/api/files/${row.id}`, row])),
   '/artifacts/api/trash': { items: trashed, total: trashed.length },
   '/artifacts/api/limits': { max_bytes: 1048576 },
@@ -116,7 +116,7 @@ try {
           const query = new URL(route.request().url()).searchParams
           if (pathname === '/artifacts/api/files' && query.get('folder') === folder.id) {
             const items = query.get('q') ? [] : [inside]
-            return route.fulfill({ json: { path: [{ id: folder.id, name: folder.name }], folders: [], items, total: items.length } })
+            return route.fulfill({ json: { path: [{ id: folder.id, name: folder.name }], folders: [], folder_total: 0, items, total: items.length } })
           }
           return route.fulfill({ json: fixtures[pathname] ?? empty })
         })

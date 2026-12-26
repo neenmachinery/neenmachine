@@ -44,7 +44,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       if (url.pathname === '/artifacts/api/files') {
         const id = url.searchParams.get('folder') ?? ''
         const rows = [...tree, ...made].filter((row) => !trashed.has(row.id))
-        if (!id) return route.fulfill({ json: { path: [], folders: rows.filter((row) => !row.parent_id), items: top, total: top.length } })
+        if (!id) return route.fulfill({ json: { path: [], folders: rows.filter((row) => !row.parent_id), folder_total: rows.filter((row) => !row.parent_id).length, items: top, total: top.length } })
         // A folder listing that is still loading when the URL already names it.
         inflight++
         await new Promise((resolve) => setTimeout(resolve, 1200))
@@ -52,7 +52,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const path = []
         for (let at = rows.find((row) => row.id === id); at; at = rows.find((row) => row.id === at.parent_id)) path.unshift(at)
         if (!path.length) return route.fulfill({ status: 404, json: { detail: 'not found' } })
-        return route.fulfill({ json: { path, folders: rows.filter((row) => row.parent_id === id), items: [file(`in-${id}`, id)], total: 1 } })
+        return route.fulfill({ json: { path, folders: rows.filter((row) => row.parent_id === id), folder_total: rows.filter((row) => row.parent_id === id).length, items: [file(`in-${id}`, id)], total: 1 } })
       }
       return route.fulfill({ json: { services: [], max_bytes: 1048576 } })
     })

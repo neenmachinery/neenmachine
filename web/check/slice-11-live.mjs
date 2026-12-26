@@ -116,7 +116,7 @@ async function localMatrix() {
         state.requests.push({ folder, q, offset, limit })
         if (offset === 50 && !q && !folder && state.failures++ === 0) return json({}, 503)
         const items = [...state.saved, ...root].filter((row) => (all || (row.folder_id ?? '') === folder) && row.name.includes(q))
-        return json({ folders: folder || all ? [] : [child], path: folder ? [child] : [], items: items.slice(offset, offset + limit), total: items.length, offset, limit })
+        return json({ folders: folder || all ? [] : [child], folder_total: folder || all ? 0 : 1, path: folder ? [child] : [], items: items.slice(offset, offset + limit), total: items.length, offset, limit })
       }
       if (req.method === 'POST' && path === `${api}/files` && url.searchParams.get('folder') === 'child') {
         const number = ++state.uploads

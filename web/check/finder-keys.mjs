@@ -36,7 +36,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const folder = url.searchParams.get('folder') || null
         const depth = folders.findIndex(({ id }) => id === folder) + 1
         const items = folder === file.folder_id ? [file, ...['other', 'third'].map(id => ({ ...file, id, name: `${id}.txt` }))].filter(({ id }) => !gone.has(id)) : []
-        return route.fulfill({ json: { path: folders.slice(0, depth), folders: folders.filter(({ parent_id }) => parent_id === folder), items, total: items.length } })
+        return route.fulfill({ json: { path: folders.slice(0, depth), folders: folders.filter(({ parent_id }) => parent_id === folder), folder_total: folders.filter(({ parent_id }) => parent_id === folder).length, items, total: items.length } })
       }
       return route.fulfill({ json: { services: [], max_bytes: 1048576 } })
     })
@@ -362,7 +362,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           const currentFolders = [folders[0], storedNested]
           const depth = currentFolders.findIndex(({ id }) => id === folder) + 1
           const items = folder === file.folder_id ? [file] : []
-          return route.fulfill({ json: { path: currentFolders.slice(0, depth), folders: currentFolders.filter(({ parent_id }) => parent_id === folder), items, total: items.length } })
+          return route.fulfill({ json: { path: currentFolders.slice(0, depth), folders: currentFolders.filter(({ parent_id }) => parent_id === folder), folder_total: currentFolders.filter(({ parent_id }) => parent_id === folder).length, items, total: items.length } })
         }
         return route.fallback()
       }

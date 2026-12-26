@@ -384,6 +384,8 @@ def tombstones(client, data_dir):
     page = response.json()["id"]
     preview = read(client, f"/a/{hidden_file}/").headers["location"]
     with closing(sqlite3.connect(data_dir / "artifacts.db")) as db, db:
+        # The name index triggers call casefold, as every release's connection registers it.
+        db.create_function("casefold", 1, str.casefold, deterministic=True)
         # Install just the synthetic read fixture on the unchanged predecessor too.
         for table, ids in (
             ("files", (hidden_file, hidden_child, hidden_flat)),

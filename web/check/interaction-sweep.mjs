@@ -68,7 +68,7 @@ const fixtures = [
   {
     label: 'artifacts', path: '/artifacts', sentinel: (page) => page.locator('.finder-rows, .list-column').getByText(artifact.name, { exact: true }),
     responses: {
-      '/artifacts/api/files': { folders: [], path: [], items: [artifact], total: 1 },
+      '/artifacts/api/files': { folders: [], folder_total: 0, path: [], items: [artifact], total: 1 },
       '/artifacts/api/limits': { max_bytes: 2_000_000 },
     },
   },
@@ -164,7 +164,7 @@ const fixtures = [
   },
   {
     label: 'artifact detail', path: '/artifacts/ux-artifact-id', sentinel: (page) => page.getByRole('heading', { name: artifact.name, exact: true }),
-    responses: { '/artifacts/api/files/ux-artifact-id': artifact, '/artifacts/api/files': { folders: [], path: [], items: [], total: 0 }, '/artifacts/api/limits': { max_bytes: 2_000_000 } },
+    responses: { '/artifacts/api/files/ux-artifact-id': artifact, '/artifacts/api/files': { folders: [], folder_total: 0, path: [], items: [], total: 0 }, '/artifacts/api/limits': { max_bytes: 2_000_000 } },
   },
   {
     label: 'not found', path: '/ux-sweep-not-found', sentinel: (page) => page.getByRole('heading', { name: 'not found', exact: true }),
@@ -483,7 +483,7 @@ async function exercisePublication(page, matrix) {
   let attempt = 0
   await page.route('**/artifacts/api/files?*', async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 200))
-    await route.fulfill({ json: attempt++ ? { folders: [], path: [], items: [], total: 0 } : {} })
+    await route.fulfill({ json: attempt++ ? { folders: [], folder_total: 0, path: [], items: [], total: 0 } : {} })
   })
   await replace.getByRole('radio', { name: 'artifact' }).click()
   await replace.getByRole('alert').waitFor()
@@ -497,7 +497,7 @@ async function exercisePublication(page, matrix) {
 }
 
 async function exerciseArtifacts(page) {
-  await page.route('**/artifacts/api/files?*', (route) => route.fulfill({ json: { folders: [], items: [], path: [folder], total: 0 } }))
+  await page.route('**/artifacts/api/files?*', (route) => route.fulfill({ json: { folders: [], folder_total: 0, items: [], path: [folder], total: 0 } }))
   await page.goto(new URL('/artifacts?folder=ux-folder', base).href)
   const trigger = button(page, 'ux folder folder actions')
   const menu = page.getByRole('menu', { name: 'ux folder folder actions', exact: true })
@@ -519,7 +519,7 @@ async function exerciseViewer(page, matrix) {
   const viewer = modal(page, image.name)
   await checkDismiss(page, viewer, opener, button(viewer, 'close viewer'), matrix, !matrix.coarse)
   const broken = { ...image, id: 'broken', name: 'broken.png', raw_url: '/artifacts/api/files/broken/raw' }
-  await page.route('**/artifacts/api/files?*', (route) => route.fulfill({ json: { folders: [], path: [], items: [image, broken], total: 2 } }))
+  await page.route('**/artifacts/api/files?*', (route) => route.fulfill({ json: { folders: [], folder_total: 0, path: [], items: [image, broken], total: 2 } }))
   // The viewer can preload its neighbor before we advance to it.
   const responseGate = Promise.withResolvers()
   await page.route(`**${broken.raw_url}`, async (route) => {
@@ -707,7 +707,7 @@ async function replaySameValue(browser) {
 async function replayPaletteOverPopup(browser) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
   const fixture = (name) => fixtures.find(({ label }) => label === name)
-  const folderView = { ...fixture('artifacts'), responses: { ...fixture('artifacts').responses, '/artifacts/api/files': { folders: [], items: [], path: [folder], total: 0 } } }
+  const folderView = { ...fixture('artifacts'), responses: { ...fixture('artifacts').responses, '/artifacts/api/files': { folders: [], folder_total: 0, items: [], path: [folder], total: 0 } } }
   const cases = [
     [fixture('artifact detail'), '/artifacts/ux-artifact-id', (page) => button(page, 'file actions')],
     [folderView, '/artifacts?folder=ux-folder', (page) => button(page, 'ux folder folder actions')],
@@ -1148,7 +1148,7 @@ async function replayArtifactFollowups(browser, browserName) {
         const id = url.searchParams.get('folder') || null
         const depth = folderList.findIndex((entry) => entry.id === id) + 1
         const listed = id === 'nested' ? items.filter((entry) => !deleted.has(entry.id)) : []
-        return route.fulfill({ json: { path: folderList.slice(0, depth), folders: folderList.filter((entry) => entry.parent_id === id), items: listed, total: listed.length } })
+        return route.fulfill({ json: { path: folderList.slice(0, depth), folders: folderList.filter((entry) => entry.parent_id === id), folder_total: folderList.filter((entry) => entry.parent_id === id).length, items: listed, total: listed.length } })
       }
       if (url.pathname.startsWith('/artifacts/api/files/') && url.pathname.endsWith('/raw')) {
         const id = url.pathname.split('/')[4]

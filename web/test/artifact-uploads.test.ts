@@ -40,7 +40,7 @@ test('duplicate uploads own separate progress, queued cancel, refusal retry and 
   try {
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: true })
     Object.defineProperty(globalThis, 'XMLHttpRequest', { configurable: true, value: Transfer })
-    globalThis.fetch = (async () => Response.json({ items: [item], total: 1, folders: [], path: [] })) as typeof fetch
+    globalThis.fetch = (async () => Response.json({ items: [item], total: 1, folders: [], folder_total: 0, path: [] })) as typeof fetch
     const owner = artifactUploads(client)
     owner.add([file, file, file], 'dest', 10)
     const [first, canceled, last] = owner.get().map(({ id }) => id)

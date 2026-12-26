@@ -453,7 +453,7 @@ export function useArtifactBrowser(folder: string, search: string, all: boolean,
   const first = pages[0]
   const failed = pages.find((page) => page.isError)
   const fetching = pages.some((page) => page.isFetching || page.isPaused)
-  const hasNext = !!first.data && count * pageSize < first.data.total
+  const hasNext = !!first.data && count * pageSize < Math.max(first.data.total, q ? first.data.folder_total : 0)
   const online = useArtifactsOnline()
   const [edge, setEdge] = useState<HTMLElement | null>(null)
   useEffect(() => {
@@ -467,7 +467,9 @@ export function useArtifactBrowser(folder: string, search: string, all: boolean,
     observer.observe(edge)
     return () => observer.disconnect()
   }, [enabled, edge, online, fetching, failed?.isError, hasNext, family, count])
-  return { listing: first.data, items: pages.flatMap(({ data }) => data?.items ?? []), pending: first.isPending,
+  // Each search page carries its own folders; every page of a folder listing repeats all of them.
+  const folders = q ? pages.flatMap(({ data }) => data?.folders ?? []) : first.data?.folders ?? []
+  return { listing: first.data, folders, items: pages.flatMap(({ data }) => data?.items ?? []), pending: first.isPending,
     error: failed?.error, retry: () => { for (const page of pages) if (page.isError) void page.refetch() }, edge: setEdge,
     loadingMore: count > 1 && pages.at(-1)!.isPending, online }
 }
