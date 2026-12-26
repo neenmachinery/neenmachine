@@ -60,6 +60,7 @@ class FakeHome:
         self.active: str | None = sha(self.document)
         self.busy = False
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.on_read: list = []  # one callback per read, before it answers
 
     def writes(self):
         return [(m, p) for m, p in self.calls if m in WRITES]
@@ -79,6 +80,8 @@ class FakeHome:
         self.calls.append((method, params))
         if method == "home_instruction_read":
             assert params == {}
+            if self.on_read:
+                self.on_read.pop(0)(self)
             reply = {
                 "revision": sha(self.document),
                 "redacted": False,
@@ -257,6 +260,31 @@ def test_learned_part_changed_elsewhere_is_stale_with_zero_writes(monkeypatch):
         assert res["error"] == "conflict", res
         assert improvements.get_proposal("IMP-001")["state"] == "needs_revision"
         assert zeta.writes() == []
+
+    asyncio.run(within(run()))
+
+
+def test_learned_part_changed_after_the_verify_read_writes_nothing(monkeypatch):
+    """The write connection compares the learned part again before its CAS:
+    a change that lands between the verify read and the write is never
+    overwritten, even though the file revision it reads is fresh."""
+    zeta = FakeHome(BEFORE)
+    edited = compose_overlay(BASE, "- edited elsewhere\n")
+
+    def edit(home):
+        home.document = edited
+
+    zeta.on_read = [lambda home: None, edit]
+    _bind(monkeypatch, zeta)
+
+    async def run():
+        main, service, *_ = await setup()
+        _seed_prompt()
+        res = await _approve(main, service)
+        assert "error" in res, res
+        assert zeta.writes() == [], "a concurrent learned change was overwritten"
+        assert zeta.document == edited
+        assert improvements.get_proposal("IMP-001")["state"] != "applied"
 
     asyncio.run(within(run()))
 
