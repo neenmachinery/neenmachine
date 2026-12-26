@@ -28,7 +28,7 @@ const index = Array.from({ length: 120 }, (_, at) => ({ ...file(`i${at}`, 'index
 const deep = ['scratch', 'mac-mini', 'neenmachine', 'ux-system', 'slice-11', 'matrix-runs', 'chromium-1440-light']
 const lookalike = ['matrix-failure-z0t889', 'matrix-failure-k2p441', 'matrix-failure-q9w113', null].map((last, at) =>
   ({ ...file(`l${at}`, 'index.html'), folder_path: (last ? [...deep, last] : ['web-0']).map(name => ({ id: name, name })) }))
-const listing = (items, total = items.length) => ({ items, total, folders: [], folder_total: 0, path: [] })
+const listing = (items, total = items.length) => ({ items, total, folders: [], path: [] })
 const slow = () => new Promise(resolve => setTimeout(resolve, 1200))
 
 for (const [engine, type] of Object.entries({ chromium, webkit })) {

@@ -381,7 +381,7 @@ function artifactFixture(api, json, name) {
       const { folder, q, limit, offset } = Object.fromEntries(url.searchParams)
       assert.ok(url.searchParams.size === 4 && q === '' && offset === '0' && (limit === '1' || limit === '50'), 'unexpected listing scope')
       // Finder's ancestor column needs a root listing, but its only authorized row is our folder.
-      if (folder === '') return { json: { ...list([]), folders: [{ ...(await ownsFolder(root)).path[0], parent_id: null }], folder_total: 1, path: [] } }
+      if (folder === '') return { json: { ...list([]), folders: [{ ...(await ownsFolder(root)).path[0], parent_id: null }], path: [] } }
       assert.ok(folder === root || folder === child, 'unexpected folder listing')
       const data = await json(`${files}?folder=${folder}&limit=${limit}&offset=${offset}`)
       const filteredItems = data.items.filter((f) => f.id === file && f.name === filename && (f.folder_id === root || f.folder_id === child))

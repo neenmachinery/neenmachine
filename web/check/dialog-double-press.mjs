@@ -86,8 +86,8 @@ const writeFixtures = {
   '/tasks/api/projects/ZETA/arcs': { items: [], total: 0, limit: 50, offset: 0 },
   '/tasks/api/tickets': { items: [ticket], next_cursor: null, has_more: false },
   '/tasks/api/tickets/ZETA-1': ticket,
-  '/artifacts/api/files': { folders: [folder], folder_total: 1, items: [], path: [], total: 0 },
-  '/artifacts/api/files?folder=ux-folder': { folders: [], folder_total: 0, items: [], path: [folder], total: 0 },
+  '/artifacts/api/files': { folders: [folder], items: [], path: [], total: 0 },
+  '/artifacts/api/files?folder=ux-folder': { folders: [], items: [], path: [folder], total: 0 },
   '/artifacts/api/files/ux-file': file,
   '/artifacts/api/trash': { items: [trashed], total: 1 },
   '/artifacts/api/pages': [published],
@@ -827,10 +827,10 @@ async function collectGeometryEvidence(evidenceDir, revision, failures) {
               return route.abort()
             }
             if (url.pathname === '/artifacts/api/files' && url.searchParams.get('folder') === geometryFolder.id) {
-              return route.fulfill({ json: { folders: [], folder_total: 0, items: [geometryFolderIndex], path: [geometryFolder], total: 1 } })
+              return route.fulfill({ json: { folders: [], items: [geometryFolderIndex], path: [geometryFolder], total: 1 } })
             }
             if (url.pathname === '/artifacts/api/files') {
-              return route.fulfill({ json: { folders: [geometryFolder], folder_total: 1, items: [geometryArtifact], path: [], total: 1 } })
+              return route.fulfill({ json: { folders: [geometryFolder], items: [geometryArtifact], path: [], total: 1 } })
             }
             if (url.pathname === `/artifacts/api/files/${geometryArtifact.id}/raw`) {
               return route.fulfill({ body: '<title>Fixture</title><p>fixture</p>', contentType: 'text/html' })

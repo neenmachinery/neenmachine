@@ -34,7 +34,7 @@ async function stub(route) {
   if (url.pathname === file.raw_url) return route.fulfill({ body: 'sample text\n', contentType: 'text/plain' })
   if (url.pathname === '/artifacts/api/files') {
     const depth = path.findIndex(({ id }) => id === url.searchParams.get('folder')) + 1
-    return route.fulfill({ json: { path: path.slice(0, depth), folders: [], folder_total: 0, items: [file], total: 1 } })
+    return route.fulfill({ json: { path: path.slice(0, depth), folders: [], items: [file], total: 1 } })
   }
   return route.fulfill({ json: fixtures[url.pathname] ?? {} })
 }

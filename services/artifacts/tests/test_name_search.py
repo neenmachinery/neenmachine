@@ -87,8 +87,8 @@ def upload(client, name, folder_id=None):
 
 
 def search(client, q, **params):
-    """Every file and folder name a search everywhere returns, paging both to the end."""
-    files, folders, offset = [], [], 0
+    """Every file and folder name a search everywhere returns: every folder at once, files paged to the end."""
+    files, folders, offset = [], None, 0
     while True:
         response = client.get(
             _FILES,
@@ -96,12 +96,13 @@ def search(client, q, **params):
         )
         assert response.status_code == 200, response.text
         body = response.json()
-        assert len(body["folders"]) <= body["limit"]
+        page = [item["name"] for item in body["folders"]]
+        assert folders is None or page == folders
+        folders = page
         files += [item["name"] for item in body["items"]]
-        folders += [item["name"] for item in body["folders"]]
         offset += body["limit"]
-        if offset >= max(body["total"], body["folder_total"]):
-            assert (len(files), len(folders)) == (body["total"], body["folder_total"])
+        if offset >= body["total"]:
+            assert len(files) == body["total"]
             return sorted(files), sorted(folders)
 
 
@@ -224,16 +225,9 @@ def test_startup_rebuilds_a_missing_or_stale_index(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("q", ["", "x", "report"])
-def test_folder_listing_returns_every_child_folder(client, q):
+def test_folder_listing_returns_every_matching_folder(client, q):
     for i in range(60):
         folder(client, f"report {i:02d}")
-    response = client.get(_FILES, params={"folder": "", "q": q, "limit": 1})
-    body = response.json()
-    if q == "report":
-        # A search pages folders like files.
-        assert (len(body["folders"]), body.get("folder_total")) == (1, 60)
-    elif q:
-        assert (body["folders"], body["folder_total"]) == ([], 0)
-    else:
-        # A folder listing keeps every child folder on each page: columns and pickers read them.
-        assert (len(body["folders"]), body["folder_total"]) == (60, 60)
+    body = client.get(_FILES, params={"folder": "", "q": q, "limit": 1}).json()
+    # Columns, pickers, and search read every matching folder from each page.
+    assert len(body["folders"]) == (0 if q == "x" else 60)

@@ -38,7 +38,7 @@ const fixtures = {
   },
   '/activity/api/events': { next: null, events: [{ id: 1, source: 'neenmachine', kind: 'service_up', title: 'overlay event', url: null, scope: null, actor: null, occurred_at: now }] },
   '/activity/api/events/1/detail': { detail: null, error: null },
-  '/artifacts/api/files': { folders: [], folder_total: 0, path: [], items: [file], total: 1 },
+  '/artifacts/api/files': { folders: [], path: [], items: [file], total: 1 },
   [`/artifacts/api/files/${file.id}`]: file,
   '/artifacts/api/limits': { max_bytes: 2_000_000 },
   '/artifacts/api/pages': [{ id: 'overlay', title: 'overlay page', url: 'https://pages.invalid/p/overlay/', updated_at: now, version: 1, size: 1,

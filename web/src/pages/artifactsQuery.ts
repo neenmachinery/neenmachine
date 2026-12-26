@@ -439,7 +439,7 @@ export function renameFolder(
 
 // Offset streams use the existing family of page keys so projections cover
 // browsing, detail lookups, and search without an independent list cache.
-export function useArtifactBrowser(folder: string, search: string, all: boolean, selected: string | null, enabled = true) {
+export function useArtifactBrowser(folder: string, search: string, all: boolean, enabled = true) {
   const client = useQueryClient()
   const q = search.slice(0, 4096)
   const everywhere = !!q && all
@@ -453,7 +453,7 @@ export function useArtifactBrowser(folder: string, search: string, all: boolean,
   const first = pages[0]
   const failed = pages.find((page) => page.isError)
   const fetching = pages.some((page) => page.isFetching || page.isPaused)
-  const hasNext = !!first.data && count * pageSize < Math.max(first.data.total, q ? first.data.folder_total : 0)
+  const hasNext = !!first.data && count * pageSize < first.data.total
   const online = useArtifactsOnline()
   const [edge, setEdge] = useState<HTMLElement | null>(null)
   useEffect(() => {
@@ -467,20 +467,7 @@ export function useArtifactBrowser(folder: string, search: string, all: boolean,
     observer.observe(edge)
     return () => observer.disconnect()
   }, [enabled, edge, online, fetching, failed?.isError, hasNext, family, count])
-  // A page shows once every page above it has loaded, so its rows only append below the reader.
-  const end = pages.findIndex(({ data }) => !data)
-  const loaded = (end < 0 ? pages : pages.slice(0, end)).map(({ data }) => data!)
-  // Each search page carries its own folders; every page of a folder listing repeats all of them.
-  const folders = q ? loaded.flatMap((page) => page.folders) : first.data?.folders ?? []
-  const folderTotal = q ? first.data?.folder_total ?? 0 : 0
-  // Search rows list folders before files, so files wait until every matching folder (or the last page) is loaded.
-  const filesShown = !q || folders.length >= folderTotal || (end < 0 && !hasNext)
-  // A deep link or reload can name a row below the loaded folders (any file while files wait): load every folder
-  // page at once, so the row is in place, current, and in view as in a folder listing, before the reader moves.
-  const folderPages = Math.ceil(folderTotal / pageSize)
-  if (selected && !filesShown && count < folderPages && !folders.some(({ id }) => `folder-${id}` === selected))
-    setPaging({ family, count: folderPages })
-  return { listing: first.data, folders, items: filesShown ? loaded.flatMap((page) => page.items) : [], pending: first.isPending,
+  return { listing: first.data, items: pages.flatMap(({ data }) => data?.items ?? []), pending: first.isPending,
     error: failed?.error, retry: () => { for (const page of pages) if (page.isError) void page.refetch() }, edge: setEdge,
     loadingMore: count > 1 && pages.at(-1)!.isPending, online }
 }

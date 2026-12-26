@@ -370,7 +370,6 @@ def test_upload_and_move_between_folders(artifacts, extra_columns):
     scoped = client.get(_FILES, params={"folder": folder_id, "q": "REPORT"}).json()
     assert scoped == {
         "folders": [],
-        "folder_total": 0,
         "path": path,
         "items": [nested],
         "total": 1,
@@ -1436,32 +1435,20 @@ def test_folder_name_search_scoped_and_everywhere(artifacts):
     assert pub["folders"] == []
 
 
-def test_folder_name_search_everywhere_pages_folders(artifacts):
+def test_folder_name_search_everywhere_response_size(artifacts):
     client, _ = artifacts
-    # 200 matching folders on two levels page like files, each with its path.
+    # Measure global folder response size on a large multi-depth active hierarchy (200 matching folders).
     parents = [create_folder(client, f"alpha-group-{i:02d}") for i in range(20)]
     for i, parent in enumerate(parents):
         for j in range(9):
             create_folder(client, f"alpha-leaf-{i:02d}-{j:02d}", parent["id"])
-    seen = []
-    for offset in range(0, 200, 50):
-        response = client.get(
-            _FILES,
-            params={"folder": "", "everywhere": "1", "q": "ALPHA", "offset": offset},
-        )
-        assert response.status_code == 200
-        body = response.json()
-        assert len(body["folders"]) == 50
-        assert body["folder_total"] == 200
-        assert len(response.content) < 65_536, len(response.content)
-        seen += body["folders"]
-    assert [folder["name"] for folder in seen] == sorted(
-        [f"alpha-group-{i:02d}" for i in range(20)]
-        + [f"alpha-leaf-{i:02d}-{j:02d}" for i in range(20) for j in range(9)]
+    response = client.get(
+        _FILES, params={"folder": "", "everywhere": "1", "q": "alpha"}
     )
-    by_id = {parent["id"]: parent for parent in parents}
-    for folder in seen:
-        parent = by_id.get(folder["parent_id"])
-        assert folder["folder_path"] == (
-            [{"id": parent["id"], "name": parent["name"]}] if parent else []
-        )
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["folders"]) == 200
+    # 200 matching folders with paths should stay modest (< 64 KiB JSON).
+    assert len(response.content) < 65_536, (
+        f"response size {len(response.content)} bytes"
+    )

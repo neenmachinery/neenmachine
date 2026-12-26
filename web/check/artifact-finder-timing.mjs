@@ -140,7 +140,6 @@ function installArtifactsApi(context, state) {
         json: {
           path,
           folders: matchedFolders,
-          folder_total: matchedFolders.length,
           items: matchedFiles,
           total: matchedFiles.length,
           limit: 50,

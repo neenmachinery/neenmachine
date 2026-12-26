@@ -985,22 +985,29 @@ class Storage:
         return dict(row)
 
     def _folder_paths(self, ids: set[str | None]) -> dict[str | None, list[dict]]:
-        """The crumbs from the top down to each active folder, in one walk up the tree."""
-        paths: dict[str | None, list[dict]] = {None: []}
+        """The crumbs from the top down to each active folder, from one walk up the tree."""
+        # UNION reads each ancestor once, however many of the folders share it.
         rows = self.db.execute(
-            """WITH RECURSIVE up(start, id, parent_id, name, depth) AS (
-                   SELECT id, id, parent_id, name, 0 FROM folders
-                   WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL
-                   UNION ALL
-                   SELECT up.start, f.id, f.parent_id, f.name, up.depth + 1
-                   FROM folders f JOIN up ON f.id = up.parent_id WHERE f.deleted_at IS NULL)
-               SELECT start, id, name FROM up ORDER BY start, depth DESC""",
+            """WITH RECURSIVE up(id) AS (
+                   SELECT value FROM json_each(?)
+                   UNION
+                   SELECT f.parent_id FROM folders f JOIN up ON f.id = up.id
+                   WHERE f.deleted_at IS NULL AND f.parent_id IS NOT NULL)
+               SELECT f.id, f.parent_id, f.name FROM up JOIN folders f ON f.id = up.id
+               WHERE f.deleted_at IS NULL""",
             (json.dumps([id for id in ids if id is not None]),),
         )
-        for row in rows:
-            paths.setdefault(row["start"], []).append(
-                {"id": row["id"], "name": row["name"]}
-            )
+        active = {row["id"]: (row["parent_id"], row["name"]) for row in rows}
+        paths: dict[str | None, list[dict]] = {None: []}
+        for id in active:
+            chain = []
+            while id not in paths and id in active:
+                chain.append(id)
+                id = active[id][0]
+            # An inactive ancestor ends the path, as the walk up stops there.
+            path = paths.get(id, [])
+            for id in reversed(chain):
+                path = paths[id] = [*path, {"id": id, "name": active[id][1]}]
         return paths
 
     def _folder_path(self, id: str | None):
@@ -1052,27 +1059,23 @@ class Storage:
     def _list_folders(
         self,
         q: str,
-        limit: int,
-        offset: int,
         folder_id: str | None,
         everywhere: bool,
         exclude: str | None,
         publishable: bool,
-    ) -> tuple[list[dict], int]:
-        """A folder's children, all of them; or one page of the folders a search matches."""
+    ) -> list[dict]:
         if not q:
             if everywhere:
-                return [], 0
-            rows = [
+                return []
+            return [
                 dict(row)
                 for row in self.db.execute(
                     f"SELECT {_FOLDER_COLUMNS} FROM folders WHERE parent_id IS ? AND deleted_at IS NULL ORDER BY casefold(name), name",
                     (folder_id,),
                 )
             ]
-            return rows, len(rows)
         if publishable:
-            return [], 0
+            return []
         if everywhere:
             source, pattern = _name_matches("folders", q)
             clauses, params = ["n.name GLOB ?"], [pattern]
@@ -1089,20 +1092,15 @@ class Storage:
             params.append(exclude)
         where = "WHERE " + " AND ".join(clauses)
         # The name tables hold only active rows, with casefold(name) to sort by.
-        joined = f"{source} n JOIN folders f ON f.rowid = n.rowid"
-        counted = f"{source} n" if everywhere and exclude is None else joined
-        total = self.db.execute(
-            f"SELECT count(*) FROM {counted} {where}", params
-        ).fetchone()[0]
-        rows = [
+        return [
             dict(row)
             for row in self.db.execute(
-                f"""SELECT f.id, f.parent_id, f.name, f.created_at FROM {joined} {where}
-                    ORDER BY n.name, f.name LIMIT ? OFFSET ?""",
-                (*params, limit, min(offset, total)),
+                f"""SELECT f.id, f.parent_id, f.name, f.created_at
+                    FROM {source} n JOIN folders f ON f.rowid = n.rowid {where}
+                    ORDER BY n.name, f.name""",
+                params,
             )
         ]
-        return rows, total
 
     def _search_files(
         self, q: str, limit: int, offset: int, exclude: str | None, publishable: bool
@@ -1196,10 +1194,8 @@ class Storage:
         if exclude is not None:
             self.get_folder(exclude)
         if "\0" in q:
-            return [], 0, [], 0, path
-        folders, folder_total = self._list_folders(
-            q, limit, offset, folder_id, everywhere, exclude, publishable
-        )
+            return [], 0, [], path
+        folders = self._list_folders(q, folder_id, everywhere, exclude, publishable)
         # An omitted folder keeps the flat feed used by activity and older clients.
         scoped = folder is not None and not everywhere
         if not scoped and (q or publishable):
@@ -1218,7 +1214,7 @@ class Storage:
                 row["folder_path"] = paths[row["parent_id"]]
             for row in rows:
                 row["folder_path"] = paths[row["folder_id"]]
-        return rows, total, folders, folder_total, path
+        return rows, total, folders, path
 
     def move_file(self, id: str, folder_id: str | None):
         self.get_folder(folder_id)

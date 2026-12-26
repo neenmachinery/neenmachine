@@ -285,7 +285,7 @@ async def list_files(
     exclude: str | None = None,
     publishable: Literal["1"] | None = None,
 ):
-    rows, total, folders, folder_total, path = await request.app.state.run_storage(
+    rows, total, folders, path = await request.app.state.run_storage(
         request.app.state.storage.list,
         q,
         limit,
@@ -297,7 +297,6 @@ async def list_files(
     )
     return {
         "folders": folders,
-        "folder_total": folder_total,
         "items": [artifact(row, request.app.state.pages_origin) for row in rows],
         "path": path,
         "total": total,

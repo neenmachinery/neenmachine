@@ -45,7 +45,7 @@ for (const [engine, browserType] of Object.entries(engines)) {
         if (path === '/artifacts/api/files') {
           const here = url.searchParams.get('folder') || null
           const items = storedFile.folder_id === here ? [storedFile] : []
-          return route.fulfill({ json: { items, total: items.length, folders: here ? [] : [storedFolder], folder_total: here ? 0 : 1, path: here ? [storedFolder] : [] } })
+          return route.fulfill({ json: { items, total: items.length, folders: here ? [] : [storedFolder], path: here ? [storedFolder] : [] } })
         }
         if (path === '/artifacts/api/limits') return route.fulfill({ json: { max_bytes: 1024 } })
         if (path === '/tasks/api/tickets') return route.fulfill({ json: { items: [stored], next_cursor: null, has_more: false } })

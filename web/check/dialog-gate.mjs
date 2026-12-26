@@ -32,7 +32,7 @@ const videoBytes = readFileSync(new URL('./dialog-video.mp4', import.meta.url))
 const videoRaw = '/artifacts/api/files/ux-video/raw'
 const video = { ...image, id: 'ux-video', name: 'ux video.mp4', mime: 'video/mp4', kind: 'video', size: videoBytes.length,
   raw_url: videoRaw, download_url: `${videoRaw}?download=1` }
-const listing = { folders: [], folder_total: 0, items: [], path: [], total: 0 }
+const listing = { folders: [], items: [], path: [], total: 0 }
 const emptyPage = { items: [], total: 0, limit: 50, offset: 0 }
 const project = { id, key: 'UX', name: 'dialog gate', description: '', archived: false, version: 1,
   ticket_count: 1, open_ticket_count: 1, doc_count: 0, arc_count: 0, created_at: now, updated_at: now,

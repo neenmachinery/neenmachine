@@ -74,7 +74,7 @@ test('two folders: late failure cannot overwrite a successful rename or a refres
   const failure = gate<Response>()
   const query = listingQuery(cache, '')
   transport((url, init) => {
-    if (init.method !== 'PATCH') return json({ folders, folder_total: folders.length, items: [], path: [], total: 0 })
+    if (init.method !== 'PATCH') return json({ folders, items: [], path: [], total: 0 })
     if (url.pathname.endsWith('/a')) return failure.promise
     const b = { ...folders[1], name: 'saved b' }
     folders = [{ ...folders[0], created_at: 'refreshed' }, b]
@@ -288,7 +288,7 @@ test('file move projects one membership and total per cached listing family', as
     if (q === 'ﬁle' && offset === 50) await latePage?.promise
     // A repeated id in a stale everywhere page must not render twice.
     const items = included && (offset === 0 || everywhere) ? [stored] : []
-    return json({ folders: [], folder_total: 0, path: [], items, total: 50 + Number(included) })
+    return json({ folders: [], path: [], items, total: 50 + Number(included) })
   })
   const read = () => Promise.all(pages().flat().map((query) => cache.fetchQuery(query)))
   const assertFamilies = (moved: boolean, held = false) => {
@@ -404,7 +404,7 @@ test('a list refetch walks its pages again from the first, so a ticket inserted 
 for (const change of ['folder rename', 'file move to the root']) test(`${change} sends its write while limits and trash reads are cached`, async () => {
   const cache = client()
   const query = listingQuery(cache, '')
-  let listing = { folders: [folder('a')], folder_total: 1, items: [{ ...file, folder_id: 'a' }], path: [], total: 1 }
+  let listing = { folders: [folder('a')], items: [{ ...file, folder_id: 'a' }], path: [], total: 1 }
   let patched = false
   transport((url, init) => {
     if (url.pathname.endsWith('/limits')) return json({ max_bytes: 1 })
@@ -767,7 +767,7 @@ test('folder rename accepts locally before PATCH, blocks duplicate submit, recon
       return patchGate.promise
     }
     if (countReads) reconcileReads++
-    return json({ folders: stored, folder_total: stored.length, items: [], path: [], total: 0 })
+    return json({ folders: stored, items: [], path: [], total: 0 })
   })
   await cache.fetchQuery(query)
   let accepted = 0
@@ -829,7 +829,7 @@ test('delayed folder rename refusal rolls back once, reconciles once, preserves 
       return reply.promise
     }
     if (countReads) reconcileReads++
-    return json({ folders: stored, folder_total: stored.length, items: [], path: [], total: 0 })
+    return json({ folders: stored, items: [], path: [], total: 0 })
   })
   const observer = new QueryObserver(cache, query)
   const seenNames: string[] = []

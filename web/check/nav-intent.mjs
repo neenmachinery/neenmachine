@@ -66,7 +66,7 @@ const fixtures = {
   },
   '/activity/api/events': { events, next: null },
   '/activity/api/events/1/detail': { event: events[0], detail: pr, error: null },
-  '/artifacts/api/files': { path: [], folders: [], folder_total: 0, items: files, total: files.length },
+  '/artifacts/api/files': { path: [], folders: [], items: files, total: files.length },
   ...Object.fromEntries(files.map((row) => [`/artifacts/api/files/${row.id}`, row])),
   '/artifacts/api/trash': { items: trashed, total: trashed.length },
   '/artifacts/api/limits': { max_bytes: 1048576 },

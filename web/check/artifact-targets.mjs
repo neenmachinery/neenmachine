@@ -27,7 +27,7 @@ for (const engine of [chromium, webkit]) {
             const items = id === folder.id ? [sample] : []
             return route.fulfill({ json: {
               items, total: items.length, path: id === folder.id ? [parent, folder] : id === parent.id ? [parent] : [],
-              folders: id === parent.id ? [folder] : id ? [] : [parent], folder_total: id && id !== parent.id ? 0 : 1,
+              folders: id === parent.id ? [folder] : id ? [] : [parent],
             } })
           }
           return route.fulfill({ json: { services: [], max_bytes: 1048576 } })

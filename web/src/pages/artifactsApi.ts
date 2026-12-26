@@ -21,8 +21,7 @@ export type Artifact = ({ kind: InertKind } | { kind: 'html'; preview_url: strin
   download_url: string
 }
 
-// A search pages its folders like its files (folder_total of them); a folder listing has all its child folders.
-export type Listing = { folders: Folder[]; folder_total: number; path: Crumb[]; items: Artifact[]; total: number }
+export type Listing = { folders: Folder[]; path: Crumb[]; items: Artifact[]; total: number }
 
 export const api = '/artifacts/api'
 export const pageSize = 50
@@ -33,7 +32,7 @@ const isFolder = (body: any) => typeof body?.id === 'string' && typeof body?.nam
 export const isArtifact = (body: any) => typeof body?.id === 'string' && typeof body?.name === 'string' && typeof body?.raw_url === 'string' && typeof body?.size === 'number' && typeof body?.sha256 === 'string' &&
   (body.kind !== 'html' || typeof body.preview_url === 'string')
 const isListing = (body: any) => Array.isArray(body?.items) && body.items.every(isArtifact) && typeof body?.total === 'number' &&
-  Array.isArray(body?.folders) && body.folders.every(isFolder) && Number.isSafeInteger(body.folder_total) && isCrumbs(body?.path)
+  Array.isArray(body?.folders) && body.folders.every(isFolder) && isCrumbs(body?.path)
 
 // The listing of one folder ('' is the root). A search everywhere looks in every folder instead.
 // null when the folder does not exist.

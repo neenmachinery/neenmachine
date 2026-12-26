@@ -282,8 +282,8 @@ const visualReplies = {
   '/api/services': home,
   '/tasks/api/views': { items: [viewFixture], total: 1, limit: 100, offset: 0 },
   '/tasks/api/projects': { items: [visualProject], total: 1, limit: 50, offset: 0 },
-  '/artifacts/api/files': { folders: [visualFolder], folder_total: 1, items: [], path: [], total: 0 },
-  '/artifacts/api/files?folder=proof-folder': { folders: [], folder_total: 0, items: [], path: [visualFolder], total: 0 },
+  '/artifacts/api/files': { folders: [visualFolder], items: [], path: [], total: 0 },
+  '/artifacts/api/files?folder=proof-folder': { folders: [], items: [], path: [visualFolder], total: 0 },
   '/artifacts/api/files/proof-file': visualFile,
 }
 

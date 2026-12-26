@@ -37,7 +37,7 @@ const api = new Map([
   ] }],
   ['/artifacts/api/pages', []],
   ['/artifacts/api/limits', { max_bytes: 1024 }],
-  ['/artifacts/api/files', { folders: [], folder_total: 0, path: [], items: [file], total: 1 }],
+  ['/artifacts/api/files', { folders: [], path: [], items: [file], total: 1 }],
   [`/artifacts/api/files/${file.id}`, file],
   ...['messages', 'joins', 'machines', 'enrollment-tokens'].map(name => [`/relay/api/admin/${name}`, paged]),
   ['/tasks/api/projects', paged],
