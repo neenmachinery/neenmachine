@@ -469,7 +469,10 @@ export function useArtifactBrowser(folder: string, search: string, all: boolean,
   }, [enabled, edge, online, fetching, failed?.isError, hasNext, family, count])
   // Each search page carries its own folders; every page of a folder listing repeats all of them.
   const folders = q ? pages.flatMap(({ data }) => data?.folders ?? []) : first.data?.folders ?? []
-  return { listing: first.data, folders, items: pages.flatMap(({ data }) => data?.items ?? []), pending: first.isPending,
+  // Search rows list folders before files, so files wait until every matching folder is loaded:
+  // a later page then only appends rows below the reader.
+  const filesShown = !q || !hasNext || folders.length >= (first.data?.folder_total ?? 0)
+  return { listing: first.data, folders, items: filesShown ? pages.flatMap(({ data }) => data?.items ?? []) : [], pending: first.isPending,
     error: failed?.error, retry: () => { for (const page of pages) if (page.isError) void page.refetch() }, edge: setEdge,
     loadingMore: count > 1 && pages.at(-1)!.isPending, online }
 }

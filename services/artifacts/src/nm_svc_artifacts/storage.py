@@ -135,6 +135,11 @@ def _ensure_name_index(db: sqlite3.Connection, table: str):
     db.execute(f"INSERT INTO {fts} ({fts}) VALUES ('rebuild')")
 
 
+# The files a page can be published from (pages.is_html or .zip), on a casefolded name (files_name):
+# no character other than ASCII case folds into .html, .htm, or .zip, so this is str.lower's rule.
+_PUBLISHABLE = "(name GLOB '*.html' OR name GLOB '*.htm' OR name GLOB '*.zip')"
+
+
 def _glob(q: str):
     """casefold(q) as a GLOB substring pattern; [x] makes the GLOB wildcards literal."""
     escaped = re.sub(r"([*?\[])", r"[\1]", q.casefold())
@@ -1099,15 +1104,25 @@ class Storage:
         ]
         return rows, total
 
-    def _search_files(self, q: str, limit: int, offset: int, publishable: bool):
+    def _search_files(
+        self, q: str, limit: int, offset: int, exclude: str | None, publishable: bool
+    ):
         """Search every folder on the name index alone: files_name holds only active rows."""
         source, pattern = _name_matches("files", q)
-        matches, params = f"SELECT rowid FROM {source} WHERE name GLOB ?", [pattern]
+        clauses, params = [], []
+        if q:
+            clauses.append("name GLOB ?")
+            params.append(pattern)
         if publishable:
-            # The casefolded name ends like the name does: no other character folds into .html, .htm, or .zip.
-            matches += (
-                " AND (name GLOB '*.html' OR name GLOB '*.htm' OR name GLOB '*.zip')"
+            clauses.append(_PUBLISHABLE)
+        if exclude is not None:
+            clauses.append(
+                "rowid NOT IN (SELECT rowid FROM files WHERE folder_id IN (WITH RECURSIVE tree(id) AS ("
+                "SELECT ? UNION ALL SELECT f.id FROM folders f JOIN tree ON f.parent_id = tree.id"
+                ") SELECT id FROM tree))"
             )
+            params.append(exclude)
+        matches = f"SELECT rowid FROM {source} WHERE " + " AND ".join(clauses)
         total = self.db.execute(f"SELECT count(*) FROM ({matches})", params).fetchone()[
             0
         ]
@@ -1132,6 +1147,7 @@ class Storage:
         exclude: str | None,
         publishable: bool,
     ):
+        """Every file, or one folder's files with its search and publishable filters; _search_files searches everywhere."""
         clauses, params = ["deleted_at IS NULL"], []
         if scoped:
             clauses.append("folder_id IS ?")
@@ -1143,17 +1159,12 @@ class Storage:
                 ") SELECT id FROM tree))"
             )
             params.append(exclude)
-        if q and scoped:
+        if q:
             clauses.append("casefold(name) LIKE ? ESCAPE '\\'")
             params.append(_like(q))
-        elif q:
-            source, pattern = _name_matches("files", q)
-            clauses.append(f"rowid IN (SELECT rowid FROM {source} WHERE name GLOB ?)")
-            params.append(pattern)
         if publishable:
-            # The files a page can be published from (pages.is_html or .zip); LIKE ignores ASCII case, like str.lower.
             clauses.append(
-                "(name LIKE '%.html' OR name LIKE '%.htm' OR name LIKE '%.zip')"
+                f"rowid IN (SELECT rowid FROM files_name WHERE {_PUBLISHABLE})"
             )
         where = "WHERE " + " AND ".join(clauses)
         total = self.db.execute(
@@ -1191,8 +1202,8 @@ class Storage:
         )
         # An omitted folder keeps the flat feed used by activity and older clients.
         scoped = folder is not None and not everywhere
-        if q and not scoped and exclude is None:
-            rows, total = self._search_files(q, limit, offset, publishable)
+        if not scoped and (q or publishable):
+            rows, total = self._search_files(q, limit, offset, exclude, publishable)
         else:
             rows, total = self._list_files(
                 q, limit, offset, folder_id, scoped, exclude, publishable
