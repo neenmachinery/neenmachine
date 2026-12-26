@@ -45,6 +45,9 @@ const rowLink = 'grid min-w-0 grid-cols-[minmax(0,1fr)] min-h-[47px] gap-1 px-gu
 const inlineLink = 'inline-flex min-h-target-pointer min-w-target-pointer touch-manipulation items-center text-fg underline decoration-line-strong underline-offset-[.2em] outline-none hover:decoration-current focus-visible:focus-indicator pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse'
 const filterButton = 'ghost h-target-pointer min-h-target-pointer min-w-target-pointer max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse'
 
+// The states in which the server takes an exact approval (improvements.approve): a pending proposal, and a blocked one
+// retried with a fresh command. An applied proposal only replays its receipt; `approved` waits on its apply.
+const approvable: ReadonlySet<ImprovementProposalState> = new Set(['pending', 'blocked'])
 const label = (value: string) => value.replace(/_/g, ' ')
 const failure = (error: unknown, fallback: string) => error instanceof MainRefusal && error.code
   ? error.message.charAt(0).toLowerCase() + error.message.slice(1) : fallback
@@ -206,6 +209,7 @@ function ApprovalCommandBox({ command, onOpenThread }: { command: string; onOpen
 
 // NM-265 S5: the operator's confirmed rollback of an applied skill or role revision. It writes through its own
 // short-lived engine connection, so it works while the resident agent is broken. The confirm step replaces the button.
+// A rollback cannot be canceled once sent, so the confirm step stays (with `keep it` off and Escape ignored) until it settles.
 function RollbackBox({ id, revision, target, onDone }: { id: string; revision: number; target: string; onDone: () => void }) {
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -213,7 +217,12 @@ function RollbackBox({ id, revision, target, onDone }: { id: string; revision: n
   const inFlight = useRef(false)
   const confirm = useRef<HTMLButtonElement>(null)
   const start = useRef<HTMLButtonElement>(null)
-  const keep = () => { setConfirming(false); requestAnimationFrame(() => start.current?.focus()) }
+  const keep = () => {
+    if (inFlight.current) return
+    setError('')
+    setConfirming(false)
+    requestAnimationFrame(() => start.current?.focus())
+  }
   useEffect(() => { if (confirming) confirm.current?.focus() }, [confirming])
 
   const run = async () => {
@@ -227,6 +236,8 @@ function RollbackBox({ id, revision, target, onDone }: { id: string; revision: n
       onDone()
     } catch (cause) {
       setError(failure(cause, 'the rollback is not confirmed. refresh the proposal before trying again.'))
+      // WebKit does not focus a pressed button: keep focus in the confirm step so Escape still leaves it.
+      requestAnimationFrame(() => confirm.current?.focus({ preventScroll: true }))
     } finally {
       inFlight.current = false
       setBusy(false)
@@ -245,9 +256,11 @@ function RollbackBox({ id, revision, target, onDone }: { id: string; revision: n
       {confirming ? <>
         <Button ref={confirm} className="danger" busy={busy} failed={!!error} aria-label={`confirm roll back of ${id} r${revision}`}
           onClick={() => void run()}>{busy ? 'rolling back…' : 'confirm roll back'}</Button>
-        <Button className="ghost" onClick={keep}>keep it</Button>
-      </> : <Button ref={start} className="danger" onClick={() => { setError(''); setConfirming(true) }}>roll back r{revision}</Button>}
+        <Button className="ghost" disabled={busy} aria-label={`keep ${id} r${revision}`} onClick={keep}>keep it</Button>
+      </> : <Button ref={start} className="danger" aria-label={`roll back ${id} r${revision}`}
+        onClick={() => { setError(''); setConfirming(true) }}>roll back r{revision}</Button>}
     </div>
+    {busy && <p className="m-0 font-mono text-2xs text-muted wrap-anywhere">waiting for the engine; a sent rollback cannot be canceled.</p>}
     {error && <p className="m-0 font-mono text-2xs text-danger wrap-anywhere" role="alert">{error}</p>}
   </section>
 }
@@ -346,6 +359,11 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
   const heading = useRef<HTMLHeadingElement>(null)
   const home = () => heading.current?.focus({ preventScroll: true })
   useEffect(home, [id])
+  // The rollback box goes away once the proposal reads as rolled back, so its success report lives here.
+  const [notice, setNotice] = useState('')
+  const noticeLine = useRef<HTMLParagraphElement>(null)
+  useEffect(() => setNotice(''), [id])
+  useEffect(() => { if (notice) noticeLine.current?.focus({ preventScroll: true }) }, [notice])
 
   const shown = value ?? (latest?.id === id ? latest : undefined)
   const refreshing = !value && !error && !!shown
@@ -389,6 +407,9 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
     {bar}
     <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-busy={refreshing} aria-label={`proposal ${shown.id}`} tabIndex={0}>
       {staleError && <StaleBanner what={`proposal ${shown.id}`} onRetry={() => { home(); retry() }} />}
+      <p ref={noticeLine} tabIndex={-1} role="status"
+        className="m-0 flex min-h-target-pointer items-center px-gutter font-mono text-xs text-positive outline-none wrap-anywhere focus-visible:focus-indicator empty:hidden">
+        {notice}</p>
       <div className={`grid min-w-0 gap-4 pb-6 ${refreshing ? 'opacity-60' : ''}`}>
         <div className="grid min-w-0 gap-3 px-gutter pt-3">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
@@ -456,10 +477,13 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
             {shown.library && <>
               <dt>{shown.target_kind === 'role' ? 'role brief' : shown.target_kind === 'prompt' ? 'learned prompt' : 'skill'}</dt>
               <dd className="m-0 text-fg wrap-anywhere">
-                {shown.target_name} · home
-                {shown.library.installed_revision ? ` · installed rev ${shown.library.installed_revision.slice(0, 8)}` : ''}
+                {shown.target_name}
               </dd>
-              {shown.library.activation_scope && <>
+              {shown.library.installed_revision && <>
+                <dt>installed revision</dt>
+                <dd className="m-0 text-fg wrap-anywhere">{shown.library.installed_revision}</dd>
+              </>}
+              {shown.state === 'applied' && shown.library.activation_scope && <>
                 <dt>activates</dt>
                 <dd className="m-0 text-fg wrap-anywhere">{label(shown.library.activation_scope)}</dd>
               </>}
@@ -485,9 +509,10 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
             </>}
           </dl>
 
-          {shown.approval_command && <ApprovalCommandBox command={shown.approval_command} onOpenThread={onOpenThread} />}
+          {approvable.has(shown.state) && shown.approval_command && <ApprovalCommandBox command={shown.approval_command} onOpenThread={onOpenThread} />}
           {shown.state === 'applied' && shown.library?.rollback_command && <RollbackBox id={shown.id} revision={shown.revision}
-            target={`${shown.target_kind} ${shown.target_name}`} onDone={() => { home(); reread() }} />}
+            target={`${shown.target_kind} ${shown.target_name}`}
+            onDone={() => { setNotice(`rolled back. ${shown.target_kind} ${shown.target_name} is restored to its state before r${shown.revision}.`); reread() }} />}
         </div>
 
         {shown.pr && <DetailSection title="pull request & checks">
