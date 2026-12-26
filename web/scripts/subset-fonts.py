@@ -14,6 +14,7 @@ The browser loads the full file only for a character outside FIRST_USE (or a mar
 
 import pathlib
 import re
+import unicodedata
 
 from fontTools import subset
 from fontTools.ttLib import TTFont
@@ -23,17 +24,18 @@ FONT_DIRS = (WEB / "src/assets/fonts", WEB / "kit/v2/fonts")
 STYLESHEETS = (WEB / "src/app.css", WEB / "kit/v2/nm-page.css")
 WEIGHTS = ("Regular", "Medium")
 
-# Latin-1, precomposed Latin Extended Additional, the UI punctuation, arrows, math
-# operators, keyboard symbols, box drawing, shapes, and checks. U+1E00-1EFF keeps a base
-# with stacked marks in the subset; U+2200-22FF covers math in page titles.
+# Latin-1, Latin Extended-A and -B, precomposed Latin Extended Additional, the UI
+# punctuation, arrows, math operators, keyboard symbols, box drawing, shapes, and checks.
 FIRST_USE = (
-    "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+1E00-1EFF, "
+    "U+0000-024F, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0385, U+1E00-1EFF, U+1FC1, U+1FED, "
     "U+2000-206F, U+2074, U+20AC, U+2122, U+2190-21FF, U+2200-22FF, U+2318, U+2325, U+232B, "
     "U+238B, U+23CE, U+2500-257F, U+25A0-25FF, U+2713-2717"
 )
 # Combining marks are in both faces. The browser shapes a base and its marks with one face
 # only, so a mark must be in the face of its base: decomposed "e\u0301" in the subset,
-# Cyrillic or Greek with a stress mark in the full file.
+# Cyrillic or Greek with a stress mark in the full file. The shaper composes a base and a
+# mark to the precomposed (NFC) glyph when the face has it, so every precomposed character with a
+# FIRST_USE base must be in FIRST_USE too (check_compositions).
 MARKS = "U+0300-036F, U+1AB0-1AFF, U+1DC0-1DFF, U+20D0-20FF"
 SUBSET = f"{FIRST_USE}, {MARKS}"
 # The rest-range joins two runs of font characters when at most this many code points
@@ -68,6 +70,22 @@ def rest_range(full: pathlib.Path, first_use: set[int]) -> str:
     return css_range(runs)
 
 
+def check_compositions(
+    full: pathlib.Path, first_use: set[int], marks: set[int]
+) -> None:
+    missing = [
+        point
+        for point in sorted(set(TTFont(full).getBestCmap()) - first_use)
+        if ord((nfd := unicodedata.normalize("NFD", chr(point)))[0]) in first_use
+        and unicodedata.normalize("NFC", nfd) == chr(point)
+        and all(ord(mark) in marks for mark in nfd[1:])
+    ]
+    if missing:
+        raise SystemExit(
+            f"add to FIRST_USE (composes from its base): {css_range([[p, p] for p in missing])}"
+        )
+
+
 def make_subset(full: pathlib.Path, out: pathlib.Path) -> None:
     options = subset.Options()
     options.layout_features = ["*"]
@@ -100,6 +118,7 @@ def main() -> None:
         for directory in FONT_DIRS:
             if (directory / full.name).read_bytes() != full.read_bytes():
                 raise SystemExit(f"{directory / full.name} differs from {full}")
+        check_compositions(full, codepoints(FIRST_USE), codepoints(MARKS))
         out = source / f"IoskeleyMono-{weight}-ui.woff2"
         make_subset(full, out)
         for directory in FONT_DIRS[1:]:
