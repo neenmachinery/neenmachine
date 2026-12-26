@@ -180,7 +180,11 @@ def caddyfile(
                 '\t\t\theader Cache-Control "public, max-age=31536000, immutable" {',
                 "\t\t\t\tmatch status 2xx 304",
                 "\t\t\t}",
-                "\t\t\tfile_server",
+                # The web build writes max-level sidecars; `encode` skips a response
+                # that already has a Content-Encoding.
+                "\t\t\tfile_server {",
+                "\t\t\t\tprecompressed zstd br gzip",
+                "\t\t\t}",
                 "\t\t}",
                 "\t\thandle {",
                 "\t\t\troute {",

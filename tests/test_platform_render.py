@@ -587,6 +587,8 @@ def test_gateway_sets_main_origin_csp_and_keeps_pages_and_kit_isolated(
     (root / "web/dist/assets").mkdir(parents=True)
     (root / "web/dist/index.html").write_text("<!doctype html><div id='root'></div>")
     (root / "web/dist/assets/entry.js").write_text("console.log('ok');")
+    for suffix in ("zst", "br"):
+        (root / f"web/dist/assets/entry.js.{suffix}").write_text(f"{suffix} sidecar")
     shutil.copytree(REPO / "web/kit", root / "web/kit")
 
     with (
@@ -611,6 +613,19 @@ def test_gateway_sets_main_origin_csp_and_keeps_pages_and_kit_isolated(
                     policies = headers.get_all("Content-Security-Policy")
                     assert policies and len(policies) == 1, (path, policies)
                     assert_main_origin_csp(policies[0], pages_origin=pages_origin)
+
+                # Assets come from the build's precompressed sidecars, with the asset cache.
+                for accept, encoding in (("zstd, br, gzip", "zst"), ("gzip, br", "br")):
+                    status, headers, body = get(
+                        "/assets/entry.js",
+                        port=gateway.port,
+                        headers={"Accept-Encoding": accept},
+                    )
+                    assert status == 200
+                    assert body == f"{encoding} sidecar".encode()
+                    assert headers["Cache-Control"] == (
+                        "public, max-age=31536000, immutable"
+                    )
 
                 # Main-origin API preserves Tailscale identity headers and adds CSP.
                 identity = {"Tailscale-User-Login": "alice@example.test"}
