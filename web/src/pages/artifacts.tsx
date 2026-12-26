@@ -131,7 +131,7 @@ function Browser() {
   // The top level holds few files, so a search there looks everywhere unless the user picked the top level.
   const defaultEverywhere = !folder
   const everywhere = (params.get('everywhere') ?? (defaultEverywhere ? '1' : '0')) === '1'
-  const browser = useArtifactBrowser(folder, q, everywhere)
+  const browser = useArtifactBrowser(folder, q, everywhere, params.get('id'))
   const { listing, items, online } = browser
   const data = { folder, q, everywhere: !!q && everywhere, listing }
   const total = listing?.total ?? 0
@@ -502,7 +502,7 @@ function Browser() {
           }, bulkActions: () => <Button disabled={!online} onClick={() => setBatch([...selection.values()])}>move selected</Button> } : { selectionMode: 'single' as const })}
           prefetchItem={prefetchItem}
           group={(row) => (row.folder ? 'folders' : data.q ? (data.everywhere ? 'matches everywhere' : 'matches') : 'files')}
-          renderGroupHeader={(name, rows) => <h2 className="group-label sticky top-0 z-[2] m-0 flex h-(--group-label-height) items-center gap-2 bg-toolbar px-4 font-mono text-sm font-semibold capitalize">{name} <span className="text-(length:--text-2xs) font-normal text-muted tabular-nums">{rows.length}</span></h2>}
+          renderGroupHeader={(name, rows) => <h2 className="group-label sticky top-0 z-[2] m-0 flex h-(--group-label-height) items-center gap-2 bg-toolbar px-4 font-mono text-sm font-semibold capitalize">{name} <span className="text-(length:--text-2xs) font-normal text-muted tabular-nums">{name === 'folders' && data.q ? folderCount : rows.length}</span></h2>}
           title={(row) => row.folder
             ? <><Glyph name="folder" /><span className="flex min-w-0 flex-1 flex-col"><span className="row-title min-w-0 wrap-anywhere font-mono text-md/[1.35]">{row.folder.name}</span>
               {data.everywhere && <span className="row-where wrap-anywhere hidden text-muted text-(length:--text-2xs) font-normal [@container(max-width:680px)]:block">{where(row.folder)}</span>}</span><Glyph name="chevron" /></>
