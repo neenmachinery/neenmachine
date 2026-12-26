@@ -764,6 +764,7 @@ _ROLLBACK_STATUS = {
     "packaged_read_only": 422,
     "invalid_document": 422,
     "secret_detected": 422,
+    "protected_rules": 422,
     "library_busy": 503,
     "library_unsupported": 503,
     "library_unavailable": 503,
@@ -773,7 +774,7 @@ _ROLLBACK_STATUS = {
 
 @router.post("/improvements/proposals/{id}/rollback")
 async def improvement_rollback(id: ProposalId, body: ConfirmRollback, request: Request):
-    """Roll back an applied skill or role proposal (operator, confirmed).
+    """Roll back an applied skill, role, or prompt proposal (operator, confirmed).
 
     It runs on its own short-lived engine connection, so it works while the
     resident agent is broken; audited like agent writes with actor `operator`.
@@ -848,6 +849,21 @@ async def improvement_batch(id: BatchId):
 async def improvement_review_plan():
     """Read the host's selected evidence for the next draft."""
     return await _improvement_read(improvements.prepare_review)
+
+
+@router.get("/improvements/prompt")
+async def improvement_prompt(request: Request):
+    """The live learned prompt part, exactly as a prompt proposal names it
+    (`before_document` and `base_revision`, both null when it is empty)."""
+    item = await request.app.state.library.read(
+        improvements.PROMPT_KIND, improvements.PROMPT_TARGET
+    )
+    return {
+        "target_kind": improvements.PROMPT_KIND,
+        "target_name": improvements.PROMPT_TARGET,
+        "before_document": item.document if item else None,
+        "base_revision": item.revision if item else None,
+    }
 
 
 @router.get("/improvements/corrections")

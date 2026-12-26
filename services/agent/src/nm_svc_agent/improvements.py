@@ -3595,7 +3595,7 @@ def begin_approval(
         if target_kind not in APPROVABLE_KINDS:
             raise ImprovementError(
                 "unsupported_target_kind",
-                "only memory, skill, and role proposals can be approved",
+                "only memory, skill, role, and prompt proposals can be approved",
             )
         library = target_kind in LIBRARY_KINDS
         stored_cmd = rev["approval_command"]
@@ -4720,7 +4720,12 @@ def _map_library_write_outcome(
                 error_code="conflict",
                 detail="The skill or role brief changed before the write; review a new revision.",
             )
-        if code in ("library_busy", "library_unsupported", "invalid", *_PROMPT_REFUSALS):
+        if code in (
+            "library_busy",
+            "library_unsupported",
+            "invalid",
+            *_PROMPT_REFUSALS,
+        ):
             return replace(
                 _unsettled(
                     "zeta refused the write before any change; retry with a fresh exact approval command."
@@ -5529,14 +5534,12 @@ async def activate_prompt(
         else:
             # refresh busy (a turn or wake), no owned session, or the lock:
             # the next idle pass tries again.
-            _LOG.info(
-                "prompt activation pending code=%s", exc.safe_code or exc.code
-            )
+            _LOG.info("prompt activation pending code=%s", exc.safe_code or exc.code)
             return None
     except Problem as exc:
         _LOG.info("prompt activation pending code=%s", exc.code)
         return None
-    except (KeyError, TypeError, ValueError):
+    except KeyError, TypeError, ValueError:
         _LOG.info("prompt activation pending: invalid engine reply")
         return None
     activity = await asyncio.to_thread(record_activation, pending, active=active)

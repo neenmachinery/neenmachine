@@ -102,7 +102,9 @@ def parse(reply) -> PromptFile:
     if not isinstance(revision, str) or not REVISION.fullmatch(revision):
         raise ValueError("invalid home instruction revision")
     active = reply.get("active_revision")
-    if active is not None and (not isinstance(active, str) or not REVISION.fullmatch(active)):
+    if active is not None and (
+        not isinstance(active, str) or not REVISION.fullmatch(active)
+    ):
         raise ValueError("invalid active revision")
     document = reply.get("document")
     if reply["redacted"] is not False or not isinstance(document, str):
@@ -182,7 +184,9 @@ class ZetaInstructions:
             current = parse(await zeta.call("home_instruction_read"))
             expected = revision_of("") if revision is None else revision
             if current.learned_revision != expected:
-                raise _problem(409, "library_stale", "the prompt changed since it was read.")
+                raise _problem(
+                    409, "library_stale", "the prompt changed since it was read."
+                )
             document = compose_overlay(current.base, learned)
             reply = await zeta.call(
                 "home_instruction_write",

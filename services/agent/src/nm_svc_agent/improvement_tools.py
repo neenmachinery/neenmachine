@@ -43,14 +43,15 @@ PROPOSE_DESCRIPTION = (
 APPROVE_DESCRIPTION = (
     "Verify and apply one exact standalone operator approval command "
     "(`approve IMP-<id> r<revision>`) from the active web or iMessage event for a "
-    "current pending (or retryable pre-write blocked) memory, skill, or role proposal. "
+    "current pending (or retryable pre-write blocked) memory, skill, role, or prompt proposal. "
     "Takes empty `{}` params; the host derives the proposal id and revision exclusively "
     "from the verified active event text and applies the change through zeta serve "
-    "(memory CAS, or the home skill or role brief with its exact base revision)."
+    "(memory CAS, the home skill or role brief, or the learned prompt part, each with its "
+    "exact base revision)."
 )
 
 ROLLBACK_DESCRIPTION = (
-    "Roll back one applied skill or role proposal on an exact standalone operator "
+    "Roll back one applied skill, role, or prompt proposal on an exact standalone operator "
     "command (`rollback IMP-<id>`) from the active web or iMessage event. Takes empty "
     "`{}` params; the host restores the exact saved before document (or removes a "
     "created file) only while the installed revision is the one the proposal applied."
