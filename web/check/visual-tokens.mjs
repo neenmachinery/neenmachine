@@ -809,7 +809,7 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
         assert.deepEqual(loaded, [true, true])
         const fontResponses = [...fonts].sort()
         assert.deepEqual(fontResponses.map(path => path.replace(/-[\w-]{8}\.woff2$/, '')),
-          ['/assets/IoskeleyMono-Medium', '/assets/IoskeleyMono-Regular'], 'two hashed local font responses')
+          ['/assets/IoskeleyMono-Medium-ui', '/assets/IoskeleyMono-Regular-ui'], 'two hashed local first-use subset responses')
         for (const url of lazySheets) await page.addStyleTag({ url })
         const minimum = await check(page, colorScheme, phone)
         organizeProof.push({ engine: engine.name(), colorScheme, phone, organize: await checkOrganize(page, phone), shell: await checkShellNav(page, phone) })
