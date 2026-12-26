@@ -10,6 +10,7 @@ rendered contracts, and the provisioned profiles.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import os
@@ -316,6 +317,23 @@ def test_approve_schema_stays_empty_and_there_is_no_merge_surface():
     assert "gh pr merge" not in text.replace("`gh pr merge`, ", "")
     for forbidden in ("/merge", "auto_merge", "enablePullRequestAutoMerge", '"PUT"'):
         assert forbidden not in text
+    tree = ast.parse(text)
+    literals = {
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+    assert not literals & {"merge", "merges", "PUT", "POST", "PATCH", "squash"}
+    # GitHub is touched only through the two GET readers.
+    github_calls = {
+        node.func.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "github"
+    }
+    assert github_calls == {"repo_json", "workflow_runs"}
 
 
 # ---- spawn: deterministic request, idempotent retry ------------------------
