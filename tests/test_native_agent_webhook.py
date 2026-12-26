@@ -687,7 +687,7 @@ def test_typing_holds_a_just_sent_text_at_most_the_bound(monkeypatch, caplog):
 
 def test_a_follow_up_during_the_hold_joins_the_held_turn(monkeypatch):
     """The head and the follow-up the sender typed are one turn: follow-up
-    extends the 3 s base debounce, then claim joins both with no queued notice."""
+    extends the 1 s quiet gap, then claim joins both with no queued notice."""
 
     async def check():
         async with Typing(monkeypatch) as t:
@@ -699,9 +699,9 @@ def test_a_follow_up_during_the_hold_joins_the_held_turn(monkeypatch):
             await t.text(2)
             assert t.linq.texts() == []
             assert first == pytest.approx(19)
-            # The older typing belonged to text 2; only the 3 s base debounce remains.
-            assert await t.hold() == pytest.approx(3)
-            t.advance(3)
+            # The older typing belonged to text 2; only the 1 s quiet gap remains.
+            assert await t.hold() == pytest.approx(1)
+            t.advance(1)
             assert await t.hold() == 0
             head, second = rows(
                 "SELECT id,sent_at FROM main_thread_events ORDER BY seq"
@@ -726,7 +726,7 @@ def test_a_follow_up_during_the_hold_joins_the_held_turn(monkeypatch):
 
 def test_a_tapback_never_holds_and_is_never_joined(monkeypatch):
     """Only the sender's texts hold or join: a tapback queued during a typing
-    hold ends the typing extension (leaving only the head's 3 s base debounce)
+    hold ends the typing extension (leaving only the head's 1 s quiet gap)
     and stays its own event after the turn; a tapback head never waits or joins."""
 
     async def check():
@@ -745,9 +745,7 @@ def test_a_tapback_never_holds_and_is_never_joined(monkeypatch):
                     sent_at=t.clock(),
                 )
             )
-            # Tapback ends typing extension; head still finishes its 3 s base debounce.
-            assert await t.hold() == pytest.approx(2)
-            t.advance(2)
+            # Tapback ends typing extension; the head's 1 s quiet gap has passed.
             assert await t.hold() == 0
             assert (await t.claim()).joined == ()
             assert [e["state"] for e in events()] == ["dispatching", "queued"]
@@ -780,7 +778,7 @@ def test_a_follow_up_after_the_claim_is_its_own_turn(monkeypatch):
 
 def test_a_typing_stop_releases_the_hold_after_the_poll_it_wakes(monkeypatch):
     """Linq may send the stop with the follow-up text: the poll the stop wakes
-    admits that text before removing the typing extension; base debounce stays."""
+    admits that text before removing the typing extension; the quiet gap stays."""
 
     async def check():
         async with Typing(monkeypatch) as t:
@@ -799,9 +797,9 @@ def test_a_typing_stop_releases_the_hold_after_the_poll_it_wakes(monkeypatch):
             t.linq.gate.set()
             await wait_for(t.service.runner.wake.is_set)  # released after it
             assert len(events()) == 2
-            # Typing cleared; base debounce of text 2 (sent at t=1) remains 3 s.
-            assert await t.hold() == pytest.approx(3)
-            t.advance(3)
+            # Typing cleared; the 1 s quiet gap of text 2 (sent at t=1) remains.
+            assert await t.hold() == pytest.approx(1)
+            t.advance(1)
             assert await t.hold() == 0
             assert [e["state"] for e in events()] == ["queued", "queued"]
             assert (await t.claim()).joined != ()
@@ -820,8 +818,8 @@ def test_typing_expires_and_older_typing_is_ignored(monkeypatch):
             await t.post(typing("started"))  # typing of the text itself
             t.advance(2)
             await t.text(1)
-            # Older typing is ignored: only the 3 s base debounce applies.
-            assert await t.hold() == pytest.approx(3)
+            # Older typing is ignored: only the 1 s quiet gap applies.
+            assert await t.hold() == pytest.approx(1)
             t.advance(1)
             await t.post(typing("started"))
             # Active typing extends to typing + 10 s (before head.sent_at + 20 s).
@@ -846,16 +844,14 @@ def test_web_events_never_wait_and_other_chats_are_ignored(monkeypatch):
                 json.dumps({"event_type": "chat.typing_indicator.started"}).encode()
             )
             await t.post(typing("started", chat_id=["not", "a", "chat"]))
-            # Ignored typing hints do not extend past the 3 s base debounce.
+            # Ignored typing hints are not a typing state: the 3 s debounce.
             assert await t.hold() == pytest.approx(2)
             assert t.adapter.status()["counts"]["typing_ignored"] == 3
             await t.post(typing("started"))
             assert await t.hold() == pytest.approx(19)
             web = replace(web_event(1), sent_at=t.clock())
             await t.main.enqueue(web)
-            # Queued web event ends typing extension; head finishes its 3 s debounce.
-            assert await t.hold() == pytest.approx(2)
-            t.advance(2)
+            # Queued web event ends typing extension; the 1 s quiet gap has passed.
             assert await t.hold() == 0
             # ... and never joins the text's turn
             assert (await t.claim()).joined == ()

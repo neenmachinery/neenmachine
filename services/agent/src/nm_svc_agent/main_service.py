@@ -214,6 +214,7 @@ class MainThreadService:
             revision=revision,
             publish=self._publish,
             hold=self.imessage.dispatch_hold,
+            outbox_ready=self.imessage.outbox_ready,
         )
         # SSE frames (seq, kind, data); ids come from the shared durable block,
         # so a cursor from an earlier process is below `_retained`: 410.

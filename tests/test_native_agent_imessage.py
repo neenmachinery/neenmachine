@@ -2441,10 +2441,67 @@ def test_get_only_client_cannot_share_the_contact_card():
     assert fake.calls == []
 
 
+def test_dispatch_hold_waits_only_the_quiet_gap_once_typing_is_seen():
+    """NM-297: once a verified typing hint came in this run, a text with no
+    typing start after it waits 1 s, not 3 s; active typing still holds up to
+    head.sent_at + 20 s; ignored hints and a restart keep the 3 s debounce."""
+
+    async def check():
+        _main, _service, adapter, _linq, clock = await setup()
+        clock.advance(minutes=1)
+        t0 = clock()
+
+        def row(event_id, sent_at):
+            return {
+                "event_id": event_id,
+                "channel": "imessage",
+                "external_thread": CHAT,
+                "state": "queued",
+                "preview": event_id,
+                "sent_at": sent_at.isoformat(timespec="microseconds"),
+                "abort_requested": False,
+                "tapback": False,
+            }
+
+        q1 = [row("e1", t0)]
+        adapter._running = True
+        adapter._typing_chats = frozenset({CHAT})
+        # No typing webhook seen yet: the 3 s debounce.
+        assert adapter.dispatch_hold(q1) == pytest.approx(3.0)
+        # A hint for another chat is not a verified typing state.
+        assert adapter._typing_hint({"chat_id": OTHER_CHAT}, True) is False
+        assert adapter.dispatch_hold(q1) == pytest.approx(3.0)
+        # The typing start of the text itself, before its sent_at: seen, not
+        # active, so the text waits only the quiet gap.
+        clock.at = t0 - timedelta(seconds=2)
+        assert adapter._typing_hint({"chat_id": CHAT}, True) is True
+        clock.at = t0 + timedelta(seconds=0.4)
+        assert adapter.dispatch_hold(q1) == pytest.approx(0.6)
+        # The sender types again: hold until the start expires, clamped to 20 s.
+        clock.at = t0 + timedelta(seconds=0.5)
+        assert adapter._typing_hint({"chat_id": CHAT}, True) is True
+        assert adapter.dispatch_hold(q1) == pytest.approx(19.5)
+        # A burst text extends the quiet gap from its own sent_at.
+        clock.at = t0 + timedelta(seconds=4)
+        q2 = [*q1, row("e2", clock())]
+        assert adapter.dispatch_hold(q2) == pytest.approx(1.0)
+        # A stop after it, once its woken poll ran: the quiet gap only.
+        clock.at = t0 + timedelta(seconds=4.5)
+        assert adapter._typing_hint({"chat_id": CHAT}, False) is True
+        await adapter.poll()
+        assert adapter.dispatch_hold(q2) == pytest.approx(0.5)
+        # A new run (configure) has seen no typing yet: 3 s again.
+        assert adapter.configure() is True
+        assert adapter.dispatch_hold(q2) == pytest.approx(2.5)
+
+    asyncio.run(within(check()))
+
+
 def test_dispatch_hold_debounces_each_text_and_caps_whole_burst():
-    """NM-283 S1: every queued iMessage text head debounces 3 s from the latest
-    consecutive same-chat non-tapback text, with base+typing clamped to
-    head.sent_at + 20 s, using durable sent_at and injected clock."""
+    """NM-283 S1: every queued iMessage text head debounces 3 s (before any
+    typing webhook) from the latest consecutive same-chat non-tapback text,
+    with base+typing clamped to head.sent_at + 20 s, using durable sent_at and
+    injected clock."""
 
     async def check():
         _main, service, adapter, linq, clock = await setup()
@@ -2511,23 +2568,6 @@ def test_dispatch_hold_debounces_each_text_and_caps_whole_burst():
         ]
         assert adapter.dispatch_hold(q_old) == 0
 
-        # Typing extends up to head.sent_at + 20 s; typing stop removes only the
-        # typing extension (never the 3 s base debounce) after its woken poll.
-        adapter._running = True
-        adapter._typing_chats = frozenset({CHAT})
-        clock.at = t0 + timedelta(seconds=1)
-        assert adapter._typing_hint({"chat_id": CHAT}, True) is True
-        assert adapter.dispatch_hold(q1) == pytest.approx(19.0)
-        clock.at = t0 + timedelta(seconds=1.5)
-        assert adapter._typing_hint({"chat_id": CHAT}, False) is True
-        # Before the woken poll completes, typing extension still holds.
-        assert adapter.dispatch_hold(q1) == pytest.approx(18.5)
-        await adapter.poll()
-        # After the woken poll completes, typing clears; base debounce remains.
-        assert adapter.dispatch_hold(q1) == pytest.approx(1.5)
-        clock.at = t0 + timedelta(seconds=3)
-        assert adapter.dispatch_hold(q1) == 0
-
         # Boundaries (web, host, other chat, tapback) stop the contiguous run;
         # non-iMessage / tapback heads never wait, while another chat's text
         # head debounces on its own.
@@ -2549,6 +2589,21 @@ def test_dispatch_hold_debounces_each_text_and_caps_whole_burst():
         assert adapter.dispatch_hold([]) == 0
         assert not hasattr(adapter, "_holds")
         assert not hasattr(adapter, "_joins_held")
+
+        # Typing extends up to head.sent_at + 20 s; typing stop removes the
+        # typing extension after its woken poll, leaving the quiet gap.
+        adapter._running = True
+        adapter._typing_chats = frozenset({CHAT})
+        clock.at = t0 + timedelta(seconds=1)
+        assert adapter._typing_hint({"chat_id": CHAT}, True) is True
+        assert adapter.dispatch_hold(q1) == pytest.approx(19.0)
+        clock.at = t0 + timedelta(seconds=1.5)
+        assert adapter._typing_hint({"chat_id": CHAT}, False) is True
+        # Before the woken poll completes, typing extension still holds.
+        assert adapter.dispatch_hold(q1) == pytest.approx(18.5)
+        await adapter.poll()
+        # After the woken poll completes, typing clears; the 1 s gap has passed.
+        assert adapter.dispatch_hold(q1) == 0
 
     asyncio.run(within(check()))
 
