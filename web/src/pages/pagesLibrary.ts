@@ -74,11 +74,14 @@ export const libraryQuery = queryOptions({
 // The /pages route loader; main.tsx runs it beside the page chunk. Old links opened a page in a side panel with `?id=`;
 // the reader at /pages/:id is the only way to open one now. The old entry is replaced, so back from the reader does not
 // land on it and redirect again. Otherwise it starts the library's first read: a list that is cached, or that a page
-// already watches, keeps the library's own refetch rules.
-export function loadLibrary({ request }: LoaderFunctionArgs, client: QueryClient) {
+// already watches, keeps the library's own refetch rules. The route data says whether it started the read, so the
+// page's first observer takes that read as its own and does not read again when it failed before the page mounted.
+export type LibraryRead = { readonly started: boolean }
+export function loadLibrary({ request }: LoaderFunctionArgs, client: QueryClient): Response | LibraryRead {
   const id = new URL(request.url).searchParams.get('id')
   if (id) return replace(pageLink(id))
   const library = client.getQueryCache().find({ queryKey: libraryQuery.queryKey, exact: true })
-  if (!library || (library.state.data === undefined && library.getObserversCount() === 0)) void client.prefetchQuery(libraryQuery)
-  return null
+  const started = !library || (library.state.data === undefined && library.getObserversCount() === 0)
+  if (started) void client.prefetchQuery(libraryQuery)
+  return { started }
 }

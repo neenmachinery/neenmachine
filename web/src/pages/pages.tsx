@@ -1,7 +1,7 @@
 import { FilterDisclosure } from '../FilterDisclosure'
 import { type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { Link, useLocation, useNavigate } from 'react-router'
+import { Link, useLoaderData, useLocation, useNavigate } from 'react-router'
 import { openDialog } from '../Dialog'
 import { store, stored } from '../storage'
 import { Ago } from '../Time'
@@ -12,6 +12,7 @@ import { Publication } from './pagePublication'
 import { nearHit } from './pageSnippet'
 import { keptPublication } from './publicationDraft'
 import { clock, pageLink, type PageMatch, type PublishedPage } from './pagesApi'
+import type { LibraryRead } from './pagesLibrary'
 import { libraryFocus, maxTextQuery, pagesOffline, readerState, usePages, useTextSearch, useUnsavedOpens, type LibraryState, type TextSearch } from './pagesQuery'
 // The reader's styles come with the library, so a tap before the idle prefetch finishes does not wait on them.
 
@@ -181,7 +182,7 @@ export function Component() {
   const params = useUrlParams()
   const [publishing, setPublishing] = useState(false)
   const list = useRef<HTMLDivElement>(null)
-  const { query, online } = usePages()
+  const { query, online } = usePages(true, useLoaderData<LibraryRead>())
   const library = query.data ?? []
   const filterParams = { query: search, kind: params.get('kind') ?? '', tag: params.get('tag') ?? '', status: params.get('status') ?? '' }
   // The server's text search for the box's query. Its hits show under the local results, never among them.

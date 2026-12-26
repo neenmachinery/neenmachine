@@ -4,7 +4,7 @@ import { isWriteRefusal, UnknownWrite } from '../api'
 import { store, stored } from '../storage'
 import { ArtifactRefusal } from './artifactCommands'
 import { useArtifactsOnline } from './artifactsQuery'
-import { libraryQuery, unsavedOpens, type UnsavedOpens } from './pagesLibrary'
+import { type LibraryRead, libraryQuery, unsavedOpens, type UnsavedOpens } from './pagesLibrary'
 import { addNote, deleteNote, deleteVersion, listNotes, listVersions, publishPage, resolveNote, restoreVersion, revokePage, searchPages, setPageState, type NoteAnchor, type PageHit, type PageNote, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
 
 export function useUnsavedOpens(): UnsavedOpens {
@@ -67,8 +67,10 @@ export function useTextSearch(box: string, url: string): TextSearch {
 
 export const pagesOffline = 'offline. reconnect to publish, replace, or revoke a page.'
 
-export function usePages(enabled = true) {
-  const query = useQuery({ ...libraryQuery, enabled })
+// `route`: the /pages route data. A read its loader started is this observer's first read, so a failed one is not read
+// again on mount; every other observer keeps the library's own rules and reads a failed list again.
+export function usePages(enabled = true, route?: LibraryRead) {
+  const query = useQuery({ ...libraryQuery, enabled, retryOnMount: !route?.started })
   const online = useArtifactsOnline()
   return { query, online }
 }
