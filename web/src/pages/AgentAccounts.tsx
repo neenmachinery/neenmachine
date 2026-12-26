@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Dialog, openDialog } from '../Dialog'
 import { Button, Facts, Glyph, Icon, Meter, StatusBadge } from '../ui'
-import { type Account, type Accounts, AgentRefusal, changeAccount, type EngineDetails, readAccounts, readEngine } from './agentApi'
+import { type Account, type Accounts, AgentRefusal, changeAccount, type EngineDetails, holdAccounts, readEngine } from './agentApi'
 import { useAgentLogin, AgentLogin } from './AgentLogin'
 import type { MainThread } from './useMainThread'
 
@@ -73,10 +73,20 @@ export function AgentAccounts({ thread }: { thread: MainThread }) {
   const confirmationHeading = useId()
   const accountsHeading = useRef<HTMLHeadingElement>(null)
   const login = useAgentLogin(open, checkAccounts)
+  // Set before the read below runs: effects run in order.
+  const accountsRead = useRef<ReturnType<typeof holdAccounts>>(undefined)
+  useEffect(() => {
+    const hold = holdAccounts()
+    accountsRead.current = hold
+    return () => {
+      hold.release()
+      accountsRead.current = undefined
+    }
+  }, [])
   useEffect(() => {
     if (!open && !id) return
     const ctrl = new AbortController()
-    void readAccounts(ctrl.signal).then((value) => {
+    void accountsRead.current!.read(id ?? null, ctrl.signal).then((value) => {
       if (!ctrl.signal.aborted) { setAccounts(value); setAccountsError(false) }
     }, () => { if (!ctrl.signal.aborted) setAccountsError(true) })
     if (open) void readEngine(ctrl.signal).then(({ details }) => { if (!ctrl.signal.aborted) setDetails(details) }, () => {})

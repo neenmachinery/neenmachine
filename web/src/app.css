@@ -246,6 +246,11 @@
   @keyframes progress-line { from { translate: -100% 0; } to { translate: 340% 0; } }
   @keyframes progress-line-in { from { opacity: 0; } }
 
+  /* A first load's skeleton: the shell and title paint at once, its stripes a beat later, so a load that is
+     ready within the beat (its code cached) paints no stripes. Reduced motion keeps the beat, without the fade. */
+  .skeleton-deferred :is(.skeleton-body, .skeleton-filters, .skeleton-actions) { animation: progress-line-in 120ms ease-out 50ms backwards; }
+  @media (prefers-reduced-motion: reduce) { .skeleton-deferred :is(.skeleton-body, .skeleton-filters, .skeleton-actions) { animation-duration: 0s; } }
+
   /* Shared fenced and preview code; route-specific diff and terminal treatments land separately. */
   pre:has(> code):not(.diff), pre.markdown-plain {
     background: var(--color-code-bg);

@@ -5,6 +5,7 @@ import { Button, Checkbox, Input, Note, Segmented, StateMessage, StatusBadge } f
 import { addMcp, enableMcp, logoutMcp, type McpAdd, type McpList, type McpRestart, type McpServer, type McpWrite, MainRefusal, readMcp, removeMcp,
   testMcp } from './agentMainApi'
 import { type SignIn, SignInPanel, useMcpSignIn } from './AgentToolsSignIn'
+import { usePanelLanding } from './agentPanels'
 
 const errorText = 'm-0 wrap-anywhere text-(length:--text-2xs) text-danger'
 const field = 'grid gap-[6px] font-mono text-xs'
@@ -286,7 +287,7 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
   const running = useRef(new Set<string>())
   const home = () => heading.current?.focus({ preventScroll: true })
   const forget = (name: string) => setTests((current) => { const next = { ...current }; delete next[name]; return next })
-  useEffect(home, [])
+  usePanelLanding(home)
   useEffect(() => {
     const active = document.activeElement
     if (outcome && (active === origin.current || !active || active === document.body)) line.current?.focus({ preventScroll: true })

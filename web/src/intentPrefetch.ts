@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 // One clock per target. A release only withdraws interest; it never aborts work.
 export function intentPrefetch(start: () => unknown) {
@@ -18,12 +18,28 @@ export function intentPrefetch(start: () => unknown) {
   }
 }
 
-function once<T>(importModule: () => Promise<T>) {
+// One import, tried again after a failure. `loaded()` is the module once it has arrived, so a component renders it at once.
+export function once<T>(importModule: () => Promise<T>) {
   let module: Promise<T> | undefined
-  return () => module ??= importModule().catch((error: unknown) => {
+  let value: T | undefined
+  const load = () => module ??= importModule().then((arrived) => value = arrived, (error: unknown) => {
     module = undefined
     throw error
   })
+  return Object.assign(load, { loaded: () => value })
+}
+
+// A module a component imports lazily: rendered at once when it has arrived, else imported on mount; `retry` after a failure.
+export function useLazyModule<T>(load: ReturnType<typeof once<T>>) {
+  const [module, setModule] = useState(load.loaded)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    if (module || failed) return
+    let live = true
+    load().then((arrived) => { if (live) setModule(() => arrived) }, () => { if (live) setFailed(true) })
+    return () => { live = false }
+  }, [load, module, failed])
+  return { module, failed, retry: () => setFailed(false) }
 }
 
 // A route's page module, and its optional data module: the route's loader, without the page, so the router starts

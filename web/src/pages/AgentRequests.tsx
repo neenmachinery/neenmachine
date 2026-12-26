@@ -1,6 +1,6 @@
 // NM-260 E2: read-only view of the hosted agent's relay inbox items and open attention items.
 // Origin and authority labels come from zeta serve and are shown as data; message bodies are rendered as plain text.
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { type ReactNode, useId, useRef, useState } from 'react'
 import { Ago } from '../Time'
 import { Button, Note, StateMessage, StatusBadge } from '../ui'
 import { useRead } from './AgentHistory'
@@ -8,6 +8,7 @@ import {
   type InboxAuthority, type InboxStatus, MainRefusal, readRequestInboxDetail, readRequests,
   type RequestAttentionItem, type RequestInboxDetail, type RequestInboxItem, type RequestsOverview,
 } from './agentMainApi'
+import { usePanelLanding } from './agentPanels'
 
 const failure = (error: unknown, fallback: string) => error instanceof MainRefusal && error.code ? error.message : fallback
 const code = (error: unknown) => error instanceof MainRefusal ? error.code : ''
@@ -89,7 +90,7 @@ export function AgentRequests({ onClose }: { onClose: () => void }) {
   const { value, latest: overview, error, retry, cause } = useRead<RequestsOverview>(readRequests, `requests-${attempt}`)
   const heading = useRef<HTMLHeadingElement>(null)
   const home = () => heading.current?.focus({ preventScroll: true })
-  useEffect(home, [])
+  usePanelLanding(home)
   const unsupported = error && code(cause) === 'requests_unsupported'
   const total = overview ? overview.inbox.length + overview.attention.length : 0
   let body: ReactNode

@@ -11,6 +11,7 @@ import {
   createWatcher, deleteWatcher, type DryRun, type HitMessage, MainRefusal, pauseWatcher, readWatcher, readWatchers, readWatchHits, replaceWatcher,
   testWatcher, type WatchHit, type Watcher, type WatcherFilter, type WatcherRow, type WatcherSpec,
 } from './agentMainApi'
+import { usePanelLanding } from './agentPanels'
 
 const panel = (params: Record<string, string> = {}) => `/agent?${new URLSearchParams({ watchers: '', ...params })}`
 // The refusal sentence the server wrote for a typed refusal, in the view's lowercase; else a generic one (a raw HTTP
@@ -335,7 +336,7 @@ function Detail({ id, onBack }: { id: number; onBack: (notice?: string) => void 
   const write = useWrite(reread, home)
   // A re-read keeps showing the watcher until the new read is in.
   useEffect(() => { if (value) setShown(value) }, [value])
-  useEffect(home, [])
+  usePanelLanding(home)
   const watcher = shown ?? value
   const bar = <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 bg-toolbar px-gutter py-2">
     <Button onClick={() => onBack()}>back to watchers</Button>
@@ -437,7 +438,7 @@ export function AgentWatchers({ onClose }: { onClose: () => void }) {
   const opener = useRef<number | 'title' | 'notice'>(undefined)
   const heading = useRef<HTMLHeadingElement>(null)
   // A deep link to the form leaves focus on its first field.
-  useEffect(() => { if (!creating) heading.current?.focus({ preventScroll: true }) }, [])
+  usePanelLanding(() => { if (!creating) heading.current?.focus({ preventScroll: true }) })
   useEffect(() => { if (id || creating) { opener.current = id ?? 'title'; setNotice('') } }, [id, creating])
   const returnTo = () => {
     const target = opener.current
