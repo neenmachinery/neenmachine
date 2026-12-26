@@ -2,9 +2,8 @@ import { isWriteRefusal, UnknownWrite } from '../api'
 import { focusManager, type InfiniteData, infiniteQueryOptions, keepPreviousData, mutationOptions, onlineManager, type Query, type QueryFilters, queryOptions, type QueryClient, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { FieldPatches } from '../fieldPatches'
-import { data, type LoaderFunctionArgs } from 'react-router'
-import { ApiError, type Arc, arcPath, type ChangePage, type Doc, failure, get, isArc, isChangePage, isDoc, isPage, isProject, isTicket, isTicketPage, type Page, type Project, projectPath, query, request, type Priority, type Status, type TaskChange, type Ticket, type TicketPage, type TicketSummary, ticketPath } from './tasksApi'
-import { isTicketView, pageSize, readFilters, ticketListPath } from './tasksFilters'
+import { ApiError, type Arc, arcPath, type ChangePage, failure, get, isArc, isChangePage, isProject, isTicket, isTicketPage, type Project, projectPath, request, type Priority, type Status, type TaskChange, type Ticket, type TicketPage, type TicketSummary, ticketPath } from './tasksApi'
+import { claimPreloadedList, dropPreloadedTicketList, fetchTicketPage, holdFeed, trackInFlight } from './tasksLoader'
 
 import { refreshViews } from './tasksViews'
 
@@ -34,71 +33,6 @@ function project<P extends Payload>(client: QueryClient, raw: P, fence: number):
   return { ...raw, value: { ...raw.value, items: raw.value.items.map(apply) } }
 }
 
-type PreloadedList = {
-  path: string
-  fence: number
-  abort: AbortController
-  promise: Promise<TicketPage | null>
-  detachLoader: () => void
-}
-let preloadedList: PreloadedList | null = null
-const inFlightLists = new Map<string, number>()
-
-function trackInFlight(path: string) {
-  inFlightLists.set(path, (inFlightLists.get(path) ?? 0) + 1)
-  return () => {
-    const next = (inFlightLists.get(path) ?? 1) - 1
-    if (next <= 0) inFlightLists.delete(path)
-    else inFlightLists.set(path, next)
-  }
-}
-
-function fetchTicketPage(path: string, signal?: AbortSignal): Promise<TicketPage | null> {
-  return get<TicketPage>(path, isTicketPage, signal).catch((error) => {
-    if (error instanceof ApiError && ['project_not_found', 'arc_not_found'].includes(error.code)) return null
-    throw error
-  })
-}
-
-// Start the first ticket page alongside independent loader reads so ticketListQuery can claim it
-// on commit without a duplicate fetch. Preserves loader abort and query cancellation semantics.
-export function preloadTicketList(path: string, signal: AbortSignal): { cancel: () => void } | null {
-  if (signal.aborted || inFlightLists.has(path)) return null
-  if (preloadedList) {
-    preloadedList.detachLoader()
-    preloadedList.abort.abort()
-    preloadedList = null
-  }
-  const abort = new AbortController()
-  const fence = performance.now()
-  const onLoaderAbort = () => {
-    if (preloadedList === entry) preloadedList = null
-    abort.abort(signal.reason)
-  }
-  signal.addEventListener('abort', onLoaderAbort, { once: true })
-  const detachLoader = () => signal.removeEventListener('abort', onLoaderAbort)
-  const promise = fetchTicketPage(path, abort.signal)
-  void promise.catch(() => {})
-  const entry: PreloadedList = { path, fence, abort, promise, detachLoader }
-  preloadedList = entry
-  return {
-    cancel() {
-      detachLoader()
-      if (preloadedList === entry) {
-        preloadedList = null
-        abort.abort()
-      }
-    },
-  }
-}
-
-function dropPreloadedTicketList(path: string) {
-  if (preloadedList?.path !== path) return
-  preloadedList.detachLoader()
-  preloadedList.abort.abort()
-  preloadedList = null
-}
-
 function buildListRead(client: QueryClient, value: TicketPage | null, fence: number): ListRead {
   const raw = { kind: 'list', value } as const
   return {
@@ -117,10 +51,8 @@ export function ticketListQuery(client: QueryClient, path: string) {
     initialPageParam: null as string | null,
     getNextPageParam: (last: ListRead) => last.raw.value?.next_cursor,
     queryFn: async ({ pageParam, signal }): Promise<ListRead> => {
-      if (!pageParam && preloadedList?.path === path) {
-        const hit = preloadedList
-        preloadedList = null
-        hit.detachLoader()
+      const hit = pageParam ? null : claimPreloadedList(path)
+      if (hit) {
         const onQueryAbort = () => hit.abort.abort(signal.reason)
         if (signal.aborted) onQueryAbort()
         else signal.addEventListener('abort', onQueryAbort, { once: true })
@@ -729,9 +661,7 @@ const timer: Schedule = (run, ms) => {
 export type FeedState = { paused: 'offline' | 'failed' | null; updates: number }
 type FeedOptions = { dirty: (key: string) => boolean; atTop: () => boolean; onState: (state: FeedState) => void; schedule?: Schedule }
 
-let feeds = 0
 // Whether a page's feed already owns its cursor, so the page loader need not read another.
-export const feedRunning = () => feeds > 0
 
 // One tab's cursor over /tasks/api/changes. It polls only while the page is visible and online, drains
 // `has_more` at once, retries with backoff, and stops for good on `stop()`. `start` is the cursor read
@@ -809,7 +739,7 @@ export function taskChangeFeed(client: QueryClient, start: number | null, { dirt
     report()
     if (on) void poll()
   }))
-  feeds++
+  const releaseFeed = holdFeed()
   void poll()
   return {
     poll,
@@ -821,7 +751,7 @@ export function taskChangeFeed(client: QueryClient, start: number | null, { dirt
     stop() {
       if (stopped) return
       stopped = true
-      feeds--
+      releaseFeed()
       cancel()
       abort.abort()
       unwatch()
@@ -843,69 +773,4 @@ export function useTaskChanges(start: number | null, dirty: (key: string) => boo
     // The first cursor only: later loader runs do not restart this tab's feed.
   }, [client])
   return { ...state, retry: () => feed.current?.poll() ?? Promise.resolve(), showUpdates: () => feed.current?.showUpdates() ?? Promise.resolve() }
-}
-
-// A list that cannot exist (docs without a project) or whose project is gone is null.
-async function orMissing<T>(load: Promise<T>, codes = ['project_not_found']): Promise<T | null> {
-  try {
-    return await load
-  } catch (error) {
-    if (error instanceof ApiError && codes.includes(error.code)) return null
-    throw error
-  }
-}
-
-// The /tasks route loader. main.tsx runs it beside the page chunk.
-export async function loadTasks(args: LoaderFunctionArgs) {
-  const filters = readFilters(new URL(args.request.url).searchParams)
-  try {
-    return await readTasks(args.request.signal, filters)
-  } catch (error) {
-    if (args.request.signal.aborted) throw error
-    // Keep service outages in the route's data region, not in the app error boundary.
-    if (error instanceof TypeError || (error instanceof ApiError && error.status >= 500)) return { filters, unavailable: true as const }
-    if (error instanceof ApiError) throw data(error.message, { status: error.status })
-    throw data('the tasks service sent a response this page cannot read.', { status: 500 })
-  }
-}
-
-async function readTasks(signal: AbortSignal, filters: ReturnType<typeof readFilters>) {
-  const { view, project, q } = filters
-  if (view === 'trash') return { filters, trash: true as const }
-  // The change feed's first cursor, read beside the loader's reads and before any ticket query of this page,
-  // once per page mount (a running feed keeps its own). The feed reads it itself if this fails.
-  const reading = feedRunning() ? null : get<ChangePage>('/changes', isChangePage, signal).then(({ next_cursor }) => next_cursor, () => null)
-  if (view === 'projects') {
-    const path = `/projects?${query({ q, archived: filters.archived ? 'all' : undefined, limit: String(pageSize) })}`
-    const list = await get<Page<Project>>(path, isPage(isProject), signal)
-    return { filters, trash: false as const, path, cursor: await reading, projects: [] as Project[], arcs: undefined as Arc[] | undefined, list }
-  }
-  const tickets = isTicketView(view)
-  const path = tickets
-    ? ticketListPath(filters)
-    : `${projectPath(project)}/docs?${query({ q, limit: String(pageSize) })}`
-  // Start the ticket page as soon as the initial change cursor is established (or at once when a feed
-  // already owns the cursor), in parallel with independent project and arc reads.
-  let cancelled = false
-  let cancelPreload: (() => void) | undefined
-  const startTickets = () => {
-    if (!cancelled && !signal.aborted) cancelPreload = preloadTicketList(path, signal)?.cancel
-  }
-  if (tickets) {
-    if (reading) void reading.then(startTickets)
-    else startTickets()
-  }
-  // shortcut: the project pickers load the first 500 projects; page them when there are more.
-  try {
-    const [projects, rows, arcs] = await Promise.all([
-      get<Page<Project>>('/projects?archived=all&limit=500', isPage(isProject), signal),
-      tickets || !project ? null : orMissing(get<Page<Doc>>(path, isPage(isDoc), signal)),
-      tickets && project ? orMissing(get<Page<Arc>>(`${projectPath(project)}/arcs?limit=${pageSize}`, isPage(isArc), signal)) : null,
-    ])
-    return { filters, trash: false as const, path, cursor: await reading, projects: projects.items, arcs: arcs?.items, list: rows }
-  } catch (error) {
-    cancelled = true
-    cancelPreload?.()
-    throw error
-  }
 }

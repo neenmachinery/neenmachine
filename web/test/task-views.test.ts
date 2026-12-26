@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test'
 import { MutationObserver, QueryClient, QueryObserver } from '@tanstack/react-query'
 import { applyTaskChanges } from '../src/pages/tasksQuery'
-import { readFilters } from '../src/pages/tasksFilters'
+import { readFilters } from '../src/pages/tasksLoader'
 import { savedViews, staleView, writeView } from '../src/pages/tasksViews'
 
 const fetchBefore = globalThis.fetch

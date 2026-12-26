@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { ApiError, get, invalidField, isArc, isArcRef, isPage, isProject, isTicket, isTicketPage, isTicketSummary, parseLabels, parseLinks, query, request } from '../src/pages/tasksApi'
-import { readFilters, ticketListPath } from '../src/pages/tasksFilters'
+import { readFilters, ticketListPath } from '../src/pages/tasksLoader'
 import urls from './fixtures/task-view-urls.json'
 
 const author = { name: 'zeta', login: null }

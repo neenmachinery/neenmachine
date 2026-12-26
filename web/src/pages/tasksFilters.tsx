@@ -3,54 +3,13 @@ import { useNavigate } from 'react-router'
 import { Dialog, focusInModal } from '../Dialog'
 import { Input, Button, CheckGroup, type ChoiceOption, Menu, Select } from '../ui'
 import { type ParamChanges } from '../urlParams'
-import { type ArcStatus, failure, priorities, query, type Priority, type SavedView, type Status, statuses, writeFailure } from './tasksApi'
+import { type ArcStatus, failure, priorities, query, type SavedView, type Status, statuses, writeFailure } from './tasksApi'
 import { staleView, useSavedViews, useViewWrite, type ViewWrite } from './tasksViews'
+import { type Filters, isTicketView, validLabel } from './tasksLoader'
 
 export const taskTrashPath = '/tasks?view=trash'
-const views = ['active', 'history', 'tickets', 'projects', 'docs', 'trash'] as const
-export type View = (typeof views)[number]
-export const isTicketView = (view: View) => view === 'active' || view === 'history' || view === 'tickets'
-export const pageSize = 50
-// The panel of `?id=new` is the create form of the current view; no project key, ticket key or doc id is "new".
-export const NEW = 'new'
-
-export const validLabel = (value: string) => value === '' || /^[a-z0-9][a-z0-9_-]{0,31}$/.test(value)
 
 export const statusName = (status: string) => status.replace('_', ' ')
-const list = (value: string | null, allowed: readonly string[]) => (value ?? '').split(',').filter((part) => allowed.includes(part))
-export const arcValue = (value: string | null, view: View) => {
-  if (value === 'none' && isTicketView(view) || value === NEW && view === 'projects') return value
-  return /^[0-9a-f]{32}$/.test(value ?? '') ? value! : ''
-}
-
-// The URL is the source of truth for the queue and its filters.
-export function readFilters(params: URLSearchParams) {
-  const view = views.find((name) => name === params.get('view')) ?? 'active'
-  const project = (params.get('project') ?? '').trim().toUpperCase()
-  return {
-    view,
-    project,
-    status: list(params.get('status'), statuses) as Status[],
-    priority: list(params.get('priority'), priorities) as Priority[],
-    labels: params.getAll('label').filter(Boolean),
-    arc: arcValue(params.get('arc'), view),
-    q: params.get('q') ?? '',
-    archived: params.get('archived') === 'all',
-  }
-}
-export type Filters = ReturnType<typeof readFilters>
-
-// Match ViewFilter.list_query(): repeated labels, comma lists, and no view parameter for all tickets.
-export function ticketListPath({ project, status, priority, labels, arc, q, view }: Filters) {
-  const params = new URLSearchParams(query({ project, status: status.join(','), priority: priority.join(',') }))
-  for (const label of labels.filter(validLabel)) params.append('label', label)
-  for (const [name, value] of Object.entries({ arc, q, view: view === 'active' || view === 'history' ? view : '' })) {
-    if (value) params.set(name, value)
-  }
-  params.set('limit', String(pageSize))
-  return `/tickets?${params}`
-}
-
 // Status glyphs in the Linear shapes; the group heading and the panel say the status in words.
 const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
 const statusGlyphs: Record<Status, [string, ReactNode]> = {

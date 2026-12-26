@@ -4,7 +4,8 @@ import { Input, Button, Note, PageHeader, StatusBadge, buttonStyle } from '../ui
 import { Ago } from '../Time'
 import { useUrlSearch } from '../urlParams'
 import { failure, type TrashEntry } from './tasksApi'
-import { type Filters, plural, TaskViewSwitcher } from './tasksFilters'
+import { plural, TaskViewSwitcher } from './tasksFilters'
+import { type Filters } from './tasksLoader'
 import { type RestoreResult, useTaskTrash } from './tasksTrashQuery'
 
 function groupBy(rows: TrashEntry[], key: (row: TrashEntry) => string) {

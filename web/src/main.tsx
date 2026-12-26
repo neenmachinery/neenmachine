@@ -28,9 +28,9 @@ const pages: Page[] = [
   { path: '/documents', name: 'documents', lazy: () => import('./pages/documents') },
   { path: '/health', name: 'machine health', lazy: () => import('./pages/machineHealth') },
   { path: '/media', name: 'media', lazy: () => import('./pages/media') },
-  { path: '/pages', name: 'pages', lazy: () => import('./pages/pages'), data: () => import('./pages/pagesQuery').then((module) => module.loadLibrary) },
+  { path: '/pages', name: 'pages', lazy: () => import('./pages/pages'), data: () => import('./pages/pagesLibrary').then((module) => module.loadLibrary) },
   { path: '/relay', name: 'relay', shape: 'chat', lazy: () => import('./pages/relay') },
-  { path: '/tasks', name: 'tasks', shape: 'tasks', lazy: () => import('./pages/tasks'), data: () => import('./pages/tasksQuery').then((module) => module.loadTasks) },
+  { path: '/tasks', name: 'tasks', shape: 'tasks', lazy: () => import('./pages/tasks'), data: () => import('./pages/tasksLoader').then((module) => module.loadTasks) },
   { path: '/timeline', name: 'timeline', lazy: () => import('./pages/timeline') },
 ]
 

@@ -3,7 +3,8 @@ import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { LoaderFunctionArgs } from 'react-router'
-import { loadLibrary, usePages } from '../src/pages/pagesQuery'
+import { loadLibrary } from '../src/pages/pagesLibrary'
+import { usePages } from '../src/pages/pagesQuery'
 import { useGlobals } from './globals'
 
 // Just enough DOM for react-dom to mount a component that renders nothing.
