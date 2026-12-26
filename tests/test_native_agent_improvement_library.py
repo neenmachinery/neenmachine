@@ -458,6 +458,20 @@ def test_same_revision_with_other_bytes_is_stale_and_unwritten(monkeypatch):
     assert zeta.writes() == [] and detail["state"] == "needs_revision"
 
 
+def test_home_read_reporting_another_source_blocks_before_any_write(monkeypatch):
+    zeta = FakeLibrary(home={_home("skill"): BEFORE})
+
+    def packaged_source(zeta, key, params):
+        reply = zeta._read(key, params["scope"])
+        reply["data"]["source"] = "project"
+        return reply
+
+    zeta.faults["skill_read"] = [packaged_source]
+    res, detail, _ = _approve_once(monkeypatch, zeta)
+    assert res["error"] == "library_unavailable"
+    assert zeta.writes() == [] and detail["state"] == "blocked"
+
+
 def test_tampered_content_hash_fails_with_zero_engine_calls(monkeypatch):
     zeta = FakeLibrary(home={_home("skill"): BEFORE})
     _bind(monkeypatch, zeta)
