@@ -13,10 +13,12 @@ import shutil
 import sqlite3
 import struct
 import subprocess
+import threading
 import tracemalloc
 import weakref
 import zipfile
 from collections.abc import Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -2465,7 +2467,52 @@ def test_no_tempfiles_artifacts_agent_imports_or_packet_tables(
     assert doc.id.startswith("doc_")
 
 
-def test_http_asgi_streaming_memory_upper_bound_and_start_disconnect(tmp_path: Path):
+class _PreemptedWorkerExecutor(ThreadPoolExecutor):
+    """Executor whose workers stay unscheduled after they publish a result.
+
+    A real pool worker keeps its finished work item, and with it the call's
+    return value, until the OS runs that thread again. Under CI load that gap
+    can outlast streaming a whole entry; this executor makes it every call.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(max_workers=1)
+        self._release = threading.Event()
+        self._threads: list[threading.Thread] = []
+
+    def submit(self, fn, /, *args, **kwargs):  # type: ignore[override]
+        future: Future[Any] = Future()
+
+        def work() -> None:
+            future.set_running_or_notify_cancel()
+            try:
+                result = fn(*args, **kwargs)
+            except BaseException as exc:  # noqa: BLE001 - forwarded to the caller
+                future.set_exception(exc)
+                return
+            future.set_result(result)
+            self._release.wait(
+                timeout=30
+            )  # still holds `result`, like a preempted worker
+            del result
+
+        thread = threading.Thread(target=work, daemon=True)
+        self._threads.append(thread)
+        thread.start()
+        return future
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        self._release.set()
+        if wait:
+            for thread in self._threads:
+                thread.join(timeout=30)
+        super().shutdown(wait=wait, cancel_futures=cancel_futures)
+
+
+@pytest.mark.parametrize("preempted_workers", [False, True], ids=["pool", "preempted"])
+def test_http_asgi_streaming_memory_upper_bound_and_start_disconnect(
+    tmp_path: Path, preempted_workers: bool
+):
     """Stream 6 x 4 MiB over full ASGI HTTP route without accumulating plaintext."""
     store, adapter, db_path = _make_ready_store(tmp_path, name="asgi-mem.db")
     doc_size = 4 * 1024 * 1024
@@ -2511,15 +2558,23 @@ def test_http_asgi_streaming_memory_upper_bound_and_start_disconnect(tmp_path: P
             total_bytes += len(body)
             max_chunk = max(max_chunk, len(body))
 
+    executor = _PreemptedWorkerExecutor()
+
+    async def stream_export():
+        if preempted_workers:
+            asyncio.get_running_loop().set_default_executor(executor)
+        await app(scope, receive, send_discard)
+
     with TestClient(app):
         gc.collect()
         tracemalloc.start()
         try:
             tracemalloc.reset_peak()
-            asyncio.run(asyncio.wait_for(app(scope, receive, send_discard), timeout=15))
+            asyncio.run(asyncio.wait_for(stream_export(), timeout=15))
             _cur, peak = tracemalloc.get_traced_memory()
         finally:
             tracemalloc.stop()
+            executor.shutdown()
 
         assert started_status == 200
         assert total_bytes > doc_count * doc_size
