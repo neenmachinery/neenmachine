@@ -520,3 +520,17 @@ def test_runner_refreshes_the_idle_resident_and_waits_while_busy(tmp_path, negot
         )
 
     run_peer(tmp_path, test, PromptPeer)
+
+
+def test_startup_releases_held_prompt_proposals_once_for_a_new_draft():
+    """Prompt proposals held before S6 had nothing to compare against: they
+    go to needs_revision once, so their evidence returns for a fresh draft."""
+    _seed_prompt(state="blocked_engine_feature", before=None)
+    improvements.initialize()
+    improvements.initialize()
+    detail = improvements.get_proposal("IMP-001")
+    assert detail["state"] == "needs_revision"
+    released = [
+        t for t in detail["transitions"] if t["from_state"] == "blocked_engine_feature"
+    ]
+    assert len(released) == 1 and released[0]["result"] == "stale"
