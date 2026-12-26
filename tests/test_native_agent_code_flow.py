@@ -938,7 +938,7 @@ def _frontmatter(text: str) -> dict:
 
 
 def test_provisioned_profiles_can_call_finish(monkeypatch):
-    # zeta (pin 5c97a4e82) `agent/explicit_finish.py` `eligible()`: a native
+    # zeta (pin e74a46bd5) `agent/explicit_finish.py` `eligible()`: a native
     # child gets the `finish` tool only when the home's `[agents]
     # explicit_finish` is true AND its profile sets `explicit_finish` and
     # `accepts_follow_ups`, and it runs in the background. Without `finish`

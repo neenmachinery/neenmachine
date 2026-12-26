@@ -298,6 +298,9 @@ export type MemoryPrompt = { session_id: string; block: string | null; bytes: nu
 export type MemoryCompaction = {
   id: number; session_id: string; started_at: string | null; ended_at: string
   token_count: number | null; turn: number | null
+  // zeta session_compact_v1; null on older rows and in-turn runs of older engines
+  cause?: 'idle' | 'request' | null; outcome?: 'committed' | 'floor_above_target' | 'cancelled' | 'stale' | null
+  request_tokens?: number | null
 }
 export type MemoryCompactions = { items: MemoryCompaction[]; total_90d: number }
 export type MemoryChange =
@@ -315,6 +318,7 @@ const isCompaction = (row: any): boolean => count(row?.id) && text(row.session_i
   && nullableText(row.started_at) && text(row.ended_at)
   && (row.token_count === null || count(row.token_count))
   && (row.turn === null || count(row.turn))
+  && absentOr(row.cause, text) && absentOr(row.outcome, text) && absentOr(row.request_tokens, count)
 
 // A refused read carries its code (`turn_running`, `memory_unsupported`, `requests_unsupported`, ...) like a refused write.
 const typedRead = <T,>(prefix: string, path: string, signal: AbortSignal, valid: (body: any) => boolean) =>

@@ -429,14 +429,18 @@ _SCHEMA = (
         acknowledged_at TEXT
     )""",
     # Live context compactions of the resident root session (NM-260 R1c).
-    # Metadata only; pruned to 90 days at startup and on insert.
+    # Metadata only; pruned to 90 days at startup and on insert. `cause`,
+    # `outcome`, and `request_tokens` come from zeta `session_compact_v1`.
     """CREATE TABLE IF NOT EXISTS memory_compactions (
         id INTEGER PRIMARY KEY,
         session_id TEXT NOT NULL,
         started_at TEXT,
         ended_at TEXT NOT NULL,
         token_count INTEGER NULL,
-        turn INTEGER NULL
+        turn INTEGER NULL,
+        cause TEXT NULL,
+        outcome TEXT NULL,
+        request_tokens INTEGER NULL
     )""",
     """CREATE INDEX IF NOT EXISTS memory_compactions_ended
         ON memory_compactions(ended_at, id)""",
@@ -452,6 +456,11 @@ _SCHEMA = (
 COMPACTION_RETENTION = timedelta(days=90)
 # Bounds stored compaction ints to non-negative values safe in SQLite and JS.
 MAX_COMPACTION_INT = 2**53 - 1
+# zeta `session_compact_v1` enums; any other value is stored as NULL.
+COMPACTION_CAUSES = frozenset({"idle", "request"})
+COMPACTION_OUTCOMES = frozenset(
+    {"committed", "floor_above_target", "cancelled", "stale"}
+)
 
 
 def utc_now(at: datetime | None = None) -> str:
@@ -482,7 +491,8 @@ def list_compactions(limit: int = 50, *, at: datetime | None = None) -> dict:
             (cutoff,),
         ).fetchone()[0]
         rows = db.execute(
-            """SELECT id, session_id, started_at, ended_at, token_count, turn
+            """SELECT id, session_id, started_at, ended_at, token_count, turn,
+                cause, outcome, request_tokens
             FROM memory_compactions
             WHERE ended_at >= ?
             ORDER BY ended_at DESC, id DESC
@@ -566,17 +576,21 @@ def _migrate(db):
                 (uuid4().hex,),
             )
         for table, columns in (
-            ("main_thread_events", ("context",)),
-            ("main_thread_terminals", ("requested_by",)),
-            ("main_thread_aborts", ("requested_by",)),
-            ("main_thread_outbound", ("reaction_id", "created_at")),
+            ("main_thread_events", ("context TEXT",)),
+            ("main_thread_terminals", ("requested_by TEXT",)),
+            ("main_thread_aborts", ("requested_by TEXT",)),
+            ("main_thread_outbound", ("reaction_id TEXT", "created_at TEXT")),
+            (
+                "memory_compactions",
+                ("cause TEXT", "outcome TEXT", "request_tokens INTEGER"),
+            ),
         ):
             existing = {
                 row["name"] for row in db.execute(f"PRAGMA table_info({table})")
             }
             for column in columns:
-                if column not in existing:
-                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+                if column.split()[0] not in existing:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
         db.execute("DROP TABLE IF EXISTS main_thread_tree_usage")
         db.execute("DROP TABLE IF EXISTS main_thread_token_days")
         row = db.execute("SELECT conversation_id FROM main_thread").fetchone()
@@ -1094,6 +1108,9 @@ class MainThread:
         ended_at: str | None = None,
         token_count=None,
         turn=None,
+        cause=None,
+        outcome=None,
+        request_tokens=None,
         at: datetime | None = None,
     ) -> int:
         """Record one compaction_end of the resident root and prune >90d rows."""
@@ -1106,14 +1123,25 @@ class MainThread:
         started_str = started_at if isinstance(started_at, str) and started_at else None
         tokens = _bounded_compaction_int(token_count)
         turn_no = _bounded_compaction_int(turn)
+        row = (
+            session_id,
+            started_str,
+            ended_str,
+            tokens,
+            turn_no,
+            cause if cause in COMPACTION_CAUSES else None,
+            outcome if outcome in COMPACTION_OUTCOMES else None,
+            _bounded_compaction_int(request_tokens),
+        )
 
         def write(db):
             _prune_compactions(db, ended)
             cursor = db.execute(
                 """INSERT INTO memory_compactions
-                   (session_id, started_at, ended_at, token_count, turn)
-                   VALUES (?,?,?,?,?)""",
-                (session_id, started_str, ended_str, tokens, turn_no),
+                   (session_id, started_at, ended_at, token_count, turn,
+                    cause, outcome, request_tokens)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                row,
             )
             return cursor.lastrowid
 

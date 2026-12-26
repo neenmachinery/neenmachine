@@ -318,11 +318,15 @@ def _history_gap(exc):
     }
 
 
+# zeta ZETA-602: `cause`, `outcome`, and `request_tokens` on the resident's
+# compaction events. The `session_compact` method it also adds is not used.
+SESSION_COMPACT = "session_compact_v1"
 # Optional on the resident connection: a conditional abort, and (NM-265 S6)
 # the idle refresh of an approved prompt change. Without them the thread runs
 # as before; a prompt change then loads at the next restart.
 RESIDENT_OPTIONAL = (
     ABORT_EXPECTED,
+    SESSION_COMPACT,
     *HOME_INSTRUCTION_FEATURES[:2],
     *CODE_FLOW_FEATURES,
 )
@@ -393,6 +397,13 @@ def _require_replay_frame(frame, session, stream, seq):
         or frame["seq"] != seq
     ):
         raise ThreadInvariant("invalid subscription sequence")
+
+
+def _idle_compaction_frame(frame):
+    return (
+        frame["event"] in ("compaction_start", "compaction_end")
+        and frame.get("agent_instance_id") is None
+    )
 
 
 def _replay_status(joined, old_stream):
@@ -818,6 +829,7 @@ class MainThreadRunner:
                     await improvements.activate_prompt(
                         client, session, emit_activity=automations.emit_activity_event
                     )
+                    await self.library.refresh_catalogs(client, session)
                 if self.code_flow_ready:
                     # Idle, before the next event: start approved code children.
                     await code_flow.spawn_pending(client, session)
@@ -1585,14 +1597,16 @@ class MainThreadRunner:
         )
         self._compaction_start = None
         data = frame.get("data")
-        token_count = data.get("token_count") if isinstance(data, dict) else None
-        turn = data.get("turn") if isinstance(data, dict) else None
+        data = data if isinstance(data, dict) else {}
         try:
             await self.thread.record_compaction(
                 session,
                 started_at=started_at,
-                token_count=token_count,
-                turn=turn,
+                token_count=data.get("token_count"),
+                turn=data.get("turn"),
+                cause=data.get("cause"),
+                outcome=data.get("outcome"),
+                request_tokens=data.get("request_tokens"),
             )
         except Exception as exc:  # noqa: BLE001 - compaction logging must never crash the frame loop
             _LOG.warning("failed to record compaction: %s", type(exc).__name__)
@@ -1640,13 +1654,22 @@ class MainThreadRunner:
 
     async def _wait_while_idle(self, client, session, stream, old_stream, stop):
         """Wait idle and attached. True when `stop` ends the run."""
-        frame = await self._next_live(client, session, stream, old_stream, 0, stop)
-        if frame is None:
-            if stop.is_set():
-                return True
-            self.wake.clear()
-        # Any frame of this stream can start a turn: replay it.
-        return False
+        seq = 0
+        while True:
+            frame = await self._next_live(
+                client, session, stream, old_stream, seq, stop
+            )
+            if frame is None:
+                if stop.is_set():
+                    return True
+                self.wake.clear()
+                return False
+            if not _idle_compaction_frame(frame):
+                # Any other frame of this stream can start a turn: replay it.
+                return False
+            # zeta's idle compaction (ZETA-602) is no turn: `_observe_live`
+            # recorded it, and a replay could drop its end before the new join.
+            seq = frame["seq"]
 
     async def _wait_for_continuation(self, client, session, stream, old_stream):
         """Wait while predecessor ended and an unread/unprojected mapped steer

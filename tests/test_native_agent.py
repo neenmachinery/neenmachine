@@ -397,6 +397,8 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         assert tomllib.loads(files["settings.toml"]) == {
             "enforce_approvals": False,
             "yolo": True,
+            # ZETA-602 idle-time compaction: a top-level key, not under a table.
+            "idle_compaction_tokens": 150000,
             "anthropic": {"oauth_compat": True},
             "memory": {"auto": True, "model": memory_model},
             "agents": {"explicit_finish": True},
