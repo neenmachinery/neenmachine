@@ -684,7 +684,7 @@ def test_config_changed_frames_on_the_resident_stream_are_inert(tmp_path):
 def test_skill_and_role_writes_refresh_the_idle_resident_catalogs(monkeypatch):
     """zeta ZETA-464 keeps a running session's skills and agent profiles until
     a refresh: a skill or role write makes the next idle pass refresh once;
-    busy stays due, not applicable gives up, a prompt write is not a catalog."""
+    busy stays due, any other refusal gives up, a prompt write is not a catalog."""
     from nm_svc_agent.zeta_instructions import Targets
 
     targets = Targets("unused")
@@ -734,6 +734,16 @@ def test_skill_and_role_writes_refresh_the_idle_resident_catalogs(monkeypatch):
         await targets.refresh_catalogs(owner, "root")
         await targets.refresh_catalogs(owner, "root")
         assert len(owner.calls) == 3, "not applicable: loads at the next restart"
+
+        # Each refresh cancels zeta's armed idle compaction: a refusal no idle
+        # pass can clear (here not_committed) gives up after one call.
+        await targets.write("skill", "s", "doc2", revision=None)
+        replies.append(_rejected(-32603, code="internal_error"))
+        await targets.refresh_catalogs(owner, "root")
+        assert not targets.catalogs_due, "non-retryable: loads at the next restart"
+        await targets.refresh_catalogs(owner, "root")
+        await targets.refresh_catalogs(owner, "root")
+        assert len(owner.calls) == 4, "one refresh, not one per idle pass"
 
     asyncio.run(run())
 

@@ -399,6 +399,13 @@ def _require_replay_frame(frame, session, stream, seq):
         raise ThreadInvariant("invalid subscription sequence")
 
 
+def _idle_compaction_frame(frame):
+    return (
+        frame["event"] in ("compaction_start", "compaction_end")
+        and frame.get("agent_instance_id") is None
+    )
+
+
 def _replay_status(joined, old_stream):
     replay = joined["replay"]
     stream = replay["stream_id"]
@@ -1647,13 +1654,22 @@ class MainThreadRunner:
 
     async def _wait_while_idle(self, client, session, stream, old_stream, stop):
         """Wait idle and attached. True when `stop` ends the run."""
-        frame = await self._next_live(client, session, stream, old_stream, 0, stop)
-        if frame is None:
-            if stop.is_set():
-                return True
-            self.wake.clear()
-        # Any frame of this stream can start a turn: replay it.
-        return False
+        seq = 0
+        while True:
+            frame = await self._next_live(
+                client, session, stream, old_stream, seq, stop
+            )
+            if frame is None:
+                if stop.is_set():
+                    return True
+                self.wake.clear()
+                return False
+            if not _idle_compaction_frame(frame):
+                # Any other frame of this stream can start a turn: replay it.
+                return False
+            # zeta's idle compaction (ZETA-602) is no turn: `_observe_live`
+            # recorded it, and a replay could drop its end before the new join.
+            seq = frame["seq"]
 
     async def _wait_for_continuation(self, client, session, stream, old_stream):
         """Wait while predecessor ended and an unread/unprojected mapped steer

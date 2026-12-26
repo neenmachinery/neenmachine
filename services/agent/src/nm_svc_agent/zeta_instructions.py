@@ -221,6 +221,11 @@ def _check(kind, name):
         raise ValueError("the prompt seam serves only the home instructions")
 
 
+# Refusals of `home_instruction_refresh` that a later idle pass can clear: a
+# running turn or wake, or another writer holding the home instruction lock.
+CATALOG_REFRESH_RETRY = frozenset({"home_instruction_refresh_busy", "operation_busy"})
+
+
 class Targets:
     """The improvement library seam: skills and role briefs through
     `ZetaLibrary`, the learned prompt part through `ZetaInstructions`.
@@ -255,21 +260,21 @@ class Targets:
 
     async def refresh_catalogs(self, client, session_id) -> None:
         """Load written skills and role briefs into the idle resident on its
-        owner `client`; a busy or refused refresh stays due for the next idle
-        pass, and a custom prompt recipe (not applicable) loads them at the
-        next restart."""
+        owner `client`. Busy and a lost connection stay due for the next idle
+        pass; any other refusal gives up and the change loads at the next zeta
+        restart, so a refresh (which cancels zeta's armed idle compaction) is
+        never repeated on every idle pass."""
         if not self.catalogs_due:
             return
         self.catalogs_due = False
         try:
             await refresh(client, session_id)
         except Rejected as exc:
-            if exc.safe_code != "home_instruction_not_applicable":
+            if exc.safe_code in CATALOG_REFRESH_RETRY:
                 self.catalogs_due = True
             _LOG.info("catalog refresh pending code=%s", exc.safe_code or exc.code)
         except KeyError, TypeError, ValueError:
-            self.catalogs_due = True
-            _LOG.info("catalog refresh pending: invalid engine reply")
+            _LOG.info("catalog refresh skipped: invalid engine reply")
         except BaseException:
             self.catalogs_due = True
             raise

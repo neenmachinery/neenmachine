@@ -284,3 +284,59 @@ def test_idle_compaction_fields_are_recorded_and_older_tables_gain_them(tmp_path
         ]
 
     run(check())
+
+
+def test_idle_compaction_frames_are_recorded_without_a_replay(tmp_path):
+    """ZETA-602 runs a compaction on an idle root: its start and end arrive
+    while the runner waits idle. Both belong to the one row; a replay on the
+    start would join a new stream and drop an end sent before that join."""
+    from test_native_agent_main_runner import MainPeer, open_root, run_peer
+
+    async def test(peer, path):
+        await open_root(peer, path, await MainThread.open())
+        runner = MainThreadRunner(await MainThread.open(), path)
+        idle = asyncio.Event()
+        wait = runner._wait_while_idle
+
+        async def wait_while_idle(*args):
+            idle.set()
+            return await wait(*args)
+
+        runner._wait_while_idle = wait_while_idle
+        stop = asyncio.Event()
+        task = asyncio.create_task(runner.run(stop))
+        try:
+            await asyncio.wait_for(idle.wait(), 10)
+            joins = [m for m, _ in peer.calls].count("session_history_and_subscribe")
+            start = {"turn": 0, "cause": "idle"}
+            await peer.push_live("compaction_start", data=start)
+            end = {
+                "turn": 0,
+                "cause": "idle",
+                "outcome": "committed",
+                "token_count": 70000,
+                "request_tokens": 76000,
+            }
+            await peer.push_live("compaction_end", data=end)
+            for _ in range(200):
+                if list_compactions()["items"]:
+                    break
+                await asyncio.sleep(0.01)
+            items = list_compactions()["items"]
+            assert len(items) == 1, "the idle run is recorded once"
+            row = items[0]
+            assert row["started_at"] is not None, "start and end pair up"
+            assert (row["cause"], row["outcome"], row["token_count"]) == (
+                "idle",
+                "committed",
+                70000,
+            )
+            assert [m for m, _ in peer.calls].count(
+                "session_history_and_subscribe"
+            ) == joins, "an idle compaction is no reason to replay"
+        finally:
+            stop.set()
+            runner.wake.set()
+            await asyncio.wait_for(task, 10)
+
+    run_peer(tmp_path, test, MainPeer)
