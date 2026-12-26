@@ -153,27 +153,36 @@ def test_a_committed_message_wakes_the_running_drain_without_a_poll(monkeypatch)
 
     monkeypatch.setattr(main_service, "IMessageAdapter", adapter)
 
-    async def texts(count, tries=200):
-        for _ in range(tries):  # at most 2 s, far below the 60 s tick
-            if len(linq.texts()) >= count:
-                break
-            await asyncio.sleep(0.01)
-        return linq.texts()
-
     async def check():
         _main, service, _other, _linq, _clock = await setup(linq, clock)
+        adapter = service.imessage
+        drained = asyncio.Event()
+        drain = adapter.drain
+
+        async def counted():
+            await drain()
+            drained.set()
+
+        adapter.drain = counted
         stop = asyncio.Event()
-        task = asyncio.create_task(service.imessage.run(stop))
+        task = asyncio.create_task(adapter.run(stop))
         try:
-            while linq.chat_reads < 2:  # the setup poll, then the startup poll
-                await asyncio.sleep(0.01)
-            await asyncio.sleep(0.05)  # the loop waits on its 60 s tick
+            await within(drained.wait())  # the startup pass; then the 60 s tick
             reads = linq.chat_reads
+            drained.clear()
             assert set(await send(service, "first")) == {"id", "attachments"}
-            assert await texts(1) == ["first"]
-            # The next text still waits its SEND_SPACING_SECONDS.
+            await within(drained.wait())
+            assert linq.texts() == ["first"]
+            # The next text still waits its SEND_SPACING_SECONDS (fake clock).
+            drained.clear()
             assert set(await send(service, "second")) == {"id", "attachments"}
-            assert await texts(2, tries=30) == ["first"]
+            await within(drained.wait())
+            assert linq.texts() == ["first"]
+            drained.clear()
+            clock.advance(seconds=imessage.SEND_SPACING_SECONDS)
+            assert adapter.outbox_ready() is True
+            await within(drained.wait())
+            assert linq.texts() == ["first", "second"]
             assert linq.chat_reads == reads  # no poll
         finally:
             stop.set()

@@ -1260,9 +1260,8 @@ NOTICE_PREVIEW = 80
 TYPING_REFRESH = timedelta(seconds=60)  # Linq shows typing for about 85-90 s
 # Every queued iMessage text head waits a quiet gap after the latest
 # consecutive same-chat non-tapback text; the sender's typing webhook extends
-# that wait up to HOLD_MAX from head.sent_at. The gap is BURST_DEBOUNCE until
-# this run saw a verified typing hint: then the sender's typing is known, so a
-# text with no typing start after it waits only QUIET_GAP.
+# that wait up to HOLD_MAX from head.sent_at. The gap is BURST_DEBOUNCE unless
+# the latest text itself shows it was typed and is done: then QUIET_GAP.
 TYPING_STARTED = "chat.typing_indicator.started"
 TYPING_STOPPED = "chat.typing_indicator.stopped"
 SUBSCRIBED_EVENTS = (
@@ -1272,13 +1271,18 @@ SUBSCRIBED_EVENTS = (
     TYPING_STARTED,
     TYPING_STOPPED,
 )
-BURST_DEBOUNCE = timedelta(seconds=3)  # quiet gap without typing webhooks
-# Quiet gap once typing webhooks are seen. A text reaches the host about 0.7 s
-# (p50) after its sent_at, through the same webhook path as a typing start, so
-# 1 s from sent_at holds about 0.3 s after receipt and still lets a typing
-# start the sender begins at once arrive before the claim. A later text joins
-# the running turn as steering.
-QUIET_GAP = timedelta(seconds=1)
+BURST_DEBOUNCE = timedelta(seconds=3)  # quiet gap, from sent_at
+# Quiet gap after a typed text, counted from the receipt of its typing stop,
+# never past sent_at + BURST_DEBOUNCE. It applies only when this text shows
+# verified typing evidence: a typing start in this chat at most
+# SENDER_TYPING_TTL before its sent_at (or after it), then a typing stop at or
+# after both, with no start since. Webhooks reach the host 0.7 s (p50) and
+# 2.6 s (p95) after sent_at (NM-297 measurement), so a gap counted from sent_at
+# would need about 3 s to catch a restart at p95: no gain. A restart starts on
+# the phone after the stop and takes the same webhook path, so counted from
+# the stop's receipt it has 1.5 s at any latency; BURST_DEBOUNCE from sent_at
+# gave it 2.3 s at p50 but only 0.4 s at p95.
+QUIET_GAP = timedelta(seconds=1.5)
 SENDER_TYPING_TTL = timedelta(seconds=30)  # a start without refresh expires
 HOLD_MAX = timedelta(seconds=20)  # whole base+typing clamp from head.sent_at
 COSMETIC_QUEUE = 16
@@ -1635,7 +1639,10 @@ class IMessageAdapter:
         self._hints: dict[str, None] = {}  # message ids to read for a tapback
         self._sender_typing: datetime | None = None  # last verified start
         self._sender_typing_chat: str | None = None  # chat of that start
-        self._typing_seen = False  # a verified typing hint came in this run
+        # The last verified start and stop, as (chat, receipt time); unlike
+        # _sender_typing, kept after the stop's poll: the typing evidence.
+        self._last_start: tuple[str, datetime] | None = None
+        self._last_stop: tuple[str, datetime] | None = None
         # The last discovered direct chats: unlike _direct_chats, kept during a
         # poll, so a typing hint that arrives while a poll runs still counts.
         self._typing_chats: frozenset[str] = frozenset()
@@ -1723,15 +1730,17 @@ class IMessageAdapter:
         if not (self._running and isinstance(chat, str) and chat in self._typing_chats):
             self._counts["typing_ignored"] += 1
             return False
-        self._typing_seen = True
+        now = self._now()
         if started:
             self._counts["typing_started"] += 1
-            self._sender_typing = self._now()
+            self._last_start = (chat, now)
+            self._sender_typing = now
             self._sender_typing_chat = chat
             self._release_after = None
         else:
             # Poll first: the stop can come with a text not yet admitted.
             self._counts["typing_stopped"] += 1
+            self._last_stop = (chat, now)
             self._release_after = self._polls + 1
             self.wake()
         return True
@@ -1743,10 +1752,11 @@ class IMessageAdapter:
         Waits only when the head is an iMessage text (never a tapback). For
         the contiguous same-chat non-tapback run headed by `queued[0]`, the
         base debounce is a quiet gap after the latest text's durable `sent_at`
-        (QUIET_GAP once this run saw a verified typing hint, else
-        BURST_DEBOUNCE), an active typing hint extends up to SENDER_TYPING_TTL
-        when no non-joinable boundary is already queued behind the run, and the
-        entire base+typing deadline is clamped to head.sent_at + HOLD_MAX.
+        (BURST_DEBOUNCE, or the shorter QUIET_GAP after its typing stop when
+        that text shows verified typing evidence), an active typing hint
+        extends up to SENDER_TYPING_TTL when no non-joinable boundary is
+        already queued behind the run, and the entire base+typing deadline is
+        clamped to head.sent_at + HOLD_MAX.
         """
         if not queued or queued[0]["channel"] != "imessage" or queued[0].get("tapback"):
             return 0.0
@@ -1767,7 +1777,16 @@ class IMessageAdapter:
         head_sent = datetime.fromisoformat(head["sent_at"])
         latest_sent = datetime.fromisoformat(latest["sent_at"])
         cap = head_sent + HOLD_MAX
-        base = latest_sent + (QUIET_GAP if self._typing_seen else BURST_DEBOUNCE)
+        base = latest_sent + BURST_DEBOUNCE
+        start, stop = self._last_start, self._last_stop
+        if (
+            start is not None
+            and stop is not None
+            and start[0] == stop[0] == head_thread
+            and start[1] >= latest_sent - SENDER_TYPING_TTL
+            and stop[1] >= max(start[1], latest_sent)
+        ):
+            base = min(base, stop[1] + QUIET_GAP)
         typing = self._sender_typing
         typing_active = (
             not has_boundary
@@ -1809,7 +1828,7 @@ class IMessageAdapter:
         self._typing = None
         self._sender_typing = None
         self._sender_typing_chat = None
-        self._typing_seen = False
+        self._last_start = self._last_stop = None
         self._typing_chats = frozenset()
         self._release_after = None
         self._key = None
