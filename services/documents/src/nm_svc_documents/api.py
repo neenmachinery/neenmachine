@@ -54,6 +54,7 @@ from .tax import (
     StreamingZipWriter,
     TaxBucket,
     TaxExportBlockedError,
+    TaxExportEntry,
     TaxExportPlan,
     TaxYearSummary,
     build_tax_year_summary,
@@ -957,9 +958,28 @@ def _get_tax_summary_sync(
     )
 
 
+def _open_entry_original_into(
+    store: DocumentStore, entry: TaxExportEntry, original_box: list[bytes | None]
+) -> None:
+    """Decrypt one entry's original into `original_box` and return nothing.
+
+    A pool thread keeps its finished work item (and so its return value) until
+    the OS schedules it again. Returning `None` means a preempted worker never
+    pins a decrypted original while the stream moves on to the next entry.
+    """
+    original_box[0] = store.open_original_for_version(
+        entry.document_id,
+        expected_version=entry.version,
+        expected_mime=entry.mime,
+    )
+
+
 def _prepare_tax_export_sync(
-    store: DocumentStore, raw_year: str, raw_query: bytes
-) -> tuple[TaxExportPlan, bytes | None]:
+    store: DocumentStore,
+    raw_year: str,
+    raw_query: bytes,
+    original_box: list[bytes | None],
+) -> TaxExportPlan:
     _ensure_ready(store)
     year = parse_tax_year_param(raw_year)
     ack = parse_tax_export_query(raw_query)
@@ -967,40 +987,31 @@ def _prepare_tax_export_sync(
         plan = plan_tax_export(store, year, acknowledge_review_gaps=ack)
     except TaxExportBlockedError as exc:
         raise ApiRequestError(exc.code) from None
-    first_original: bytes | None = None
     if plan.entries:
-        first = plan.entries[0]
-        first_original = store.open_original_for_version(
-            first.document_id,
-            expected_version=first.version,
-            expected_mime=first.mime,
-        )
-    return plan, first_original
+        _open_entry_original_into(store, plan.entries[0], original_box)
+    return plan
 
 
 async def _load_entry_original(
     store: DocumentStore,
     plan: TaxExportPlan,
     idx: int,
-    first_box: list[bytes | None],
+    original_box: list[bytes | None],
 ) -> bytes:
-    if idx == 0 and first_box[0] is not None:
-        original = first_box[0]
-        first_box[0] = None
-        return original
-    entry = plan.entries[idx]
-    return await asyncio.to_thread(
-        store.open_original_for_version,
-        entry.document_id,
-        expected_version=entry.version,
-        expected_mime=entry.mime,
-    )
+    if idx != 0 or original_box[0] is None:
+        await asyncio.to_thread(
+            _open_entry_original_into, store, plan.entries[idx], original_box
+        )
+    original = original_box[0]
+    original_box[0] = None
+    assert original is not None
+    return original
 
 
 async def _iter_tax_zip_stream(
     store: DocumentStore,
     plan: TaxExportPlan,
-    first_box: list[bytes | None],
+    original_box: list[bytes | None],
 ) -> AsyncIterator[bytes]:
     """Stream ZIP_STORED entries + `index.csv` with <=1 decrypted original in memory."""
     writer = StreamingZipWriter(
@@ -1012,7 +1023,7 @@ async def _iter_tax_zip_stream(
     active_iter: Iterator[bytes] | None = None
     try:
         for idx, entry in enumerate(plan.entries):
-            current = await _load_entry_original(store, plan, idx, first_box)
+            current = await _load_entry_original(store, plan, idx, original_box)
             active_iter = writer.stream_bytes(
                 entry.entry_name, current, created_at=entry.created_at
             )
@@ -1038,7 +1049,7 @@ async def _iter_tax_zip_stream(
         active_iter.close()
         active_iter = None
     finally:
-        first_box[0] = None
+        original_box[0] = None
         current = None
         if active_iter is not None:
             active_iter.close()
@@ -1057,13 +1068,12 @@ async def export_tax_packet(year: str, request: Request) -> Response:
     """Stream an on-demand ZIP_STORED annual tax packet without temp files or artifacts."""
     store: DocumentStore = request.app.state.store
     raw_query: bytes = request.scope.get("query_string", b"")
-    plan, first_original = await asyncio.to_thread(
-        _prepare_tax_export_sync, store, year, raw_query
+    original_box: list[bytes | None] = [None]
+    plan = await asyncio.to_thread(
+        _prepare_tax_export_sync, store, year, raw_query, original_box
     )
-    first_box: list[bytes | None] = [first_original]
-    first_original = None
     return _ClosingStreamingResponse(
-        _iter_tax_zip_stream(store, plan, first_box),
+        _iter_tax_zip_stream(store, plan, original_box),
         status_code=200,
         media_type="application/zip",
         headers=tax_export_response_headers(plan.tax_year),
