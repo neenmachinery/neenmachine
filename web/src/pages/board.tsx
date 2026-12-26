@@ -14,12 +14,16 @@ import { BoardFailure, renderPng, type Change } from './boardApi'
 import { BoardSession } from './boardSession'
 import { boardTrashPath, moveBoardToTrash } from './boardTrash'
 import { notice } from '../notice'
-import { boardFont, BOARD_FONT_FAMILY } from '../boardFont'
+import { BOARD_FONT_FAMILY } from '../boardFontFamily'
+import displayFont from '../assets/fonts/NotoSans-Regular-v2.015.woff2'
 import './board.css'
 
 Object.assign(FONT_FAMILY, { 'Noto Sans': BOARD_FONT_FAMILY })
-const font = new FontFace('Noto Sans', `url(${boardFont.href})`)
+// The WOFF2 copy has the pinned TTF's outlines (scripts/board-display-font.sh); export keeps the TTF.
+// Load it with the route chunk, not after the first render.
+const font = new FontFace('Noto Sans', `url(${displayFont}) format('woff2')`)
 document.fonts.add(font)
+void font.load().catch(() => {})
 const canvasActions = { changeViewBackgroundColor: false, clearCanvas: false, loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, toggleTheme: false, toggleHyperlink: false } as NonNullable<NonNullable<ExcalidrawProps['UIOptions']>['canvasActions']>
 const editorOptions = { tools: { image: false }, canvasActions } as const
 const sceneDropNotice = 'drop text to add it; paste scenes or use the Library instead'
@@ -209,7 +213,6 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
     const enter = session.openEditor
     window.addEventListener('pagehide', leave)
     window.addEventListener('pageshow', enter)
-    void font.load().catch(() => {})
     return () => { window.removeEventListener('pagehide', leave); window.removeEventListener('pageshow', enter); session.stop() }
   }, [session])
   const initialData = useMemo(() => ({ elements: view.ready ? session.getInitial() : [] }), [session, view.ready])

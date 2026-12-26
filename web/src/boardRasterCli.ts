@@ -1,5 +1,5 @@
 import { LayoutQualityError } from './boardCompositor'
-import { BOARD_FONT_FAMILY } from './boardFont'
+import { BOARD_FONT_FAMILY } from './boardFontFamily'
 import { Resvg } from '@resvg/resvg-js'
 
 declare const Bun: {
