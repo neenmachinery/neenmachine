@@ -9,7 +9,7 @@ import httpx2
 import pytest
 from fastapi import FastAPI
 from nm_svc_agent import main_service
-from nm_svc_agent.conversations import message
+from nm_svc_agent.conversations import _Database, message
 from nm_svc_agent.main_api import router
 from nm_svc_agent.main_service import FRAMES, MainThreadService
 from nm_svc_agent.main_thread import MainThread, tool_message
@@ -257,6 +257,48 @@ def test_history_is_legacy_only_and_read_only():
             assert (
                 await within(client.post(f"/agent/api/history/{old}"))
             ).status_code == 405
+
+    asyncio.run(check())
+
+
+def test_search_result_opens_bounded_context_even_before_snapshot_window():
+    async def check():
+        main, _, client, _ = await mounted()
+
+        def seed(db):
+            for index in range(220):
+                text = "olderneedle" if index == 5 else f"message {index}"
+                _Database._put(
+                    db,
+                    main.conversation_id,
+                    message(
+                        f"search-{index:03}", "user" if index % 2 else "assistant", text
+                    ),
+                )
+
+        await main._db(seed, write=True)
+        old_id = legacy_conversation(
+            "Older conversation", value=message("other-search", "user", "olderneedle")
+        )
+        assert old_id != main.conversation_id
+        async with client:
+            snapshot = (await client.get("/agent/api/main")).json()
+            assert "search-005" not in {row["id"] for row in snapshot["messages"]}
+            hits = (
+                await client.get("/agent/api/main/search", params={"q": "olderneedle"})
+            ).json()
+            assert [hit["message_id"] for hit in hits["results"]] == ["search-005"]
+            context = await client.get("/agent/api/main/search/search-005/context")
+            assert context.status_code == 200
+            body = context.json()
+            assert body["target_id"] == "search-005"
+            assert [row["id"] for row in body["messages"]] == [
+                f"search-{index:03}" for index in range(14)
+            ]
+            assert body["has_before"] is False
+            assert body["has_after"] is True
+            missing = await client.get("/agent/api/main/search/other-search/context")
+            assert (missing.status_code, missing.json()["code"]) == (404, "not_found")
 
     asyncio.run(check())
 

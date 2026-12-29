@@ -1,10 +1,11 @@
-// node check/page-notes-row-height.mjs http://127.0.0.1:<preview-port> [screenshot-prefix]
+// node check/page-notes-row-height.mjs http://127.0.0.1:<preview-port> [screenshot-prefix] [browser]
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { chromium, webkit } from 'playwright'
 
-const [base, screenshotPrefix] = process.argv.slice(2)
+const [base, screenshotPrefix, browserFilter] = process.argv.slice(2)
 assert.match(base ?? '', /^http:\/\/127\.0\.0\.1:\d+$/)
+assert.ok(!browserFilter || ['chromium', 'webkit'].includes(browserFilter))
 const id = 'row-height-fixture'
 const resolvedVersion = 2
 const resolver = 'fixture agent with a resolver name long enough to overflow the actions row'
@@ -122,7 +123,7 @@ async function round(browser, width, colorScheme, gap, label) {
       return !sheet || !sheet.hasAttribute('data-starting-style') && sheet.getAnimations().length === 0
     })
     const metaFontSize = await rows.locator('.page-note-meta').evaluateAll(items => [...new Set(items.map(item => getComputedStyle(item).fontSize))])
-    await page.addStyleTag({ content: '.page-note .page-note-meta { font-size: 14px; }' }) // about 125% of the default 11px.
+    await page.addStyleTag({ content: '.page-note .page-note-meta { font-size: 14px; }' }) // A little larger than the default 12px.
     const timeLabels = () => rows.locator('.page-note-meta time').allTextContents()
     assert.deepEqual(await timeLabels(), ['just now', '58 min ago', '58 min ago', 'just now'])
     const before = await geometry(rows)
@@ -235,15 +236,22 @@ async function round(browser, width, colorScheme, gap, label) {
     }
     console.log(`${label}: meta ${metaFontSize}, resolution ${resolutionFontSize}, short author fits ${shortAuthorFits}, clipped resolve scrollTop ${touch ? 'desktop only' : `${scrollBefore} -> ${scrollAfter}`}`)
     assert.deepEqual({ metaFontSize, resolutionFontSize, shortAuthorFits, scrollAfter },
-      { metaFontSize: ['11px'], resolutionFontSize: ['11px'], shortAuthorFits: true, scrollAfter: scrollBefore },
-      'match the 11px meta type, keep the full short author, and do not scroll on a clipped resolve')
+      { metaFontSize: ['12px'], resolutionFontSize: ['12px'], shortAuthorFits: true, scrollAfter: scrollBefore },
+      'match the 12px meta type, keep the full short author, and do not scroll on a clipped resolve')
+    const firstTime = rows.first().locator('time')
+    assert.equal(await firstTime.getAttribute('aria-label'), `${await firstTime.textContent()}; ${await firstTime.getAttribute('title')}`,
+      'touch and screen reader users can inspect the exact time')
+    await page.clock.setFixedTime(startTime + 3 * 60_000)
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    assert.deepEqual(await timeLabels(), ['3 min ago', '1 h ago', '1 h ago', '3 min ago'],
+      'relative times refresh when a visible tab wakes without another note update')
     console.log(`${label}: PASS (resolve and reopen)`)
   } finally {
     await page.close()
   }
 }
 
-for (const [name, engine] of Object.entries({ chromium, webkit })) {
+for (const [name, engine] of Object.entries({ chromium, webkit }).filter(([name]) => !browserFilter || browserFilter === name)) {
   const browser = await engine.launch()
   try {
     for (const width of [1440, 390]) for (const theme of ['light', 'dark']) for (const gap of [250, 400]) {

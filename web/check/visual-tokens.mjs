@@ -218,7 +218,7 @@ async function check(page, colorScheme, phone) {
   await addProbe('#visual :is(.input, .choice-input)', ['Ioskeley Mono', phone ? '16px' : '14px', phone ? '24px' : '22px'])
   for (const [selector, size, leading] of [['#visual > h1', 19, 25], ['#visual > h2', 17, 23], ['#visual .content-header h1', 19, 25]])
     await addProbe(selector, ['Ioskeley Mono', `${size}px`, `${leading}px`])
-  for (const [selector, size, leading] of [['.sidebar nav a', 12, 18], ['#visual .button', 12, 18], ['#visual label, #visual th', 11, 17], ['#visual code', 12, 18], ['.revision, #visual-key, #visual time', 11, 17]])
+  for (const [selector, size, leading] of [['.sidebar nav a', 13, 19], ['#visual .button', 13, 19], ['#visual label, #visual th', 12, 18], ['#visual code', 13, 19], ['.revision, #visual-key, #visual time', 12, 18]])
     await addProbe(selector, ['Ioskeley Mono', `${size}px`, `${leading}px`])
   const numerals = await page.locator('.revision, #visual :is(time, code, #visual-key)').evaluateAll(els => els.map(el => getComputedStyle(el).fontVariantNumeric))
   assert(numerals.every(value => value === 'tabular-nums'), 'tabular numerals in keys and metadata')

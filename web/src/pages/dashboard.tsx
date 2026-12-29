@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 import { ListDetail } from '../ListDetail'
 import { Ago, date, Time } from '../Time'
 import { size } from '../size'
-import { buttonStyle, Button, PageHeader, Glyph, Facts, Meter, Note, StatGrid, StatusBadge } from '../ui'
+import { buttonStyle, Button, PageHeader, Glyph, Facts, Meter, Note, StatGrid, StatusBadge, focusStyle } from '../ui'
 import { dashboardQuery, type Job, type Service, type Storage } from './dashboardQuery'
 
 const failed = (job: Job) => job.last_run_at !== null && job.status !== 'ok'
@@ -76,6 +76,15 @@ const serviceGlyph: Record<string, string> = { activity: 'audio', agent: 'termin
 
 const groupHeading = 'm-0 flex h-[48px] items-center bg-toolbar px-[16px] font-mono text-sm font-semibold'
 
+const workDestinations = [
+  { path: '/tasks', name: 'Tasks', detail: 'Track tickets and project notes.', glyph: 'done' },
+  { path: '/artifacts', name: 'Artifacts', detail: 'Find files and manage uploads.', glyph: 'folder' },
+  { path: '/documents', name: 'Documents', detail: 'Review the vault and tax records.', glyph: 'file' },
+  { path: '/pages', name: 'Pages', detail: 'Read and publish pages.', glyph: 'open-page' },
+  { path: '/board', name: 'Boards', detail: 'Open a shared canvas.', glyph: 'table' },
+  { path: '/agent', name: 'Agent', detail: 'Continue a conversation.', glyph: 'terminal' },
+] as const
+
 // One volume reads as one value; separate devices get a label each.
 export function storageVolumes({ data, artifacts, shared }: Storage) {
   return shared ? [['Shared volume', data]] as const : [['Data', data], ['Artifacts', artifacts]] as const
@@ -100,6 +109,24 @@ export function Component() {
       <PageHeader title="Home" description={summary} action={refresh} />
       {isPaused ? <p className="list-note my-2 text-muted" role="status">{data ? 'offline. showing the last check.' : 'offline. waiting for the connection.'}</p>
         : error && <p className="list-note my-2 text-danger" role="alert">{error.message}{data && ' showing the last check.'}</p>}
+      <section className="mt-5" aria-labelledby="home-work">
+        <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+          <h2 id="home-work" className="m-0 font-mono text-sm font-semibold">Start working</h2>
+          <span className="font-mono text-xs text-muted">Your main spaces</span>
+        </div>
+        <div className="grid grid-cols-2 gap-2 min-[1100px]:grid-cols-3">
+          {workDestinations.map(({ path, name, detail, glyph }) => {
+            const unavailable = services.find(service => service.route === path)?.health.state === 'down'
+            return <Link key={path} to={path} viewTransition data-primitive="" data-ui="list-row"
+              className={`${focusStyle} relative box-border flex min-h-[88px] min-w-0 flex-col gap-2 border border-line-control bg-stripe px-3 py-2.5 text-fg no-underline hover:bg-hover pointer-coarse:min-h-target-coarse max-[520px]:min-h-[58px] ${unavailable ? 'max-[520px]:justify-start' : 'max-[520px]:justify-center'}`}>
+              <span className="flex min-w-0 flex-wrap items-center gap-2 font-mono text-sm font-semibold"><Glyph name={glyph} />{name}
+                {unavailable && <span className="ml-auto shrink-0 whitespace-nowrap max-[520px]:absolute max-[520px]:right-2 max-[520px]:bottom-1"><StatusBadge tone="bad">down</StatusBadge></span>}
+              </span>
+              <span className="text-xs text-muted max-[520px]:hidden">{detail}</span>
+            </Link>
+          })}
+        </div>
+      </section>
       <div className="mt-2 grid min-h-0 grid-cols-[minmax(0,1fr)_226px] items-start gap-[28px] max-[900px]:grid-cols-1 [@media(max-width:700px)]:mt-1 [&>.list-detail.open]:col-span-full [&>.list-detail]:max-h-full [&>.list-detail>.list-column]:max-h-full [&>.list-detail>.list-column]:overflow-auto
         [&_.rows>.row]:min-h-[54px] [&_.rows>.row:nth-child(odd):not([data-current])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current]):hover]:bg-hover [&_.rows>.row]:grid-cols-[minmax(0,1fr)_minmax(5rem,6rem)] [&_.rows>.row:has(.run-issues)]:grid-cols-[minmax(0,1fr)_auto_minmax(3rem,6rem)] [&_.rows>.row>a[data-id]]:min-h-[54px] [&_.rows>.row>a[data-id]]:min-w-0 [&_.rows>.row>a[data-id]]:px-[16px]">
         {data ? <ListDetail

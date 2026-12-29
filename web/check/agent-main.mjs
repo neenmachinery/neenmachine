@@ -456,7 +456,7 @@ async function scenarios(browser, origin, viewport) {
       const code = getComputedStyle(el.querySelector('pre[tabindex="0"]'))
       return { label: `${partLabel.fontSize}/${partLabel.lineHeight}`, code: `${code.fontSize}/${code.lineHeight}` }
     })
-    assert.deepEqual(stepSizes, { label: '11px/17px', code: '12px/18px' }, 'step part labels 11/17 and output 12/18')
+    assert.deepEqual(stepSizes, { label: '12px/18px', code: '13px/19px' }, 'step part labels 12/18 and output 13/19')
     await page.keyboard.press(' ')
     await page.keyboard.press(' ')
     await steps.nth(0).locator('pre[tabindex="0"]').first().waitFor()
@@ -507,7 +507,7 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await claude.getByText('full reasoning').count(), 0, 'no full reasoning toggle')
     assert.equal(await text.textContent(), claudeThought, 'the whole text, plain')
     assert.equal(await text.evaluate((el) => getComputedStyle(el).maxHeight), 'none', 'no inner max-height cap on reasoning')
-    assert.equal(await text.evaluate((el) => `${getComputedStyle(el).fontSize}/${getComputedStyle(el).lineHeight}`), '12px/18px', 'reasoning body is 12/18')
+    assert.equal(await text.evaluate((el) => `${getComputedStyle(el).fontSize}/${getComputedStyle(el).lineHeight}`), '13px/19px', 'reasoning body is 13/19')
     assert.equal(await claude.locator('strong, b, a').count(), 0, 'never Markdown or HTML')
     await page.keyboard.press('Enter')
     await page.keyboard.press('Enter')

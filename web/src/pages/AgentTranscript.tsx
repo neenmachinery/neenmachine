@@ -90,7 +90,7 @@ export type TranscriptView = {
   messages: Message[]; live: Step[]; partial?: { id: string; text: string }; running: boolean; loaded: boolean
 }
 
-export function AgentTranscript({ view, sending, read }: { view: TranscriptView; sending: boolean; read?: Readers }) {
+export function AgentTranscript({ view, sending, read, targetId }: { view: TranscriptView; sending: boolean; read?: Readers; targetId?: string }) {
   const { messages, live, partial, running, loaded } = view
   const [cache] = useState(detailCache)
   const rows = groupRows(messages, live)
@@ -110,7 +110,7 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
   const streamed = live.reduce((sum, step) => sum + (step.kind === 'reasoning' ? step.reasoning.text.length : 0), 0)
   const content = [messages.length, messages.at(-1)?.id, live.length, live.at(-1)?.id, streamed, partial?.id,
     partial?.text.length, thinking].join(':')
-  const { disclosures, list, scroll, showJump, onScroll, jumpToBottom, rendered } = useTranscriptDisclosures(groups, content, live.length > 0, hasRows)
+  const { disclosures, list, scroll, showJump, onScroll, jumpToBottom, rendered } = useTranscriptDisclosures(groups, content, live.length > 0, hasRows, targetId)
 
   return <div className="@container relative flex min-h-0 flex-1 flex-col"><div className="agent-history relative flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain [overflow-anchor:none] [scrollbar-gutter:stable] focus-visible:-outline-offset-[8px]" ref={scroll} role="region" aria-label="message history" tabIndex={0}
     onScroll={onScroll}>
@@ -118,16 +118,19 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
       {rows.map((row) => {
         if (row.type === 'steps') return <ActivityGroup key={row.key} steps={row.steps} streaming={streaming} read={read} cache={cache} disclosures={disclosures} />
         const { message } = row
+        const selected = message.id === targetId
+        const target = { tabIndex: selected ? -1 : undefined, 'data-search-target': selected || undefined }
+        const targetStyle = selected ? 'outline-2 outline-picked outline-offset-4' : ''
         // state 'sent': the agent texted it to the operator with message().
         const texted = message.state === 'sent' && <span className="inline-flex items-center gap-1 font-mono text-2xs text-muted [&_.icon]:size-3" aria-hidden="true"><Icon name="agent" />imessage</span>
-        if (message.role === 'assistant' && message.attachment) return <li className="agent-assistant grid min-w-0 gap-[4px]" key={message.id} data-row={message.id}>
+        if (message.role === 'assistant' && message.attachment) return <li className={`agent-assistant grid min-w-0 gap-[4px] ${targetStyle}`} key={message.id} data-row={message.id} {...target}>
           <span className="sr-only">{texted ? 'Assistant attached via imessage' : 'Assistant attached'}</span>
           {texted}
           <AttachedFile file={message.attachment} />
         </li>
         if (message.role === 'assistant') {
           const streaming = message.id === partial?.id
-          return <li className="agent-assistant group w-full min-w-0" key={message.id} data-row={message.id}>
+          return <li className={`agent-assistant group w-full min-w-0 ${targetStyle}`} key={message.id} data-row={message.id} {...target}>
             <span className="sr-only">{texted ? 'Assistant via imessage' : 'Assistant'}</span>
             {texted && <div className="mb-0.5 flex items-center gap-2">{texted}</div>}
             <div className="relative box-border w-full min-w-0 pe-9 [&>.markdown]:leading-(--text-base--line-height)!">
@@ -136,10 +139,10 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
             </div>
           </li>
         }
-        if (message.role === 'notice') return <li className="agent-notice min-w-0" key={message.id} data-row={message.id}>
+        if (message.role === 'notice') return <li className={`agent-notice min-w-0 ${targetStyle}`} key={message.id} data-row={message.id} {...target}>
           <Note tone="warn" label="notice" className="my-0! w-full max-w-none! leading-(--text-base--line-height)! [&>:first-child]:text-xs! [&>:first-child]:tracking-normal! [&>:first-child]:normal-case!"><p className="whitespace-pre-wrap">{message.text}</p></Note>
         </li>
-        return <li className="agent-user grid min-w-0 max-w-[min(82%,38rem)] justify-items-end gap-[4px] self-end wrap-anywhere" key={message.id} data-row={message.id}>
+        return <li className={`agent-user grid min-w-0 max-w-[min(82%,38rem)] justify-items-end gap-[4px] self-end wrap-anywhere ${targetStyle}`} key={message.id} data-row={message.id} {...target}>
           <span className="sr-only">You</span>
           {message.context && <span className="m-0 inline-flex items-center gap-1 font-mono text-2xs text-muted">context: {message.context.label}</span>}
           {message.text && <p className="agent-user-text m-0 whitespace-pre-wrap bg-selected px-4 py-2.5 font-mono text-base wrap-anywhere">{message.text}</p>}

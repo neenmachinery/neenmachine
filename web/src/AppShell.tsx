@@ -4,7 +4,7 @@ import { MainThreadOwner } from './pages/MainThreadOwner'
 import { useQuery } from '@tanstack/react-query'
 import { Dialog, openDialog } from './Dialog'
 import { createPortal } from 'react-dom'
-import { Fragment, type MouseEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, type FocusEvent as ReactFocusEvent, type MouseEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, matchPath, useLocation, useMatch, useNavigate, useNavigationType } from 'react-router'
 import { type intentPrefetch, useIntent } from './intentPrefetch'
 import { type NavigationIntent, useNavigationIntent, useUrlParams } from './urlParams'
@@ -315,7 +315,15 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         : 'grid-cols-[var(--shell-sidebar)_minmax(0,1fr)]'}
       [@media(max-width:700px)]:grid-cols-[minmax(0,1fr)]
       [@media(max-width:700px)]:[&:not(:has(>_.content_>_main.page-reader))]:grid-rows-[auto_minmax(0,1fr)]
-      [@media(max-width:700px)]:has-[>_.content_>_main:is(.page-reader)]:grid-rows-[minmax(0,1fr)]`} onMouseOver={fullTextTip}>
+      [@media(max-width:700px)]:has-[>_.content_>_main:is(.page-reader)]:grid-rows-[minmax(0,1fr)]
+      [&_[data-full-text]:focus-visible]:relative [&_[data-full-text]:focus-visible]:overflow-visible [&_[data-full-text]:focus-visible]:z-10
+      [&_[data-full-text]:focus-visible]:after:absolute [&_[data-full-text]:focus-visible]:after:top-full [&_[data-full-text]:focus-visible]:after:left-0
+      [&_[data-full-text]:focus-visible]:after:max-w-[min(28rem,calc(100vw-2rem))] [&_[data-full-text]:focus-visible]:after:min-w-full
+      [&_[data-full-text]:focus-visible]:after:wrap-anywhere [&_[data-full-text]:focus-visible]:after:whitespace-normal
+      [&_[data-full-text]:focus-visible]:after:border [&_[data-full-text]:focus-visible]:after:border-line-control [&_[data-full-text]:focus-visible]:after:bg-canvas
+      [&_[data-full-text]:focus-visible]:after:px-2 [&_[data-full-text]:focus-visible]:after:py-1 [&_[data-full-text]:focus-visible]:after:text-xs
+      [&_[data-full-text]:focus-visible]:after:font-normal [&_[data-full-text]:focus-visible]:after:text-fg [&_[data-full-text]:focus-visible]:after:shadow-pop
+      [&_[data-full-text]:focus-visible]:after:content-[attr(data-full-text)]`} onMouseOver={fullTextTip} onFocusCapture={fullTextTip}>
       <aside ref={sidebar} className="sidebar relative min-h-0 min-w-0 flex-col bg-rail
         [@media(width>700px)]:flex [@media(width>700px)]:px-[18px] [@media(width>700px)]:py-[25px]
         [@media(max-width:700px)]:[.app:not(:has(>_.content_>_main:is(.page-reader)))>&]:flex
@@ -328,7 +336,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
             <span className="grid size-[30px] shrink-0 place-items-center bg-fg text-canvas"><ShellIcon path="M5 17V7l7 7V7m7 0v10" /></span>
             neenmachine
           </LinkButton>
-          <Tooltip content="search" shortcut={<Caps shortcut={shortcuts.everywhere.palette} />}>
+          <Tooltip content="jump or search" shortcut={<Caps shortcut={shortcuts.everywhere.palette} />}>
             <IconButton ref={searchTrigger} className="ml-auto shrink-0 [@media(max-width:700px)]:size-target-coarse!" aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
               aria-keyshortcuts={ariaKeys(shortcuts.everywhere.palette)}
               onClick={(event) => openDialog(event, openPalette)}>
@@ -402,16 +410,20 @@ function Shortcuts() {
   )
 }
 
-// A cut-off row title, breadcrumb or choice value shows its full text on hover. Checked on hover, so only the
-// hovered element is measured.
-function fullTextTip(event: MouseEvent) {
+// A cut-off row title, breadcrumb or choice value reveals its full text on hover or keyboard focus.
+function fullTextTip(event: MouseEvent | ReactFocusEvent) {
   const target = (event.target as Element).closest<HTMLElement>('.row > a, .crumbs a, .crumbs [aria-current], .choice-trigger')
   if (!target) return
   const text = target.querySelector<HTMLElement>('.row-title, .choice-value') ?? target
   const clip = target.closest('.crumbs')?.getBoundingClientRect()
   const cut = text.scrollWidth > text.clientWidth || text.scrollHeight > text.clientHeight + 1 || (clip !== undefined && target.getBoundingClientRect().right > clip.right + 1)
-  if (cut) target.title = text.textContent ?? ''
-  else target.removeAttribute('title')
+  if (cut) {
+    target.title = text.textContent ?? ''
+    target.dataset.fullText = target.title
+  } else {
+    target.removeAttribute('title')
+    delete target.dataset.fullText
+  }
 }
 
 // ⌘K on a Mac (where ctrl+K is kill-line in text fields), ctrl+K elsewhere.
@@ -428,8 +440,8 @@ export function ticketKey(text: string) {
 type Named = { id: string; title: string }
 
 // The palette's rows for the typed text: a typed ticket key first, then the app pages whose name or path holds it,
-// the boards and published pages whose title holds it, then, for any text, a search of pages, activity, artifacts
-// and, always last, tasks. Tickets are never searched here; the last row hands the text to /tasks. The value is the URL to open.
+// the boards and published pages whose title holds it, then handoffs to each section with text search.
+// Tickets are never searched here; the last row hands the text to /tasks. The value is the URL to open.
 export function paletteOptions(pages: NavPage[], text: string, { published = [], boards = [] }: { published?: Named[]; boards?: Named[] } = {}): ChoiceOption[] {
   const q = text.trim()
   const needle = q.toLowerCase()
@@ -444,10 +456,11 @@ export function paletteOptions(pages: NavPage[], text: string, { published = [],
     ...found,
     ...titled(boards, 5).map(({ id, title }) => ({ value: `/board/${encodeURIComponent(id)}`, label: title, icon: <Icon name="board" />, hint: 'board' })),
     ...titled(published, 8).map(({ id, title }) => ({ value: `/pages/${encodeURIComponent(id)}`, label: title, icon: <Icon name="page" />, hint: 'page' })),
-    { value: `/pages?${new URLSearchParams({ q })}`, label: `search pages for “${q}”`, icon: <Icon name="search" /> },
-    { value: `/activity?${new URLSearchParams({ q })}`, label: `search activity for “${q}”`, icon: <Icon name="search" /> },
-    { value: `/artifacts?${new URLSearchParams({ q, everywhere: '1' })}`, label: `search artifacts for “${q}”`, icon: <Icon name="search" /> },
-    { value: `/tasks?${new URLSearchParams({ q })}`, label: `search tasks for “${q}”`, icon: <Icon name="search" /> },
+    { value: `/pages?${new URLSearchParams({ q })}`, label: `search pages for “${q}”`, icon: <Icon name="search" />, action: true },
+    { value: `/activity?${new URLSearchParams({ q })}`, label: `search activity for “${q}”`, icon: <Icon name="search" />, action: true },
+    { value: `/artifacts?${new URLSearchParams({ q, everywhere: '1' })}`, label: `search artifacts for “${q}”`, icon: <Icon name="search" />, action: true },
+    { value: `/documents?${new URLSearchParams({ q })}`, label: `search documents for “${q}”`, icon: <Icon name="search" />, action: true },
+    { value: `/tasks?${new URLSearchParams({ q })}`, label: `search tasks for “${q}”`, icon: <Icon name="search" />, action: true },
   ]
 }
 
@@ -512,10 +525,10 @@ function PaletteSearch({ pages, pick, cancel }: { pages: NavPage[]; pick: (value
     if (active) document.getElementById(active)?.click()
   }}>
     <Combobox label="page or search text" value="" options={options} onValueChange={pick} query={text} onQueryChange={setText}
-      placeholder="go to a page or search…" inline />
+      placeholder="jump to a section or search…" inline />
     <div className="palette-footer flex items-center justify-between gap-1.5 border-t border-line-soft px-3 py-1.5 [&_.dialog-close]:ml-auto">
-      <p className="palette-foot flex flex-wrap gap-x-4 gap-y-1 text-(length:--text-2xs) text-muted [.dialog_&]:m-0 [&>span]:inline-flex [&>span]:items-center [&>span]:gap-1 pointer-coarse:hidden" aria-hidden="true">
-        {Object.values(shortcuts['menus and the palette']).map((shortcut) => <span key={shortcut.what}><Caps shortcut={shortcut} /> {shortcut.what}</span>)}
+      <p className="palette-foot flex flex-wrap gap-x-4 gap-y-1 text-(length:--text-2xs) text-muted [.dialog_&]:m-0 [&>span]:inline-flex [&>span]:items-center [&>span]:gap-1">
+        {text.trim() ? 'Search opens in the section you choose.' : <span className="pointer-coarse:hidden" aria-hidden="true">{Object.values(shortcuts['menus and the palette']).map((shortcut) => <span key={shortcut.what} className="me-4 inline-flex items-center gap-1"><Caps shortcut={shortcut} /> {shortcut.what}</span>)}</span>}
       </p>
       {cancel}
     </div>

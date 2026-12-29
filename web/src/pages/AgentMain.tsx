@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type RefObject, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { type KeyboardEvent, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { buttonStyle, Button, composing, focusLanding, Glyph, IconButton, Menu, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
 import { Link, useNavigate } from 'react-router'
 import type { ReactNode } from 'react'
@@ -9,7 +9,7 @@ import { useUrlParams } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { AgentMemoryHeader } from './AgentMemoryHeader'
 import { hostPanels, loadPanels, type Panel, PanelLanding, panelOf, panels } from './agentPanels'
-import { type BlockKind, readReasoning, readStep, type SearchHit, searchMain } from './agentMainApi'
+import { type BlockKind, readReasoning, readSearchContext, readStep, type SearchContext, type SearchHit, searchMain } from './agentMainApi'
 import { MainQueue } from './MainQueue'
 import { AgentTranscript, scrollColumn } from './AgentTranscript'
 import { useResidentThread } from './MainThreadOwner'
@@ -90,7 +90,7 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
     }
   }, [field])
   // Kept while a query is active, so the field does not move under the typing.
-  const showOlderDesc = !compact && thread.hasOlder
+  const showOlderDesc = !compact && thread.hasOlder && !query.trim()
   // The live region holds only this text; the error alert and the stop-retrying control sit beside it.
   const line = outgoing?.retrying ? <span className="text-orange">sending, retrying (attempt {outgoing.attempt + 1})</span>
     : outgoing ? 'sending…'
@@ -153,15 +153,47 @@ function ThreadState({ message, alert }: { message: string; alert?: boolean }) {
 
 function Search({ query }: { query: string }) {
   const [result, setResult] = useState<{ q: string; hits?: SearchHit[]; error?: true }>()
+  const [selected, setSelected] = useState<string | null>(null)
+  const [context, setContext] = useState<{ id: string; value?: SearchContext; error?: true }>()
+  const [retry, setRetry] = useState(0)
+  const returnTo = useRef<string | null>(null)
+  const hitButtons = useRef(new Map<string, HTMLButtonElement>())
   useEffect(() => {
     const ctrl = new AbortController()
     const timer = setTimeout(() => void searchMain(query, ctrl.signal).then((hits) => { if (!ctrl.signal.aborted) setResult({ q: query, hits }) },
       () => { if (!ctrl.signal.aborted) setResult({ q: query, error: true }) }), 250)
     return () => { clearTimeout(timer); ctrl.abort() }
   }, [query])
+  useEffect(() => {
+    if (!selected) return
+    const ctrl = new AbortController()
+    void readSearchContext(selected, ctrl.signal).then((value) => { if (!ctrl.signal.aborted) setContext({ id: selected, value }) },
+      () => { if (!ctrl.signal.aborted) setContext({ id: selected, error: true }) })
+    return () => ctrl.abort()
+  }, [selected, retry])
+  useLayoutEffect(() => {
+    if (selected || !returnTo.current) return
+    hitButtons.current.get(returnTo.current)?.focus()
+    returnTo.current = null
+  }, [selected])
   const current = result?.q === query ? result : undefined
+  const shown = context?.id === selected ? context : undefined
   // The transcript's column and gutter, so results keep the composer's edges.
-  return <div className="@container flex min-h-0 flex-1 flex-col"><div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]" role="region" aria-label="search results" tabIndex={0}>
+  return <div className="@container flex min-h-0 flex-1 flex-col">{selected ? <>
+    <div className="mx-auto box-border grid w-full max-w-[46rem] flex-none gap-1 px-gutter pt-3 pb-2">
+      <div className="flex items-center justify-between gap-3">
+        <Button className="ghost" onClick={() => { returnTo.current = selected; setSelected(null) }}>back to results</Button>
+        <span className="font-mono text-2xs text-muted">message in context</span>
+      </div>
+      {shown?.value && <p className="m-0 font-mono text-2xs text-muted">showing nearby messages{shown.value.has_before || shown.value.has_after
+        ? ` · more ${shown.value.has_before && shown.value.has_after ? 'before and after' : shown.value.has_before ? 'before' : 'after'}` : ''}</p>}
+    </div>
+    {shown?.error ? <div className={stateColumn}><StateMessage role="alert" message="cannot load the matching message." />
+      <Button onClick={() => { setContext(undefined); setRetry((value) => value + 1) }}>retry</Button></div>
+      : !shown?.value ? <div className={stateColumn}><StateMessage message="loading nearby messages…" /></div>
+      : <AgentTranscript view={{ messages: shown.value.messages, live: [], running: false, loaded: true }} sending={false}
+        read={readers} targetId={shown.value.target_id} />}
+  </> : <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]" role="region" aria-label="search results" tabIndex={0}>
     <div className={`${scrollColumn} [&_.page-state]:max-w-none [&_.page-state]:px-0 [&_.page-state_p]:leading-(--text-base--line-height)!`}>
       {current?.error ? <StateMessage role="alert" message="cannot search the main thread." />
         : !current?.hits ? <StateMessage message="searching…" />
@@ -169,14 +201,18 @@ function Search({ query }: { query: string }) {
         : <>
           <p className="m-0 pt-4 pb-2 font-mono text-2xs text-muted tabular-nums" role="status">{current.hits.length === 1 ? '1 message' : `${current.hits.length} messages`}</p>
           <ol className="my-0 box-border grid w-full list-none gap-0 p-0 pb-3">{current.hits.map((hit) =>
-            <li key={hit.message_id} className="grid gap-1 px-3 py-2 odd:bg-stripe">
-              <span className="font-mono text-2xs text-muted">{hit.role === 'user' ? 'you' : hit.role}</span>
-              <p className="m-0 whitespace-pre-wrap font-mono text-base wrap-anywhere">{hit.snippet.map(({ text, hit: match }, i) =>
-                match ? <mark className="bg-picked text-fg" key={i}>{text}</mark> : text)}</p>
+            <li key={hit.message_id} className="odd:bg-stripe">
+              <button type="button" className="grid w-full gap-1 px-3 py-2 text-start hover:bg-hover focus-visible:focus-indicator"
+                ref={(node) => { if (node) hitButtons.current.set(hit.message_id, node); else hitButtons.current.delete(hit.message_id) }}
+                onClick={() => setSelected(hit.message_id)}>
+                <span className="font-mono text-2xs text-muted">{hit.role === 'user' ? 'you' : hit.role} · show in context</span>
+                <span className="whitespace-pre-wrap font-mono text-base wrap-anywhere">{hit.snippet.map(({ text, hit: match }, i) =>
+                  match ? <mark className="bg-picked text-fg" key={i}>{text}</mark> : text)}</span>
+              </button>
             </li>)}</ol>
         </>}
     </div>
-  </div></div>
+  </div>}</div>
 }
 
 // Opened before the panel views arrive, a panel shows its loading line (memory keeps its header) and takes focus there at
@@ -298,7 +334,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
     {panel ? <PanelView panel={panel} onClose={close} /> : <>
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto_auto] [main_&]:min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(16rem,22rem)] [main_&]:min-[1100px]:grid-rows-[minmax(0,1fr)_auto]">
         <div className="flex min-h-0 min-w-0 flex-col">
-          {q ? <Search query={q} /> : thread.loadError && !conversation
+          {q ? <Search key={q} query={q} /> : thread.loadError && !conversation
             ? <ThreadState alert message={loadErrorText} />
             : !conversation ? <ThreadState message={loadingText} />
             : empty ? <ThreadState message="no messages yet. write below or text the agent." />

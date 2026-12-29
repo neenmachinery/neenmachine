@@ -210,10 +210,10 @@ function Note({ note, online, pending, failure, write, onLeave }: {
   const anchor = anchorLine(note)
   return <li ref={row} className={`page-note grid grid-cols-[minmax(0,1fr)] gap-[3px] border-t border-line-soft bg-stripe py-[10px] last:border-b [&_.button:focus-visible]:-outline-offset-2 ${note.pending ? 'opacity-60' : ''} ${resolved ? '[&_.page-note-text]:text-muted' : ''}`}
     aria-busy={note.pending || pending || undefined}>
-    <p className="page-note-meta flex flex-wrap gap-x-[.35em] text-muted font-mono text-2xs min-h-[1.5em] tabular-nums wrap-anywhere [&>:not(.page-note-author,.page-note-anchor)]:flex-none">
-      {!note.pending && note.author && <span className="page-note-author flex-[0_1_auto] min-w-0 wrap-anywhere" title={note.author}>{note.author}</span>}
+    <p className="page-note-meta flex flex-nowrap gap-x-[.35em] text-muted font-mono text-2xs min-h-[1.5em] tabular-nums [&>:not(.page-note-author,.page-note-anchor)]:flex-none">
+      {!note.pending && note.author && <span className="page-note-author flex-[2_1_0] min-w-0 truncate" title={note.author}>{note.author}</span>}
       {!note.pending && <span>{note.author ? '· ' : ''}#{note.id}</span>}
-      <span className="page-note-anchor min-w-0 wrap-anywhere" title={anchor}>{note.pending ? '' : '· '}{anchor}</span>
+      <span className="page-note-anchor flex-[1_1_0] min-w-0 truncate" title={anchor}>{note.pending ? '' : '· '}{anchor}</span>
       {note.pending ? <span>· saving…</span> : <>
         <span>· <Ago iso={note.created_at} /></span>
         <span className="page-note-status outline outline-line-strong -outline-offset-1 text-fg aria-hidden:invisible" aria-hidden={!resolved || undefined}>· resolved</span>
@@ -261,7 +261,7 @@ function NoteActions({ note, online, pending, failed, write }: { note: ShownNote
   const resolved = note.status === 'resolved'
   const version = note.resolved_version !== null ? `in v${note.resolved_version}` : ''
   const resolver = note.resolved_by ? `by ${note.resolved_by}` : ''
-  return <div className="actions flex flex-wrap items-center gap-1.5 page-note-controls mt-[4px] flex-nowrap [&>.button]:flex-none [&>.button.ghost:first-child]:-ml-[11px]">
+  return <div className="actions flex flex-nowrap items-center gap-1.5 mt-[4px] [&>.button]:flex-none [&>.button.ghost:first-child]:-ml-[11px]">
     {/* Safari's mouse press does not focus a button, and blurs the one that had focus: the press keeps focus where it
         was, and the click (not an ignored one) puts it here. The button stays, so focus stays on it. */}
     <Button ref={actsOnOnePress} className="ghost" disabled={!online} onMouseDown={event => event.preventDefault()} onClick={event => {
