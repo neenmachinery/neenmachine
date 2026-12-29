@@ -699,3 +699,11 @@ def test_provision_cli_refused_nodes_prints_reason_to_stderr(monkeypatch, capsys
     assert captured.err == "agent: relay node dispatch dormant: sender_conflict\n"
     assert node not in captured.err
     assert "canary-a" not in captured.err
+
+
+def test_provisioned_rules_explain_image_generation():
+    rendered = provision.settings(8107)["AGENTS.md"]
+    images = rendered.split("\n# Images\n", 1)[1].split("\n# ", 1)[0]
+    assert "`generate_image`" in images
+    assert "attachments" in images
+    assert rendered.index("\n# Images\n") < rendered.index("\n# Relay front door\n")
