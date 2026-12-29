@@ -19,7 +19,7 @@ from nm_core.agent import (
     compose_overlay,
     split_overlay,
 )
-from nm_platform import agent_zeta
+from nm_platform import agent_zeta, mcp_env
 
 PROFILES = {name: f"profile {name}" for name in CODE_AGENT_PROFILES}
 
@@ -241,6 +241,15 @@ def test_settings_helper_prints_stderr_tail_on_success(tmp_path, monkeypatch, ca
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == "agent: relay node dispatch dormant: sender_conflict\n"
+
+
+def test_mcp_secret_writes_the_engine_mcp_env(tmp_path):
+    # NM-303: the data root, not data/agent, goes to mcp_env_path.
+    data = tmp_path / "data"
+    (data / "agent").mkdir(parents=True, mode=0o700)
+    agent_zeta.mcp_secret(data, "EXA_API_KEY", "secret-value")
+    assert mcp_env.read(data / "agent" / "mcp.env") == {"EXA_API_KEY": "secret-value"}
+    assert not (data / "agent" / "agent").exists()
 
 
 def test_platform_does_not_import_service_packages():

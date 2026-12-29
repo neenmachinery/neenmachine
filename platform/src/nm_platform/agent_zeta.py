@@ -255,7 +255,8 @@ def mcp_secret(data, name, value):
     agent = data / "agent"
     if not agent.exists():
         raise ValueError("the agent is not provisioned; run bin/nm up agent first")
-    mcp_env.write(mcp_env_path(private(agent)), name, value)
+    private(agent)
+    mcp_env.write(mcp_env_path(data), name, value)
 
 
 def relay_enroll(repo, data, machine, gateway):
