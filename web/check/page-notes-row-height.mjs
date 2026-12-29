@@ -52,7 +52,8 @@ async function checkMeta(rows, rowWidth, label) {
           const bounds = row.getBoundingClientRect()
           const parts = [author, id, anchor, time, status].map(part => ({ part, box: part.getBoundingClientRect() }))
           const overlaps = parts.flatMap(({ part, box }, i) => parts.slice(i + 1)
-            .filter(other => Math.min(box.right, other.box.right) - Math.max(box.left, other.box.left) > 0.1)
+            .filter(other => Math.min(box.right, other.box.right) - Math.max(box.left, other.box.left) > 0.1
+              && Math.min(box.bottom, other.box.bottom) - Math.max(box.top, other.box.top) > 0.1)
             .map(other => `${part.textContent} / ${other.part.textContent}`))
           const clipped = parts.filter(({ part, box }) => [id, time, status].includes(part) && (
             box.width === 0 || box.left < bounds.left - 0.1 || box.right > bounds.right + 0.1
@@ -80,8 +81,8 @@ async function checkMeta(rows, rowWidth, label) {
 
 async function round(browser, width, colorScheme, gap, label) {
   const touch = width === 390
-  // Leave room for all four fixed targets even when the old layout wraps at 125%.
-  const page = await browser.newPage({ viewport: { width, height: touch ? 1500 : 900 }, hasTouch: touch,
+  // Leave room for all four fixed targets with their full wrapped metadata visible.
+  const page = await browser.newPage({ viewport: { width, height: touch ? 1500 : 1200 }, hasTouch: touch,
     isMobile: touch, colorScheme, reducedMotion: 'reduce', serviceWorkers: 'block' })
   page.setDefaultTimeout(5000)
   const notes = initialNotes.map(note => ({ ...note }))
