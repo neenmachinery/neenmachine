@@ -666,3 +666,52 @@ def test_restore_strips_removal_intents_and_keeps_slot_bytes(env, lock, tmp_path
     # Nothing replays against the slot: its bytes stay, the record stays.
     assert {p.name: p.read_bytes() for p in (_private(env) / slot).iterdir()} == kept
     assert not _gone(env, movie)
+
+
+def test_restore_refuses_then_retires_unfinished_imports_without_touching_bytes(
+    env, lock, tmp_path
+):
+    _movie, clip = _place(env, lock)
+    storage.queue_review_import(
+        clip,
+        expected_version=_version(env, clip),
+        title="Mystery",
+        year=2001,
+        database=env.db,
+    )
+    review = env.root / "review" / clip
+    before = {p.name: p.read_bytes() for p in review.iterdir()}
+    working = tmp_path / "working.db"
+    with (
+        closing(sqlite3.connect(env.db)) as src,
+        closing(sqlite3.connect(working)) as dst,
+    ):
+        src.backup(dst)  # a backup with a queued C2 plan
+    os.rename(env.root / MOVIE / "Amber Horizon (2001).en.srt", tmp_path / "aside")
+
+    def restore(*args: str) -> tuple[int, str]:
+        out = io.StringIO()
+        code = restore_cli.run_cli(
+            ["--working", str(working), "--current", str(env.db), *args],
+            config_loader=lambda: env.cfg,
+            guard_factory=env.guard,
+            stdout=out,
+        )
+        return code, out.getvalue()
+
+    code, out = restore("--apply")
+    assert code == 2 and "unfinished imports in backup: 1" in out
+    assert "settled files not matching the tree: 1" in out
+    assert restore("--apply", "--retire-unsettled-imports")[0] == 0
+    _install(env, working)
+    with storage._tx(env.db) as db:
+        assert (
+            db.execute("SELECT state FROM candidates WHERE id = ?", (clip,)).fetchone()[
+                0
+            ]
+            == "conflict"
+        )
+    # The next pass runs C2 for real: the retired plan never moves a byte.
+    _reconcile(env, lock, T0 + timedelta(seconds=300))
+    assert {p.name: p.read_bytes() for p in review.iterdir()} == before
+    assert not any((env.root / "Movies").glob("Mystery*"))

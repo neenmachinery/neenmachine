@@ -27,6 +27,12 @@ would take it as a fresh drop. This step compares both journals with the actual 
   under `.staging/.web-removals/` (from either DB) stay as they are: they sit outside
   every scan, nothing replays against them, and their bytes are never deleted here;
   the count is printed for the operator.
+- C2 runs before C1 at startup and would replay a backup's unfinished import plan
+  against today's tree. a working copy with unfinished imports (queued, staging,
+  publishing, blocked on space) is refused (exit 2) unless
+  `--retire-unsettled-imports`, which moves those candidates to terminal `conflict`
+  (plan rows kept as evidence; no byte moved or deleted). settled imports and review
+  groups are checked against the tree and the mismatches are counted.
 
 Prints counts only (no paths, names, or identifiers). Exit 0 done/clean, 1 dry run
 with actions pending, 2 unresolved intake (keep media stopped), 3 error.
@@ -67,6 +73,8 @@ class Inventory:
     working_upload_rows: int = 0
     working_removal_rows: int = 0
     removal_slots: int = 0
+    unsettled_imports: int = 0
+    settled_mismatches: int = 0
 
 
 def _has_table(db: sqlite3.Connection, name: str) -> bool:
@@ -167,6 +175,37 @@ def _removal_slots(mount: VerifiedMount) -> int:
         os.close(fd)
 
 
+_UNSETTLED = "('queued', 'staging', 'publishing', 'blocked_space')"
+
+
+def _settled_mismatches(mount: VerifiedMount, working: sqlite3.Connection) -> int:
+    """Settled files whose recorded identity is not at their recorded path (no-follow)."""
+    rows = working.execute(
+        "SELECT f.current_relpath, f.source_dev, f.source_ino FROM candidate_files f"
+        " JOIN candidates c ON c.id = f.candidate_id WHERE f.capture_phase = 'captured'"
+        " AND ((c.state = 'imported' AND c.location = 'movies'"
+        " AND f.current_relpath LIKE 'Movies/%')"
+        " OR (c.state = 'review' AND c.location = 'review'"
+        " AND f.current_relpath LIKE 'review/%'))"
+    ).fetchall()
+    bad = 0
+    for relpath, dev, ino in rows:
+        parts = str(relpath).split("/")
+        try:
+            if len(parts) != 3:
+                raise OSError
+            fd = os.open(parts[1], _O_DIR, dir_fd=mount.child_fds[parts[0]])
+            try:
+                st = os.lstat(parts[2], dir_fd=fd)
+            finally:
+                os.close(fd)
+            ok = stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == (dev, ino)
+        except OSError:
+            ok = False
+        bad += not ok
+    return bad
+
+
 def take_inventory(
     mount: VerifiedMount, working: sqlite3.Connection, current: Path | None
 ) -> Inventory:
@@ -182,6 +221,10 @@ def take_inventory(
             "SELECT count(*) FROM media_removals"
         ).fetchone()[0]
     inv.removal_slots = _removal_slots(mount)
+    inv.unsettled_imports = working.execute(
+        f"SELECT count(*) FROM candidates WHERE state IN {_UNSETTLED}"
+    ).fetchone()[0]
+    inv.settled_mismatches = _settled_mismatches(mount, working)
     owned = _snapshot_owned(working)
     for name, st in _incoming(mount):
         if (st.st_dev, st.st_ino) in inv.pending_identities:
@@ -250,6 +293,7 @@ def run_cli(
     parser.add_argument("--current", type=Path)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--quarantine-unresolved", action="store_true")
+    parser.add_argument("--retire-unsettled-imports", action="store_true")
     try:
         args = parser.parse_args(argv)
     except SystemExit:
@@ -284,31 +328,47 @@ def run_cli(
             print(f"upload rows to strip: {inv.working_upload_rows}", file=out)
             print(f"removal intents to strip: {inv.working_removal_rows}", file=out)
             print(f"removal slots kept: {inv.removal_slots}", file=out)
+            print(f"unfinished imports in backup: {inv.unsettled_imports}", file=out)
+            print(
+                f"settled files not matching the tree: {inv.settled_mismatches}",
+                file=out,
+            )
             if inv.unresolved and not args.quarantine_unresolved:
                 print(
                     "keep media stopped: intake cannot be classified safely", file=out
                 )
+                return 2
+            if inv.unsettled_imports and not args.retire_unsettled_imports:
+                print("keep media stopped: the backup has unfinished imports", file=out)
                 return 2
             to_move = inv.held_in_intake + (
                 inv.unresolved if args.quarantine_unresolved else []
             )
             if not args.apply:
                 pending = bool(
-                    to_move or inv.working_upload_rows or inv.working_removal_rows
+                    to_move
+                    or inv.working_upload_rows
+                    or inv.working_removal_rows
+                    or inv.unsettled_imports
                 )
                 return 1 if pending else 0
             _move_out_of_intake(mount, to_move)
+        now = (
+            datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+        )
         with working:
+            # Retire unfinished imports: terminal conflict, so no C2 pass replays them.
+            working.execute(
+                "UPDATE candidates SET state = 'conflict',"
+                " review_reason = 'source_changed', version = version + 1,"
+                f" updated_at = ? WHERE state IN {_UNSETTLED}",
+                (now,),
+            )
             for table in ("web_uploads", "media_links", "media_removals"):
                 if _has_table(working, table):
                     working.execute(f"DELETE FROM {table}")
             if _has_table(working, "library_dirty"):
-                mark_library_dirty(
-                    working,
-                    datetime.now(UTC)
-                    .isoformat(timespec="microseconds")
-                    .replace("+00:00", "Z"),
-                )
+                mark_library_dirty(working, now)
         if working.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             print("error: working copy integrity check failed", file=out)
             return 3
@@ -316,6 +376,7 @@ def run_cli(
             print("error: working copy foreign key check failed", file=out)
             return 3
         print(f"moved out of intake: {len(to_move)}", file=out)
+        print(f"unfinished imports retired: {inv.unsettled_imports}", file=out)
         return 0
     except (OSError, sqlite3.Error) as exc:
         print(f"error: {type(exc).__name__}", file=out)
