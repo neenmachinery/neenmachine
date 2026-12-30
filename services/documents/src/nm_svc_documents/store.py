@@ -24,6 +24,7 @@ from typing import Any, BinaryIO, Literal
 
 from nm_core.config import data_dir
 from nm_core.db import BUSY_TIMEOUT, connect, transaction
+from nm_core.keychain import UNAVAILABLE_KEY_STATUSES, KeyAdapter, KeyStatus
 
 from .errors import (
     PROCESSING_ERROR_CODES,
@@ -38,12 +39,7 @@ from .errors import (
     is_retryable_error_code,
 )
 from .keychain import default_key_adapter
-from .keys import (
-    UNAVAILABLE_KEY_STATUSES,
-    KeyAdapter,
-    KeyStatus,
-    Readiness,
-)
+from .keys import Readiness
 from .models import (
     DEFAULT_TEXT_LIMIT,
     MAX_PURGE_BATCH,
