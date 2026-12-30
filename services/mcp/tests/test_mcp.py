@@ -48,6 +48,8 @@ class Fake:
         self.headers = []
         self.fail = None
         self.huge = False
+        self.text = None
+        self.raw = None
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
@@ -118,13 +120,18 @@ class Fake:
                         return self.reply(
                             200, {"jsonrpc": "2.0", "id": id, "error": error}
                         )
-                    text = RESULT * (300_000 if fake.huge else 1)
+                    if fake.raw is not None:
+                        raw = fake.raw.replace(b"$ID", str(id).encode())
+                        return self.reply(200, raw, "text/event-stream")
+                    text = fake.text or RESULT * (300_000 if fake.huge else 1)
                     result = {"content": [{"type": "text", "text": text}]}
                     events = [
                         {"jsonrpc": "2.0", "method": "notifications/progress"},
                         {"jsonrpc": "2.0", "id": id, "result": result},
                     ]
-                    body = "".join(f"data: {json.dumps(e)}\n\n" for e in events)
+                    body = "".join(
+                        f"data: {json.dumps(e, ensure_ascii=False)}\n\n" for e in events
+                    )
                     return self.reply(200, body.encode(), "text/event-stream")
                 return self.reply(400)
 
@@ -337,6 +344,13 @@ async def test_list_and_call_through_the_upstream(env, fake):
             client, headers, "initialize", {"protocolVersion": "2025-11-25"}
         )
         assert init["protocolVersion"] == "2025-11-25"
+        # An unknown version gets the latest supported one.
+        init = await rpc(client, headers, "initialize", {"protocolVersion": "1999"})
+        assert init["protocolVersion"] == "2025-11-25"
+        # A client's response frame is accepted with no reply.
+        frame = {"jsonrpc": "2.0", "id": 7, "result": {}}
+        response = await client.post(f"{API}/mcp", headers=headers, json=frame)
+        assert response.status_code == 202
         listed = await rpc(client, headers, "tools/list")
         assert listed["tools"][0] == {
             "name": "fake__get_thing",
@@ -496,6 +510,39 @@ async def test_result_cap(env, fake):
         fake.huge = True
         result = await rpc(client, headers, "tools/call", {"name": "fake__get_thing"})
         assert error(result) == "result_too_large"
+        # An SSE stream over the cap with no line end is refused while it streams.
+        fake.raw = b"data: " + b"x" * (4 * 1024 * 1024 + 1)
+        result = await rpc(client, headers, "tools/call", {"name": "fake__get_thing"})
+        assert error(result) == "result_too_large"
+
+
+async def test_sse_keeps_unicode_line_separators_inside_json(env, fake):
+    async with gateway(fake) as client:
+        _, headers = await enroll(client)
+        # Raw U+2028, U+0085, and other str.splitlines breaks are valid inside
+        # JSON strings; only CR, LF, and CRLF end an SSE line.
+        fake.text = "a\u2028b\u0085c\u2029d\x0be\x0cf\x1cg\x1eh"
+        result = await rpc(client, headers, "tools/call", {"name": "fake__get_thing"})
+        assert result == {"content": [{"type": "text", "text": fake.text}]}
+        # CRLF and a lone CR end lines too.
+        reply = b'{"jsonrpc": "2.0", "id": $ID, "result": {"content": []}}'
+        for end in (b"\r\n", b"\r"):
+            fake.raw = b"event: message" + end + b"data: " + reply + end + end
+            result = await rpc(
+                client, headers, "tools/call", {"name": "fake__get_thing"}
+            )
+            assert result == {"content": []}, end
+
+
+async def test_any_upstream_failure_is_an_audited_upstream_error(env, fake):
+    async with gateway(fake) as client:
+        _, headers = await enroll(client)
+        # Deep nesting makes the JSON parser raise RecursionError, not ValueError.
+        fake.raw = b"data: " + b"[" * 100_000 + b"\n\n"
+        result = await rpc(client, headers, "tools/call", {"name": "fake__get_thing"})
+        assert error(result) == "upstream_error"
+        calls = await request(client, "GET", f"{API}/admin/calls", headers=ADMIN)
+        assert [c["outcome"] for c in calls["calls"]] == ["upstream_error"]
 
 
 def test_long_names_are_short_and_deterministic():
@@ -515,3 +562,14 @@ def test_shipped_server_definitions_are_valid():
         assert server.url.startswith("https://")
         if server.credential:
             assert f'"{server.credential.env}"' in manifest
+
+
+def test_sse_crlf_split_across_chunks_is_one_line_end():
+    from nm_svc_mcp.upstream import _lines
+
+    buffer, out = bytearray(), []
+    for chunk in (b"data: 1\r", b"\ndata: 2\r", b"\r\n", b"tail"):
+        buffer += chunk
+        out += _lines(buffer, False)
+    out += _lines(buffer, True)
+    assert out == ["data: 1", "data: 2", "", "tail", ""]

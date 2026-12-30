@@ -236,4 +236,8 @@ class Gateway:
             result = await self.upstreams[server].request("tools/call", params)
         except UpstreamError as exc:
             return failure(exc.code, server, tool, exc.detail)
+        except Exception as exc:  # noqa: BLE001 - any other failure is upstream_error
+            # No exception text: it could hold the injected credential.
+            _LOG.warning("call failed server=%s type=%s", server, type(exc).__name__)
+            return failure("upstream_error", server, tool)
         return Outcome(result, "tool_error" if result.get("isError") is True else "ok")
