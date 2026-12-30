@@ -10,8 +10,9 @@ const watchSheet = (change: () => void) => {
   return () => media.removeEventListener('change', change)
 }
 
-export function FilterDisclosure({ label, activeCount, search, resultTarget, children }: {
-  label: string; activeCount: number; search?: Omit<ComponentProps<typeof SearchField>, 'id'>; resultTarget?: () => HTMLElement | null | undefined; children: ReactNode
+// `name` is the trigger's text (default `filters`); `label` names its popup.
+export function FilterDisclosure({ label, name = 'filters', activeCount, search, resultTarget, children }: {
+  label: string; name?: string; activeCount: number; search?: Omit<ComponentProps<typeof SearchField>, 'id'>; resultTarget?: () => HTMLElement | null | undefined; children: ReactNode
 }) {
   const sheet = useSyncExternalStore(watchSheet, () => sheetQuery().matches)
   const [phoneOpen, setPhoneOpen] = useState(false)
@@ -34,14 +35,14 @@ export function FilterDisclosure({ label, activeCount, search, resultTarget, chi
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [hasSearch, shortcut])
 
-  const button = <Button ref={trigger} aria-label={activeCount ? `filters, ${activeCount} active` : 'filters'}
+  const button = <Button ref={trigger} aria-label={activeCount ? `${name}, ${activeCount} active` : name}
     aria-keyshortcuts={search ? ariaKeys(shortcut) : undefined}
     className={`${activeCount > 0 ? 'text-fg' : 'ghost'} shrink-0 [@media(max-width:700px)]:min-h-target-coarse`} {...(sheet && { 'aria-haspopup': 'dialog', 'aria-expanded': phoneOpen,
       onClick: (event: React.MouseEvent<HTMLButtonElement>) => openDialog(event, () => {
         returnTo.current = null
         setPhoneOpen(true)
       }) })}>
-    filters{activeCount > 0 && ` · ${activeCount}`}
+    {name}{activeCount > 0 && ` · ${activeCount}`}
   </Button>
   // ArrowDown still takes search to its first result, but only after the overlay releases focus.
   const content = (goTo: (target: HTMLElement) => void) => <div onKeyDown={event => {

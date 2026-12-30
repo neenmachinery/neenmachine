@@ -902,9 +902,7 @@ class Storage:
         }
         physical, aliases, uploads = scan
         # A scan hit can be transient if a repair was rolled back before this job.
-        candidates = (referenced - physical - aliases) | (
-            rolled_back & physical & referenced
-        )
+        candidates = (referenced - physical - aliases) | (rolled_back & referenced)
         missing = self._missing_blob_paths(candidates, stop)
         if missing:
             self._report_missing_blobs(missing, stop)

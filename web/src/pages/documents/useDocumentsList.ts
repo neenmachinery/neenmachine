@@ -121,11 +121,7 @@ export function useDocumentsList({
       ) {
         return
       }
-      if (isNotReadyError(error)) {
-        onVaultNotReady(error)
-        setMoreStatus('idle')
-        return
-      }
+      if (isNotReadyError(error)) onVaultNotReady(error)
       setMoreStatus(error instanceof DocumentsApiError ? error.message : 'Could not load more documents.')
     } finally {
       if (loadMoreAbortRef.current === controller) {
