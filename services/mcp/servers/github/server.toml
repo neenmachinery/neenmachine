@@ -1,0 +1,9 @@
+# GitHub's vendor-hosted remote MCP server, every toolset (read and write).
+transport = "http"
+url = "https://api.githubcopilot.com/mcp/x/all"
+call_timeout_s = 60
+
+[credential]
+env = "MCP_GITHUB_TOKEN"
+header = "Authorization"
+template = "Bearer {token}"

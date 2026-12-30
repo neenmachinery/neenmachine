@@ -26,10 +26,10 @@ from nm_core.storage_encryption import (
 )
 from nm_core.webhooks import WEBHOOK_HTTPS
 
-from . import agent_status, documents_key, mcp_env, media_doctor
+from . import agent_status, documents_key, mcp_env, mcp_status, media_doctor
 from .ports import GATEWAY_HTTPS, PAGES_HTTPS, gateway_port, listener_ports
 from .render import service_args
-from .serve import ServeMapping, ServePlan, serve_command, serve_plan
+from .serve import ServeMapping, ServePlan, serve_command, serve_plan, webhook_name
 
 
 def _read_json(*command: str) -> dict:
@@ -136,21 +136,36 @@ def _matches_funnel(status: dict, plan: ServePlan | None) -> bool:
     )
 
 
-def _matches_serve(status: dict, plan: ServePlan, mapping: ServeMapping) -> bool:
-    suffix = f":{mapping.https}"
+def _serve_groups(plan: ServePlan) -> dict[int, list[ServeMapping]]:
+    """The plan's mappings by HTTPS port, in plan order."""
+    groups: dict[int, list[ServeMapping]] = {}
+    for mapping in plan.mappings():
+        groups.setdefault(mapping.https, []).append(mapping)
+    return groups
+
+
+def _group_name(mappings: list[ServeMapping]) -> str:
+    if all(mapping.funnel for mapping in mappings):
+        return "webhooks: " + ", ".join(
+            webhook_name(mapping.path) for mapping in mappings
+        )
+    return ", ".join(mapping.name for mapping in mappings)
+
+
+def _matches_serve(
+    status: dict, plan: ServePlan, https: int, mappings: list[ServeMapping]
+) -> bool:
+    """The port's one Serve origin has exactly these handlers: none missing or extra."""
+    suffix = f":{https}"
+    handlers = {mapping.path: {"Proxy": mapping.target} for mapping in mappings}
     try:
         web = {
             address: server
             for address, server in status.get("Web", {}).items()
             if address.endswith(suffix)
         }
-        return status.get("TCP", {}).get(str(mapping.https)) == {"HTTPS": True} and (
-            web
-            == {
-                _serve_host(plan) + suffix: {
-                    "Handlers": {mapping.path: {"Proxy": mapping.target}}
-                }
-            }
+        return status.get("TCP", {}).get(str(https)) == {"HTTPS": True} and (
+            web == {_serve_host(plan) + suffix: {"Handlers": handlers}}
         )
     except AttributeError, TypeError:
         return False
@@ -277,6 +292,14 @@ def _check_service_diagnostics(
 
     if "media" in manifests:
         media_doctor.run_doctor_checks(env, report)
+
+    if "mcp" in manifests:
+        # Names and catalog states only; credentials are checked by name below.
+        servers = mcp_status.read(manifests["mcp"].port)
+        if not servers:
+            report("mcp servers", False, "", "could not read /mcp/healthz")
+        for name, good, text in mcp_status.checks(servers):
+            report(f"mcp server {name}", good, text, text)
 
 
 def doctor(
@@ -457,14 +480,18 @@ def doctor(
 
     try:
         status = _read_json(*serve_command(env, "status", "--json"))
-        public = plan is not None and plan.webhook is not None
+        public = (
+            ", ".join(webhook_name(path) for path, _ in plan.webhooks)
+            if plan is not None
+            else ""
+        )
         report(
             "Serve status",
             _matches_funnel(status, plan),
-            f"Funnel only on HTTPS {WEBHOOK_HTTPS} (agent webhook)"
+            f"Funnel only on HTTPS {WEBHOOK_HTTPS} (webhooks: {public})"
             if public
             else "Funnel off",
-            f"Funnel missing or not only on HTTPS {WEBHOOK_HTTPS} (agent webhook)"
+            f"Funnel missing or not only on HTTPS {WEBHOOK_HTTPS} (webhooks: {public})"
             if public
             else "Funnel enabled",
         )
@@ -479,10 +506,10 @@ def doctor(
         report("Serve status", False, "", "could not verify Funnel status")
     else:
         if plan is not None:
-            for mapping in plan.mappings():
+            for https, mappings in _serve_groups(plan).items():
                 report(
-                    f"Serve HTTPS {mapping.https} ({mapping.name})",
-                    _matches_serve(status, plan, mapping),
+                    f"Serve HTTPS {https} ({_group_name(mappings)})",
+                    _matches_serve(status, plan, https, mappings),
                     "exact target",
                     "missing or unexpected HTTPS origin, route, or target",
                 )

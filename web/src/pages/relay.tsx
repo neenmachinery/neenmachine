@@ -416,7 +416,7 @@ export function Component() {
     <title>relay · neenmachine</title>
     <PageHeader title="Relay" description="Live node reachability, 24-hour transport history, and machine access." action={relay.data !== null && <Button ref={addMachine} className="primary" disabled={!relay.canWrite}
       aria-haspopup="dialog" onClick={event => openDialog(event, () => open('enroll'))}>add machine</Button>} />
-    {relay.data === null ? <Note tone="danger" role="alert"><p>not authorized. open relay through the tailnet address with the relay admin’s login.</p>{retry}</Note> : <>
+    {relay.data === null ? <Note tone="danger" role="alert"><p>not authorized. open relay through the tailnet address with the admin login.</p>{retry}</Note> : <>
       <div className="mt-2 mb-2 flex min-h-[50px] shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-3 py-1 [@media(max-width:700px)]:mt-1">
         <nav className="flex flex-wrap items-center gap-1 [&_.button]:px-2" aria-label="relay views">
           {views.map(name => <Button key={name} className="ghost aria-pressed:bg-selected" aria-pressed={name === view} onClick={() => {

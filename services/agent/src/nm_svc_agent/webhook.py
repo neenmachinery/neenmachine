@@ -35,6 +35,8 @@ from nm_core.webhooks import LINQ_WEBHOOK_PATH
 
 SECRET_ENV = "LINQ_WEBHOOK_SECRET"
 MAX_BODY = 64 * 1024
+# A repeat of one of these makes the request malformed (two signatures with one id).
+SIGNATURE_HEADERS = frozenset({"webhook-id", "webhook-timestamp", "webhook-signature"})
 MAX_ID, MAX_TIMESTAMP, MAX_SIGNATURE = 256, 20, 2048
 TOLERANCE_SECONDS = 300
 KEEP = timedelta(hours=24)
@@ -118,6 +120,7 @@ class Webhooks:
                     self._verify,
                     self._handle,
                     check_head=self._check_head,
+                    single_headers=SIGNATURE_HEADERS,
                 )
             ],
         )

@@ -747,3 +747,17 @@ def test_provisioned_rules_explain_image_generation():
     assert "`generate_image`" in images
     assert "attachments" in images
     assert rendered.index("\n# Images\n") < rendered.index("\n# Relay front door\n")
+
+
+def test_provisioned_rules_reach_other_sessions_by_relay_only():
+    # NM-310: the agent drove other sessions with `tmux send-keys` and read them
+    # with `capture-pane` on the default server, with no provenance.
+    rendered = provision.settings(8107)["AGENTS.md"]
+    front = rendered.split("\n# Relay front door\n", 1)[1].split("\n# ", 1)[0]
+    rules = [line for line in front.splitlines() if "tmux" in line]
+    assert len(rules) == 1, "relay front door has no tmux rule"
+    rule = rules[0]
+    assert "`relay send`" in rule
+    for banned in ("`send-keys`", "`capture-pane`", "`attach`", "default tmux server"):
+        assert banned in rule
+    assert "`tmux -L <name>`" in rule

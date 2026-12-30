@@ -284,6 +284,10 @@ async def list_files(
     everywhere: Literal["1"] | None = None,
     exclude: str | None = None,
     publishable: Literal["1"] | None = None,
+    include_total: Annotated[
+        Literal["0"] | None,
+        Query(description="Pass 0 to skip counting; total is null."),
+    ] = None,
 ):
     rows, total, folders, path = await request.app.state.run_storage(
         request.app.state.storage.list,
@@ -294,6 +298,7 @@ async def list_files(
         everywhere == "1",
         exclude,
         publishable == "1",
+        include_total != "0",
     )
     return {
         "folders": folders,

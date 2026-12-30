@@ -17,6 +17,7 @@ members = [
     "neenmachine-service-artifacts",
     "neenmachine-service-board",
     "neenmachine-service-documents",
+    "neenmachine-service-mcp",
     "neenmachine-service-media",
     "neenmachine-service-relay",
     "neenmachine-service-tasks",
@@ -462,6 +463,7 @@ dependencies = [
     { name = "neenmachine-service-artifacts" },
     { name = "neenmachine-service-board" },
     { name = "neenmachine-service-documents" },
+    { name = "neenmachine-service-mcp" },
     { name = "neenmachine-service-media" },
     { name = "neenmachine-service-relay" },
     { name = "neenmachine-service-tasks" },
@@ -486,6 +488,7 @@ requires-dist = [
     { name = "neenmachine-service-artifacts", editable = "services/artifacts" },
     { name = "neenmachine-service-board", editable = "services/board" },
     { name = "neenmachine-service-documents", editable = "services/documents" },
+    { name = "neenmachine-service-mcp", editable = "services/mcp" },
     { name = "neenmachine-service-media", editable = "services/media" },
     { name = "neenmachine-service-relay", editable = "services/relay" },
     { name = "neenmachine-service-tasks", editable = "services/tasks" },
@@ -612,6 +615,21 @@ requires-dist = [
     { name = "cryptography", specifier = ">=51.0.1" },
     { name = "neenmachine-core", editable = "core" },
     { name = "pyobjc-framework-quartz", marker = "sys_platform == 'darwin'", specifier = ">=13.1" },
+]
+
+[[package]]
+name = "neenmachine-service-mcp"
+version = "0.1.0"
+source = { editable = "services/mcp" }
+dependencies = [
+    { name = "httpx2" },
+    { name = "neenmachine-core" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx2" },
+    { name = "neenmachine-core", editable = "core" },
 ]
 
 [[package]]

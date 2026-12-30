@@ -679,3 +679,37 @@ def test_gateway_sets_main_origin_csp_and_keeps_pages_and_kit_isolated(
                 server.shutdown()
             for thread in threads:
                 thread.join()
+
+
+def test_gateway_marks_mcp_requests_and_overwrites_a_client_marker(tmp_path):
+    # The mcp service refuses loopback-only keys on requests with this marker.
+    seen = []
+
+    class Upstream(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            seen.append(self.headers.get_all("X-NM-Gateway"))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    with HTTPServer((LOOPBACK, 0), Upstream) as upstream:
+        server = threading.Thread(target=upstream.serve_forever)
+        server.start()
+        try:
+            with scratch_gateway(
+                [manifest("mcp", "/mcp", upstream.server_port)], tmp_path
+            ) as gateway:
+                for headers in ({}, {"X-NM-Gateway": "0"}):
+                    connection = HTTPConnection(LOOPBACK, gateway.port, timeout=2)
+                    try:
+                        connection.request("GET", "/mcp/api/mcp", headers=headers)
+                        assert connection.getresponse().status == 200
+                    finally:
+                        connection.close()
+        finally:
+            upstream.shutdown()
+            server.join()
+    assert seen == [["1"], ["1"]]

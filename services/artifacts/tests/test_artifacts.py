@@ -321,6 +321,33 @@ def test_exclude_drops_a_folder_subtree_from_listings(artifacts):
         assert response.json() == {"detail": "Folder not found"}
 
 
+def test_exclude_page_without_total_keeps_order_and_visibility(artifacts):
+    client, _ = artifacts
+    scratch = create_folder(client, "scratch")
+    child = create_folder(client, "child", scratch["id"])
+    nested = create_folder(client, "nested", child["id"])
+    older = upload(client, "older", b"1")
+    newer = upload(client, "newer", b"2")
+    for folder in (scratch, nested):
+        assert (
+            client.post(
+                _FILES,
+                params={"folder": folder["id"]},
+                files={"file": ("hidden", b"3")},
+            ).status_code
+            == 201
+        )
+    deleted = upload(client, "deleted", b"4")
+    assert client.delete(f"{_FILES}/{deleted['id']}").status_code == 200
+
+    for offset, items in enumerate(([newer], [older], [])):
+        params = {"exclude": scratch["id"], "limit": 1, "offset": offset}
+        counted = client.get(_FILES, params=params).json()
+        assert (counted["items"], counted["total"]) == (items, 2)
+        page = client.get(_FILES, params={**params, "include_total": "0"}).json()
+        assert page == {**counted, "total": None}
+
+
 def test_publishable_search_lists_only_page_sources_everywhere(artifacts):
     client, _ = artifacts
     nested = create_folder(client, "deep")

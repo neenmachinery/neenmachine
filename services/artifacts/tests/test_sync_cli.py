@@ -444,10 +444,17 @@ def test_excluded_data_and_files_over_max_bytes_are_skipped_and_listed(sync):
         "Caches/blob",
         "build/out.o",
         ".worktrees/wt/file.txt",
+        "test-runs/pytest-of-alice/pytest-0/case/out.txt",
+        "perf/bench-tmp.Ab12Cd/pytest-of-alice/pytest-0/case/out.txt",
+        "perf/bench-tmp.Ab12Cd/pytest-of-alice/pytest-0/case/extra.txt",
     ]:
         sync.write(path, "rebuildable")
     for path in ["vm.img", "installer.dmg", "notes/.DS_Store", "app.sock", "uv.lock"]:
         sync.write(path, "heavy")
+    sync.write("test-runs/report.txt", "kept report")
+    sync.write("perf/bench-tmp.Ab12Cd/report.txt", "kept sibling report")
+    sync.write("reports/pytest-of-x.txt", "kept regular file")
+    sync.write("ux/shot-tmp.png", "kept file")
     sync.write("big/huge.log", "z" * (MAX_BYTES + 1))
     sync.write("big/fits.log", "z" * MAX_BYTES)
 
@@ -463,6 +470,8 @@ def test_excluded_data_and_files_over_max_bytes_are_skipped_and_listed(sync):
         "Caches": "excluded",
         "build": "excluded",
         ".worktrees": "excluded",
+        "test-runs/pytest-of-alice": "excluded",
+        "perf/bench-tmp.Ab12Cd/pytest-of-alice": "excluded",
         "vm.img": "excluded",
         "installer.dmg": "excluded",
         "notes/.DS_Store": "excluded",
@@ -470,7 +479,13 @@ def test_excluded_data_and_files_over_max_bytes_are_skipped_and_listed(sync):
         "uv.lock": "excluded",
         "big/huge.log": "too_large",
     }
-    assert sync.synced().keys() == {"big/fits.log"}
+    assert sync.synced().keys() == {
+        "big/fits.log",
+        "perf/bench-tmp.Ab12Cd/report.txt",
+        "reports/pytest-of-x.txt",
+        "test-runs/report.txt",
+        "ux/shot-tmp.png",
+    }
 
 
 def test_browser_profile_directories_are_skipped_whole(sync):

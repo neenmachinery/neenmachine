@@ -69,6 +69,12 @@ def request_author(request: Request) -> tuple[str | None, str | None]:
     return claim, login
 
 
+def is_admin(request: Request) -> bool:
+    """True when the one Serve login equals NM_ADMIN_LOGIN (unset: nobody is admin)."""
+    login = os.getenv("NM_ADMIN_LOGIN")
+    return bool(login) and request.headers.getlist("tailscale-user-login") == [login]
+
+
 async def _database_busy(request: Request, exc: DatabaseBusy) -> JSONResponse:
     return JSONResponse(
         {"code": "database_busy", "detail": str(exc)},

@@ -407,7 +407,10 @@ def wait_check(
 
 def list_sources() -> dict:
     with closing(connect("activity")) as db, transaction(db):
+        # Only the sources; per-feed cursor rows ("neenmachine:tasks") stay internal.
         rows = db.execute(
-            "SELECT name, status, last_polled_at, last_success_at, error FROM source_state ORDER BY name"
+            "SELECT name, status, last_polled_at, last_success_at, error FROM source_state"
+            f" WHERE name IN ({','.join('?' * len(KINDS))}) ORDER BY name",
+            tuple(KINDS),
         ).fetchall()
     return {"sources": [dict(row) for row in rows], "kinds": KINDS}
