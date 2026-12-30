@@ -800,15 +800,20 @@ def _register_new_incoming_groups(
             continue
         if any(r in planned_owned_relpaths for r in group.relpaths):
             continue
-        storage.create_observed_candidate(
-            source_relpath=group.primary.relpath,
-            files=_to_observing_inputs(group.members),
-            state="observing",
-            location="incoming",
-            stable_since=now_iso,
-            now=now_iso,
-            database=database,
-        )
+        try:
+            storage.create_observed_candidate(
+                source_relpath=group.primary.relpath,
+                files=_to_observing_inputs(group.members),
+                state="observing",
+                location="incoming",
+                stable_since=now_iso,
+                now=now_iso,
+                database=database,
+            )
+        except ConflictError as exc:
+            # One group whose path another active row owns never stops the pass.
+            logger.warning("media: observe_skipped code=%s", exc.code)
+            continue
         created += 1
     return created
 
@@ -1021,13 +1026,16 @@ def reconcile_once(
             obs_by_relpath, group_by_relpath = _index_incoming_groups(
                 incoming_scan.groups
             )
-            active_incoming = [
-                c
-                for c in storage.list_active_candidates(
-                    location="incoming", database=database
-                )
-                if not holds.covers(c.files)
-            ]
+            active_incoming: list[CandidateRecord] = []
+            held_relpaths: set[str] = set()
+            for c in storage.list_active_candidates(
+                location="incoming", database=database
+            ):
+                if holds.covers(c.files):
+                    # A held path stays held, whatever a user puts there later.
+                    held_relpaths.update(f.current_relpath for f in c.files)
+                else:
+                    active_incoming.append(c)
             planned_owned_relpaths, observing_candidates, planned_conflicts = (
                 _reconcile_planned_incoming(
                     active_incoming,
@@ -1036,6 +1044,7 @@ def reconcile_once(
                     database=database,
                 )
             )
+            planned_owned_relpaths |= held_relpaths
 
             # Phase 3: release vanished/changed observing rows and evaluate stability.
             surviving_observing, observing_conflicts = _filter_surviving_observing(
