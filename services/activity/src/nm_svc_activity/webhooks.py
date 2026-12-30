@@ -2,7 +2,8 @@
 
 It serves the activity rows of `nm_core.webhooks.PUBLIC_WEBHOOKS`, so the Funnel
 mappings that `bin/nm expose` makes and doctor checks always have a target.
-Each path answers 401 until a later release adds its secret, verify, and handle.
+Each path answers 401 until a later release adds its secret, verify, and handle;
+`/webhooks/google` checks Calendar channel notifications (`calendar.Channels`).
 """
 
 import asyncio
@@ -12,11 +13,13 @@ from nm_core.manifest import LOOPBACK
 from nm_core.webhook_listener import Listener, unconfigured
 from nm_core.webhooks import ACTIVITY_LISTENER, owned_paths
 
+from . import calendar, runner
+
 
 def listener() -> Listener:
-    return Listener(
-        "activity", [unconfigured(path) for path in owned_paths("activity")]
-    )
+    routes = {path: unconfigured(path) for path in owned_paths("activity")}
+    routes[calendar.PATH] = runner.GOOGLE.channels.route()
+    return Listener("activity", routes.values())
 
 
 async def serve(listener: Listener) -> asyncio.Server | None:
