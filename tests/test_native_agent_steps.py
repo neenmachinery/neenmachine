@@ -39,7 +39,6 @@ ENV = {
     "LINQ_API_KEY": "linq-fake-key-0123456789",
     "LINQ_FROM_NUMBER": "+1 (555) 555-0101",
     "NM_AGENT_IMESSAGE_ALLOWED_SENDERS": "555-555-0102, Sender@Example.test",
-    "GH_TOKEN": "fake-gh-token-value",
 }
 
 
@@ -72,7 +71,6 @@ ENV = {
         ("id_15555550102", "id_"),
         ("national 5555550101", "national "),
         ("mail sender%40example.test", "mail "),
-        ("gh fake-gh-token-value", "gh "),
     ],
 )
 def test_redact_removes_each_secret_and_private_value(text, kept):
@@ -104,25 +102,25 @@ def test_redact_phone_numbers(text, redacted):
 
 
 def test_redact_reads_the_service_env_once_without_exporting_it(tmp_path, monkeypatch):
-    """GH_TOKEN lives only in `.env`; the process environment still wins."""
+    """LINQ_API_KEY lives only in `.env`; the process environment still wins."""
     (tmp_path / ".env").write_text(
-        "GH_TOKEN=fake-dotenv-token\nLINQ_FROM_NUMBER=+15555550103\n"
+        "LINQ_API_KEY=fake-dotenv-token\nLINQ_FROM_NUMBER=+15555550103\n"
     )
     monkeypatch.setenv("NM_HOME", str(tmp_path))
-    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("LINQ_API_KEY", raising=False)
     monkeypatch.setenv("LINQ_FROM_NUMBER", "+15555550104")
     monkeypatch.setattr(redaction, "_private", ())
     redaction.load()
     # Read once: a later `.env` edit, even an invalid one, changes nothing.
     (tmp_path / ".env").write_text("not an assignment\n")
-    out = redact("gh fake-dotenv-token id_15555550104 id_15555550103")
-    assert out == "gh [redacted] id_[redacted] id_15555550103"
-    assert "GH_TOKEN" not in os.environ
+    out = redact("key fake-dotenv-token id_15555550104 id_15555550103")
+    assert out == "key [redacted] id_[redacted] id_15555550103"
+    assert "LINQ_API_KEY" not in os.environ
 
 
 def test_redact_keeps_ordinary_text():
     text = "ts 1734567890 sha 3f2a5550123456 short=abc other@example.test"
-    assert redact(text, {"GH_TOKEN": "abc", "LINQ_API_KEY": ""}) == text
+    assert redact(text, {"LINQ_API_KEY": "abc", "LINQ_FROM_NUMBER": ""}) == text
 
 
 def test_secrets_crossing_the_cut_and_the_window_edge_stay_redacted():
@@ -190,7 +188,7 @@ def test_replay_ignores_a_redactor_change(monkeypatch):
         conversation = main.conversation_id
         step = call({"command": "echo private-value-1"})
         for value in ("", "private-value-1"):
-            monkeypatch.setenv("GH_TOKEN", value)
+            monkeypatch.setenv("LINQ_API_KEY", value)
             redaction.load()
             with closing(connect("agent")) as db, transaction(db, write=True):
                 _project_steps(db, conversation, "root", turn(step))

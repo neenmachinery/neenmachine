@@ -13,14 +13,12 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
-import os
 import tomllib
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 import yaml
-from nm_core import agent_github
 from nm_core.agent import (
     CHILD_RUN_SPAWN_REPOSITORY,
     CODE_AGENT_PROFILES,
@@ -54,6 +52,7 @@ def _isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     improvements.initialize()
     monkeypatch.setattr(code_flow, "repository_root", lambda: REPO)
+    use_github_state(monkeypatch)
     monkeypatch.setattr(
         code_flow, "fetch_base", lambda repo: FETCHES.append(repo) or MAIN
     )
@@ -63,13 +62,17 @@ def _isolated(tmp_path, monkeypatch):
 FETCHES: list[str] = []
 
 
-def credential(tmp_path, mode=0o600):
-    path = agent_github.token_path(tmp_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.parent.chmod(0o700)
-    path.write_text("never read")
-    os.chmod(path, mode)
-    return path
+# What accounts says about the GitHub connection (`nm_core.agent.github_state`).
+GITHUB = {"state": "missing"}
+
+
+def use_github_state(monkeypatch):
+    GITHUB["state"] = "missing"
+    monkeypatch.setattr(code_flow, "github_state", lambda _data: GITHUB["state"])
+
+
+def credential(_tmp_path, state="connected"):
+    GITHUB["state"] = state
 
 
 def seed(public_id="IMP-001", **fields):
@@ -262,12 +265,11 @@ def test_resident_asks_for_all_three_spawn_features_and_names_repository_once():
     assert "child_run_spawn_worktree_repository_v1" not in source
 
 
-@pytest.mark.parametrize("case", ["no_features", "no_credential", "shared_credential"])
+@pytest.mark.parametrize("case", ["no_features", "missing", "unavailable"])
 def test_live_gate_refuses_with_no_state_change_and_zero_spawn(tmp_path, case):
     async def check():
         main, service, *_ = await setup()
-        if case != "no_credential":
-            credential(tmp_path, 0o644 if case == "shared_credential" else 0o600)
+        credential(tmp_path, "connected" if case == "no_features" else case)
         seed()
         reply = await approve(main, service, ready=case != "no_features")
         assert reply["error"] == "code_flow_unavailable"
@@ -302,7 +304,6 @@ def test_gate_open_approval_queues_one_worker_and_repeat_event_replays(tmp_path)
         assert worker["operation_id"] == "nm265:IMP-001:r1:worker:1"
         assert worker["branch"] == "imp-001-r1" and worker["repository"] == REPO
         assert proposal()["state"] == "approved"
-        assert agent_github.token_path(tmp_path).read_text() == "never read"
 
     run(check)
 

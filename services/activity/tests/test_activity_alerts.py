@@ -142,16 +142,15 @@ def ci(tmp_path, monkeypatch):
     """Poll github through the runner with settable main-branch workflow runs."""
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("NM_HOME", raising=False)
-    monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
-    monkeypatch.setattr(github, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(gh.GitHub, "active_repos", lambda self, **_: [_REPO])
     monkeypatch.setattr(
-        github, "user_events", lambda cursor: ([], cursor, "example-user")
+        gh.GitHub, "user_events", lambda self, cursor: ([], cursor, "example-user")
     )
     store.initialize()
     runs: list[dict] = []
     sent: list[str] = []
 
-    def get(endpoint, accept=None, environ=None, *, deadline=None):
+    def get(endpoint, accept=None, *, client, deadline=None):
         if endpoint.startswith(f"repos/{_REPO}/actions/runs?status=completed"):
             return {"workflow_runs": []}, {}  # ci_completed: test_activity_github.py
         sent.append(endpoint)
@@ -208,9 +207,9 @@ def test_legacy_events_cursor_is_kept_and_ci_starts_silent(ci, monkeypatch):
     poll, _ = ci
     seen = []
     monkeypatch.setattr(
-        github,
+        gh.GitHub,
         "user_events",
-        lambda cursor: (seen.append(cursor) or [], cursor, "example-user"),
+        lambda self, cursor: (seen.append(cursor) or [], cursor, "example-user"),
     )
     with closing(connect("activity")) as db, db:
         db.execute("UPDATE source_state SET cursor = '916' WHERE name = 'github'")

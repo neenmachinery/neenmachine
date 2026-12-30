@@ -32,8 +32,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from nm_core import agent_github
-from nm_core.agent import CODE_REPO
+from nm_core.agent import CODE_REPO, GITHUB_CLIENT, github_state
 from nm_core.config import data_dir
 from nm_core.db import DatabaseBusy, connect, transaction
 from nm_core.github import GitHub, GitHubError
@@ -50,8 +49,8 @@ WORKER_AGENT = "nm-code-worker"
 REVIEWER_AGENT = "nm-code-reviewer"
 UNAVAILABLE = "code_flow_unavailable"
 UNAVAILABLE_TEXT = (
-    "code changes cannot run yet: the agent engine is too old or the GitHub "
-    "token is missing."
+    "code changes cannot run yet: the agent engine is too old or no GitHub "
+    "account is connected in accounts."
 )
 # The shared GitHub polling rule: at most one round per 60 s.
 GITHUB_INTERVAL = 60.0
@@ -448,9 +447,9 @@ def _receipt(public_id, revision, state, transition_id, event_id, audit_id, *, a
 
 
 def gate_open(engine_ready: bool) -> bool:
-    """The live gate: the resident engine echoed every spawn feature and the
-    hosted GitHub credential file exists (presence only, never read)."""
-    return engine_ready and agent_github.present(data_dir())
+    """The live gate: the resident engine echoed every spawn feature and accounts
+    has one connected GitHub account (metadata only, never the token)."""
+    return engine_ready and github_state(data_dir()) == "connected"
 
 
 def begin(
@@ -1252,7 +1251,7 @@ async def poll(
     kick: asyncio.Event,
     wake: Callable[[], None],
     ready: Callable[[], bool],
-    github: Callable[[], GitHub] = lambda: GitHub(REPO_ROOT),
+    github: Callable[[], GitHub] = lambda: GitHub(GITHUB_CLIENT),
     interval: float = GITHUB_INTERVAL,
     clock: Callable[[], float] = time.monotonic,
 ) -> None:

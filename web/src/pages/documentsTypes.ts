@@ -69,16 +69,6 @@ export const DEFAULT_TAX_SUMMARY_LIMIT = 200
 export const MAX_TAX_EXPORT_DOCUMENTS = 1_000
 export const TRASH_RETENTION_DAYS = 30
 
-export const TAX_FALLBACK_SCOPE_NOTICE =
-  'Lists documents assigned to this year in the local vault. Review gaps and missing records must be verified by the operator.'
-
-export type VaultReadiness = 'ready' | 'setup_required' | 'key_unavailable'
-
-export type VaultHealth = {
-  status: 'ok'
-  readiness: VaultReadiness
-}
-
 export type ConfirmationFlags = {
   category: boolean
   issue_date: boolean
@@ -397,9 +387,9 @@ const REASON_LABELS: Record<string, string> = {
 }
 
 const ERROR_MESSAGES: Record<string, string> = {
-  setup_required: 'Vault setup is required on the host before files can be read or uploaded.',
-  key_unavailable: 'Vault key is unavailable on the host Keychain.',
-  vault_corrupted: 'Vault integrity check failed for this encrypted record.',
+  setup_required: 'Set up the vault on the host.',
+  key_unavailable: 'Unlock the vault on the host.',
+  vault_corrupted: 'Vault could not be read. Restore a verified backup on the host.',
   document_not_found: 'This document no longer exists.',
   version_conflict: 'This document changed since it was loaded. Review the latest version and save again.',
   document_trashed: 'Restore this document from trash before editing or reprocessing it.',
@@ -450,15 +440,6 @@ export const reasonLabel = (code: string): string => REASON_LABELS[code] ?? code
 
 export const errorMessageForCode = (code: string | null | undefined, fallback: string): string =>
   (code && ERROR_MESSAGES[code]) || fallback
-
-export function stateTone(state: DocumentState): 'neutral' | 'good' | 'warn' | 'bad' {
-  switch (state) {
-    case 'ready': return 'good'
-    case 'needs_review': return 'warn'
-    case 'failed': return 'bad'
-    case 'processing': return 'neutral'
-  }
-}
 
 export function shortDocId(id: string): string {
   return id.startsWith('doc_') ? id.slice(4, 12) : id.slice(0, 8)

@@ -11,12 +11,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
-from nm_core import agent_github
 from nm_core.agent import mcp_env_path, zeta_environment
 from nm_core.backup import latest_backup
 from nm_core.config import data_dir as service_data_dir
 from nm_core.config import load_env, read_env
-from nm_core.github import GitHub, GitHubError
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_core.pages import isolation_headers, pages_origins
 from nm_core.storage_encryption import (
@@ -243,27 +241,6 @@ def _check_agent_storage_encryption(
         )
 
 
-def _check_agent_github_token(
-    data: Path, report: Callable[[str, bool, str, str], None]
-) -> None:
-    """The hosted GitHub token's presence and safety, by name only: never its
-    value, identity, or path. Missing is informational: code proposals stay
-    off until it is set."""
-    problems = agent_github.inspect(data)
-    if problems is None:
-        print(
-            "agent github token: missing (informational; code proposals stay off "
-            "until bin/nm agent-github-token)"
-        )
-        return
-    report(
-        "agent github token",
-        not problems,
-        "present",
-        "; ".join(problems) + "; run bin/nm agent-github-token again",
-    )
-
-
 def _check_service_diagnostics(
     repo: Path,
     manifests: dict[str, Manifest],
@@ -294,7 +271,6 @@ def _check_service_diagnostics(
             )
         except ValueError as exc:
             report("agent mcp.env", False, "", str(exc))
-        _check_agent_github_token(agent_data, report)
         _check_agent_storage_encryption(agent_data, env.get("NM_BACKUP_DIR"), report)
 
     if "accounts" in manifests:
@@ -396,21 +372,6 @@ def doctor(
                     "same device" if data_device == root.st_dev else "different devices"
                 )
             print(f"artifact storage: {device} (data dir and artifacts root)")
-
-    try:
-        github_status = GitHub(repo).credential_status()
-    except GitHubError:
-        github_status = "other"
-    if github_status == "rate limited":
-        # The API budget is shared with every gh user on this host; it must not block deploys.
-        print("github: rate limited (warning)")
-    else:
-        report(
-            "github",
-            github_status in {"ok", "not configured"},
-            github_status,
-            github_status,
-        )
 
     try:
         offenders = exposed_listeners(

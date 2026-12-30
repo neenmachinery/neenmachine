@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { Button, Note, Select } from '../../ui'
+import { Button, Select } from '../../ui'
 import { DocumentsApiError, getDocumentText } from '../documentsApi'
 import { DEFAULT_TEXT_LIMIT, type DocumentState, type DocumentTextRange } from '../documentsTypes'
 
@@ -66,7 +66,7 @@ export function useDocumentText({
         ) {
           // The service can change versions without a new detail render. Do not reuse
           // the old prefix or cursor. Retry text starts at offset zero.
-          publish({ status: 'error', message: 'Extracted text changed or could not be continued. Retry text to reload it.' })
+          publish({ status: 'error', message: 'The text changed while loading. Retry to reload it.' })
           return
         }
         publish({
@@ -144,83 +144,61 @@ export function DocumentTextViewer({
   const currentPageNum = selectedPage === 'all' ? null : Number(selectedPage)
 
   return (
-    <section className="mt-6" aria-labelledby={`ocr-heading-${docId}`}>
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <h3 id={`ocr-heading-${docId}`} className="m-0 font-mono text-sm font-medium text-fg">
-          Extracted text
-        </h3>
-        {hasText && totalPages > 1 && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Select
-              label="Page"
-              value={selectedPage}
-              options={pageOptions}
-              onValueChange={setSelectedPage}
-              fit
-            />
-            {currentPageNum !== null && (
-              <>
-                <Button
-                  className="ghost"
-                  disabled={currentPageNum <= 1}
-                  onClick={() => setSelectedPage(String(Math.max(1, currentPageNum - 1)))}
-                >
-                  Prev
-                </Button>
-                <Button
-                  className="ghost"
-                  disabled={currentPageNum >= totalPages}
-                  onClick={() => setSelectedPage(String(Math.min(totalPages, currentPageNum + 1)))}
-                >
-                  Next
-                </Button>
-              </>
-            )}
-          </div>
-        )}
-      </div>
+    <section className="flex flex-col gap-2" aria-label="Extracted text">
+      {hasText && totalPages > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Select label="Page" value={selectedPage} options={pageOptions} onValueChange={setSelectedPage} fit />
+          {currentPageNum !== null && (
+            <>
+              <Button
+                className="ghost"
+                disabled={currentPageNum <= 1}
+                onClick={() => setSelectedPage(String(Math.max(1, currentPageNum - 1)))}
+              >
+                Prev
+              </Button>
+              <Button
+                className="ghost"
+                disabled={currentPageNum >= totalPages}
+                onClick={() => setSelectedPage(String(Math.min(totalPages, currentPageNum + 1)))}
+              >
+                Next
+              </Button>
+            </>
+          )}
+        </div>
+      )}
 
       {!hasText && (
         <p className="m-0 font-mono text-xs text-muted">
-          {docState === 'processing'
-            ? 'Local OCR is still running. Extracted text will appear once processing finishes.'
-            : docState === 'failed'
-              ? 'No OCR text was extracted because local processing failed. You can still edit metadata or download the original.'
-              : 'No extracted text is stored for this document.'}
+          {docState === 'processing' ? 'Text is not ready yet.' : 'No extracted text.'}
         </p>
       )}
 
       {hasText && loadState.status === 'loading' && (
-        <p className="m-0 font-mono text-xs text-muted" role="status">
-          Loading extracted text…
-        </p>
+        <div className="h-24 border border-line-soft bg-stripe" role="status" aria-busy="true">
+          <span className="sr-only">Loading text</span>
+        </div>
       )}
 
       {hasText && loadState.status === 'error' && (
-        <Note tone="danger" role="alert" className="my-2!">
-          <p className="m-0 text-xs">{loadState.message}</p>
-          <div className="mt-2">
-            <Button onClick={retry}>
-              Retry text
-            </Button>
-          </div>
-        </Note>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5" role="alert">
+          <p className="m-0 min-w-0 font-mono text-xs text-danger wrap-anywhere">{loadState.message}</p>
+          <Button onClick={retry}>Retry</Button>
+        </div>
       )}
 
       {hasText && loadState.status === 'ready' && (
-        <div className="flex flex-col gap-2">
-          <p className="m-0 font-mono text-2xs text-muted tabular-nums">
-            {loadState.accumulated.length.toLocaleString('en-US')} of{' '}
-            {loadState.range.total_chars.toLocaleString('en-US')} chars shown
-            {totalPages > 0 ? ` · ${totalPages} ${totalPages === 1 ? 'page' : 'pages'}` : ''}
-            {loadState.range.truncated ? ' · OCR text truncated at local limit' : ''}
-          </p>
+        <>
           {loadState.accumulated ? (
             <pre className="m-0 max-h-[28rem] overflow-y-auto border border-line-strong bg-code-bg px-3 py-2.5 font-mono text-xs/[1.55] text-code-fg whitespace-pre-wrap wrap-anywhere">
               {loadState.accumulated}
             </pre>
           ) : (
-            <p className="m-0 font-mono text-xs text-muted">This page has no extracted text.</p>
+            <p className="m-0 font-mono text-xs text-muted">No text on this page.</p>
+          )}
+          {loadState.range.truncated && !loadState.range.has_more && (
+            <p className="m-0 font-mono text-2xs text-orange">Text stops at the local OCR limit.</p>
           )}
           {loadState.moreError && (
             <p className="m-0 font-mono text-xs text-danger" role="alert">
@@ -234,7 +212,7 @@ export function DocumentTextViewer({
               </Button>
             </div>
           )}
-        </div>
+        </>
       )}
     </section>
   )
