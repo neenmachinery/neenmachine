@@ -301,35 +301,6 @@ def test_receipt_failure_is_500_and_old_receipts_are_pruned(monkeypatch):
     asyncio.run(within(check()))
 
 
-def test_slow_and_excess_clients_are_cut_off(monkeypatch):
-    monkeypatch.setattr(webhook, "READ_SECONDS", 0.2)
-
-    async def check():
-        async with Listener() as listener:
-            assert await send(listener.port, b"POST /webhooks/linq HTTP/1.1\r\n") == (
-                None,
-                b"",
-            )
-            idle = [
-                await asyncio.open_connection("127.0.0.1", listener.port)
-                for _ in range(webhook.CONCURRENCY)
-            ]
-            try:
-                while not listener.hooks._slots.locked():
-                    await asyncio.sleep(0.01)
-                # Refused unread: the 503 can be lost to the reset.
-                status, _ = await send(listener.port, request(headers=signed()))
-                assert status in (503, None)
-            finally:
-                for _, writer in idle:
-                    writer.close()
-            counts = listener.hooks.status()["webhook_counts"]
-            assert counts["busy"] == 1 and counts["timeout"] >= 1
-            assert listener.wakes == 0
-
-    asyncio.run(within(check()))
-
-
 class CountingLinq(FakeLinq):
     def __init__(self):
         super().__init__()

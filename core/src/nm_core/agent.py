@@ -273,21 +273,3 @@ MCP_ENV_NAME = r"[A-Z][A-Z0-9_]{0,127}"
 
 def mcp_env_path(data):
     return data / "agent" / MCP_ENV
-
-
-# NM-256: the one public ingress. Tailscale Funnel on WEBHOOK_HTTPS serves only
-# LINQ_WEBHOOK_PATH, proxied to the agent's dedicated loopback webhook listener.
-LINQ_WEBHOOK_PATH = "/webhooks/linq"
-WEBHOOK_HTTPS = 8443
-WEBHOOK_PORT_ENV = "NM_AGENT_WEBHOOK_PORT"
-
-
-def webhook_port(env) -> int:
-    """The agent's loopback Linq webhook listener port (default 8082)."""
-    value = env.get(WEBHOOK_PORT_ENV) or "8082"
-    if not (value.isascii() and value.isdecimal() and len(value) <= 5):
-        raise ValueError(f"{WEBHOOK_PORT_ENV} must be a port number from 1 to 65535")
-    port = int(value)
-    if not 1 <= port <= 65535:
-        raise ValueError(f"{WEBHOOK_PORT_ENV} must be a port number from 1 to 65535")
-    return port
