@@ -81,7 +81,7 @@ export function useDocumentUploads({
                     status: 'processing',
                     documentId: receipt.id,
                     errorCode: null,
-                    message: 'Encrypted and queued for local OCR.',
+                    message: null,
                   }
                 : item,
             ),
