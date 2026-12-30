@@ -1,0 +1,451 @@
+import asyncio
+import json
+import socket
+import threading
+from contextlib import asynccontextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import httpx2
+import pytest
+from nm_core.config import data_dir, log_dir
+from nm_core.errors import SafeError
+from nm_svc_mcp import jobs
+from nm_svc_mcp import servers as definitions
+from nm_svc_mcp import store as storage
+from nm_svc_mcp.app import create_app
+from nm_svc_mcp.gateway import exposed_name
+from nm_svc_mcp.servers import Credential, Server
+
+pytestmark = pytest.mark.anyio
+API = "/mcp/api"
+ADMIN = {"tailscale-user-login": "operator"}
+VIA = {"x-nm-gateway": "1", "tailscale-user-login": "operator"}
+TOKEN = "TOKEN-CANARY-7f3a9c"
+ARG = "ARG-CANARY-51be"
+RESULT = "RESULT-CANARY-c0de"
+LONG = "a_tool_name_that_is_far_too_long_for_the_client_limit"
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+class Clock:
+    now = 1_700_000_000.0
+
+    def __call__(self):
+        return self.now
+
+
+class Fake:
+    """A remote MCP server: bearer auth, session ids, JSON and SSE replies."""
+
+    def __init__(self):
+        self.inits = 0
+        self.sessions = set()
+        self.headers = []
+        self.fail = None
+        self.huge = False
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.server.server_port}/mcp"
+
+    def _handler(fake):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def reply(self, status, message=None, kind="application/json", headers=()):
+                body = message if isinstance(message, bytes) else b""
+                if isinstance(message, dict):
+                    body = json.dumps(message).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(body)))
+                for key, value in headers:
+                    self.send_header(key, value)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                frame = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                fake.headers.append(dict(self.headers))
+                if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+                    return self.reply(401)
+                if fake.fail:
+                    return self.reply(fake.fail)
+                method, id = frame.get("method"), frame.get("id")
+                if method == "initialize":
+                    fake.inits += 1
+                    session = f"session-{fake.inits}"
+                    fake.sessions.add(session)
+                    result = {"protocolVersion": "2025-06-18", "capabilities": {}}
+                    return self.reply(
+                        200,
+                        {"jsonrpc": "2.0", "id": id, "result": result},
+                        headers=[("Mcp-Session-Id", session)],
+                    )
+                if self.headers.get("Mcp-Session-Id") not in fake.sessions:
+                    return self.reply(404)
+                if id is None:
+                    return self.reply(202)
+                if method == "tools/list":
+                    if not frame["params"].get("cursor"):
+                        tools = [
+                            {
+                                "name": "get_thing",
+                                "description": "read",
+                                "inputSchema": {"type": "object"},
+                                "annotations": {"readOnlyHint": True},
+                            },
+                            {"name": "make_thing", "inputSchema": {"type": "object"}},
+                        ]
+                        result = {"tools": tools, "nextCursor": "page2"}
+                    else:
+                        tool = {"name": LONG, "inputSchema": {"type": "object"}}
+                        result = {"tools": [tool]}
+                    return self.reply(
+                        200, {"jsonrpc": "2.0", "id": id, "result": result}
+                    )
+                if method == "tools/call":
+                    if frame["params"]["name"] == "echo_token":
+                        error = {"code": -32000, "message": f"bad {TOKEN}"}
+                        return self.reply(
+                            200, {"jsonrpc": "2.0", "id": id, "error": error}
+                        )
+                    text = RESULT * (300_000 if fake.huge else 1)
+                    result = {"content": [{"type": "text", "text": text}]}
+                    events = [
+                        {"jsonrpc": "2.0", "method": "notifications/progress"},
+                        {"jsonrpc": "2.0", "id": id, "result": result},
+                    ]
+                    body = "".join(f"data: {json.dumps(e)}\n\n" for e in events)
+                    return self.reply(200, body.encode(), "text/event-stream")
+                return self.reply(400)
+
+        return Handler
+
+
+@pytest.fixture
+def env(monkeypatch, tmp_path):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("NM_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("NM_ADMIN_LOGIN", "operator")
+    monkeypatch.setenv("MCP_FAKE_TOKEN", TOKEN)
+    monkeypatch.delenv("NM_ALLOWED_LOGINS", raising=False)
+
+
+@pytest.fixture
+def fake():
+    server = Fake()
+    server.thread.start()
+    try:
+        yield server
+    finally:
+        server.server.shutdown()
+        server.server.server_close()
+
+
+def closed_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@asynccontextmanager
+async def gateway(fake, clock=None):
+    credential = Credential("MCP_FAKE_TOKEN", "Authorization", "Bearer {token}")
+    servers = {
+        "fake": Server("fake", fake.url, 5.0, credential),
+        "down": Server("down", f"http://127.0.0.1:{closed_port()}/mcp", 5.0, None),
+    }
+    app = create_app(storage.Store(clock or Clock()), (servers, {"bad": "invalid"}))
+    async with (
+        app.router.lifespan_context(app),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://test"
+        ) as client,
+    ):
+        await app.state.gateway.refresh()
+        client.app = app
+        client.seen = []
+        yield client
+
+
+async def request(client, method, path, status=200, **kwargs):
+    response = await client.request(method, path, **kwargs)
+    client.seen.append(response.text)
+    assert response.status_code == status, response.text
+    return response.json() if response.content else None
+
+
+async def enroll(client, name="laptop", *, loopback=False):
+    created = await request(
+        client,
+        "POST",
+        f"{API}/admin/clients",
+        201,
+        headers=ADMIN,
+        json={"name": name, "loopback": loopback},
+    )
+    via = {} if loopback else VIA
+    body = await request(
+        client,
+        "POST",
+        f"{API}/enroll",
+        201,
+        headers=via,
+        json={"code": created["code"], "name": name},
+    )
+    return created, {"authorization": f"Bearer {body['key']}", **via}
+
+
+async def rpc(client, headers, method, params=None, status=200):
+    frame = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
+    response = await client.post(f"{API}/mcp", headers=headers, json=frame)
+    client.seen.append(response.text)
+    assert response.status_code == status, response.text
+    return response.json()["result"] if status == 200 else None
+
+
+def names(result):
+    return [tool["name"] for tool in result["tools"]]
+
+
+def error(result):
+    assert result["isError"] is True
+    return json.loads(result["content"][0]["text"])["error"]
+
+
+async def test_admin_routes_need_the_admin_login(env, fake, monkeypatch):
+    async with gateway(fake) as client:
+        for headers in ({}, {"tailscale-user-login": "Operator"}):
+            for method, path in (
+                ("GET", "/servers"),
+                ("POST", "/refresh"),
+                ("GET", "/clients"),
+                ("POST", "/clients"),
+                ("GET", "/calls"),
+            ):
+                body = await request(
+                    client, method, f"{API}/admin{path}", 403, headers=headers
+                )
+                assert body == {"code": "forbidden"}
+        monkeypatch.delenv("NM_ADMIN_LOGIN")
+        await request(client, "GET", f"{API}/admin/clients", 403, headers=ADMIN)
+
+
+async def test_enrollment_code_is_single_use_and_expires(env, fake):
+    clock = Clock()
+    async with gateway(fake, clock) as client:
+        created = await request(
+            client,
+            "POST",
+            f"{API}/admin/clients",
+            201,
+            headers=ADMIN,
+            json={"name": "a"},
+        )
+        attempt = {"code": created["code"], "name": "a"}
+        wrong = {**attempt, "name": "b"}
+        await request(client, "POST", f"{API}/enroll", 401, headers=VIA, json=wrong)
+        await request(client, "POST", f"{API}/enroll", 201, headers=VIA, json=attempt)
+        await request(client, "POST", f"{API}/enroll", 401, headers=VIA, json=attempt)
+        code = await request(
+            client,
+            "POST",
+            f"{API}/admin/clients/{created['id']}/code",
+            201,
+            headers=ADMIN,
+        )
+        clock.now += storage.CODE_TTL + 1
+        late = {"code": code["code"], "name": "a"}
+        await request(client, "POST", f"{API}/enroll", 401, headers=VIA, json=late)
+
+
+async def test_keys_logins_loopback_and_revocation(env, fake):
+    async with gateway(fake) as client:
+        await rpc(client, {}, "tools/list", status=401)
+        bad = {"authorization": "Bearer " + "x" * 43}
+        await rpc(client, bad, "tools/list", status=401)
+
+        laptop, headers = await enroll(client, "laptop")
+        assert names(await rpc(client, headers, "tools/list"))
+        other = {**headers, "tailscale-user-login": "someone-else"}
+        await rpc(client, other, "tools/list", status=401)
+        direct = {"authorization": headers["authorization"]}
+        await rpc(client, direct, "tools/list", status=401)
+
+        agent, local = await enroll(client, "agent", loopback=True)
+        assert names(await rpc(client, local, "tools/list"))
+        await rpc(client, {**local, "x-nm-gateway": "1"}, "tools/list", status=401)
+        # A loopback client cannot enroll through Caddy either.
+        code = await request(
+            client,
+            "POST",
+            f"{API}/admin/clients/{agent['id']}/code",
+            201,
+            headers=ADMIN,
+        )
+        through = {"code": code["code"], "name": "agent"}
+        await request(
+            client,
+            "POST",
+            f"{API}/enroll",
+            401,
+            headers={"x-nm-gateway": "1"},
+            json=through,
+        )
+
+        await request(
+            client, "DELETE", f"{API}/admin/clients/{laptop['id']}", headers=ADMIN
+        )
+        await rpc(client, headers, "tools/list", status=401)
+        assert names(await rpc(client, local, "tools/list"))
+
+
+async def test_default_grant_is_everything_and_narrowing_limits(env, fake):
+    async with gateway(fake) as client:
+        created, headers = await enroll(client)
+        assert created["grants"] == {"*": "write"}
+        expected = ["fake__get_thing", "fake__make_thing", exposed_name("fake", LONG)]
+        assert names(await rpc(client, headers, "tools/list")) == expected
+
+        grants = f"{API}/admin/clients/{created['id']}/grants"
+        narrow = {"grants": {"fake": "read"}}
+        await request(client, "PUT", grants, headers=ADMIN, json=narrow)
+        assert names(await rpc(client, headers, "tools/list")) == ["fake__get_thing"]
+        result = await rpc(client, headers, "tools/call", {"name": "fake__make_thing"})
+        assert error(result) == "not_granted"
+        result = await rpc(client, headers, "tools/call", {"name": "fake__get_thing"})
+        assert result["content"][0]["text"] == RESULT
+
+        elsewhere = {"grants": {"other": "write"}}
+        await request(client, "PUT", grants, headers=ADMIN, json=elsewhere)
+        assert names(await rpc(client, headers, "tools/list")) == []
+
+
+async def test_list_and_call_through_the_upstream(env, fake):
+    async with gateway(fake) as client:
+        _, headers = await enroll(client)
+        init = await rpc(
+            client, headers, "initialize", {"protocolVersion": "2025-11-25"}
+        )
+        assert init["protocolVersion"] == "2025-11-25"
+        listed = await rpc(client, headers, "tools/list")
+        assert listed["tools"][0] == {
+            "name": "fake__get_thing",
+            "description": "read",
+            "inputSchema": {"type": "object"},
+            "annotations": {"readOnlyHint": True},
+        }
+        health = (await client.get("/mcp/healthz")).json()
+        assert health["servers"]["fake"] == {"state": "ready", "tools": 3}
+        assert health["servers"]["down"]["state"] == "server_unavailable"
+        assert health["servers"]["bad"]["state"] == "invalid"
+
+        # The SSE reply is read to the message with the request id.
+        call = {"name": "fake__get_thing", "arguments": {"q": 1}}
+        result = await rpc(client, headers, "tools/call", call)
+        assert result == {"content": [{"type": "text", "text": RESULT}]}
+        # A forgotten upstream session is renewed once, then the call succeeds.
+        before = fake.inits
+        fake.sessions.clear()
+        result = await rpc(client, headers, "tools/call", call)
+        assert result["content"][0]["text"] == RESULT
+        assert fake.inits == before + 1
+        # The client's key is never forwarded; the credential is injected.
+        assert all(h["Authorization"] == f"Bearer {TOKEN}" for h in fake.headers)
+
+        result = await rpc(client, headers, "tools/call", {"name": "down__x"})
+        assert error(result) == "unknown_tool"
+        assert (await client.get(f"{API}/mcp", headers=headers)).status_code == 405
+        huge = b" " * (1024 * 1024 + 1)
+        response = await client.post(f"{API}/mcp", headers=headers, content=huge)
+        assert response.status_code == 413
+
+
+async def test_tools_list_survives_an_unreachable_upstream(env, fake):
+    async with gateway(fake) as client:
+        _, headers = await enroll(client)
+        fake.fail = 503
+        states = await client.app.state.gateway.refresh()
+        assert states == {"fake": "server_unavailable", "down": "server_unavailable"}
+        # The last good catalog stays; tools/list never waits on an upstream.
+        assert len(names(await rpc(client, headers, "tools/list"))) == 3
+        result = await rpc(client, headers, "tools/call", {"name": "fake__get_thing"})
+        assert error(result) == "server_unavailable"
+        with pytest.raises(SafeError, match="fake=server_unavailable"):
+            await asyncio.to_thread(jobs.refresh_catalog)
+
+
+async def test_audit_and_logs_hold_no_arguments_results_or_credentials(
+    env, fake, monkeypatch
+):
+    async with gateway(fake) as client:
+        _, headers = await enroll(client)
+        call = {"name": "fake__get_thing", "arguments": {"q": ARG}}
+        assert RESULT in json.dumps(await rpc(client, headers, "tools/call", call))
+        result = await rpc(client, headers, "tools/call", {"name": "fake__make_thing"})
+        assert RESULT in json.dumps(result)
+        # An upstream error that echoes the credential is scrubbed.
+        entry = {"name": "fake__echo_token", "upstream": "echo_token"}
+        client.app.state.gateway.store.save_catalog(
+            "fake", [{**entry, "class": "write", "definition": {}}]
+        )
+        result = await rpc(client, headers, "tools/call", {"name": "fake__echo_token"})
+        assert error(result) == "upstream_error"
+        monkeypatch.delenv("MCP_FAKE_TOKEN")
+        result = await rpc(client, headers, "tools/call", {"name": "fake__echo_token"})
+        assert error(result) == "credential_unavailable"
+        calls = await request(client, "GET", f"{API}/admin/calls", headers=ADMIN)
+        rows = calls["calls"]
+        assert [c["outcome"] for c in rows] == [
+            "credential_unavailable",
+            "upstream_error",
+            "ok",
+            "ok",
+        ]
+        assert [c["class"] for c in rows[2:]] == ["write", "read"]
+        assert rows[-1]["bytes_in"] == len(json.dumps({"q": ARG}).replace(" ", ""))
+    stored = b"".join(
+        p.read_bytes() for p in (data_dir() / "mcp").iterdir() if p.is_file()
+    )
+    logs = b"".join(p.read_bytes() for p in Path(log_dir()).iterdir() if p.is_file())
+    assert b"call server=fake outcome=ok" in logs
+    for canary in (ARG, RESULT, TOKEN):
+        assert canary.encode() not in stored, canary
+        assert canary.encode() not in logs, canary
+    assert not any(TOKEN in text for text in client.seen)
+
+
+async def test_result_cap(env, fake):
+    async with gateway(fake) as client:
+        _, headers = await enroll(client)
+        fake.huge = True
+        result = await rpc(client, headers, "tools/call", {"name": "fake__get_thing"})
+        assert error(result) == "result_too_large"
+
+
+def test_long_names_are_short_and_deterministic():
+    name = exposed_name("github", LONG)
+    assert len(name) == 48 and name == exposed_name("github", LONG)
+    assert name.startswith("github__a_tool")
+    assert name != exposed_name("github", LONG + "x")
+    assert exposed_name("github", "get_me") == "github__get_me"
+
+
+def test_shipped_server_definitions_are_valid():
+    valid, invalid = definitions.load()
+    assert not invalid
+    assert {"github", "linear", "exa"} <= valid.keys()
+    manifest = (Path(definitions.__file__).parents[2] / "service.toml").read_text()
+    for server in valid.values():
+        assert server.url.startswith("https://")
+        if server.credential:
+            assert f'"{server.credential.env}"' in manifest

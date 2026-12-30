@@ -1,0 +1,9 @@
+# Linear's vendor-hosted remote MCP server; it takes an API key as a bearer token.
+transport = "http"
+url = "https://mcp.linear.app/mcp"
+call_timeout_s = 60
+
+[credential]
+env = "LINEAR_API_KEY"
+header = "Authorization"
+template = "Bearer {token}"

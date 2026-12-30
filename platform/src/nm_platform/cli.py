@@ -26,7 +26,7 @@ from nm_core.logging import private_log_dir
 from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
 
-from . import agent_status, agent_zeta, documents_key, mcp_env, media_init
+from . import agent_status, agent_zeta, documents_key, mcp_env, mcp_status, media_init
 from .doctor import doctor
 from .ports import admin_port, gateway_port, listener_ports
 from .render import (
@@ -547,6 +547,8 @@ def _status(manifests: dict[str, Manifest], home: Path) -> None:
     for name, (_, state) in inspected.items():
         suffix = f"; healthz: {health(manifests[name])}" if name in manifests else ""
         print(f"{name}: {state or 'not loaded'}{suffix}")
+        if name == "mcp" and suffix == "; healthz: ok":
+            print(f"mcp: {mcp_status.describe(mcp_status.read(manifests[name].port))}")
         if name == "agent" and suffix == "; healthz: ok":
             print(
                 f"agent engine: {agent_status.describe(agent_status.read(manifests[name].port))}"
