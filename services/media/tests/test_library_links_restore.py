@@ -479,3 +479,65 @@ def test_restore_strips_journal_rows_present_in_backup(env, tmp_path):
     assert code == 0 and (env.private / HELD_DIR / leaf).exists()
     with sqlite3.connect(snapshot) as db:
         assert db.execute("SELECT count(*) FROM web_uploads").fetchone()[0] == 0
+
+
+def _unrelated_db(path: Path) -> Path:
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)")
+    return path
+
+
+def test_restore_treats_an_unrelated_current_db_as_unreadable(env, tmp_path):
+    snapshot = tmp_path / "snapshot.db"
+    shutil.copy2(env.db, snapshot)
+    _uid, leaf = _pending_handoff(env)
+    for current in (_unrelated_db(tmp_path / "other.db"), tmp_path / "empty.db"):
+        sqlite3.connect(current).close()
+        code, out = _restore(
+            env, "--working", str(snapshot), "--current", str(current), "--apply"
+        )
+        assert code == 2 and "current journal: unreadable" in out
+        assert (env.incoming / leaf).exists()
+
+
+def test_restore_accepts_a_verified_pre_upload_media_db(env, tmp_path):
+    snapshot = tmp_path / "snapshot.db"
+    shutil.copy2(env.db, snapshot)
+    old = tmp_path / "old.db"
+    shutil.copy2(env.db, old)
+    with sqlite3.connect(old) as db:
+        db.execute("DROP TABLE media_links")
+        db.execute("DROP TABLE web_uploads")
+    (env.incoming / "Dropped (1999).mkv").write_bytes(b"drop")
+    code, out = _restore(env, "--working", str(snapshot), "--current", str(old))
+    assert code == 0 and "current journal: readable" in out
+
+
+@pytest.mark.parametrize("kind", ["foreign_key", "unrelated", "corrupt"])
+def test_restore_validates_the_working_copy_before_any_move(env, tmp_path, kind):
+    _uid, leaf = _pending_handoff(env)
+    working = tmp_path / "working.db"
+    if kind == "foreign_key":
+        shutil.copy2(env.db, working)
+        with sqlite3.connect(working) as db:
+            db.execute(
+                "INSERT INTO imports (id, candidate_id, target_relpath, title, year,"
+                " imported_at) VALUES (?, ?, 'Movies/X (2001)', 'X', 2001, ?)",
+                ("e" * 32, "f" * 32, "2026-01-01T00:00:00.000000Z"),
+            )
+    elif kind == "unrelated":
+        _unrelated_db(working)
+    else:
+        working.write_bytes(b"SQLite format 3\x00" + b"\x00" * 4000)
+    code, out = _restore(
+        env,
+        "--working",
+        str(working),
+        "--current",
+        str(env.db),
+        "--apply",
+        "--quarantine-unresolved",
+    )
+    assert (env.incoming / leaf).exists(), "intake moved before validation"
+    assert not (env.private / HELD_DIR).exists()
+    assert code == 3 and out.startswith("error: working copy")

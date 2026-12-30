@@ -1,17 +1,18 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { type DragEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { type DragEvent, useCallback, useId, useRef, useState } from 'react'
 import { UnknownWrite } from '../api'
 import { Dialog, openDialog } from '../Dialog'
 import { Button, Glyph, IconButton, Menu, Note, PageHeader } from '../ui'
 import { setUrlParams, useUrlParams } from '../urlParams'
 import {
   fetchCandidateDetail,
-  fetchLibrary,
   fetchMediaStatus,
+  LIBRARY_PAGE,
+  libraryWindowQuery,
   isSafeExternalHttpUrl,
   issueLabel,
-  type LibraryPage,
   type LibraryRow,
+  type LibraryWindow,
   MediaApiError,
   mediaErrorMessage,
   removeCandidate,
@@ -29,20 +30,32 @@ function percent(item: UploadItem): number {
   return item.size > 0 ? Math.floor((item.committed / item.size) * 100) : 100
 }
 
+function uploadStatus(item: UploadItem): string {
+  if (item.error) return item.error
+  if (item.phase === 'canceling') return 'Canceling…'
+  if (item.phase === 'finishing') return 'Finishing…'
+  if (item.phase === 'waiting') return 'Waiting…'
+  return `${percent(item)}%`
+}
+
 function UploadRow({ item, onCancel, onRetry }: { item: UploadItem; onCancel: () => void; onRetry: () => void }) {
-  const status =
-    item.error ?? (item.phase === 'finishing' ? 'Finishing…' : item.phase === 'waiting' ? 'Waiting…' : `${percent(item)}%`)
   const shaded = Math.min(item.size, item.committed + item.inflight)
+  const canceling = item.phase === 'canceling'
   return (
-    <li className="flex flex-col gap-1.5 border-b border-line-soft px-3 py-2.5 font-mono text-sm">
-      <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <span className="min-w-0 wrap-anywhere text-fg">{item.name}</span>
-        <span className="flex shrink-0 items-center gap-2">
-          <span className={`text-xs tabular-nums ${item.error ? 'text-danger' : 'text-muted'}`} role={item.error ? 'alert' : undefined}>
-            {status}
+    <li className="flex min-w-0 flex-col gap-1.5 border-b border-line-soft px-3 py-2.5 font-mono text-sm">
+      {/* Name, status, and actions wrap as units: a long error never pushes an action off screen. */}
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <span className="min-w-0 flex-[1_1_12rem] wrap-anywhere text-fg">{item.name}</span>
+        <span className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1">
+          <span className={`min-w-0 wrap-anywhere text-xs tabular-nums ${item.error ? 'text-danger' : 'text-muted'}`} role={item.error ? 'alert' : undefined}>
+            {uploadStatus(item)}
           </span>
-          {(item.phase === 'failed' || item.phase === 'blocked') && !item.settling && <Button className="max-[700px]:min-h-target-coarse" onClick={onRetry}>Retry</Button>}
-          <Button className="ghost max-[700px]:min-h-target-coarse" onClick={onCancel}>Cancel</Button>
+          {!canceling && (
+            <span className="flex shrink-0 items-center gap-2">
+              {(item.phase === 'failed' || item.phase === 'blocked') && !item.settling && <Button className="max-[700px]:min-h-target-coarse" onClick={onRetry}>Retry</Button>}
+              <Button className="ghost max-[700px]:min-h-target-coarse" onClick={onCancel}>Cancel</Button>
+            </span>
+          )}
         </span>
       </div>
       <span
@@ -317,6 +330,39 @@ function DetailsDialog({ homeUrl }: { homeUrl: string | null }) {
   )
 }
 
+// Each section owns its window. Every read (poll, focus, mutation refetch, or More)
+// fetches the whole window again from its first row at the size wanted when it starts.
+// More and a mutation refetch cancel an in-flight read, so a result for an older size
+// never lands; a failed More keeps the loaded rows and retries locally.
+function useLibrarySection(section: SectionKey, uploading: boolean) {
+  const size = useRef(LIBRARY_PAGE)
+  const [wanted, setWanted] = useState(LIBRARY_PAGE)
+  const query = useQuery({
+    ...libraryWindowQuery(section, size),
+    retry: false, // the poll is the retry; show a failed first load at once
+    refetchOnWindowFocus: true,
+    refetchInterval: (q) => {
+      const rows = q.state.data?.items ?? []
+      const pending = rows.some((row) => row.state === 'importing' || row.link_state === 'pending')
+      return uploading || pending ? ACTIVE_POLL_MS : IDLE_POLL_MS
+    },
+  })
+  const { data, error, isFetching, refetch } = query
+  const short = data !== undefined && data.size < wanted
+  return {
+    query,
+    rows: data?.items ?? [],
+    next: data?.next_after ?? null,
+    moreBusy: short && isFetching,
+    moreFailed: short && !isFetching && error != null,
+    more() {
+      size.current = (data?.items.length ?? 0) + LIBRARY_PAGE
+      setWanted(size.current)
+      void refetch({ cancelRefetch: true })
+    },
+  }
+}
+
 export function Component() {
   const queryClient = useQueryClient()
   const params = useUrlParams()
@@ -324,10 +370,6 @@ export function Component() {
   const draftStore = useRef<Map<string, CandidateDraft>>(new Map())
   const fileInput = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
-  const [more, setMore] = useState<Record<SectionKey, LibraryRow[]>>({ review: [], library: [] })
-  const [cursors, setCursors] = useState<Record<SectionKey, string | null>>({ review: null, library: null })
-  const [loadingMore, setLoadingMore] = useState<SectionKey | null>(null)
-
   const [confirming, setConfirming] = useState<LibraryRow | null>(null)
   const [failures, setFailures] = useState<Record<string, RemoveFailure>>({})
   const [retrying, setRetrying] = useState<string | null>(null)
@@ -339,20 +381,10 @@ export function Component() {
   const removed = (id: string, failure: RemoveFailure | null) => {
     setFailures(({ [id]: _old, ...rest }) => (failure ? { ...rest, [id]: failure } : rest))
     if (!failure) {
-      const drop = (rows: LibraryRow[]) => rows.filter((row) => row.id !== id)
-      queryClient.setQueryData<LibraryPage>(
-        ['media', 'library'],
-        (page) =>
-          page && {
-            ...page,
-            review: { ...page.review, items: drop(page.review.items) },
-            library: { ...page.library, items: drop(page.library.items) },
-          },
+      queryClient.setQueriesData<LibraryWindow>(
+        { queryKey: ['media', 'library'] },
+        (page) => page && { ...page, items: page.items.filter((row) => row.id !== id) },
       )
-      setMore((prev) => ({
-        review: drop(prev.review),
-        library: drop(prev.library),
-      }))
       if (selected === id) void setUrlParams({ id: null }, { push: false })
     }
     refresh()
@@ -369,46 +401,13 @@ export function Component() {
   const uploads = useUploadQueue(refresh)
   const anyUploads = uploads.items.length > 0
 
-  const library = useQuery({
-    queryKey: ['media', 'library'],
-    queryFn: ({ signal }) => fetchLibrary({}, signal),
-    retry: false, // the poll is the retry; show a failed first load at once
-    refetchOnWindowFocus: true,
-    refetchInterval: (query) => {
-      const data = query.state.data as LibraryPage | undefined
-      const importing = data?.library.items.some((row) => row.state === 'importing' || row.link_state === 'pending')
-      return anyUploads || importing ? ACTIVE_POLL_MS : IDLE_POLL_MS
-    },
-  })
-
-  // A refetched first page resets any later pages: cursors are only valid from the page they came from.
-  useEffect(() => {
-    if (!library.data) return
-    setMore({ review: [], library: [] })
-    setCursors({ review: library.data.review.next_after, library: library.data.library.next_after })
-  }, [library.data])
-
-  const sections = useMemo(() => {
-    const data = library.data
-    const merge = (key: SectionKey) => {
-      const seen = new Set<string>()
-      return [...(data?.[key].items ?? []), ...more[key]].filter((row) => !seen.has(row.id) && !!seen.add(row.id))
-    }
-    return { review: merge('review'), library: merge('library') }
-  }, [library.data, more])
-
-  const loadMore = async (section: SectionKey) => {
-    const after = cursors[section]
-    if (!after) return
-    setLoadingMore(section)
-    try {
-      const page = await fetchLibrary(section === 'review' ? { reviewAfter: after } : { libraryAfter: after })
-      setMore((prev) => ({ ...prev, [section]: [...prev[section], ...page[section].items] }))
-      setCursors((prev) => ({ ...prev, [section]: page[section].next_after }))
-    } finally {
-      setLoadingMore(null)
-    }
-  }
+  const review = useLibrarySection('review', anyUploads)
+  const library = useLibrarySection('library', anyUploads)
+  const sections = { review: review.rows, library: library.rows }
+  const homeUrl = library.query.data?.jellyfin_home_url ?? review.query.data?.jellyfin_home_url ?? null
+  const loading = review.query.isLoading || library.query.isLoading
+  const failed = (review.query.isError && !review.query.data) || (library.query.isError && !library.query.data)
+  const loaded = review.query.data !== undefined && library.query.data !== undefined
 
   const toggle = (id: string) => void setUrlParams({ id: selected === id ? null : id }, { push: false })
 
@@ -420,7 +419,7 @@ export function Component() {
 
   const headerActions = (
     <div className="flex items-center gap-2">
-      <DetailsDialog homeUrl={library.data?.jellyfin_home_url ?? null} />
+      <DetailsDialog homeUrl={homeUrl} />
       <Button className="primary max-[700px]:min-h-target-coarse" onClick={() => fileInput.current?.click()}>
         Add media
       </Button>
@@ -441,37 +440,47 @@ export function Component() {
   )
 
   const known = sections.review.some((r) => r.id === selected) || sections.library.some((r) => r.id === selected)
-  const empty = library.isSuccess && !anyUploads && sections.review.length === 0 && sections.library.length === 0
+  const empty = loaded && !anyUploads && sections.review.length === 0 && sections.library.length === 0
 
-  const renderSection = (key: SectionKey, title: string, rows: LibraryRow[]) =>
-    rows.length > 0 && (
-      <section aria-labelledby={`media-${key}`} className="mt-5">
-        <h2 id={`media-${key}`} className="m-0 mb-1 px-3 font-mono text-xs font-normal text-muted">
-          {title}
-        </h2>
-        <ul className="m-0 list-none border-t border-line-soft p-0">
-          {rows.map((row) => (
-            <MediaRow
-              key={row.id}
-              row={row}
-              open={selected === row.id}
-              onToggle={() => toggle(row.id)}
-              draftStore={draftStore}
-              onMutated={refresh}
-              failure={failures[row.id]}
-              retrying={retrying === row.id}
-              onRemove={() => setConfirming(row)}
-              onRetryRemove={(version) => void retryRemove(row.id, version)}
-            />
-          ))}
-        </ul>
-        {cursors[key] && (
-          <Button className="ghost mt-2" busy={loadingMore === key} onClick={() => void loadMore(key)}>
-            Show more
-          </Button>
-        )}
-      </section>
+  const renderSection = (key: SectionKey, title: string, section: ReturnType<typeof useLibrarySection>) => {
+    const rows = section.rows
+    return (
+      rows.length > 0 && (
+        <section aria-labelledby={`media-${key}`} className="mt-5">
+          <h2 id={`media-${key}`} className="m-0 mb-1 px-3 font-mono text-xs font-normal text-muted">
+            {title}
+          </h2>
+          <ul className="m-0 list-none border-t border-line-soft p-0">
+            {rows.map((row) => (
+              <MediaRow
+                key={row.id}
+                row={row}
+                open={selected === row.id}
+                onToggle={() => toggle(row.id)}
+                draftStore={draftStore}
+                onMutated={refresh}
+                failure={failures[row.id]}
+                retrying={retrying === row.id}
+                onRemove={() => setConfirming(row)}
+                onRetryRemove={(version) => void retryRemove(row.id, version)}
+              />
+            ))}
+          </ul>
+          {section.moreFailed ? (
+            <p className="m-0 mt-2 px-3 font-mono text-xs text-danger" role="alert">
+              Couldn't load more. <Button onClick={section.more}>Retry</Button>
+            </p>
+          ) : (
+            section.next && (
+              <Button className="ghost mt-2 max-[700px]:min-h-target-coarse" busy={section.moreBusy} onClick={section.more}>
+                Show more
+              </Button>
+            )
+          )}
+        </section>
+      )
     )
+  }
 
   return (
     <main
@@ -487,7 +496,7 @@ export function Component() {
       onDrop={onDrop}
     >
       <title>media · neenmachine</title>
-      <PageHeader title="Media" description="Your movie library." action={headerActions} />
+      <PageHeader title="Media" action={headerActions} />
 
       {anyUploads && (
         <section aria-label="Adding" className="mt-5">
@@ -496,7 +505,7 @@ export function Component() {
               <UploadRow
                 key={item.key}
                 item={item}
-                onCancel={() => void uploads.cancel(item.key)}
+                onCancel={() => uploads.cancel(item.key)}
                 onRetry={() => uploads.retry(item.key)}
               />
             ))}
@@ -504,13 +513,13 @@ export function Component() {
         </section>
       )}
 
-      {selected && library.isSuccess && !known && (
+      {selected && loaded && !known && (
         <section aria-label="Selected item" className="mt-5 border-y border-line-soft px-3 py-3">
           <MediaItemPane candidateId={selected} draftStore={draftStore} onMutated={refresh} />
         </section>
       )}
 
-      {library.isLoading && (
+      {loading && (
         <ul className="mt-5 list-none p-0" aria-hidden="true">
           {Array.from({ length: 4 }, (_, i) => (
             <li key={i} className="border-b border-line-soft px-3 py-3">
@@ -520,18 +529,19 @@ export function Component() {
         </ul>
       )}
 
-      {library.isError && !library.data && (
+      {failed && (
         <Note tone="danger" role="alert" className="mt-5 max-w-none!">
           <p className="m-0 text-xs">
-            Couldn't load media. <Button onClick={() => void library.refetch()}>Retry</Button>
+            Couldn't load media.{' '}
+            <Button onClick={() => void Promise.all([review.query.refetch(), library.query.refetch()])}>Retry</Button>
           </p>
         </Note>
       )}
 
       {empty && <p className="mt-8 px-3 font-mono text-sm text-muted">No media yet. Add a video, or drop one here.</p>}
 
-      {renderSection('review', 'Needs review', sections.review)}
-      {renderSection('library', 'Library', sections.library)}
+      {renderSection('review', 'Needs review', review)}
+      {renderSection('library', 'Library', library)}
       {confirming && (
         <RemoveDialog
           key={confirming.id}

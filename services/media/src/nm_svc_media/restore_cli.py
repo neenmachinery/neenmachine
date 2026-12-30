@@ -15,14 +15,18 @@ would take it as a fresh drop. This step compares both journals with the actual 
 - when the current DB is unreadable, every `incoming/` file the snapshot does not
   own is unresolved: exit 2 (keep media stopped) unless `--quarantine-unresolved`
   moves them out of intake too (bytes kept; copy back the ones that were drops);
+- the current DB counts as evidence only when it is a media DB (the current schema,
+  or a verified media schema from before the upload journal); an empty or unrelated
+  SQLite file is unreadable evidence, not an empty journal;
+- the working copy must pass integrity, media schema, and foreign key checks before
+  anything moves; `--apply` then removes every upload row and derived link from it
+  and checks integrity and foreign keys again. Private partials stay inert, never swept.
 - removal intents are replay authority for deletes: a snapshot intent would act on
   bytes the backup no longer describes. `--apply` strips every removal intent from
   the working copy and marks the library dirty (one Jellyfin rescan). Capture slots
   under `.staging/.web-removals/` (from either DB) stay as they are: they sit outside
   every scan, nothing replays against them, and their bytes are never deleted here;
   the count is printed for the operator.
-- `--apply` removes every upload row and derived link from the working copy, then
-  checks integrity and foreign keys. Private partials are left inert, never swept.
 
 Prints counts only (no paths, names, or identifiers). Exit 0 done/clean, 1 dry run
 with actions pending, 2 unresolved intake (keep media stopped), 3 error.
@@ -72,8 +76,37 @@ def _has_table(db: sqlite3.Connection, name: str) -> bool:
     return row is not None
 
 
-def _read_journal(db: sqlite3.Connection) -> set[tuple[int, int]]:
+_BASE_COLUMNS: dict[str, frozenset[str]] = {
+    "candidates": frozenset({"id", "state", "first_seen_at", "version"}),
+    "candidate_files": frozenset(
+        {"candidate_id", "kind", "current_relpath", "source_dev", "source_ino"}
+    ),
+    "import_plans": frozenset({"candidate_id"}),
+    "imports": frozenset({"id", "candidate_id", "target_relpath"}),
+    "delivery_outbox": frozenset({"import_id"}),
+}
+_UPLOAD_COLUMNS = frozenset({"phase", "volume_dev", "stage_ino"})
+
+
+def _columns(db: sqlite3.Connection, table: str) -> frozenset[str]:
+    return frozenset(r[1] for r in db.execute(f"PRAGMA table_info({table})"))
+
+
+def media_schema(db: sqlite3.Connection) -> str | None:
+    """`current` (has the upload journal), `pre_upload` (a verified media DB from before
+    it), or None when this is not a media DB. Only a media DB's journal is evidence."""
+    for table, cols in _BASE_COLUMNS.items():
+        if not cols <= _columns(db, table):
+            return None
     if not _has_table(db, "web_uploads"):
+        return "pre_upload"
+    if not _UPLOAD_COLUMNS <= _columns(db, "web_uploads"):
+        return None
+    return "current"
+
+
+def _read_journal(db: sqlite3.Connection) -> set[tuple[int, int]]:
+    if media_schema(db) != "current":
         return set()
     rows = db.execute(
         "SELECT volume_dev, stage_ino FROM web_uploads"
@@ -95,6 +128,9 @@ def _read_current(current: Path | None) -> set[tuple[int, int]] | None:
             db = sqlite3.connect(Path(tmp) / "current.db")
             try:
                 if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    return None
+                # An empty or unrelated SQLite file is not evidence of "no holds".
+                if media_schema(db) is None:
                     return None
                 return _read_journal(db)
             finally:
@@ -188,6 +224,19 @@ def _move_out_of_intake(mount: VerifiedMount, names: list[str]) -> None:
         os.close(private_fd)
 
 
+def _working_problem(working: sqlite3.Connection) -> str | None:
+    try:
+        if working.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            return "integrity check failed"
+        if media_schema(working) is None:
+            return "is not a media database"
+        if working.execute("PRAGMA foreign_key_check").fetchall():
+            return "foreign key check failed"
+    except sqlite3.Error:
+        return "is unreadable"
+    return None
+
+
 def run_cli(
     argv: list[str],
     *,
@@ -215,6 +264,12 @@ def run_cli(
     working = sqlite3.connect(args.working)
     try:
         working.execute("PRAGMA foreign_keys = ON")
+        # Validate the working copy before any intake move or row change.
+        problem = _working_problem(working)
+        if problem is not None:
+            mount.close()
+            print(f"error: working copy {problem}", file=out)
+            return 3
         with mount:
             inv = take_inventory(mount, working, args.current)
             print(
@@ -270,6 +325,10 @@ def run_cli(
 
 
 def main() -> int:
+    from nm_core.config import load_env
+    from nm_core.web import REPO_ROOT
+
+    load_env(REPO_ROOT)  # the deploy .env names the media root and volume
     return run_cli(sys.argv[1:])
 
 
