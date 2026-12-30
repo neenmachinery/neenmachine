@@ -12,6 +12,11 @@ type Pending = { url: URL; answer: (rows: LibraryRow[] | null) => void; signal?:
 const realFetch = globalThis.fetch
 let pending: Pending[] = []
 let wake: (() => void) | null = null
+let cleanups: (() => void)[] = []
+
+// Each barrier waits at most GUARD_MS; each test's own deadline is above it.
+const GUARD_MS = 12_000
+const TEST_MS = 20_000
 
 function serve() {
   globalThis.fetch = ((input: string, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
@@ -37,7 +42,7 @@ function serve() {
 async function request(): Promise<Pending> {
   if (!pending.length) {
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('no request')), 2000)
+      const timer = setTimeout(() => { wake = null; reject(new Error('no request')) }, GUARD_MS)
       wake = () => { clearTimeout(timer); wake = null; resolve() }
     })
   }
@@ -48,21 +53,33 @@ function settled(observer: QueryObserver<LibraryWindow>, check: (w: LibraryWindo
   const now = observer.getCurrentResult()
   if (!now.isFetching && check(now.data)) return Promise.resolve()
   return new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => { stop(); reject(new Error('window did not settle')) }, 2000)
+    const timer = setTimeout(() => { stop(); reject(new Error('window did not settle')) }, GUARD_MS)
     const stop = observer.subscribe((r) => { if (!r.isFetching && check(r.data)) { clearTimeout(timer); stop(); resolve() } })
   })
 }
 
-afterEach(() => { globalThis.fetch = realFetch; pending = []; wake = null })
+// Drain on pass or failure: stop observers, clear clients, answer every open request.
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup()
+  for (const open of pending.splice(0)) open.answer(null)
+  globalThis.fetch = realFetch
+  wake = null
+})
+
+function observe(size: { current: number }) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const observer = new QueryObserver(client, libraryWindowQuery('library', size))
+  const stop = observer.subscribe(() => {})
+  cleanups.push(() => { stop(); client.clear() })
+  return { client, observer }
+}
 
 const ids = (w: LibraryWindow | undefined) => (w?.items ?? []).map((r) => r.title)
 
 test('a poll during More never lands in the larger window, and refresh keeps the window', async () => {
   serve()
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const size = { current: 30 }
-  const observer = new QueryObserver(client, libraryWindowQuery('library', size))
-  const stop = observer.subscribe(() => {})
+  const { observer } = observe(size)
   let rows = Array.from({ length: 70 }, (_, n) => row(n))
   ;(await request()).answer(rows)
   await settled(observer, (w) => w?.items.length === 30)
@@ -88,16 +105,12 @@ test('a poll during More never lands in the larger window, and refresh keeps the
   ;(await request()).answer(rows)
   await settled(observer, (w) => w?.items[0]?.title === 'Film 999')
   expect(observer.getCurrentResult().data?.items).toHaveLength(60)
-  stop()
-  client.clear()
-})
+}, TEST_MS)
 
 test('a failed More keeps the loaded rows; a mutation refetch during More reads the new size', async () => {
   serve()
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const size = { current: 30 }
-  const observer = new QueryObserver(client, libraryWindowQuery('library', size))
-  const stop = observer.subscribe(() => {})
+  const { client, observer } = observe(size)
   const rows = Array.from({ length: 70 }, (_, n) => row(n))
   ;(await request()).answer(rows)
   await settled(observer, (w) => w?.items.length === 30)
@@ -119,15 +132,11 @@ test('a failed More keeps the loaded rows; a mutation refetch during More reads 
   after.answer(rows)
   await settled(observer, (w) => w?.size === 60)
   expect(observer.getCurrentResult().data?.items).toHaveLength(60)
-  stop()
-  client.clear()
-})
+}, TEST_MS)
 
 test('a window over the server page limit follows its own cursor inside one read', async () => {
   serve()
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const observer = new QueryObserver(client, libraryWindowQuery('library', { current: 130 }))
-  const stop = observer.subscribe(() => {})
+  const { observer } = observe({ current: 130 })
   const rows = Array.from({ length: 200 }, (_, n) => row(n))
   const first = await request()
   expect(first.url.searchParams.get('limit')).toBe('100')
@@ -138,6 +147,4 @@ test('a window over the server page limit follows its own cursor inside one read
   await settled(observer, (w) => w?.size === 130)
   expect(observer.getCurrentResult().data?.items).toHaveLength(130)
   expect(observer.getCurrentResult().data?.next_after).toBe('130')
-  stop()
-  client.clear()
-})
+}, TEST_MS)

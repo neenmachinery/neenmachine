@@ -307,6 +307,24 @@ def read_holds(*, database: Path | None) -> Holds | None:
     )
 
 
+def _upload_publishing(db: sqlite3.Connection, members: Iterable[Member]) -> bool:
+    """A browser upload still settling a member's identity (`publishing`) owns it.
+
+    Its settle proves the outcome by finding that identity in `incoming/` or in a C1
+    candidate; removing the file first would turn a done upload into `outcome_unknown`.
+    Read in the claim's write transaction, so the check and the intent commit together.
+    """
+    return any(
+        db.execute(
+            "SELECT 1 FROM web_uploads WHERE phase = 'publishing'"
+            " AND volume_dev = ? AND file_ino = ?",
+            (m.dev, m.ino),
+        ).fetchone()
+        is not None
+        for m in members
+    )
+
+
 def mark_library_dirty(db: sqlite3.Connection, now: str) -> None:
     """Bump the refresh generation inside the caller's transaction and make it due."""
     db.execute(
@@ -488,6 +506,8 @@ class Removals:
                     detail.candidate.state,
                 ):
                     raise ConflictError("version_conflict", "This item changed.")
+                if _upload_publishing(db, intent.members):
+                    raise _busy()
                 db.execute(
                     "INSERT INTO media_removals (candidate_id, slot, phase,"
                     " confirmed_version, published, volume_dev, private_ino,"

@@ -30,15 +30,17 @@ function percent(item: UploadItem): number {
 
 function uploadStatus(item: UploadItem): string {
   if (item.error) return item.error
+  if (item.phase === 'added') return 'Already added; not canceled'
   if (item.phase === 'canceling') return 'Canceling…'
   if (item.phase === 'finishing') return 'Finishing…'
   if (item.phase === 'waiting') return 'Waiting…'
   return `${percent(item)}%`
 }
 
-function UploadRow({ item, onCancel, onRetry }: { item: UploadItem; onCancel: () => void; onRetry: () => void }) {
+function UploadRow({ item, onCancel, onRetry, onDismiss }: { item: UploadItem; onCancel: () => void; onRetry: () => void; onDismiss: () => void }) {
   const shaded = Math.min(item.size, item.committed + item.inflight)
   const canceling = item.phase === 'canceling'
+  const ended = item.phase === 'added' || item.phase === 'unknown'
   return (
     <li className="flex min-w-0 flex-col gap-1.5 border-b border-line-soft px-3 py-2.5 font-mono text-sm">
       {/* Name, status, and actions wrap as units: a long error never pushes an action off screen. */}
@@ -48,7 +50,10 @@ function UploadRow({ item, onCancel, onRetry }: { item: UploadItem; onCancel: ()
           <span className={`min-w-0 wrap-anywhere text-xs tabular-nums ${item.error ? 'text-danger' : 'text-muted'}`} role={item.error ? 'alert' : undefined}>
             {uploadStatus(item)}
           </span>
-          {!canceling && (
+          {ended && (
+            <Button className="ghost shrink-0 max-[700px]:min-h-target-coarse" onClick={onDismiss}>Dismiss</Button>
+          )}
+          {!canceling && !ended && (
             <span className="flex shrink-0 items-center gap-2">
               {(item.phase === 'failed' || item.phase === 'blocked') && !item.settling && <Button className="max-[700px]:min-h-target-coarse" onClick={onRetry}>Retry</Button>}
               {!item.canceled && <Button className="ghost max-[700px]:min-h-target-coarse" onClick={onCancel}>Cancel</Button>}
@@ -503,6 +508,7 @@ export function Component() {
                 item={item}
                 onCancel={() => uploads.cancel(item.key)}
                 onRetry={() => uploads.retry(item.key)}
+                onDismiss={() => uploads.dismiss(item.key)}
               />
             ))}
           </ul>

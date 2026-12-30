@@ -326,7 +326,7 @@ def build_upload_router(
                 storage.LIBRARY_SECTION_STATES,
                 after=l_after,
                 limit=limit,
-                with_uploads=True,
+                uploads_at=uploads.now_iso(),
                 database=database,
             )
             return review, lib

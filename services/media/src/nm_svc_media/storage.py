@@ -247,23 +247,31 @@ CREATE INDEX IF NOT EXISTS delivery_outbox_pending_idx
     # NM-309: browser upload journal, one row per tab upload (client UUID). A
     # `canceled` row only fences its UUID. `volume_dev`/`file_ino` are the partial's
     # identity, which the rename at completion keeps: the final file's identity.
+    # `final_leaf` is the recorded rename target from `publishing` on (the sent
+    # `name`, or its next collision name when that is taken).
     """
 CREATE TABLE IF NOT EXISTS web_uploads (
   id TEXT PRIMARY KEY
     CHECK (length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
   client_id TEXT NOT NULL UNIQUE CHECK (length(client_id) = 36),
-  phase TEXT NOT NULL CHECK (phase IN ('receiving', 'complete', 'canceled')),
+  phase TEXT NOT NULL
+    CHECK (phase IN ('receiving', 'publishing', 'complete', 'canceled', 'outcome_unknown')),
   name TEXT CHECK (name IS NULL OR (length(name) > 0 AND instr(name, '/') = 0)),
   size INTEGER CHECK (size IS NULL OR size > 0),
   committed INTEGER CHECK (committed IS NULL OR committed >= 0),
   volume_dev INTEGER CHECK (volume_dev IS NULL OR volume_dev >= 0),
   file_ino INTEGER CHECK (file_ino IS NULL OR file_ino >= 0),
+  mtime_ns INTEGER CHECK (mtime_ns IS NULL OR mtime_ns >= 0),
   final_leaf TEXT CHECK (final_leaf IS NULL OR (length(final_leaf) > 0 AND instr(final_leaf, '/') = 0)),
+  candidate_id TEXT,
   updated_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
   CHECK (phase != 'receiving' OR (name IS NOT NULL AND size IS NOT NULL
     AND committed IS NOT NULL AND committed <= size AND file_ino IS NOT NULL)),
-  CHECK (phase != 'complete' OR (final_leaf IS NOT NULL AND file_ino IS NOT NULL))
+  CHECK (phase != 'publishing' OR (name IS NOT NULL AND size IS NOT NULL
+    AND file_ino IS NOT NULL AND mtime_ns IS NOT NULL AND final_leaf IS NOT NULL)),
+  CHECK (phase != 'complete' OR (final_leaf IS NOT NULL AND file_ino IS NOT NULL
+    AND size IS NOT NULL AND mtime_ns IS NOT NULL))
 )
 """,
     """
@@ -2436,15 +2444,22 @@ class WaitingUpload:
     name: str
 
 
+UPLOAD_CANDIDATE_MATCH = (
+    "f.kind = 'video' AND f.source_dev = w.volume_dev AND f.source_ino = w.file_ino"
+    " AND f.size = w.size AND f.mtime_ns = w.mtime_ns"
+)
+"""The one rule tying a published upload `w` to C1's candidate file `f`: the exact file
+identity recorded before the rename. No time bound, so C1 may observe it at any time."""
+
 _WAITING_KEYS = (
     " UNION ALL SELECT w.updated_at, w.id, 'upload' FROM web_uploads w"
-    " WHERE w.phase = 'complete' AND NOT EXISTS (SELECT 1 FROM candidate_files f"
-    " JOIN candidates c ON c.id = f.candidate_id WHERE f.kind = 'video'"
-    " AND f.source_dev = w.volume_dev AND f.source_ino = w.file_ino"
-    " AND c.first_seen_at >= w.updated_at)"
+    " WHERE w.phase = 'complete' AND w.expires_at > ? AND w.candidate_id IS NULL"
+    " AND NOT EXISTS (SELECT 1 FROM candidate_files f WHERE "
+    + UPLOAD_CANDIDATE_MATCH
+    + ")"
 )
-"""Completed uploads by final identity with no candidate first seen since: once C1 makes
-that candidate, the candidate row takes the upload's place."""
+"""Completed uploads (for their display window) with no candidate of that identity: once
+C1 makes that candidate, the candidate row takes the upload's place."""
 
 
 def list_library_section(
@@ -2452,7 +2467,7 @@ def list_library_section(
     *,
     after: tuple[str, str] | None,
     limit: int,
-    with_uploads: bool = False,
+    uploads_at: str | None = None,
     database: Path | None = None,
 ) -> tuple[
     list[tuple[CandidateDetailRecord, str | None, str | None] | WaitingUpload],
@@ -2462,15 +2477,16 @@ def list_library_section(
 
     Returns `(rows, next_after)`; each candidate row carries the cached native Jellyfin
     item id (or None) and its removal hold (`pending`, `conflict`, or None).
-    `with_uploads` merges completed uploads still waiting for C1 into the same keyset
-    (by their completion time). `next_after` is `(time, id)` of the last row when more
-    exist.
+    `uploads_at` (an ISO time) merges completed uploads still waiting for C1 at that
+    time into the same keyset (by their completion time). `next_after` is `(time, id)`
+    of the last row when more exist.
     """
     marks = ", ".join("?" for _ in states)
     params: list[object] = list(states)
     keys = f"SELECT first_seen_at AS k, id, 'candidate' AS kind FROM candidates WHERE state IN ({marks})"
-    if with_uploads:
+    if uploads_at is not None:
         keys += _WAITING_KEYS
+        params.append(uploads_at)
     where = ""
     if after is not None:
         where = " WHERE k < ? OR (k = ? AND id < ?)"

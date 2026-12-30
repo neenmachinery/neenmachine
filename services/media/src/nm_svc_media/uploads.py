@@ -3,10 +3,19 @@
 ```text
 create   exclusive `.staging/.web-uploads/.<id>.nmpart`, sync, journal ──→ receiving
 chunk    pwrite + fsync, then CAS offset commit ──────────────────────────→ receiving
-complete verified full partial ── rename (no replace) to incoming/<name> ──→ complete
+complete verified full partial, commit its identity and target ─────────→ publishing
+         rename (no replace) to incoming/<name>, sync both dirs ─────────→ complete
+settle   a `publishing` row (after a crash, at startup or on retry):
+           leaf still private with that identity → redo the rename ─────→ complete
+           target or a C1 candidate has that identity ──────────────────→ complete
+           neither ─────────────────────────────────────────────────────→ outcome_unknown
 cancel   by client UUID: durable `canceled` fence, unlink the partial (best effort)
-sweep    drop expired rows; unlink every `.nmpart` in the private dir with no live row
+sweep    settle `publishing`; drop idle `receiving` rows; unlink every `.nmpart` in
+         the private dir with no receiving or publishing row
 ```
+
+Only `receiving` rows ever expire. Every other row is a permanent fence for its client
+UUID: a create with it returns that row's state, never a new session.
 
 A partial is never importable by name, in any release: while it receives it is a
 dot-file with a non-media extension, and C1 discovery (every release) ignores dot-files
@@ -130,7 +139,9 @@ class UploadRow:
     committed: int | None
     volume_dev: int | None
     file_ino: int | None
+    mtime_ns: int | None
     final_leaf: str | None
+    candidate_id: str | None
     updated_at: str
     expires_at: str
 
@@ -222,11 +233,12 @@ def validate_upload_id(raw: str) -> str:
 
 
 _CANDIDATE_OF = (
-    "SELECT c.id FROM candidates c JOIN candidate_files f ON f.candidate_id = c.id"
-    " WHERE f.kind = 'video' AND f.source_dev = ? AND f.source_ino = ?"
-    " AND c.first_seen_at >= ? ORDER BY c.first_seen_at LIMIT 1"
+    "SELECT c.id FROM web_uploads w JOIN candidate_files f ON "
+    + storage.UPLOAD_CANDIDATE_MATCH
+    + " JOIN candidates c ON c.id = f.candidate_id WHERE w.id = ?"
+    " ORDER BY c.first_seen_at, c.id LIMIT 1"
 )
-"""The candidate C1 made for a completed upload: same file identity, first seen after."""
+"""The candidate C1 made for a published upload: the identity recorded before rename."""
 
 
 def _load(db: sqlite3.Connection, upload_id: str) -> UploadRow | None:
@@ -246,13 +258,11 @@ def read_view(upload_id: str, *, database: Path | None) -> UploadView:
 def _view(db: sqlite3.Connection, row: UploadRow) -> UploadView:
     if row.phase == "canceled":
         raise _canceled()
-    candidate_id = None
-    if row.phase == "complete":
-        hit = db.execute(
-            _CANDIDATE_OF, (row.volume_dev, row.file_ino, row.updated_at)
-        ).fetchone()
+    candidate_id = row.candidate_id
+    if row.phase == "complete" and candidate_id is None:
+        hit = db.execute(_CANDIDATE_OF, (row.id,)).fetchone()
         candidate_id = None if hit is None else hit[0]
-    done = row.phase == "complete"
+    done = row.phase != "receiving"
     return UploadView(
         id=row.id,
         state=row.phase,
@@ -412,16 +422,44 @@ def _unlink_partial(private_fd: int, name: str) -> bool:
         return False
 
 
-def _find_in_incoming(incoming_fd: int, dev: int, ino: int) -> str | None:
-    """Direct `incoming/` leaf whose file is exactly this identity, if any."""
-    for name in os.listdir(incoming_fd):
-        try:
-            st = os.lstat(name, dir_fd=incoming_fd)
-        except FileNotFoundError:
-            continue
-        if stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == (dev, ino):
-            return name
-    return None
+def _identity(dir_fd: int, name: str) -> tuple[int, int, int, int] | None:
+    """(dev, ino, size, mtime_ns) of a single-link regular file at `name` (no-follow)."""
+    try:
+        st = os.lstat(name, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _recorded(row: UploadRow) -> tuple[int, int, int, int]:
+    assert row.volume_dev is not None and row.file_ino is not None
+    assert row.size is not None and row.mtime_ns is not None
+    return (row.volume_dev, row.file_ino, row.size, row.mtime_ns)
+
+
+COLLISION_NAMES = 99
+
+
+def _collision_name(name: str, n: int) -> str:
+    """`<stem> (n).<ext>` for a target already taken, the stem cut to fit the leaf limit."""
+    stem, _, ext = name.rpartition(".")
+    tag = f" ({n}).{ext}"
+    while len((stem + tag).encode("utf-8")) > MAX_NAME_BYTES:
+        stem = stem[:-1]
+    return stem.rstrip() + tag
+
+
+def _targets(name: str) -> Iterator[str]:
+    """The names a publish may use, in order: the sent name, then its collision names."""
+    yield name
+    for n in range(2, COLLISION_NAMES + 2):
+        yield _collision_name(name, n)
+
+
+def _name_taken(incoming_fd: int, name: str) -> bool:
+    return any(_leaf_key(n) == _leaf_key(name) for n in os.listdir(incoming_fd))
 
 
 def _leaf_key(name: str) -> str:
@@ -472,25 +510,23 @@ class UploadAuthority:
     ) -> tuple[UploadView, bool]:
         """Admit one session (returns `(view, created)`); the same UUID is a retry.
 
-        A UUID that was canceled is refused for good (410), so a create delivered after
-        its cancel creates nothing.
+        A known UUID is never admitted again: it returns its session's state (a
+        `publishing` one is settled first), and a canceled one is refused (410), so a
+        create delivered after its cancel creates nothing.
         """
         with self._owned():
             with storage._tx(self._db) as db:
                 r = db.execute(
                     "SELECT * FROM web_uploads WHERE client_id = ?", (client_id,)
                 ).fetchone()
-                if r is not None:
-                    row = _row(r)
-                    if row.phase == "canceled":
-                        raise _canceled()
-                    if row.phase == "receiving" and (row.name, row.size) != (
-                        name,
-                        size,
-                    ):
-                        raise UploadError(409, "client_id_conflict", "Bad request.")
-                    return _view(db, row), False
                 promised = _promised(db, besides=None)
+            if r is not None:
+                row = _row(r)
+                if row.phase == "receiving" and (row.name, row.size) != (name, size):
+                    raise UploadError(409, "client_id_conflict", "Bad request.")
+                if row.phase == "publishing":
+                    self._settle_publishing(row)
+                return read_view(row.id, database=self._db), False
             cfg = self._cfg()
             place = _open_place(cfg, self._guards, create=True)
             assert place is not None
@@ -605,7 +641,7 @@ class UploadAuthority:
             raise _not_found()
         if row.phase == "canceled":
             raise _canceled()
-        if row.phase == "complete":
+        if row.phase != "receiving":
             raise UploadError(409, "already_complete", "This upload already finished.")
         return row
 
@@ -614,15 +650,18 @@ class UploadAuthority:
     def complete(self, upload_id: str) -> UploadView:
         """Publish the verified full partial under its real name in `incoming/`.
 
-        The rename is exclusive and same-device, then both directories are synced and
-        the row records the final identity. After a crash between the rename and the
-        commit, a retry finds the same inode in `incoming/` and records it.
+        The partial's identity and target name commit first (`publishing`); then the
+        exclusive same-device rename runs, both directories are synced, and the row
+        becomes `complete`. A crash anywhere in between leaves `publishing`, which
+        `_settle` resolves from the disk and C1's candidates, never by a new upload.
         """
         with self._owned():
             with storage._tx(self._db) as db:
                 row = _load(db, upload_id)
-                if row is not None and row.phase == "complete":
-                    return _view(db, row)
+            if row is not None and row.phase == "publishing":
+                row = self._settle_publishing(row)
+            if row is not None and row.phase in ("complete", "outcome_unknown"):
+                return read_view(row.id, database=self._db)
             row = self._receiving(row)
             assert row.size is not None and row.name is not None
             if row.committed != row.size:
@@ -634,82 +673,152 @@ class UploadAuthority:
                 )
             place = _require_place(self._cfg(), self._guards)
             try:
-                leaf = self._publish(place, row)
+                fd = _open_partial(place, row)
+                try:
+                    st = os.fstat(fd)
+                    if st.st_size != row.size:
+                        raise _integrity()
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                if _name_taken(place.mount.child_fds["incoming"], row.name):
+                    raise _name_conflict()
+                with storage._tx(self._db, write=True) as db:
+                    db.execute(
+                        "UPDATE web_uploads SET phase = 'publishing', mtime_ns = ?,"
+                        " final_leaf = name, updated_at = ?"
+                        " WHERE id = ? AND phase = 'receiving'",
+                        (st.st_mtime_ns, _iso(self._now()), row.id),
+                    )
+                    publishing = _load(db, row.id)
+                assert publishing is not None and publishing.phase == "publishing"
+                row = self._settle(place, publishing)
             finally:
                 place.close()
-            now = self._now()
-            with storage._tx(self._db, write=True) as db:
-                db.execute(
-                    "UPDATE web_uploads SET phase = 'complete', final_leaf = ?,"
-                    " name = NULL, size = NULL, committed = NULL, updated_at = ?,"
-                    " expires_at = ? WHERE id = ? AND phase = 'receiving'",
-                    (leaf, _iso(now), _iso(now + COMPLETE_KEEP), row.id),
-                )
-                done = _load(db, row.id)
-                assert done is not None
-                view = _view(db, done)
-        logger.info("media: upload_complete")
+            view = read_view(row.id, database=self._db)
+        logger.info("media: upload_%s", row.phase)
         return view
 
-    def _publish(self, place: _Place, row: UploadRow) -> str:
-        assert row.name is not None and row.volume_dev is not None
-        assert row.file_ino is not None
+    def _settle_publishing(self, row: UploadRow) -> UploadRow:
+        place = _open_place(self._cfg(), self._guards, create=True)
+        assert place is not None
+        try:
+            return self._settle(place, row)
+        finally:
+            place.close()
+
+    def _settle(self, place: _Place, row: UploadRow) -> UploadRow:
+        """Resolve one `publishing` row by the identity and target it recorded.
+
+        The leaf still private with that identity: (re)do the rename; a target taken by
+        another file moves the recorded target to the next collision name (committed
+        before that rename) and tries again. Every name taken: terminal
+        `outcome_unknown`, the leaf kept. The target in `incoming/`, or a C1 candidate,
+        with that identity: `complete`. Neither: terminal `outcome_unknown`. The row
+        never returns to `receiving`, so its UUID is never admitted again.
+        """
+        assert row.phase == "publishing" and row.name is not None
+        assert row.final_leaf is not None
         incoming_fd = place.mount.child_fds["incoming"]
+        ident = _recorded(row)
         slot = partial_name(row.id)
         try:
-            present = os.lstat(slot, dir_fd=place.private_fd)
-        except FileNotFoundError:
-            present = None
-        if present is None:
-            # Renamed before a crash took the row commit: the same inode is in intake.
-            found = _find_in_incoming(incoming_fd, row.volume_dev, row.file_ino)
-            if found is None:
-                raise _integrity()
+            if _identity(place.private_fd, slot) == ident:
+                if not self._publish(place, row, slot):
+                    logger.warning("media: upload_names_exhausted")
+                    return self._resolve(row, "outcome_unknown")
+            elif _identity(incoming_fd, row.final_leaf) != ident and not (
+                self._has_candidate(row)
+            ):
+                return self._resolve(row, "outcome_unknown")
             os.fsync(incoming_fd)
             os.fsync(place.private_fd)
-            return found
-        fd = _open_partial(place, row)
-        try:
-            if os.fstat(fd).st_size != row.size:
-                raise _integrity()
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        if any(_leaf_key(n) == _leaf_key(row.name) for n in os.listdir(incoming_fd)):
-            raise _name_conflict()
-        try:
-            PosixMediaFilesystem().rename_exclusive(
-                place.private_fd, slot, incoming_fd, row.name
-            )
-        except FileExistsError:
-            raise _name_conflict() from None
         except OSError:
             raise _unavailable() from None
-        os.fsync(incoming_fd)
-        os.fsync(place.private_fd)
-        return row.name
+        return self._resolve(row, "complete")
+
+    def _publish(self, place: _Place, row: UploadRow, slot: str) -> bool:
+        """Rename the private leaf to the first free target; False if none is free."""
+        incoming_fd = place.mount.child_fds["incoming"]
+        recorded = row.final_leaf
+        for target in _targets(row.name):
+            if _name_taken(incoming_fd, target):
+                continue
+            if target != recorded:
+                with storage._tx(self._db, write=True) as db:
+                    db.execute(
+                        "UPDATE web_uploads SET final_leaf = ?, updated_at = ?"
+                        " WHERE id = ? AND phase = 'publishing'",
+                        (target, _iso(self._now()), row.id),
+                    )
+                recorded = target
+            try:
+                PosixMediaFilesystem().rename_exclusive(
+                    place.private_fd, slot, incoming_fd, target
+                )
+            except FileExistsError:
+                continue
+            return True
+        return False
+
+    def _has_candidate(self, row: UploadRow) -> bool:
+        with storage._tx(self._db) as db:
+            return db.execute(_CANDIDATE_OF, (row.id,)).fetchone() is not None
+
+    def _resolve(self, row: UploadRow, phase: str) -> UploadRow:
+        """Commit a `publishing` row's outcome; `complete` records C1's candidate if any."""
+        now = self._now()
+        with storage._tx(self._db, write=True) as db:
+            if phase == "complete":
+                db.execute(
+                    "UPDATE web_uploads SET phase = 'complete', name = NULL,"
+                    " committed = NULL, updated_at = ?, expires_at = ?,"
+                    f" candidate_id = ({_CANDIDATE_OF})"
+                    " WHERE id = ? AND phase = 'publishing'",
+                    (_iso(now), _iso(now + COMPLETE_KEEP), row.id, row.id),
+                )
+            else:
+                db.execute(
+                    "UPDATE web_uploads SET phase = 'outcome_unknown', name = NULL,"
+                    " committed = NULL, updated_at = ? WHERE id = ? AND phase = 'publishing'",
+                    (_iso(now), row.id),
+                )
+            done = _load(db, row.id)
+        assert done is not None
+        if phase == "outcome_unknown":
+            logger.warning("media: upload_outcome_unknown")
+        return done
 
     # cancel ---------------------------------------------------------------------------
 
     def cancel(self, client_id: str) -> None:
         """Fence the client UUID as `canceled`, admitted or not, then drop its partial.
 
-        The fence commits first, so a create with this UUID that arrives later is
-        refused. Removing the partial is best effort: the sweep removes any leftover.
+        The fence commits first and is never expired, so a create with this UUID that
+        arrives later is refused. A published (or possibly published) upload is not
+        canceled: 409 `already_complete` or `outcome_unknown`. Removing the partial is
+        best effort: the sweep removes any leftover.
         """
         with self._owned():
-            now = self._now()
-            with storage._tx(self._db, write=True) as db:
+            with storage._tx(self._db) as db:
                 r = db.execute(
                     "SELECT * FROM web_uploads WHERE client_id = ?", (client_id,)
                 ).fetchone()
-                row = None if r is None else _row(r)
-                if row is not None and row.phase == "complete":
-                    raise UploadError(
-                        409, "already_complete", "This upload already finished."
-                    )
-                if row is not None and row.phase == "canceled":
-                    return
+            row = None if r is None else _row(r)
+            if row is not None and row.phase == "publishing":
+                row = self._settle_publishing(row)
+            if row is not None and row.phase == "complete":
+                raise UploadError(
+                    409, "already_complete", "This upload already finished."
+                )
+            if row is not None and row.phase == "outcome_unknown":
+                raise UploadError(
+                    409, "outcome_unknown", "This file may already be in your library."
+                )
+            if row is not None and row.phase == "canceled":
+                return
+            now = self._now()
+            with storage._tx(self._db, write=True) as db:
                 if row is None:
                     db.execute(
                         "INSERT INTO web_uploads (id, client_id, phase, updated_at,"
@@ -725,7 +834,7 @@ class UploadAuthority:
                     db.execute(
                         "UPDATE web_uploads SET phase = 'canceled', name = NULL,"
                         " size = NULL, committed = NULL, updated_at = ?, expires_at = ?"
-                        " WHERE id = ?",
+                        " WHERE id = ? AND phase = 'receiving'",
                         (_iso(now), _iso(now + IDLE_EXPIRY), row.id),
                     )
             logger.info("media: upload_canceled")
@@ -746,32 +855,48 @@ class UploadAuthority:
     # sweep ----------------------------------------------------------------------------
 
     def sweep(self) -> int:
-        """Drop expired rows and receiving rows whose partial is gone, then unlink every
-        `.nmpart` name in the private dir that no live row owns. Returns names removed.
+        """Settle `publishing` rows, drop idle `receiving` rows and receiving rows whose
+        partial is gone, then unlink every regular `.<id>.nmpart` file in the private
+        dir that no receiving, publishing, or outcome_unknown row owns. Returns names
+        removed.
 
-        Runs at startup and on the scheduler tick. Touches only `.nmpart` names in the
-        private dir; a restored database or a crash leaves nothing else to settle.
+        Runs at startup and on the scheduler tick. Only `receiving` rows expire; every
+        other row stays as its UUID's fence. Touches only `.nmpart` names in the
+        private dir.
         """
         with self._owned():
-            now = _iso(self._now())
             with storage._tx(self._db, write=True) as db:
-                db.execute("DELETE FROM web_uploads WHERE expires_at <= ?", (now,))
-                live = [
+                db.execute(
+                    "DELETE FROM web_uploads WHERE phase = 'receiving'"
+                    " AND expires_at <= ?",
+                    (_iso(self._now()),),
+                )
+                pending = [
                     _row(r)
                     for r in db.execute(
-                        "SELECT * FROM web_uploads WHERE phase = 'receiving'"
+                        "SELECT * FROM web_uploads WHERE phase = 'publishing'"
                     ).fetchall()
                 ]
-            place = _open_place(self._cfg(), self._guards)
+            place = _open_place(self._cfg(), self._guards, create=bool(pending))
             if place is None:
-                gone = [r.id for r in live]
+                live = self._open_rows()
+                gone = [r.id for r in live if r.phase == "receiving"]
                 removed = 0
             else:
                 try:
-                    gone = [r.id for r in live if not self._partial_matches(place, r)]
-                    keep = {partial_name(r.id) for r in live} - {
-                        partial_name(g) for g in gone
-                    }
+                    for row in pending:
+                        try:
+                            self._settle(place, row)
+                        except UploadError:
+                            pass  # stays `publishing` (its leaf kept) until it can settle
+                    live = self._open_rows()
+                    gone = [
+                        r.id
+                        for r in live
+                        if r.phase == "receiving"
+                        and not self._partial_matches(place, r)
+                    ]
+                    keep = {partial_name(r.id) for r in live if r.id not in gone}
                     removed = sum(
                         _unlink_partial(place.private_fd, n)
                         for n in os.listdir(place.private_fd)
@@ -790,6 +915,22 @@ class UploadAuthority:
         if removed or gone:
             logger.info("media: upload_sweep removed=%d dropped=%d", removed, len(gone))
         return removed
+
+    def _open_rows(self) -> list[UploadRow]:
+        """Rows that own a private partial: `receiving`, `publishing`, and the
+        `outcome_unknown` that kept its leaf (every target name was taken)."""
+        with storage._tx(self._db) as db:
+            return [
+                _row(r)
+                for r in db.execute(
+                    "SELECT * FROM web_uploads"
+                    " WHERE phase IN ('receiving', 'publishing', 'outcome_unknown')"
+                ).fetchall()
+            ]
+
+    def now_iso(self) -> str:
+        """The authority's clock as stored in the journal (for display windows)."""
+        return _iso(self._now())
 
     @staticmethod
     def _partial_matches(place: _Place, row: UploadRow) -> bool:

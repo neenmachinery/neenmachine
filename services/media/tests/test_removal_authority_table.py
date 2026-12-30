@@ -416,6 +416,27 @@ def test_removal_stale_version_and_held_member(rig: Rig):
     assert [row["candidate_id"] for row in _removal_rows(rig.env)] == [HOLDER]
 
 
+def test_removal_waits_for_a_publishing_upload_of_a_member(rig: Rig):
+    """An upload still `publishing` a member's identity settles first: its outcome is
+    proven by finding that identity, so the removal refuses until it is settled."""
+    cid, dev, ino, version = _place_in_review(rig)
+    with storage._tx(rig.env.db, write=True) as db:
+        db.execute(
+            "INSERT INTO web_uploads (id, client_id, phase, name, size, volume_dev,"
+            " file_ino, mtime_ns, final_leaf, updated_at, expires_at) VALUES"
+            " (?, ?, 'publishing', ?, 5, ?, ?, 1, ?, 'now', 'later')",
+            ("f" * 32, "0" * 36, NAME, dev, ino, NAME),
+        )
+    r = _remove(rig, cid, version)
+    assert (r.status_code, r.json()["code"]) == (409, "item_busy")
+    assert (rig.env.root / "review" / cid / NAME).read_bytes() == b"movie"
+    assert _removal_rows(rig.env) == []
+    with storage._tx(rig.env.db, write=True) as db:
+        db.execute("UPDATE web_uploads SET phase = 'complete'")
+    assert _remove(rig, cid, version).status_code == 204
+    _removed(rig, cid)
+
+
 def test_removal_foreign_bytes_are_kept(rig: Rig):
     cid, _dev, _ino, version = _place_in_review(rig)
     (rig.env.root / "review" / cid / "notes.txt").write_bytes(b"foreign")

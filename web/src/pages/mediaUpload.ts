@@ -6,6 +6,7 @@ import {
   readUpload,
   sendChunk,
   UploadHttpError,
+  type UploadSession,
 } from './mediaApi'
 
 // The tab keeps only the File, its UUID, the session id, and the committed position.
@@ -13,8 +14,10 @@ import {
 // Cancel is always by the UUID: the server fences it whether or not a create arrived,
 // so a create delivered later is refused and nothing is orphaned. A canceled entry stays
 // (as `canceling`) until the server confirms; past its window it stays with Retry.
+// Two end states stay until dismissed: `added` (a cancel lost to the finish) and
+// `unknown` (an interrupted finish the server could not trace; never sent again).
 
-type UploadPhase = 'waiting' | 'uploading' | 'finishing' | 'blocked' | 'failed' | 'canceling'
+type UploadPhase = 'waiting' | 'uploading' | 'finishing' | 'blocked' | 'failed' | 'canceling' | 'added' | 'unknown'
 
 export type UploadItem = {
   key: string
@@ -54,6 +57,7 @@ const MIN_CHUNK = 1024 * 1024
 const CREATE_RETRY_MS = 10 * 60 * 1000
 const CANCEL_RETRY_MS = 2000
 const CANCEL_UNCONFIRMED = 'Cancel not confirmed'
+const OUTCOME_UNKNOWN = 'This file may already be in your library.'
 
 const realSleep: Sleep = (ms, signal) =>
   new Promise<void>((resolve, reject) => {
@@ -100,18 +104,22 @@ export function createUploadQueue(
   const drop = (entry: Entry) => { entries = entries.filter((e) => e !== entry); publish() }
 
   // Admit: the same UUID is the only retry, inside the create window, before any chunk.
-  const admit = async (entry: Entry, signal: AbortSignal) => {
+  // Returns the create's session (null when already admitted); a UUID the server already
+  // finished answers with its end state, never a new session.
+  const admit = async (entry: Entry, signal: AbortSignal): Promise<UploadSession | null> => {
     while (!entry.sessionId) {
       entry.sent = true
       try {
         const session = await api.createUpload(entry.clientId, entry.file)
         update(entry, { sessionId: session.id, committed: session.offset ?? 0 })
+        return session
       } catch (err) {
         if (!inDoubt(err) || (err as UploadHttpError).code === 'space_reserve') throw err
         if (now() > entry.createDeadline) throw new UploadHttpError(0, 'upload_not_found', '', null, null)
         await sleep(((err as UploadHttpError).retryAfter ?? 2) * 1000, signal)
       }
     }
+    return null
   }
 
   const send = async (entry: Entry, id: string, signal: AbortSignal) => {
@@ -153,8 +161,7 @@ export function createUploadQueue(
     update(entry, { phase: 'finishing' })
     for (;;) {
       try {
-        const session = await api.completeUpload(id)
-        return session.candidate_id
+        return await api.completeUpload(id)
       } catch (err) {
         if (err instanceof UploadHttpError && err.code === 'name_conflict') {
           // The waiting file of that name leaves intake once imported; then this goes on.
@@ -174,30 +181,41 @@ export function createUploadQueue(
     entry.controller = controller
     const { signal } = controller
     update(entry, { phase: 'uploading', error: null })
-    await admit(entry, signal)
+    const admitted = await admit(entry, signal)
     if (signal.aborted) throw new DOMException('aborted', 'AbortError')
+    if (admitted && admitted.state !== 'receiving') return admitted
     const id = entry.sessionId as string
     await send(entry, id, signal)
     return finish(entry, id, signal)
   }
 
-  // Cancel settles server state before the row goes: the UUID is fenced (204, or 410 for
-  // a UUID already fenced). Any other answer keeps the row; past the window it stays as
-  // "Cancel not confirmed" with Retry. A UUID never sent has nothing to fence.
+  // Cancel settles server state before the row goes: only 204, or 410 for a UUID already
+  // fenced, confirms it. A 409 means the finish won: the row shows the truth (added, or
+  // possibly added) and nothing is deleted. A reply in doubt is retried inside the window;
+  // any other answer, or the window passing, keeps the row as "Cancel not confirmed" with
+  // Retry. A UUID never sent has nothing to fence.
   const settleCancel = async (entry: Entry) => {
     if (!entry.sent) { drop(entry); return }
     entry.running = true
     update(entry, { phase: 'canceling', error: null })
     const until = now() + CREATE_RETRY_MS
+    let end: Partial<Entry> | null = null
     try {
       for (;;) {
         try {
           await api.abortUploadByClient(entry.clientId)
           break
         } catch (err) {
-          if (err instanceof UploadHttpError && err.code === 'upload_canceled') break
-          if (err instanceof UploadHttpError && err.code === 'already_complete') { onComplete(null); break }
-          if (now() > until) {
+          if (err instanceof UploadHttpError && err.status === 410) break
+          if (err instanceof UploadHttpError && err.status === 409 && err.code === 'already_complete') {
+            end = { phase: 'added', error: null }
+            break
+          }
+          if (err instanceof UploadHttpError && err.status === 409 && err.code === 'outcome_unknown') {
+            end = { phase: 'unknown', error: OUTCOME_UNKNOWN }
+            break
+          }
+          if (!inDoubt(err) || now() > until) {
             update(entry, { phase: 'failed', error: CANCEL_UNCONFIRMED })
             return
           }
@@ -208,7 +226,9 @@ export function createUploadQueue(
       entry.running = false
       publish()
     }
-    drop(entry)
+    if (!end) { drop(entry); return }
+    update(entry, end)
+    if (end.phase === 'added') onComplete(null)
   }
 
   const pump = async () => {
@@ -220,9 +240,15 @@ export function createUploadQueue(
         if (!next) break
         next.running = true
         try {
-          const candidateId = await transfer(next)
-          drop(next)
-          onComplete(candidateId)
+          const session = await transfer(next)
+          if (session.state === 'complete') {
+            // A cancel the finish beat is not confirmed: the file was added, and the row says so.
+            if (next.canceled) update(next, { phase: 'added', error: null })
+            else drop(next)
+            onComplete(session.candidate_id)
+          } else {
+            update(next, { phase: 'unknown', error: OUTCOME_UNKNOWN })
+          }
         } catch (err) {
           if (next.canceled) {
             next.running = false
@@ -260,8 +286,8 @@ export function createUploadQueue(
     },
     retry(key: string) {
       const entry = entries.find((e) => e.key === key)
-      // A transfer or cancel still settling keeps retrying by itself.
-      if (!entry || entry.running) return
+      // A transfer or cancel still settling keeps retrying by itself; an end state is final.
+      if (!entry || entry.running || entry.phase === 'added' || entry.phase === 'unknown') return
       if (entry.canceled) {
         if (entry.error === CANCEL_UNCONFIRMED) void settleCancel(entry)
         return
@@ -283,6 +309,10 @@ export function createUploadQueue(
       if (!entry.running) void settleCancel(entry)
       void pump()
     },
+    dismiss(key: string) {
+      const entry = entries.find((e) => e.key === key)
+      if (entry && (entry.phase === 'added' || entry.phase === 'unknown')) drop(entry)
+    },
     stop() {
       for (const entry of entries) entry.controller?.abort()
     },
@@ -299,7 +329,7 @@ export function useUploadQueue(onComplete: (candidateId: string | null) => void)
   useEffect(() => () => queue.stop(), [queue])
 
   // Leaving the tab drops the File; ask before losing an unfinished transfer.
-  const active = items.some((item) => item.phase !== 'failed' && item.phase !== 'blocked')
+  const active = items.some((item) => !['failed', 'blocked', 'added', 'unknown'].includes(item.phase))
   useEffect(() => {
     if (!active) return
     const guard = (event: BeforeUnloadEvent) => event.preventDefault()
@@ -307,5 +337,5 @@ export function useUploadQueue(onComplete: (candidateId: string | null) => void)
     return () => window.removeEventListener('beforeunload', guard)
   }, [active])
 
-  return { items, add: queue.add, cancel: queue.cancel, retry: queue.retry }
+  return { items, add: queue.add, cancel: queue.cancel, retry: queue.retry, dismiss: queue.dismiss }
 }

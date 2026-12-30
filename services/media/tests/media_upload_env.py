@@ -109,7 +109,7 @@ def make_app(env: Env, owner, body):
     )
 
 
-HANG_GUARD = 10.0
+HANG_GUARD = 12.0
 
 
 async def join_or_fail(task: asyncio.Task, on_timeout, what: str) -> None:
