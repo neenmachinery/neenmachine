@@ -370,7 +370,12 @@ def test_task_events_migrate_cursor_map_and_deduplicate_on_retry(task_feed):
             "Ada",
             _TASK_AT,
             f"task_event:{row['id']}",
-            {},
+            {
+                "ticket": row["ticket_key"],
+                "project": row["project_key"],
+                "from_status": None,
+                "to_status": None,
+            },
         )
         for row in rows
     ]
