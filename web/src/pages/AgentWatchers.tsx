@@ -11,7 +11,6 @@ import {
   createWatcher, deleteWatcher, type DryRun, type HitMessage, MainRefusal, pauseWatcher, readWatcher, readWatchers, readWatchHits, replaceWatcher,
   testWatcher, type WatchHit, type Watcher, type WatcherFilter, type WatcherRow, type WatcherSpec,
 } from './agentMainApi'
-import { AgentDetails } from './AgentDetails'
 import { usePanelLanding } from './agentPanels'
 
 const panel = (params: Record<string, string> = {}) => `/agent?${new URLSearchParams({ watchers: '', ...params })}`
@@ -390,9 +389,7 @@ function Detail({ id, onBack }: { id: number; onBack: (notice?: string) => void 
           </> : <Button ref={deleter} className="danger" aria-label={`delete ${watcher.name}`} onClick={() => setConfirming(true)}>delete</Button>}
         </div>
       </div>}
-      <AgentDetails className="px-gutter">
-        <span>by {watcher.created_by} · version {watcher.version} · updated <Ago iso={watcher.updated_at} /></span>
-      </AgentDetails>
+      <p className="m-0 px-gutter font-mono text-2xs text-muted wrap-anywhere">by {watcher.created_by} · version {watcher.version} · updated <Ago iso={watcher.updated_at} /></p>
       <Hits id={watcher.id} name={watcher.name} version={watcher.version} attempt={attempt} />
     </div>
   </>

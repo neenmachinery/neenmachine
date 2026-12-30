@@ -6,7 +6,6 @@ import { size } from '../size'
 import { Glyph, IconButton, Note, StateMessage } from '../ui'
 import { copiedStatus, useCopy } from '../useCopy'
 import { type Attachment, type Message, type Step } from './agentApi'
-import { AgentDetails } from './AgentDetails'
 import { hostEvent } from './hostEvent'
 import { groupTurns, type Turn } from './agentTurns'
 import { detailCache, TurnDetails } from './AgentSteps'
@@ -107,9 +106,14 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
         </li>
         const host = message.role === 'user' ? hostEvent(message.text) : null
         if (host) return <li className="agent-host min-w-0" key={message.id} data-row={message.id}>
-          <AgentDetails label={<span className="wrap-anywhere">{host.line}</span>}>
-            <pre className="m-0 max-h-[24rem] overflow-auto whitespace-pre-wrap bg-stripe p-2 font-mono text-xs/[18px] text-fg wrap-anywhere">{host.payload}</pre>
-          </AgentDetails>
+          {/* The event's line is its content; only its raw JSON payload folds. */}
+          <details className="group min-w-0 font-mono text-2xs text-muted">
+            <summary className="flex min-h-target-pointer w-fit cursor-pointer list-none items-center gap-[6px] outline-none focus-visible:focus-indicator pointer-coarse:min-h-target-coarse [&::-webkit-details-marker]:hidden">
+              <span className="shrink-0 [&>.glyph]:size-[13px] motion-safe:transition-transform motion-safe:duration-150 group-open:rotate-90"><Glyph name="chevron" /></span>
+              <span className="wrap-anywhere">{host.line}</span>
+            </summary>
+            <pre className="m-0 mb-1.5 max-h-[24rem] overflow-auto whitespace-pre-wrap bg-stripe p-2 font-mono text-xs/[18px] text-fg wrap-anywhere">{host.payload}</pre>
+          </details>
         </li>
         return <li className="agent-user grid min-w-0 max-w-[min(82%,38rem)] justify-items-end gap-[4px] self-end wrap-anywhere" key={message.id} data-row={message.id}>
           <span className="sr-only">You</span>

@@ -3,7 +3,6 @@ import { useId, useRef, useState } from 'react'
 import { Ago } from '../Time'
 import { Button, focusLanding, StateMessage } from '../ui'
 import { useOwnedValue } from './agentOutage'
-import { AgentDetails } from './AgentDetails'
 import { MainRefusal, type MemoryCompaction, type MemoryCompactions, readMemoryCompactions } from './agentMainApi'
 
 const failure = (error: unknown, fallback: string) => error instanceof MainRefusal && error.code ? error.message : fallback
@@ -18,12 +17,9 @@ function CompactionRow({ row }: { row: MemoryCompaction }) {
       <span className="text-fg [&_time]:text-sm"><Ago iso={row.ended_at} /></span>
       <span className="text-muted">{formatTokens(row.token_count)}</span>
       {row.outcome && row.outcome !== 'committed' && <span className="text-xs text-muted">{outcomes[row.outcome]}</span>}
+      {how && <span className="text-xs text-muted">{how}</span>}
     </span>
-    {/* Why it ran and in which session: diagnostics, behind the row's details. */}
-    <AgentDetails className="max-w-full">
-      {how && <span>{how}</span>}
-      <span>session <code className="font-mono text-2xs">{row.session_id}</code></span>
-    </AgentDetails>
+    <span className="min-w-0 font-mono text-2xs text-muted wrap-anywhere">session {row.session_id}</span>
   </li>
 }
 
@@ -61,10 +57,10 @@ export function AgentCompactions() {
         <ol className="m-0 list-none p-0">
           {data.items.map((row) => <CompactionRow key={row.id} row={row} />)}
         </ol>
-        <AgentDetails className="px-gutter">
-          <span>newest first. tokens are after compaction; kept for 90 days.</span>
-          {data.total_90d > data.items.length && <span className="tabular-nums">showing newest {data.items.length} of {data.total_90d} in the last 90 days.</span>}
-        </AgentDetails>
+        <p className="m-0 px-gutter pt-2 font-mono text-2xs text-muted tabular-nums wrap-anywhere">
+          newest first. tokens are after compaction; kept for 90 days.
+          {data.total_90d > data.items.length && ` showing newest ${data.items.length} of ${data.total_90d} in the last 90 days.`}
+        </p>
       </>}
   </section>
 }
