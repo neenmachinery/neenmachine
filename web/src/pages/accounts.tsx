@@ -19,8 +19,10 @@ type Connection = {
   clients: { client: string; last_used_at: string }[]
   webhooks: Webhooks | null
 }
+// GitHub reports orgs, repos, and polled repos; Linear the public-teams hook and its private teams.
 type Webhooks = {
-  state: string; orgs: string[]; repos: string[]; poll: string[]; sso_required?: string[]
+  state: string; orgs?: string[]; repos?: string[]; poll?: string[]; sso_required?: string[]
+  public?: boolean; teams?: string[]
   ok: number; failing: number; last_delivery_at: string | null
 }
 type Setup = { provider: string; command: string; revoke: string }
@@ -59,17 +61,23 @@ function Scopes({ scopes }: { scopes: string[] }) {
   </details>
 }
 
-// GitHub hooks from the last reconcile: what has a hook, its health, and what the poll still covers.
+// Hooks from the last reconcile: what has a hook, its health, and what the poll still covers.
 function WebhookState({ hooks }: { hooks: Webhooks | null }) {
   if (!hooks) return <span className="text-muted">polling</span>
   if (hooks.state === 'no_public_url') return <span className="text-muted">polling (no public url)</span>
+  if (hooks.state === 'needs_admin') return <div><span className="text-warning">polling: needs an admin key</span>
+    <div className="text-2xs text-muted">import a full-access key of a workspace admin</div></div>
   if (hooks.state === 'unauthorized' || hooks.state === 'error') return <span className="text-danger">reconcile failed</span>
   const sso = hooks.sso_required?.length ?? 0
+  const covered = hooks.teams !== undefined
+    ? `${hooks.public ? 'public teams' : 'no public hook'}, ${hooks.teams.length} private`
+    : `${hooks.orgs?.length ?? 0} orgs, ${hooks.repos?.length ?? 0} repos`
+  const polled = hooks.poll?.length ?? 0
   return <div>
-    <div>{hooks.orgs.length} orgs, {hooks.repos.length} repos{' '}
+    <div>{covered}{' '}
       <span className={hooks.failing ? 'text-danger' : 'text-muted'}>{hooks.ok} ok{hooks.failing ? `, ${hooks.failing} failing` : ''}</span></div>
     <div className="text-2xs text-muted">last delivery {hooks.last_delivery_at ? <Ago iso={hooks.last_delivery_at} /> : 'none yet'}
-      {hooks.poll.length > 0 && `, ${hooks.poll.length} polled`}{sso > 0 && `, ${sso} need sso`}</div>
+      {polled > 0 && `, ${polled} polled`}{sso > 0 && `, ${sso} need sso`}</div>
   </div>
 }
 

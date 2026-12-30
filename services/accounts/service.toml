@@ -11,3 +11,8 @@ target = "nm_svc_accounts.store:prune_grants"
 name = "github-hooks"
 cron = "*/15 * * * *"
 target = "nm_svc_accounts.app:reconcile_github"
+
+[[schedule]]
+name = "linear-hooks"
+cron = "7,22,37,52 * * * *"
+target = "nm_svc_accounts.app:reconcile_linear"

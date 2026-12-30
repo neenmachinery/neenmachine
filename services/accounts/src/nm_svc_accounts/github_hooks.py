@@ -27,6 +27,7 @@ from datetime import datetime
 from nm_core.webhooks import public_url
 
 from . import github, store
+from .background import Coalesced
 from .github import Api, ApiError
 
 _LOG = logging.getLogger("nm_core.accounts.github_hooks")
@@ -347,33 +348,10 @@ def reconcile_all(key: bytes | None) -> None:
                 _LOG.error("github hooks reconcile failed: %s", type(exc).__name__)
 
 
-_guard = threading.Lock()
-_again = False
-_thread: threading.Thread | None = None
+_background = Coalesced("github-hooks")
 
 
 def request(vault) -> None:
     """Run `reconcile_all` soon on a background thread. A request while one runs
     makes it run once more after (never a queue)."""
-    global _again, _thread
-    with _guard:
-        _again = True
-        if _thread is None:
-            _thread = threading.Thread(
-                target=_loop, args=(vault,), name="github-hooks", daemon=True
-            )
-            _thread.start()
-
-
-def _loop(vault) -> None:
-    global _again, _thread
-    while True:
-        with _guard:
-            if not _again:
-                _thread = None
-                return
-            _again = False
-        try:
-            reconcile_all(vault.key)
-        except Exception as exc:  # noqa: BLE001 - the thread must clear its slot
-            _LOG.error("github hooks reconcile failed: %s", type(exc).__name__)
+    _background.request(lambda: reconcile_all(vault.key))

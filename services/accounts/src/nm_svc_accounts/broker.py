@@ -36,7 +36,7 @@ from urllib.parse import unquote
 from nm_core.accounts import CLIENT_HEADER
 from nm_core.sealed import KeyUnavailable, SealedOpenError, load_or_create_key
 
-from . import github, github_hooks, linear, policy, store
+from . import github, github_hooks, linear, linear_hooks, policy, store
 from .errors import ImportRefused
 
 _LOG = logging.getLogger("nm_core.accounts.broker")
@@ -292,6 +292,8 @@ class _Handler(BaseHTTPRequestHandler):
         )
         if provider == "github":
             github_hooks.request(self.server.vault)
+        elif provider == "linear":
+            linear_hooks.request(self.server.vault)
         return 200, {
             "connection": saved["id"],
             "account": saved["account"],
