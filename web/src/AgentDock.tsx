@@ -5,7 +5,7 @@ import { Dialog } from './Dialog'
 import { lazyRoute, useLazyModule } from './intentPrefetch'
 import { SkeletonBody } from './Skeleton'
 import { composing, focusLanding, Glyph, holdsFocus, Icon, IconButton, iconButtonStyle } from './ui'
-import { OutageSurface, SurfaceAlert, useReadFailure } from './pages/agentOutage'
+import { OutageSurface, SurfaceAlert, useShown } from './pages/agentOutage'
 
 // The agent pages stay out of the entry chunk. Once loaded (or prefetched on the dock button's intent), the dock
 // renders them at once, so a prefetched open keeps its first-frame composer focus.
@@ -34,7 +34,7 @@ function tabbable(root: HTMLElement) {
 
 function DockMain({ fieldRef, dockControls, opener, onLeave }: { fieldRef: RefObject<HTMLTextAreaElement | null>; dockControls: ReactNode; opener: () => HTMLElement | null; onLeave: () => void }) {
   const { module: pages, failed, retry } = useLazyModule(agentMain.load)
-  useReadFailure(!pages && failed && 'cannot load the agent. check the connection, then retry.', retry)
+  useShown(!pages && failed ? { text: 'cannot load the agent. check the connection, then retry.', read: true, retry } : undefined)
   // A late load moves focus to the composer, as the open would have, unless the reader has moved on.
   const late = useRef(!pages)
   useLayoutEffect(() => {

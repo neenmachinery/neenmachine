@@ -6,7 +6,7 @@ import { addMcp, enableMcp, logoutMcp, type McpAdd, type McpList, type McpRestar
   testMcp } from './agentMainApi'
 import { type SignIn, SignInPanel, useMcpSignIn } from './AgentToolsSignIn'
 import { AgentDetails } from './AgentDetails'
-import { useReadFailure, useRefusal } from './agentOutage'
+import { useOwnedRead, useOwnedWrite } from './agentOutage'
 import { usePanelLanding } from './agentPanels'
 
 const errorText = 'm-0 wrap-anywhere text-(length:--text-2xs) text-danger'
@@ -24,6 +24,8 @@ const envLine = new RegExp(String.raw`^([A-Za-z_][A-Za-z0-9_]{0,127})=(${ref})$`
 const headerLine = new RegExp(String.raw`^([A-Za-z0-9-]{1,64}):\s*((?:Bearer )?${ref})$`)
 const namePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const unconfirmed = 'the change was not confirmed. reload the list before retrying.'
+const panelWrite = 'write'
+const testText = (cause: unknown) => cause instanceof MainRefusal ? cause.code === 'stale_revision' ? staleText : `test: ${cause.message}` : 'test: no answer. try again.'
 const staleText = 'the server list changed since it loaded. reload it and check before you retry.'
 const lockId = 'agent-tools-lock'
 const signInLockId = 'agent-tools-sign-in-lock'
@@ -91,7 +93,8 @@ function facts(server: McpServer) {
 }
 
 type Kind = 'command' | 'url'
-type FormRefusal = { text: string; field?: Field; stale?: true }
+// `checked`: the form refused it before sending; a refusal the server answered is the write's own outcome.
+type FormRefusal = { text: string; field?: Field; stale?: true; checked?: true }
 type Add = (body: McpAdd) => Promise<FormRefusal | undefined>
 
 function AddForm({ servers, locked, busy, onAdd, onStart, onCancel, onReload }: {
@@ -121,7 +124,7 @@ function AddForm({ servers, locked, busy, onAdd, onStart, onCancel, onReload }: 
     formAlert.current?.scrollIntoView({ block: 'nearest' })
   }, [error])
   const show = (refusal: FormRefusal) => setError({ ...refusal })
-  useRefusal(error?.text)
+  useOwnedWrite(() => false, { outcome: error?.checked && error.text })
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy || locked) return
@@ -149,7 +152,7 @@ function AddForm({ servers, locked, busy, onAdd, onStart, onCancel, onReload }: 
       const refusal = await onAdd(body)
       if (refusal) show(refusal)
     } catch (cause) {
-      show(cause instanceof FormError ? { text: cause.message, field: cause.field } : { text: 'cannot add this server.' })
+      show(cause instanceof FormError ? { text: cause.message, field: cause.field, checked: true } : { text: 'cannot add this server.', checked: true })
     }
   }
   const errorId = (name: Field) => `${id}-${name}-error`
@@ -228,15 +231,20 @@ function Row({ server, busy, locked, testing, tested, confirming, signIn, onTest
   const hold = { busy: busy || locked, 'aria-describedby': locked && !busy ? lockId : undefined }
   // One sign-in at a time: its panel sits in its own row, so no other row's controls move.
   const own = signIn.attempt?.name === server.name
+  const refusedId = useId()
   return <li className="grid min-w-0 gap-1 px-gutter py-2 odd:bg-stripe outline-none focus-visible:focus-indicator" data-server={server.name} tabIndex={-1}>
     <span className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3">
       <strong className={`min-w-0 font-mono text-base/[21px] font-normal wrap-anywhere ${server.enabled ? '' : 'text-muted'}`}>{server.name}</strong>
       {server.enabled && broken.has(server.status) && <StatusBadge tone="bad">{server.status}</StatusBadge>}
     </span>
-    {!server.reserved && <span role="status" className={`font-mono text-2xs wrap-anywhere empty:hidden ${tested?.tone === 'danger' ? 'text-danger' : testing ? 'text-muted' : ''}`}>
-      {testing ? `testing “${server.name}”…` : tested?.text}</span>}
+    {/* The test's progress and result are announced here; a refused test is the surface's alert, so the row keeps its
+        reason as plain text that describes the test button. */}
+    {!server.reserved && <span role="status" className={`font-mono text-2xs wrap-anywhere empty:hidden ${testing ? 'text-muted' : ''}`}>
+      {testing ? `testing “${server.name}”…` : tested?.tone !== 'danger' && tested?.text}</span>}
+    {!server.reserved && !testing && tested?.tone === 'danger' && <span id={refusedId} className="font-mono text-2xs text-danger wrap-anywhere">{tested.text}</span>}
     {!server.reserved && <div className="flex flex-wrap items-center gap-1">
-      <Button disabled={confirming} busy={testing || busy} aria-label={`test ${label}`} onClick={onTest}>test</Button>
+      <Button disabled={confirming} busy={testing || busy} aria-label={`test ${label}`}
+        aria-describedby={!testing && tested?.tone === 'danger' ? refusedId : undefined} onClick={onTest}>test</Button>
       <Button disabled={confirming} {...hold} busy={hold.busy || testing} aria-label={`${server.enabled ? 'disable' : 'enable'} ${label}`} onClick={onEnable}>{server.enabled ? 'disable' : 'enable'}</Button>
       {/* zeta's list does not read the credential store, so `auth` cannot tell signed in from signed out: offer both. */}
       {server.oauth && <Button disabled={confirming || (signIn.active && !own)} {...hold} busy={hold.busy || (own && (signIn.active || signIn.busy))} aria-label={`sign in to ${label}`}
@@ -265,9 +273,6 @@ type Outcome = { about: string; text: string; tone: 'ok' | 'warn' | 'danger'; st
 export function AgentTools({ onClose }: { onClose: () => void }) {
   // The list stays on screen while it is read again, so a reload keeps the place and any open form.
   const [list, setList] = useState<McpList>()
-  const [readFailed, setReadFailed] = useState(false)
-  const [reading, setReading] = useState(true)
-  const [attempt, setAttempt] = useState(0)
   const [writing, setWriting] = useState<{ target: string; about: string }>()
   const [testing, setTesting] = useState<ReadonlySet<string>>(new Set())
   const [outcome, setOutcome] = useState<Outcome>()
@@ -286,6 +291,15 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
   const home = () => heading.current?.focus({ preventScroll: true })
   const forget = (name: string) => setTests((current) => { const next = { ...current }; delete next[name]; return next })
   usePanelLanding(home)
+  // The list read, with its own failure and retry (it reads only the list again). Every write outcome, and each
+  // server's test, registers through `writes`: refused, stale, or unanswered, each is on the surface's alert, and its
+  // reason stays as plain text where it happened.
+  const listRead = useOwnedRead<McpList>(() => list ? 'cannot reload the mcp servers. the list below may be out of date.' : 'cannot load the mcp servers.')
+  const writes = useOwnedWrite()
+  const { run: runList } = listRead
+  const readList = () => void runList(readMcp, { value: (next) => { setList(next); setTests({}); writes.clear() } })
+  // Clears the panel's outcome line and its registration.
+  const dismiss = () => { setOutcome(undefined); writes.clear(panelWrite) }
   useEffect(() => {
     const active = document.activeElement
     if (outcome && (active === origin.current || !active || active === document.body)) line.current?.focus({ preventScroll: true })
@@ -297,19 +311,13 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
     if (row) { row.scrollIntoView({ block: 'nearest' }); row.focus({ preventScroll: true }) }
     setAdded('')
   }, [added, list])
-  useEffect(() => {
-    const ctrl = new AbortController()
-    setReading(true)
-    void readMcp(ctrl.signal).then((next) => { if (!ctrl.signal.aborted) { setList(next); setTests({}); setReadFailed(false); setReading(false) } },
-      () => { if (!ctrl.signal.aborted) { setReadFailed(true); setReading(false) } })
-    return () => ctrl.abort()
-  }, [attempt])
+  useEffect(readList, [])
   // Focus goes back to what the reload was for: the open confirmation or form, else the heading.
   const reload = () => {
     const open = section.current?.querySelector<HTMLElement>('li form button[type=submit], form[aria-label="add an mcp server"] button[type=submit]')
     if (open) open.focus(); else home()
-    setOutcome(undefined)
-    setAttempt((n) => n + 1)
+    dismiss()
+    readList()
   }
   const closeForm = () => { setAdding(false); addButton.current?.focus() }
 
@@ -318,15 +326,19 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
     ? { tone: 'warn', stale: true, text: staleText }
     : { tone: 'danger', text: cause instanceof MainRefusal ? cause.message : unconfirmed, code: cause instanceof MainRefusal ? cause.code : undefined }
 
-  // One compare-and-set write: it returns the failure for the caller to show, or nothing once `done` ran.
+  // A panel write's failure on the surface: what it was about, and why (refused, stale, or unanswered).
+  const refused = (about: string) => (cause: unknown) => `${about}: ${refusal(cause).text}`
+  // One compare-and-set write (`send` runs it through `writes`): it returns the failure for the caller to show, or
+  // nothing once `done` ran.
   async function write<T>(target: string, about: string, send: (revision: string) => Promise<T>, done: (result: T) => void) {
     if (!list || writeLock.current) return undefined
     writeLock.current = true
     origin.current = document.activeElement
     setOutcome(undefined)
     setWriting({ target, about })
+    const revision = list.revision
     try {
-      done(await send(list.revision))
+      done(await send(revision))
       return undefined
     } catch (cause) {
       return { about, ...refusal(cause) }
@@ -346,17 +358,18 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
   async function test(name: string) {
     if (!list || running.current.has(name)) return
     running.current.add(name)
-    setOutcome(undefined)
+    dismiss()
     setTesting((current) => new Set(current).add(name))
     forget(name)
+    const revision = list.revision
     try {
-      const result = await testMcp(list.revision, name)
+      const result = await writes.run(() => testMcp(revision, name), (cause) => `${quoted(name)}: ${testText(cause)}`, `test:${name}`)
       setTests((current) => ({ ...current, [name]: { tone: 'ok', text: `test: ${result.status}, ${plural(result.tool_count, 'tool')}.` } }))
     } catch (cause) {
       const failed = refusal(cause)
       // A test never takes focus: the stale report is announced where it is.
       if (failed.stale) { origin.current = null; setOutcome({ about: quoted(name), ...failed }) }
-      else setTests((current) => ({ ...current, [name]: { tone: 'danger', text: cause instanceof MainRefusal ? `test: ${cause.message}` : 'test: no answer. try again.' } }))
+      else setTests((current) => ({ ...current, [name]: { tone: 'danger', text: testText(cause) } }))
     } finally {
       running.current.delete(name)
       setTesting((current) => { const next = new Set(current); next.delete(name); return next })
@@ -364,7 +377,7 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
   }
 
   const add: Add = async (body) => {
-    const failed = await write('add', quoted(body.name), (revision) => addMcp(revision, body), (result) => {
+    const failed = await write('add', quoted(body.name), (revision) => writes.run(() => addMcp(revision, body), refused(quoted(body.name)), panelWrite), (result) => {
       saved(body.name, 'added')(result)
       setAdding(false)
       setAdded(body.name)
@@ -375,39 +388,35 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
 
   const locked = Boolean(writing)
   // A finished sign-in changes the row's auth: read the list again where it is, without moving focus.
-  const signIn = useMcpSignIn(() => setAttempt((n) => n + 1))
-  // A failed list read goes to the surface's alert; its retry only reads the list again.
-  useReadFailure(readFailed && (list ? 'cannot reload the mcp servers. the list below may be out of date.' : 'cannot load the mcp servers.'),
-    () => setAttempt((n) => n + 1))
-  useRefusal(outcome?.tone === 'danger' && `${outcome.about}: ${outcome.text}`)
+  const signIn = useMcpSignIn(readList)
   return <section ref={section} className="flex min-h-0 flex-1 flex-col" aria-labelledby="agent-tools-title">
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-gutter py-2">
       <h2 id="agent-tools-title" ref={heading} tabIndex={-1} className="m-0 font-mono text-base/[21px] font-normal outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
         tools
       </h2>
       <div className="flex flex-wrap items-center gap-1">
-        <Button ref={addButton} aria-expanded={adding} disabled={!list} onClick={() => { if (adding) closeForm(); else { setOutcome(undefined); setAdding(true) } }}>add server</Button>
-        <Button busy={reading} onClick={reload}>reload</Button>
+        <Button ref={addButton} aria-expanded={adding} disabled={!list} onClick={() => { if (adding) closeForm(); else { dismiss(); setAdding(true) } }}>add server</Button>
+        <Button busy={listRead.reading || !list && !listRead.failed} onClick={reload}>reload</Button>
         <Button onClick={onClose}>back to main agent</Button>
       </div>
     </div>
     <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-label="mcp servers" tabIndex={0}>
-      {adding && list && <AddForm servers={list.servers} locked={locked && writing?.target !== 'add'} busy={writing?.target === 'add'} onAdd={add} onStart={() => setOutcome(undefined)} onCancel={closeForm} onReload={reload} />}
-      {readFailed && !list ? null
+      {adding && list && <AddForm servers={list.servers} locked={locked && writing?.target !== 'add'} busy={writing?.target === 'add'} onAdd={add} onStart={dismiss} onCancel={closeForm} onReload={reload} />}
+      {listRead.failed && !list ? null
         : !list ? <StateMessage message="loading mcp servers…" />
         : !list.servers.length ? <StateMessage message="no mcp servers." />
         : <ol className="m-0 list-none p-0">{list.servers.map((server) => <Row key={server.name} server={server} busy={writing?.target === server.name}
           locked={locked && writing?.target !== server.name} testing={testing.has(server.name)} tested={tests[server.name]} confirming={confirm === server.name}
           signIn={signIn} onSignIn={() => signIn.start(server.name, list.revision)}
           onTest={() => void test(server.name)}
-          onEnable={() => { signIn.clear(server.name); change(server.name, server.enabled ? 'disabled' : 'enabled', (revision) => enableMcp(revision, server.name, !server.enabled)) }}
-          onLogout={() => { signIn.clear(server.name); void write(server.name, quoted(server.name), (revision) => logoutMcp(revision, server.name), (result) => {
+          onEnable={() => { signIn.clear(server.name); change(server.name, server.enabled ? 'disabled' : 'enabled', (revision) => writes.run(() => enableMcp(revision, server.name, !server.enabled), refused(quoted(server.name)), panelWrite)) }}
+          onLogout={() => { signIn.clear(server.name); void write(server.name, quoted(server.name), (revision) => writes.run(() => logoutMcp(revision, server.name), refused(quoted(server.name)), panelWrite), (result) => {
             setList(result)
             forget(server.name)
             setOutcome({ about: quoted(server.name), tone: 'ok', text: 'signed out.' })
           }).then((failed) => { if (failed) setOutcome(failed) }) }}
-          onRemove={() => { setOutcome(undefined); setConfirm(server.name) }} onBack={() => setConfirm('')}
-          onConfirm={() => { signIn.clear(server.name); change(server.name, 'removed', (revision) => removeMcp(revision, server.name), () => setConfirm('')) }} />)}</ol>}
+          onRemove={() => { dismiss(); setConfirm(server.name) }} onBack={() => setConfirm('')}
+          onConfirm={() => { signIn.clear(server.name); change(server.name, 'removed', (revision) => writes.run(() => removeMcp(revision, server.name), refused(quoted(server.name)), panelWrite), () => setConfirm('')) }} />)}</ol>}
       {signIn.active && <span id={signInLockId} hidden>another sign-in is in progress.</span>}
     </div>
     {/* Below the list, so a report never moves the rows; it clears when the next change starts. */}

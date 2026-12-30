@@ -2,9 +2,8 @@
 import { useId, useRef, useState } from 'react'
 import { Ago } from '../Time'
 import { Button, focusLanding, StateMessage } from '../ui'
-import { ReadFailed } from './agentOutage'
+import { useOwnedValue } from './agentOutage'
 import { AgentDetails } from './AgentDetails'
-import { useRead } from './AgentHistory'
 import { MainRefusal, type MemoryCompaction, type MemoryCompactions, readMemoryCompactions } from './agentMainApi'
 
 const failure = (error: unknown, fallback: string) => error instanceof MainRefusal && error.code ? error.message : fallback
@@ -32,13 +31,15 @@ export function AgentCompactions() {
   const [attempt, setAttempt] = useState(0)
   const headingId = useId()
   const headingRef = useRef<HTMLHeadingElement>(null)
-  const { value, latest: data, error, retry, cause } = useRead<MemoryCompactions>(
-    (signal) => readMemoryCompactions(signal),
-    `compactions-${attempt}`,
-  )
   const focusHeading = () => {
     if (headingRef.current) focusLanding(headingRef.current)
   }
+  const { value, latest: data, error } = useOwnedValue<MemoryCompactions>(
+    (signal) => readMemoryCompactions(signal),
+    `compactions-${attempt}`,
+    (cause) => failure(cause, 'cannot load compactions right now. try again in a moment.'),
+    { land: focusHeading },
+  )
 
   return <section aria-labelledby={headingId} className="pb-6">
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-y border-line-strong bg-toolbar px-gutter py-2">
@@ -53,7 +54,7 @@ export function AgentCompactions() {
         refresh
       </Button>
     </div>
-    {error ? <ReadFailed text={failure(cause, 'cannot load compactions right now. try again in a moment.')} retry={() => { focusHeading(); retry() }} />
+    {error ? null
       : !data ? <StateMessage message="loading compactions…" />
       : !data.items.length ? <StateMessage message="no compactions recorded yet." />
       : <>

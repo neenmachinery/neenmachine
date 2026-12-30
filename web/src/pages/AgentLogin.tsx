@@ -1,6 +1,6 @@
 import { type FormEvent, useId, useRef, useState } from 'react'
 import { Button, Input } from '../ui'
-import { PendingStatusLine, usePendingStatus } from './usePendingStatus'
+import { PendingStatusLine, useOwnedStatus } from './usePendingStatus'
 import { AgentRefusal, cancelLogin, type LoginState, type Provider, readLogin, startLogin, submitLogin } from './agentApi'
 
 type Attempt = { provider: Provider; state: LoginState; submitted?: boolean }
@@ -20,7 +20,7 @@ export function useAgentLogin(open: boolean, refresh: () => void) {
   const [busy, setBusy] = useState(false)
   const writing = useRef(false)
   const pending = attempt?.state === 'pending' ? attempt.provider : undefined
-  const status = usePendingStatus(open ? pending : undefined, busy, (provider, signal) => readLogin(provider as Provider, signal), ({ state, error }, provider) => {
+  const status = useOwnedStatus(open ? pending : undefined, busy, (provider, signal) => readLogin(provider as Provider, signal), ({ state, error }, provider) => {
     if (state === 'pending') return true
     set({ provider: provider as Provider, state })
     if (state === 'succeeded') refresh()
@@ -30,24 +30,18 @@ export function useAgentLogin(open: boolean, refresh: () => void) {
       : 'sign-in failed. start again or use the host command.')
     else setError('')
     return false
-  })
+  }, { outage: (provider) => `cannot check the ${provider} sign-in: the agent engine is unavailable.`,
+    answered: (cause) => cause instanceof AgentRefusal && cause.code !== 'engine_unavailable' })
 
-  // A failed write on a still pending attempt joins the attempt's one status line; once no attempt is pending it is
-  // this section's own error. A refused paste is answered inside `callback`: its reason at the field, announced by the line.
-  async function run(action: () => Promise<void>, failure: string) {
+  // One write at a time. `send` runs it through the attempt's status (`status.write`): a failure on a still pending
+  // attempt joins the attempt's one status line; once no attempt is pending it is this section's own error. A refused
+  // paste is answered inside `callback`: its reason at the field, announced by the line.
+  async function run(failure: string, send: (pending: () => string | undefined, text: () => string) => Promise<unknown>) {
     if (writing.current) return
     writing.current = true
     setBusy(true)
     setError('')
-    status.refuse()
-    // A write the engine answered means it is reachable again: polling resumes.
-    try { await action(); status.retry() }
-    catch (cause) {
-      const now = current.current
-      if (cause instanceof AgentRefusal && cause.code !== 'engine_unavailable') status.retry()
-      if (now?.state === 'pending') status.unconfirm(now.provider, failure)
-      else setError(failure)
-    }
+    try { if (await send(() => current.current?.state === 'pending' ? current.current.provider : undefined, () => failure)) setError(failure) }
     finally { writing.current = false; setBusy(false) }
   }
 
@@ -56,7 +50,7 @@ export function useAgentLogin(open: boolean, refresh: () => void) {
     const tab = window.open('about:blank', '_blank')
     if (!tab) { setError('allow pop-ups for this site, then start sign-in again.'); return }
     tab.opener = null
-    void run(async () => {
+    void run('could not open sign-in. cancel any pending attempt before trying again.', (attemptOf, text) => status.write(async () => {
       set({ provider, state: 'pending' })
       try {
         const { state, authorization_url } = await startLogin(provider, account)
@@ -70,7 +64,7 @@ export function useAgentLogin(open: boolean, refresh: () => void) {
         if (cause instanceof AgentRefusal && cause.code !== 'login_in_progress') set(undefined)
         throw cause
       }
-    }, 'could not open sign-in. cancel any pending attempt before trying again.')
+    }, attemptOf, text))
   }
 
   function callback(event: FormEvent<HTMLFormElement>) {
@@ -79,7 +73,7 @@ export function useAgentLogin(open: boolean, refresh: () => void) {
     const value = field.value.trim()
     field.value = ''
     if (!pending || !value) return
-    void run(async () => {
+    void run('URL not confirmed.', (attemptOf, text) => status.write(async () => {
       try {
         await submitLogin(pending, value)
       } catch (cause) {
@@ -103,16 +97,16 @@ export function useAgentLogin(open: boolean, refresh: () => void) {
         }
       }
       set({ provider: pending, state: 'pending', submitted: true })
-    }, 'URL not confirmed.')
+    }, attemptOf, text))
   }
 
   return { attempt, pending, status, error, busy, start, callback, cancel: () => {
     if (!pending) return
-    void run(async () => {
+    void run('cancel not confirmed.', (attemptOf, text) => status.write(async () => {
       const { state } = await cancelLogin(pending)
       set({ provider: pending, state })
       if (state === 'succeeded') refresh()
-    }, 'cancel not confirmed.')
+    }, attemptOf, text))
   } }
 }
 
@@ -129,7 +123,7 @@ export function AgentLogin({ login, canPaste, providers, enabled }: {
     {canPaste === true && !pending && <p className="text-2xs/normal text-muted">open sign-in, then paste the URL your browser shows.</p>}
     {pending ? <>
       {!status.unavailable && <p role="status">{attempt?.submitted ? `finishing ${pending} sign-in…` : `waiting for ${pending} sign-in…`}</p>}
-      <PendingStatusLine status={status} outage={`cannot check the ${pending} sign-in: the agent engine is unavailable.`} refused={urlRefused} />
+      <PendingStatusLine status={status} refused={urlRefused} />
       {canPaste && !attempt?.submitted && <form className="my-[8px] grid justify-items-start gap-[6px]" autoComplete="off" onSubmit={callback}>
         <label className="w-full">after sign-in, paste the full URL from your browser’s address bar, even if the page did not load.
           <Input className="mt-[4px] w-full" aria-label="sign-in callback URL" type="password" inputMode="url" autoComplete="off" spellCheck={false} maxLength={4096} required readOnly={busy}

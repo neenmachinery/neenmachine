@@ -8,9 +8,9 @@ import { actsOnOnePress } from '../onePress'
 import { useUrlParams } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { AgentMemoryHeader } from './AgentMemoryHeader'
-import { OutageSurface, SurfaceAlert, useReadFailure, useRefusal } from './agentOutage'
+import { OutageSurface, SurfaceAlert, useOwnedRead, useShown } from './agentOutage'
 import { hostPanels, loadPanels, type Panel, PanelLanding, panelOf, panels } from './agentPanels'
-import { type BlockKind, readReasoning, readStep, type SearchHit, searchMain } from './agentMainApi'
+import { type BlockKind, type SearchHit, searchMain } from './agentMainApi'
 import { MainQueue } from './MainQueue'
 import { hostLine } from './hostEvent'
 import { AgentTranscript, scrollColumn } from './AgentTranscript'
@@ -18,7 +18,6 @@ import { useResidentThread } from './MainThreadOwner'
 import { type MainThread } from './useMainThread'
 
 // Step details and reasoning, read when a row opens.
-const readers = { step: readStep, reasoning: readReasoning }
 const cause = ({ status }: MainThread) => status.state === 'blocked' ? status.cause : ''
 const causeText: Record<string, string> = {
   stream_interrupted: 'connection lost',
@@ -93,7 +92,7 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
   const showOlderDesc = !compact && thread.hasOlder
   const shown = problem(thread)
   const errorId = useId()
-  useRefusal(!outgoing && delivery.error)
+  useShown(delivery.problem)
   // The live region holds only this text; the error and the stop-retrying control sit beside it.
   const line = outgoing?.retrying ? <span className="text-orange">sending, retrying (attempt {outgoing.attempt + 1})</span>
     : outgoing ? 'sending…'
@@ -167,19 +166,15 @@ function marked(line: string, query: string) {
 
 function Search({ query }: { query: string }) {
   const [result, setResult] = useState<{ q: string; hits?: SearchHit[]; error?: true }>()
-  // Set by the alert's retry: reads the same query again at once.
-  const [attempt, setAttempt] = useState(0)
-  const now = useRef(false)
-  useEffect(() => {
-    const wait = now.current ? 0 : 250
-    now.current = false
-    const ctrl = new AbortController()
-    const timer = setTimeout(() => void searchMain(query, ctrl.signal).then((hits) => { if (!ctrl.signal.aborted) setResult({ q: query, hits }) },
-      () => { if (!ctrl.signal.aborted) setResult({ q: query, error: true }) }), wait)
-    return () => { clearTimeout(timer); ctrl.abort() }
-  }, [query, attempt])
   const current = result?.q === query ? result : undefined
-  useReadFailure(current?.error && 'cannot search the main thread.', () => { now.current = true; setResult(undefined); setAttempt((n) => n + 1) })
+  // The search read: its retry reads the same query again at once.
+  const search = useOwnedRead<SearchHit[]>(() => current?.error && 'cannot search the main thread.')
+  const { run, abort } = search
+  useEffect(() => {
+    const timer = setTimeout(() => void run((signal) => searchMain(query, signal), { value: (hits) => setResult({ q: query, hits }),
+      error: () => setResult({ q: query, error: true }) }), 250)
+    return () => { clearTimeout(timer); abort() }
+  }, [query, run, abort])
   // The transcript's column and gutter, so results keep the composer's edges.
   return <div className="@container flex min-h-0 flex-1 flex-col"><div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]" role="region" aria-label="search results" tabIndex={0}>
     <div className={`${scrollColumn} [&_.page-state]:max-w-none [&_.page-state]:px-0 [&_.page-state_p]:leading-(--text-base--line-height)!`}>
@@ -207,7 +202,7 @@ function Search({ query }: { query: string }) {
 function PanelView({ panel, onClose }: { panel: Panel; onClose: () => void }) {
   const { module, failed, retry } = useLazyModule(loadPanels)
   const label = panels.find((row) => row.panel === panel)!.label
-  useReadFailure(!module && failed && `cannot load ${label}. check the connection, then retry.`, retry)
+  useShown(!module && failed ? { text: `cannot load ${label}. check the connection, then retry.`, read: true, retry } : undefined)
   const late = useRef(!module)
   const opened = useRef(false)
   const slot = useRef<HTMLDivElement>(null)
@@ -254,7 +249,7 @@ export function Component() {
 export function AgentMain({ dockControls, fieldRef, onLeave }: { dockControls?: ReactNode; fieldRef?: RefObject<HTMLTextAreaElement | null>; onLeave?: () => void }) {
   const thread = useResidentThread()
   // A failed snapshot read, cold or loaded, whatever the body shows (thread, search, or a panel); its retry reads it now.
-  useReadFailure(thread.loadError, thread.reread)
+  useShown(thread.snapshotProblem)
   const compact = !!dockControls
   const desktop = useDesktop() && !compact
   // The page from 1100 px keeps the queue column at all times, so the thread column never changes width.
@@ -321,7 +316,7 @@ export function AgentMain({ dockControls, fieldRef, onLeave }: { dockControls?: 
             : !conversation ? <ThreadState message={loadingText} />
             : empty ? <ThreadState message="no messages yet. write below or text the agent." />
             : <AgentTranscript view={{ messages: thread.messages, live: thread.live, partial: thread.partial, running: !!active,
-              loaded: conversation }} sending={!!thread.delivery.outgoing} read={readers} />}
+              loaded: conversation }} sending={!!thread.delivery.outgoing} read />}
         </div>
         <div className="min-w-0 [main_&]:min-[1100px]:col-start-1 [main_&]:min-[1100px]:row-start-2"><Composer thread={thread} field={field} compact={compact} query={query} onQueryChange={setQuery} /></div>
         <aside className={!showQueueAside && !queueColumn ? 'sr-only' : 'grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain pb-3 max-h-[28dvh] [main_&]:min-[1100px]:max-h-none [main_&]:min-[1100px]:col-start-2 [main_&]:min-[1100px]:row-span-2 [main_&]:min-[1100px]:row-start-1 [main_&]:min-[1100px]:border-s [main_&]:min-[1100px]:border-line-soft [main_&]:min-[1100px]:pt-2 max-[700px]:pb-1'} aria-label="queue">

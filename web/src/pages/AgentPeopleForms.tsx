@@ -4,7 +4,7 @@ import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useId, u
 import { Dialog } from '../Dialog'
 import { holdFocusForWrite } from '../formWrite'
 import { Button, Checkbox, composing, focusLanding, Input, NameField, Segmented } from '../ui'
-import { OutageSurface, Refused, SurfaceAlert, useReadFailure, useRefusal } from './agentOutage'
+import { OutageSurface, type Problem, SurfaceAlert, useOwnedRead, useOwnedWrite, useShown } from './agentOutage'
 import {
   type CommitmentDeleteResult,
   type CommitmentDirection,
@@ -14,6 +14,7 @@ import {
   deleteCommitment,
   deletePerson,
   type PersonDeleteResult,
+  type PersonDetail,
   type PersonRecord,
   readCommitment,
   MainRefusal,
@@ -92,32 +93,24 @@ function isConsumedCreate(error: unknown) {
 }
 
 // Reconcile the exact create, not a name/summary match. A retry after a 404
-// uses the same row ID, so an original POST still committing cannot duplicate it.
-function useCreateCheck<T>(read: (id: string, signal: AbortSignal) => Promise<T>) {
+// uses the same row ID, so an original POST still committing cannot duplicate it. The check is an owned read: a check
+// that could not run is on the surface's alert, and its retry checks the same id again.
+function useOwnedCreateCheck<T>(read: (id: string, signal: AbortSignal) => Promise<T>) {
   const id = useRef<string | null>(null)
-  const controller = useRef<AbortController | null>(null)
-  const mounted = useRef(false)
   const [state, setState] = useState<CreateCheck<T>>()
-  useEffect(() => {
-    mounted.current = true
-    return () => { mounted.current = false; controller.current?.abort() }
-  }, [])
+  const owned = useOwnedRead<T>(() => state?.phase === 'failed' && 'could not check this record.')
 
   const check = async () => {
-    if (!mounted.current || !id.current || controller.current) return
-    const ctrl = new AbortController()
-    controller.current = ctrl
+    const created = id.current
+    if (!created || owned.reading) return
     setState({ phase: 'checking' })
-    try {
-      const record = await read(id.current, ctrl.signal)
-      if (!ctrl.signal.aborted) setState({ phase: 'saved', record })
-    } catch (err) {
-      if (ctrl.signal.aborted) return
-      const absent = err instanceof MainRefusal && err.status === 404 && err.code === 'not_found'
-      setState({ phase: isConsumedCreate(err) ? 'consumed' : absent ? 'absent' : 'failed' })
-    } finally {
-      controller.current = null
-    }
+    await owned.run((signal) => read(created, signal), {
+      value: (record) => setState({ phase: 'saved', record }),
+      error: (err) => {
+        const absent = err instanceof MainRefusal && err.status === 404 && err.code === 'not_found'
+        setState({ phase: isConsumedCreate(err) ? 'consumed' : absent ? 'absent' : 'failed' })
+      },
+    })
   }
   return {
     state,
@@ -158,6 +151,20 @@ type RecordConflict = {
   reloadError?: string
 }
 
+// A record form's reload after a stale or unconfirmed save, and its writes. A failed reload is the surface's read
+// failure, whose retry (`retryReload`) reads the record again with the current draft; a refused save (`error`) or a
+// conflict the reload answered is the writes' outcome. The banner and the error line keep the same text.
+function useOwnedConflict<T>(conflict: RecordConflict | null, noun: 'person' | 'commitment', error: string,
+  retryReload: () => void, lockedStatus?: string) {
+  const reload = useOwnedRead<T>(() => conflict?.reloadError && `this ${noun} changed, and reloading failed: ${conflict.reloadError}`,
+    { again: retryReload })
+  const writes = useOwnedWrite(() => false, { outcome: error || (conflict && !conflict.reloadError && conflict.phase !== 'reloading' && (
+    conflict.phase === 'locked' ? `this ${noun} is now ${lockedStatus} and can no longer be edited.`
+      : conflict.phase === 'gone' ? `this ${noun} was deleted while you were editing.`
+      : conflict.reason === 'unknown' ? 'could not confirm your update.' : `this ${noun} changed since you opened it.`)) })
+  return { reload, writes }
+}
+
 function RecordConflictBanner({
   conflict,
   noun,
@@ -167,7 +174,6 @@ function RecordConflictBanner({
   busy,
   alertRef,
   onUseCurrent,
-  onRetryReload,
 }: {
   conflict: RecordConflict | null
   noun: 'person' | 'commitment'
@@ -177,14 +183,8 @@ function RecordConflictBanner({
   busy: boolean
   alertRef: RefObject<HTMLDivElement | null>
   onUseCurrent?: () => void
-  onRetryReload: () => void
 }) {
-  // A failed reload goes to the surface's alert with its retry; a refused save too. The banner keeps it as plain text.
-  useReadFailure(conflict?.reloadError && `this ${noun} changed, and reloading failed: ${conflict.reloadError}`, onRetryReload)
-  useRefusal(conflict && !conflict.reloadError && conflict.phase !== 'reloading' && (
-    conflict.phase === 'locked' ? `this ${noun} is now ${lockedStatus} and can no longer be edited.`
-      : conflict.phase === 'gone' ? `this ${noun} was deleted while you were editing.`
-      : conflict.reason === 'unknown' ? 'could not confirm your update.' : `this ${noun} changed since you opened it.`))
+  // The banner keeps the form's outcome as plain text; `useOwnedConflict` puts it on the surface's alert.
   if (!conflict) return null
   if (conflict.phase === 'reloading') {
     return <p role="status" className="m-0 border border-orange bg-canvas px-2.5 py-2 font-mono text-xs text-orange wrap-anywhere">
@@ -307,20 +307,19 @@ export function PersonForm({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const errorId = useId()
-  useRefusal(error)
   const [conflict, setConflict] = useState<RecordConflict | null>(null)
-  const createCheck = useCreateCheck(readPerson)
+  const createCheck = useOwnedCreateCheck(readPerson)
+  const { reload, writes } = useOwnedConflict<PersonDetail>(conflict, 'person', error,
+    () => { if (basePerson) void reloadCurrentPerson(basePerson, draft, conflict?.reason ?? 'conflict') })
 
   const formRef = useRef<HTMLFormElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
   const alertRef = useRef<HTMLDivElement>(null)
-  const reloadCtrlRef = useRef<AbortController | null>(null)
   const titleId = useId()
 
   useEffect(() => {
     formRef.current?.scrollIntoView({ block: 'nearest' })
     nameRef.current?.focus({ preventScroll: true })
-    return () => reloadCtrlRef.current?.abort()
   }, [])
 
   useEffect(() => {
@@ -347,26 +346,20 @@ export function PersonForm({
     currentDraft: PersonDraft,
     reason: 'conflict' | 'unknown' = 'conflict',
   ) => {
-    reloadCtrlRef.current?.abort()
-    const ctrl = new AbortController()
-    reloadCtrlRef.current = ctrl
     setConflict({ phase: 'reloading', reason, changes: [], currentSnapshot: '', matchesDraft: false })
-    try {
-      const fresh = await readPerson(previous.id, ctrl.signal)
-      if (ctrl.signal.aborted) return
+    await reload.run((signal) => readPerson(previous.id, signal), { value: (fresh) => {
       const changes = describePersonChanges(previous, fresh, fresh.today)
       const patchCheck = buildPersonUpdatePatch(currentDraft, fresh)
       const matchesDraft = !patchCheck.ok && patchCheck.error === 'no fields changed.'
       setBasePerson(fresh)
       onReloaded?.(fresh)
       setConflict({ phase: 'stale', reason, changes, currentSnapshot: describePersonSnapshot(fresh, fresh.today), matchesDraft })
-    } catch (err) {
-      if (ctrl.signal.aborted) return
+    }, error: (err) => {
       const info = personalErrorText(err, 'could not reload the current person record.')
       setConflict(info.notFound
         ? { phase: 'gone', reason, changes: [], currentSnapshot: '', matchesDraft: false }
         : { phase: 'stale', reason, changes: [], currentSnapshot: '', matchesDraft: false, reloadError: info.text })
-    }
+    } })
   }
 
   const submitCreate = async () => {
@@ -377,7 +370,7 @@ export function PersonForm({
     setBusy(true)
     setError('')
     try {
-      const created = await createPerson(createCheck.createId(), built.input)
+      const created = await writes.run(() => createPerson(createCheck.createId(), built.input))
       onSaved(created, true)
     } catch (err) {
       if (isConsumedCreate(err)) {
@@ -401,7 +394,7 @@ export function PersonForm({
     setBusy(true)
     setError('')
     try {
-      const updated = await updatePerson(basePerson.id, basePerson.version, built.patch)
+      const updated = await writes.run(() => updatePerson(basePerson.id, basePerson.version, built.patch))
       onSaved(updated, false)
     } catch (err) {
       const info = personalErrorText(err, 'could not confirm this update. reload before retrying.')
@@ -460,7 +453,7 @@ export function PersonForm({
         setError('')
         requestAnimationFrame(() => nameRef.current?.focus({ preventScroll: true }))
       } : undefined}
-      onRetryReload={() => { if (basePerson) void reloadCurrentPerson(basePerson, draft, conflict?.reason ?? 'conflict') }} />}
+      />}
 
     <Field label="display name" hint={`required, concise name (max ${MAX_DISPLAY_NAME_CHARS} chars). no phone numbers, emails, or addresses.`}>
       {(id, hintId) => <Input ref={nameRef} id={id} aria-describedby={hintId} className={inputBoxStyle}
@@ -548,21 +541,20 @@ export function CommitmentForm({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const errorId = useId()
-  useRefusal(error)
   const [conflict, setConflict] = useState<RecordConflict | null>(null)
-  const createCheck = useCreateCheck(readCommitment)
+  const createCheck = useOwnedCreateCheck(readCommitment)
+  const { reload, writes } = useOwnedConflict<CommitmentRecord>(conflict, 'commitment', error,
+    () => { if (baseCommitment) void reloadCurrentCommitment(baseCommitment, draft, conflict?.reason ?? 'conflict') }, baseCommitment?.status)
 
   const formRef = useRef<HTMLFormElement>(null)
   const summaryRef = useRef<HTMLTextAreaElement>(null)
   const alertRef = useRef<HTMLDivElement>(null)
-  const reloadCtrlRef = useRef<AbortController | null>(null)
   const directionGroupName = useId()
   const titleId = useId()
 
   useEffect(() => {
     formRef.current?.scrollIntoView({ block: 'nearest' })
     summaryRef.current?.focus({ preventScroll: true })
-    return () => reloadCtrlRef.current?.abort()
   }, [])
 
   useEffect(() => {
@@ -592,13 +584,8 @@ export function CommitmentForm({
     currentDraft: CommitmentDraft,
     reason: 'conflict' | 'unknown' = 'conflict',
   ) => {
-    reloadCtrlRef.current?.abort()
-    const ctrl = new AbortController()
-    reloadCtrlRef.current = ctrl
     setConflict({ phase: 'reloading', reason, changes: [], currentSnapshot: '', matchesDraft: false })
-    try {
-      const fresh = await readCommitment(previous.id, ctrl.signal)
-      if (ctrl.signal.aborted) return
+    await reload.run((signal) => readCommitment(previous.id, signal), { value: (fresh) => {
       const changes = describeCommitmentChanges(previous, fresh, hostToday)
       setBaseCommitment(fresh)
       onReloaded?.(fresh)
@@ -609,13 +596,12 @@ export function CommitmentForm({
       const patchCheck = buildCommitmentUpdatePatch(currentDraft, fresh)
       const matchesDraft = !patchCheck.ok && patchCheck.error === 'no fields changed.'
       setConflict({ phase: 'stale', reason, changes, currentSnapshot: describeCommitmentSnapshot(fresh, hostToday), matchesDraft })
-    } catch (err) {
-      if (ctrl.signal.aborted) return
+    }, error: (err) => {
       const info = personalErrorText(err, 'could not reload the current commitment.')
       setConflict(info.notFound
         ? { phase: 'gone', reason, changes: [], currentSnapshot: '', matchesDraft: false }
         : { phase: 'stale', reason, changes: [], currentSnapshot: '', matchesDraft: false, reloadError: info.text })
-    }
+    } })
   }
 
   const submitCreate = async () => {
@@ -626,7 +612,7 @@ export function CommitmentForm({
     setBusy(true)
     setError('')
     try {
-      const created = await createCommitment(createCheck.createId(), built.input)
+      const created = await writes.run(() => createCommitment(createCheck.createId(), built.input))
       onSaved(created, true)
     } catch (err) {
       if (isConsumedCreate(err)) {
@@ -650,7 +636,7 @@ export function CommitmentForm({
     setBusy(true)
     setError('')
     try {
-      const updated = await updateCommitment(baseCommitment.id, baseCommitment.version, built.patch)
+      const updated = await writes.run(() => updateCommitment(baseCommitment.id, baseCommitment.version, built.patch))
       onSaved(updated, false)
     } catch (err) {
       const info = personalErrorText(err, 'could not confirm this update. reload before retrying.')
@@ -712,7 +698,7 @@ export function CommitmentForm({
         setError('')
         requestAnimationFrame(() => summaryRef.current?.focus({ preventScroll: true }))
       } : undefined}
-      onRetryReload={() => { if (baseCommitment) void reloadCurrentCommitment(baseCommitment, draft, conflict?.reason ?? 'conflict') }} />}
+      />}
 
     <div className="grid min-w-0 gap-1">
       <span className={fieldLabelStyle}>direction</span>
@@ -801,18 +787,17 @@ export function SnoozeForm({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const errorId = useId()
-  useRefusal(error)
   const [conflict, setConflict] = useState<RecordConflict | null>(null)
+  const { reload, writes } = useOwnedConflict<CommitmentRecord>(conflict, 'commitment', error,
+    () => void reloadCurrent(base, conflict?.reason ?? 'conflict'), base.status)
 
   const formRef = useRef<HTMLFormElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const alertRef = useRef<HTMLDivElement>(null)
-  const reloadCtrlRef = useRef<AbortController | null>(null)
   const fieldId = useId()
 
   useEffect(() => {
     inputRef.current?.focus({ preventScroll: true })
-    return () => reloadCtrlRef.current?.abort()
   }, [])
 
   useEffect(() => {
@@ -822,13 +807,8 @@ export function SnoozeForm({
   }, [conflict?.phase, conflict?.currentSnapshot, conflict?.reloadError])
 
   const reloadCurrent = async (previous: CommitmentRecord, reason: 'conflict' | 'unknown' = 'conflict') => {
-    reloadCtrlRef.current?.abort()
-    const ctrl = new AbortController()
-    reloadCtrlRef.current = ctrl
     setConflict({ phase: 'reloading', reason, changes: [], currentSnapshot: '', matchesDraft: false })
-    try {
-      const fresh = await readCommitment(previous.id, ctrl.signal)
-      if (ctrl.signal.aborted) return
+    await reload.run((signal) => readCommitment(previous.id, signal), { value: (fresh) => {
       setBase(fresh)
       onReloaded?.(fresh)
       setConflict({
@@ -838,13 +818,12 @@ export function SnoozeForm({
         currentSnapshot: describeCommitmentSnapshot(fresh, hostToday),
         matchesDraft: false,
       })
-    } catch (err) {
-      if (ctrl.signal.aborted) return
+    }, error: (err) => {
       const info = personalErrorText(err, 'could not reload this commitment.')
       setConflict(info.notFound
         ? { phase: 'gone', reason, changes: [], currentSnapshot: '', matchesDraft: false }
         : { phase: 'stale', reason, changes: [], currentSnapshot: '', matchesDraft: false, reloadError: info.text })
-    }
+    } })
   }
 
   const submit = async () => {
@@ -855,7 +834,7 @@ export function SnoozeForm({
     setBusy(true)
     setError('')
     try {
-      const updated = await updateCommitment(base.id, base.version, { snooze_days: checked.days })
+      const updated = await writes.run(() => updateCommitment(base.id, base.version, { snooze_days: checked.days }))
       onSaved(updated)
     } catch (err) {
       const info = personalErrorText(err, 'could not snooze this commitment.')
@@ -897,7 +876,7 @@ export function SnoozeForm({
       goneActionText="close this panel"
       busy={busy}
       alertRef={alertRef}
-      onRetryReload={() => void reloadCurrent(base, conflict?.reason ?? 'conflict')} />
+      />
 
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <Input ref={inputRef} id={fieldId} type="number" inputMode="numeric" min={MIN_SNOOZE_DAYS} max={MAX_SNOOZE_DAYS}
@@ -956,7 +935,12 @@ export function DeleteRetentionDialog({
   const [error, setError] = useState('')
   const [needsReload, setNeedsReload] = useState(false)
   const completedRef = useRef(false)
-  const reloadCtrlRef = useRef<AbortController | null>(null)
+  // The dialog is its own surface (`ModalProblems`): its reload and delete report there, not on the page behind it. A
+  // reload that failed is a read failure whose retry reads the same record again; a refused delete or a reloaded
+  // record to confirm again is the delete's outcome.
+  const reloads = useOwnedRead<PersonDetail | CommitmentRecord>(() => needsReload && error, { shared: true })
+  const deletes = useOwnedWrite(() => false, { outcome: needsReload ? staleInfo : [staleInfo, error].filter(Boolean).join(' '), shared: true })
+  const { abort: stopReload } = reloads
 
   useEffect(() => {
     setCurrent(target)
@@ -966,48 +950,45 @@ export function DeleteRetentionDialog({
       setNeedsReload(false)
       completedRef.current = false
     }
-    return () => reloadCtrlRef.current?.abort()
-  }, [target])
+    return stopReload
+  }, [target, stopReload])
 
   const group: 'people' | 'commitments' = current?.kind === 'commitment' ? 'commitments' : 'people'
   const title = current?.kind === 'person' ? 'delete this person record?' : 'delete this commitment?'
 
   const reloadTarget = async (item: DeleteRecordTarget) => {
-    reloadCtrlRef.current?.abort()
-    const ctrl = new AbortController()
-    reloadCtrlRef.current = ctrl
     setBusy(true)
     setError('')
     setNeedsReload(false)
-    try {
-      if (item.kind === 'person') {
-        const fresh = await readPerson(item.person.id, ctrl.signal)
-        if (ctrl.signal.aborted) return
-        setCurrent({ kind: 'person', person: fresh, totalCommitments: item.totalCommitments })
-        onReloadedPerson(fresh)
-        setStaleInfo(`reloaded current person (${describePersonSnapshot(fresh, fresh.today)}). confirm again if you still want to delete it.`)
-      } else {
-        const fresh = await readCommitment(item.commitment.id, ctrl.signal)
-        if (ctrl.signal.aborted) return
-        setCurrent({ kind: 'commitment', commitment: fresh })
-        onReloadedCommitment(fresh)
-        setStaleInfo(`reloaded current commitment (${describeCommitmentSnapshot(fresh, hostToday)}). confirm again if you still want to delete it.`)
-      }
-    } catch (err) {
-      if (ctrl.signal.aborted) return
-      const info = personalErrorText(err, 'could not reload this record.')
-      if (info.notFound) {
-        completedRef.current = true
-        onClose()
-        if (item.kind === 'person') onDeletedPerson(item.person, null)
-        else onDeletedCommitment(item.commitment, null)
-        return
-      }
-      setError(info.text)
-      setNeedsReload(true)
-    } finally {
-      setBusy(false)
-    }
+    await reloads.run((signal) => item.kind === 'person' ? readPerson(item.person.id, signal) : readCommitment(item.commitment.id, signal), {
+      value: (record) => {
+        setBusy(false)
+        if (item.kind === 'person') {
+          const fresh = record as PersonDetail
+          setCurrent({ kind: 'person', person: fresh, totalCommitments: item.totalCommitments })
+          onReloadedPerson(fresh)
+          setStaleInfo(`reloaded current person (${describePersonSnapshot(fresh, fresh.today)}). confirm again if you still want to delete it.`)
+        } else {
+          const fresh = record as CommitmentRecord
+          setCurrent({ kind: 'commitment', commitment: fresh })
+          onReloadedCommitment(fresh)
+          setStaleInfo(`reloaded current commitment (${describeCommitmentSnapshot(fresh, hostToday)}). confirm again if you still want to delete it.`)
+        }
+      },
+      error: (err) => {
+        setBusy(false)
+        const info = personalErrorText(err, 'could not reload this record.')
+        if (info.notFound) {
+          completedRef.current = true
+          onClose()
+          if (item.kind === 'person') onDeletedPerson(item.person, null)
+          else onDeletedCommitment(item.commitment, null)
+          return
+        }
+        setError(info.text)
+        setNeedsReload(true)
+      },
+    })
   }
 
   return <Dialog open={!!current} intent="danger" busy={busy}
@@ -1037,7 +1018,7 @@ export function DeleteRetentionDialog({
     {(cancel, complete) => <OutageSurface>
       {/* A modal is its own surface: its refusals are announced inside it. */}
       <SurfaceAlert className="sr-only" />
-      <Refused text={[staleInfo, error].filter(Boolean).join(' ')} />
+      <ModalProblems problems={[reloads.problem, deletes.problem]} />
       {staleInfo && <p className="m-0 mb-2 font-mono text-xs text-orange wrap-anywhere">{staleInfo}</p>}
       {error && <p className="form-error m-0 text-xs text-danger empty:hidden">{error}</p>}
       <div className="actions flex flex-wrap items-center gap-2">
@@ -1054,11 +1035,11 @@ export function DeleteRetentionDialog({
           setError('')
           try {
             if (current.kind === 'person') {
-              const result = await deletePerson(current.person.id, current.person.version)
+              const result = await deletes.run(() => deletePerson(current.person.id, current.person.version))
               completedRef.current = true
               complete(() => onDeletedPerson(current.person, result))
             } else {
-              const result = await deleteCommitment(current.commitment.id, current.commitment.version)
+              const result = await deletes.run(() => deleteCommitment(current.commitment.id, current.commitment.version))
               completedRef.current = true
               complete(() => onDeletedCommitment(current.commitment, result))
             }
@@ -1087,4 +1068,11 @@ export function DeleteRetentionDialog({
       </div>
     </OutageSurface>}
   </Dialog>
+}
+
+// Shows the dialog's own reads and writes (registered `shared`, outside its surface) on the dialog's surface.
+function ModalProblems({ problems }: { problems: [Problem | undefined, Problem | undefined] }) {
+  useShown(problems[0])
+  useShown(problems[1])
+  return null
 }

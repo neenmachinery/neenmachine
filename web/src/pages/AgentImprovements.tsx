@@ -7,10 +7,9 @@ import { Ago } from '../Time'
 import { Button, Glyph, Note, StateMessage, StatusBadge, buttonStyle, focusLanding } from '../ui'
 import { useUrlParams } from '../urlParams'
 import { useCopy } from '../useCopy'
-import { ReadFailed, useRefusal } from './agentOutage'
-import { useRead } from './AgentHistory'
+import { useOwnedValue, useOwnedWrite } from './agentOutage'
 import { useResidentThread } from './MainThreadOwner'
-import { usePaginatedRead } from './usePaginatedRead'
+import { useOwnedPages } from './useOwnedPages'
 import {
   type ImprovementBatchDelivery,
   type ImprovementCodeChild,
@@ -149,11 +148,13 @@ function sendRefusalText(cause: unknown): string {
   return `not sent (${cause.code || cause.status}).`
 }
 
-function StaleBanner({ what, onRetry }: { what: string; onRetry: () => void }) {
-  return <ReadFailed text={`cannot refresh ${what}.`} retry={onRetry}>
-    <p className="mx-gutter my-2 border border-orange bg-stripe px-3 py-2 font-mono text-xs text-orange wrap-anywhere">showing last loaded {what} — refresh failed.</p>
-  </ReadFailed>
+// The rows stay while a refresh failed; the failed read is on the surface's alert, with its retry.
+function StaleBanner({ what }: { what: string }) {
+  return <p className="mx-gutter my-2 border border-orange bg-stripe px-3 py-2 font-mono text-xs text-orange wrap-anywhere">showing last loaded {what} — refresh failed.</p>
 }
+// A list's failed first page (or its refresh, while the last rows stay) and failed older page, on the surface's alert.
+const pageText = (what: string, label: string) => (cause: unknown, stale: boolean) => stale ? `cannot refresh ${what}.` : failure(cause, `cannot load ${label}.`)
+const moreText = (what: string) => () => `cannot load older ${what}.`
 
 // Each line hangs: a wrapped continuation indents past the +/- column, so long diff lines never overflow horizontally.
 function WrappedDiff({ text }: { text: string }) {
@@ -197,7 +198,7 @@ function ApprovalCommandBox({ command, onOpenThread }: { command: string; onOpen
   const [sentNotice, setSentNotice] = useState('')
   const [sendError, setSendError] = useState('')
   const sendErrorId = useId()
-  useRefusal(sendError)
+  const sends = useOwnedWrite(() => false, { outcome: sendError })
   const inFlight = useRef(false)
 
   const loading = !thread.conversationId
@@ -213,7 +214,7 @@ function ApprovalCommandBox({ command, onOpenThread }: { command: string; onOpen
     setSentNotice('')
     setSendError('')
     try {
-      const receipt = await sendMain({ text: command, delivery_id: crypto.randomUUID() })
+      const receipt = await sends.run(() => sendMain({ text: command, delivery_id: crypto.randomUUID() }))
       setSentNotice(receipt.position != null
         ? `queued in main thread, position ${receipt.position + 1}.`
         : 'sent to main thread.')
@@ -259,7 +260,7 @@ function RollbackBox({ id, revision, target, onDone }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const errorId = useId()
-  useRefusal(error)
+  const rollbacks = useOwnedWrite(() => false, { outcome: error })
   const inFlight = useRef(false)
   const confirm = useRef<HTMLButtonElement>(null)
   const start = useRef<HTMLButtonElement>(null)
@@ -280,7 +281,7 @@ function RollbackBox({ id, revision, target, onDone }: {
     setBusy(true)
     setError('')
     try {
-      const receipt = await rollbackImprovement(id, revision)
+      const receipt = await rollbacks.run(() => rollbackImprovement(id, revision))
       setConfirming(false)
       onDone(receipt.already_rolled_back === true)
     } catch (cause) {
@@ -408,12 +409,16 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
 }) {
   const [attempt, setAttempt] = useState(0)
   const reread = () => setAttempt((n) => n + 1)
-  const { value, latest, error, retry, cause } = useRead<ImprovementProposalDetail>(
-    (signal) => readImprovementProposal(id, signal),
-    `${id}-${attempt}`,
-  )
   const heading = useRef<HTMLHeadingElement>(null)
   const home = () => heading.current?.focus({ preventScroll: true })
+  const shownRef = useRef(false)
+  const { value, latest, error, cause } = useOwnedValue<ImprovementProposalDetail>(
+    (signal) => readImprovementProposal(id, signal),
+    `${id}-${attempt}`,
+    (cause) => code(cause) === 'not_found' ? { text: `proposal ${id} was not found.`, retry: false }
+      : shownRef.current ? `cannot refresh proposal ${id}.` : failure(cause, 'cannot load this proposal.'),
+    { land: home },
+  )
   useEffect(home, [id])
   // The rollback box goes away once the proposal reads as rolled back, so its success report lives here.
   const [notice, setNotice] = useState('')
@@ -427,6 +432,7 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
   }, [notice])
 
   const shown = value ?? (latest?.id === id ? latest : undefined)
+  shownRef.current = !!shown
   const refreshing = !value && !error && !!shown
   const staleError = error && !!shown
   const notFound = error && code(cause) === 'not_found'
@@ -445,8 +451,7 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
   if (error && !shown) {
     return <>
       {bar}
-      {notFound ? <ReadFailed text={`proposal ${id} was not found.`}><StateMessage message={`proposal ${id} was not found.`} action={<Button onClick={onBack}>back to improvements</Button>} /></ReadFailed>
-        : <ReadFailed text={failure(cause, 'cannot load this proposal.')} retry={() => { home(); retry() }} />}
+      {notFound && <StateMessage message={`proposal ${id} was not found.`} action={<Button onClick={onBack}>back to improvements</Button>} />}
     </>
   }
 
@@ -471,7 +476,7 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
   return <>
     {bar}
     <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-busy={refreshing} aria-label={`proposal ${shown.id}`} tabIndex={0}>
-      {staleError && <StaleBanner what={`proposal ${shown.id}`} onRetry={() => { home(); retry() }} />}
+      {staleError && <StaleBanner what={`proposal ${shown.id}`} />}
       <p ref={noticeLine} tabIndex={-1} role="status"
         className="m-0 flex min-h-target-pointer items-center px-gutter font-mono text-xs text-positive outline-none wrap-anywhere focus-visible:focus-indicator empty:hidden">
         {notice}</p>
@@ -682,13 +687,16 @@ function ProposalsTab({ filter, attempt, onFilterChange, onOpenProposal, detailU
   const [lastCounts, setLastCounts] = useState<ImprovementProposalCounts>()
   const stateParam = filter === 'all' ? undefined : filter
 
-  const list = usePaginatedRead({
+  const list = useOwnedPages({
     scope: `proposals:${filter}`,
     refreshKey: attempt,
     read: (before, signal) => readImprovementProposals({ state: stateParam, limit: PAGE_LIMIT, before }, signal),
     itemsOf: (page) => page.proposals,
     nextOf: (page) => page.next_before,
     seqOf: (row) => row.seq,
+    describe: pageText('proposals', 'improvement proposals'),
+    describeMore: moreText('proposals'),
+    land: home,
   })
 
   useEffect(() => {
@@ -723,10 +731,10 @@ function ProposalsTab({ filter, attempt, onFilterChange, onOpenProposal, detailU
       </Button>)}
     </div>
 
-    {list.staleError && <StaleBanner what="proposals" onRetry={() => { home(); list.retry() }} />}
+    {list.staleError && <StaleBanner what="proposals" />}
 
     {list.error && !list.shown
-      ? <ReadFailed text={failure(list.cause, 'cannot load improvement proposals.')} retry={() => { home(); list.retry() }} />
+      ? null
       : !list.shown ? <StateMessage message="loading improvement proposals…" />
       : !list.items.length ? <StateMessage
         message={filter === 'all'
@@ -767,13 +775,16 @@ function BatchesTab({ attempt, onOpenProposal, detailUrl, returnTo, home }: {
   home: () => void
 }) {
   const listRef = useRef<HTMLOListElement>(null)
-  const list = usePaginatedRead({
+  const list = useOwnedPages({
     scope: 'batches',
     refreshKey: attempt,
     read: (before, signal) => readImprovementBatches({ limit: PAGE_LIMIT, before }, signal),
     itemsOf: (page) => page.batches,
     nextOf: (page) => page.next_before,
     seqOf: (batch) => batch.seq,
+    describe: pageText('batches', 'improvement batches'),
+    describeMore: moreText('batches'),
+    land: home,
   })
 
   useEffect(() => {
@@ -788,9 +799,9 @@ function BatchesTab({ attempt, onOpenProposal, detailUrl, returnTo, home }: {
   }, [list.landingSeq, list.clearLanding])
 
   return <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-busy={list.busy} aria-label="improvement batches" tabIndex={0}>
-    {list.staleError && <StaleBanner what="batches" onRetry={() => { home(); list.retry() }} />}
+    {list.staleError && <StaleBanner what="batches" />}
     {list.error && !list.shown
-      ? <ReadFailed text={failure(list.cause, 'cannot load improvement batches.')} retry={() => { home(); list.retry() }} />
+      ? null
       : !list.shown ? <StateMessage message="loading improvement batches…" />
       : !list.items.length ? <StateMessage message="no improvement review batches yet." />
       : <div className={list.refreshing ? 'opacity-60' : undefined}>
@@ -851,13 +862,16 @@ function CorrectionsTab({ filter, attempt, onFilterChange, onOpenProposal, detai
   const listRef = useRef<HTMLOListElement>(null)
   const stateParam = filter === 'all' ? undefined : filter
 
-  const list = usePaginatedRead({
+  const list = useOwnedPages({
     scope: `corrections:${filter}`,
     refreshKey: attempt,
     read: (before, signal) => readImprovementCorrections({ state: stateParam, limit: PAGE_LIMIT, before }, signal),
     itemsOf: (page) => page.corrections,
     nextOf: (page) => page.next_before,
     seqOf: (item) => item.seq,
+    describe: pageText('corrections', 'recorded corrections'),
+    describeMore: moreText('corrections'),
+    land: home,
   })
 
   useEffect(() => {
@@ -888,10 +902,10 @@ function CorrectionsTab({ filter, attempt, onFilterChange, onOpenProposal, detai
       </Button>)}
     </div>
 
-    {list.staleError && <StaleBanner what="corrections" onRetry={() => { home(); list.retry() }} />}
+    {list.staleError && <StaleBanner what="corrections" />}
 
     {list.error && !list.shown
-      ? <ReadFailed text={failure(list.cause, 'cannot load recorded corrections.')} retry={() => { home(); list.retry() }} />
+      ? null
       : !list.shown ? <StateMessage message="loading recorded corrections…" />
       : !list.items.length ? <StateMessage
         message={filter === 'all' ? 'no recorded corrections yet.' : `no ${filter} corrections.`}

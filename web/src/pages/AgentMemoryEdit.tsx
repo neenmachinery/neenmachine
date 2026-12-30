@@ -4,7 +4,7 @@ import {
   useCallback, useEffect, useId, useLayoutEffect, useRef, useState,
 } from 'react'
 import { Button, composing, focusLanding } from '../ui'
-import { useReadFailure, useRefusal } from './agentOutage'
+import { useOwnedRead, useOwnedWrite } from './agentOutage'
 import { changeMemory, MainRefusal, type MemoryEntry, type MemoryOverview } from './agentMainApi'
 
 const MAX_CONTENT_BYTES = 4 * 1024
@@ -301,8 +301,10 @@ export function InlineEditForm({
   const saveBlocked = reloading || detailLoading || !canEdit
   const truncatedId = useId()
   // The form's problems go to the surface's alert; the lines below keep them as plain text.
-  useRefusal([editing.notice, stale && 'memory changed since you opened it.', editing.error].filter(Boolean).join(' '))
-  useReadFailure(editing.reloadError?.message, onRetryReload)
+  // The editor's refused or stale save, on the surface's alert; the editor keeps the same text.
+  useOwnedWrite(() => false, { outcome: [editing.notice, stale && 'memory changed since you opened it.', editing.error].filter(Boolean).join(' ') })
+  // The editor's reload (the memory read again) that failed; its retry reloads it.
+  useOwnedRead(() => editing.reloadError?.message, { again: onRetryReload })
 
   useEffect(() => {
     onMountChange(true)
@@ -434,8 +436,10 @@ export function ConflictGoneRow({ editing, addableKinds, onMountChange, onDraftC
   const canPickKind = !addableKinds.some((k) => k.key === editing.kindKey) && addableKinds.length > 1
   const busy = !!editing.busy
   const reloading = editing.conflict?.phase === 'reloading'
-  useRefusal([editing.notice, !reloading && 'memory changed since you opened it: this entry was changed or removed.', editing.error].filter(Boolean).join(' '))
-  useReadFailure(editing.reloadError?.message, onRetryReload)
+  // The editor's refused or stale save, on the surface's alert; the editor keeps the same text.
+  useOwnedWrite(() => false, { outcome: [editing.notice, !reloading && 'memory changed since you opened it: this entry was changed or removed.', editing.error].filter(Boolean).join(' ') })
+  // The editor's reload (the memory read again) that failed; its retry reloads it.
+  useOwnedRead(() => editing.reloadError?.message, { again: onRetryReload })
 
   useEffect(() => {
     onMountChange(true)
@@ -532,8 +536,10 @@ export function AddEntryForm({ adding, onMountChange, onDraftChange, onSubmit, o
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const reloading = adding.stale === 'reloading'
   const stale = adding.stale === 'ready'
-  useRefusal([adding.notice, stale && 'memory changed since you opened it.', adding.error].filter(Boolean).join(' '))
-  useReadFailure(adding.reloadError, onRetryReload)
+  // The editor's refused or stale save, on the surface's alert; the editor keeps the same text.
+  useOwnedWrite(() => false, { outcome: [adding.notice, stale && 'memory changed since you opened it.', adding.error].filter(Boolean).join(' ') })
+  // The editor's reload (the memory read again) that failed; its retry reloads it.
+  useOwnedRead(() => adding.reloadError, { again: onRetryReload })
 
   useEffect(() => {
     onMountChange(true)
@@ -642,6 +648,8 @@ export function useMemoryEditor({
 }) {
   const [editing, setEditing] = useState<EditingState>()
   const [adding, setAdding] = useState<AddingState>()
+  // Every memory write of the editors: its outcome is the editor's own text, registered by the editor above.
+  const writes = useOwnedWrite(() => false)
   const pendingEditReloadRef = useRef<PendingEditReload | null>(null)
   const pendingAddReloadRef = useRef<PendingAddReload | null>(null)
   const openEditorMountedRef = useRef(false)
@@ -984,13 +992,13 @@ export function useMemoryEditor({
     setEditing({ ...target, busy: acceptAfter ? 'save-accept' : 'save', error: undefined, errorReread: undefined, notice: undefined, info: undefined, reloadError: undefined })
     setStatus(undefined)
     try {
-      const updated = await changeMemory({ op: 'update', revision, target: target.entryId, content: checked.text })
+      const updated = await writes.run(() => changeMemory({ op: 'update', revision, target: target.entryId, content: checked.text }))
       noteRevision(updated.revision)
       const nextEntryId = updated.entry_id ?? target.entryId
       forgetSavedDraft(target.entryId)
       if (acceptAfter) {
         try {
-          const accepted = await changeMemory({ op: 'accept', revision: updated.revision, target: nextEntryId })
+          const accepted = await writes.run(() => changeMemory({ op: 'accept', revision: updated.revision, target: nextEntryId }))
           noteRevision(accepted.revision)
         } catch (err) {
           rememberSummary(nextEntryId, checked.text)
@@ -1059,7 +1067,7 @@ export function useMemoryEditor({
     const target = editing
     setEditing({ ...target, busy: 'add-new', error: undefined, errorReread: undefined, notice: undefined, info: undefined, reloadError: undefined })
     try {
-      const added = await changeMemory({ op: 'add', revision, kind: targetKindKey, content: checked.text })
+      const added = await writes.run(() => changeMemory({ op: 'add', revision, kind: targetKindKey, content: checked.text }))
       noteRevision(added.revision)
       forgetSavedDraft(target.entryId)
       if (added.entry_id) {
@@ -1159,7 +1167,7 @@ export function useMemoryEditor({
     const target = adding
     setAdding({ ...target, busy: true, error: undefined, errorReread: undefined, notice: undefined, info: undefined, reloadError: undefined })
     try {
-      const added = await changeMemory({ op: 'add', revision, kind: target.kindKey, content: checked.text })
+      const added = await writes.run(() => changeMemory({ op: 'add', revision, kind: target.kindKey, content: checked.text }))
       noteRevision(added.revision)
       if (added.entry_id) {
         rememberSummary(added.entry_id, checked.text)

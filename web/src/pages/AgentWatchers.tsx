@@ -1,13 +1,12 @@
 // NM-260: watchers, the agent's stored filters over the activity stream. A hit is handed to the main agent as an event;
 // the agent decides whether to text. Every operator write is a compare-and-set on the version this view read.
-import { ReadFailed, useReadFailure, useRefusal } from './agentOutage'
+import { useOwnedRead, useOwnedValue, useOwnedWrite } from './agentOutage'
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { kindLabel } from '../activityKinds'
 import { Ago } from '../Time'
 import { Button, Checkbox, Input, StateMessage, StatusBadge, buttonStyle } from '../ui'
 import { useUrlParams } from '../urlParams'
-import { useRead } from './AgentHistory'
 import {
   createWatcher, deleteWatcher, type DryRun, type HitMessage, MainRefusal, pauseWatcher, readWatcher, readWatchers, readWatchHits, replaceWatcher,
   testWatcher, type WatchHit, type Watcher, type WatcherFilter, type WatcherRow, type WatcherSpec,
@@ -32,26 +31,30 @@ const inputBox = 'border! border-line-control bg-canvas!'
 const linkButton = `button ${buttonStyle} h-target-pointer min-h-target-pointer pointer-coarse:h-target-coarse pointer-coarse:min-h-target-coarse max-[700px]:h-target-coarse max-[700px]:min-h-target-coarse`
 const rowLink = 'grid min-w-0 grid-cols-[minmax(0,1fr)] min-h-[47px] gap-1 px-gutter py-2 text-fg no-underline outline-none focus-visible:focus-indicator focus-visible:outline-offset-[-2px] hover:bg-hover pointer-coarse:min-h-target-coarse'
 
+const staleWrite = 'the watcher changed since this view read it. nothing was changed; read it again, then retry.'
+const writeText = (error: unknown) => code(error) === 'conflict' ? staleWrite
+  : failure(error, 'the change is not confirmed. read the watcher again before retrying.')
+
 // One report line for the last write: what happened, and for a stale view, the way to read it again.
-// `read again` replaces itself, so `home` names where focus goes instead.
-function useWrite(reread: () => void, home: () => void) {
+// `read again` replaces itself, so `home` names where focus goes instead. A refused, stale, or unconfirmed change is
+// the owned write's outcome on the surface's alert; the report keeps it as plain text.
+function useOwnedChange(reread: () => void, home: () => void) {
   const [pending, setPending] = useState(false)
   const [outcome, setOutcome] = useState<{ tone: 'good' | 'warn' | 'danger'; text: string; stale?: true }>()
   const line = useRef<HTMLParagraphElement>(null)
+  const owned = useOwnedWrite(writeText)
   const run = async (write: () => Promise<unknown>, success: string, after?: () => void) => {
     if (pending) return false
     setPending(true)
     setOutcome(undefined)
     try {
-      await write()
+      await owned.run(write)
       setOutcome({ tone: 'good', text: success })
       after?.()
       return true
     } catch (error) {
       const stale = code(error) === 'conflict'
-      setOutcome({ tone: stale ? 'warn' : 'danger', stale: stale || undefined,
-        text: stale ? 'the watcher changed since this view read it. nothing was changed; read it again, then retry.'
-          : failure(error, 'the change is not confirmed. read the watcher again before retrying.') })
+      setOutcome({ tone: stale ? 'warn' : 'danger', stale: stale || undefined, text: writeText(error) })
       return false
     } finally {
       setPending(false)
@@ -59,15 +62,13 @@ function useWrite(reread: () => void, home: () => void) {
   }
   // Focus the report once it shows its text: an empty report is hidden and cannot take focus (WebKit).
   useEffect(() => { if (outcome) line.current?.focus({ preventScroll: true }) }, [outcome])
-  // A refused or unconfirmed change goes to the surface's alert; the report keeps it as plain text.
-  useRefusal(outcome?.tone !== 'good' && outcome?.text)
   const report = <p ref={line} tabIndex={-1} role={outcome?.tone === 'good' ? 'status' : undefined}
     className={`m-0 flex min-h-target-pointer flex-wrap items-center gap-x-3 gap-y-1 px-gutter font-mono text-xs outline-none focus-visible:focus-indicator empty:hidden ${
       outcome?.tone === 'danger' ? 'text-danger' : outcome?.tone === 'warn' ? 'text-orange' : 'text-muted'}`}>
     {outcome && <span className="min-w-0 wrap-anywhere">{outcome.text}</span>}
-    {outcome?.stale && <Button onClick={() => { home(); setOutcome(undefined); reread() }}>read again</Button>}
+    {outcome?.stale && <Button onClick={() => { home(); setOutcome(undefined); owned.clear(); reread() }}>read again</Button>}
   </p>
-  return { pending, run, report, clear: () => setOutcome(undefined) }
+  return { pending, run, report, clear: () => { setOutcome(undefined); owned.clear() } }
 }
 
 // Rules are one `field: pattern` per line; a field path has no colon, so the first colon splits.
@@ -149,7 +150,8 @@ function WatcherForm({ watcher, source, kind, onSaved, onCancel }: {
   const [busy, setBusy] = useState<'save' | 'test'>()
   const [dry, setDry] = useState<DryRun>()
   const errorId = useId()
-  useRefusal(error)
+  // The save or test's outcome (and a draft the form refused before sending) on the surface's alert.
+  const writes = useOwnedWrite(() => false, { outcome: error })
   const set = (key: keyof Draft) => (event: { currentTarget: { value: string } }) => {
     const value = event.currentTarget.value
     setDraft((current) => ({ ...current, [key]: value }))
@@ -163,8 +165,8 @@ function WatcherForm({ watcher, source, kind, onSaved, onCancel }: {
     // A test replaces the earlier result; a failed one leaves none.
     if (kind === 'test') setDry(undefined)
     try {
-      if (kind === 'test') setDry(await testWatcher(spec.filter))
-      else onSaved(await (watcher ? replaceWatcher(watcher.id, watcher.version, spec) : createWatcher(spec)))
+      if (kind === 'test') setDry(await writes.run(() => testWatcher(spec.filter)))
+      else onSaved(await writes.run(() => watcher ? replaceWatcher(watcher.id, watcher.version, spec) : createWatcher(spec)))
       setError('')
     } catch (cause) {
       setError(code(cause) === 'conflict' ? 'the watcher changed since this form opened. nothing was saved; cancel and read it again.'
@@ -276,8 +278,10 @@ function Hits({ id, name, version, attempt }: { id: number; name: string; versio
   // The first hit of the last older page, when the button that loaded it is gone: it takes focus.
   const landing = useRef<number>(undefined)
   // A re-read keeps the shown hits until the new first page is in.
-  const { value, latest, error, retry } = useRead((signal) =>
-    readWatchHits(id, null, signal, attempt ? 50 : Math.min(200, Math.max(50, place?.count ?? 0))), `${id}-${attempt}`)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const { value, latest, error } = useOwnedValue((signal) =>
+    readWatchHits(id, null, signal, attempt ? 50 : Math.min(200, Math.max(50, place?.count ?? 0))), `${id}-${attempt}`,
+  () => 'cannot load the hits.', { land: () => heading.current?.focus({ preventScroll: true }) })
   useEffect(() => { if (value) { setPages([]); setNext(value.next_before) } }, [value])
   const restored = useRef(false)
   useEffect(() => {
@@ -292,23 +296,22 @@ function Hits({ id, name, version, attempt }: { id: number; name: string; versio
     list.current?.querySelector<HTMLElement>(`[data-hit="${landing.current}"] a`)?.focus()
     landing.current = undefined
   }, [pages])
-  const heading = useRef<HTMLHeadingElement>(null)
-  const older = async () => {
+  // An older page: a failure goes to the surface's alert; its retry reads the same page (the cursor stays) again.
+  const olderRead = useOwnedRead<{ hits: WatchHit[]; next_before: number | null }>(() => more === 'failed' && 'cannot load older hits.')
+  const older = () => {
     if (!next || more === 'loading') return
     setMore('loading')
-    try {
-      const page = await readWatchHits(id, next, new AbortController().signal)
+    const cursor = next
+    void olderRead.run((signal) => readWatchHits(id, cursor, signal), { value: (page) => {
       if (!page.next_before && page.hits.length) landing.current = page.hits[0].id
       setPages((shown) => [...shown, page.hits])
       setNext(page.next_before)
       setMore(undefined)
-    } catch { setMore('failed') }
+    }, error: () => setMore('failed') })
   }
-  // A failed older page goes to the surface's alert; its retry reads the same page (the cursor stays) again.
-  useReadFailure(more === 'failed' && 'cannot load older hits.', () => void older())
   const title = <h4 ref={heading} tabIndex={-1} className="m-0 bg-toolbar px-gutter py-1.5 font-mono text-sm font-medium outline-none focus-visible:focus-indicator focus-visible:outline-offset-[-2px]">
     hits <span className="font-normal text-muted">newest first</span></h4>
-  if (error) return <>{title}<ReadFailed text="cannot load the hits." retry={() => { heading.current?.focus({ preventScroll: true }); retry() }} /></>
+  if (error) return title
   const shown = value ?? latest
   if (!shown) return <>{title}<p className="m-0 px-gutter py-2 text-xs text-muted">loading hits…</p></>
   const hits = [shown.hits, ...pages].flat()
@@ -320,7 +323,7 @@ function Hits({ id, name, version, attempt }: { id: number; name: string; versio
   return <>
     {title}
     <ol ref={list} className="m-0 list-none p-0">{hits.map((hit) => <HitRow key={hit.id} hit={hit} version={version} onTrace={() => remember(hit.id)} />)}</ol>
-    {next && <div className="px-gutter py-2"><Button busy={more === 'loading'} aria-label={`older hits of ${name}`} onClick={() => void older()}>
+    {next && <div className="px-gutter py-2"><Button busy={more === 'loading'} aria-label={`older hits of ${name}`} onClick={older}>
       {more === 'loading' ? 'loading…' : 'older hits'}</Button></div>}
   </>
 }
@@ -328,7 +331,10 @@ function Hits({ id, name, version, attempt }: { id: number; name: string; versio
 function Detail({ id, onBack }: { id: number; onBack: (notice?: string) => void }) {
   const [attempt, setAttempt] = useState(0)
   const reread = () => setAttempt((n) => n + 1)
-  const { value, error, retry } = useRead<Watcher>((signal) => readWatcher(id, signal), `${id}-${attempt}`)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const home = () => heading.current?.focus({ preventScroll: true })
+  const { value, error } = useOwnedValue<Watcher>((signal) => readWatcher(id, signal), `${id}-${attempt}`,
+    () => 'cannot load this watcher. it may be deleted.', { land: home })
   const [shown, setShown] = useState<Watcher>()
   const [editing, setEditing] = useState(false)
   const [confirming, setConfirming] = useState(false)
@@ -338,9 +344,7 @@ function Detail({ id, onBack }: { id: number; onBack: (notice?: string) => void 
   const editor = useRef<HTMLButtonElement>(null)
   const keep = () => { setConfirming(false); requestAnimationFrame(() => deleter.current?.focus()) }
   useEffect(() => { if (confirming) confirm.current?.focus() }, [confirming])
-  const heading = useRef<HTMLHeadingElement>(null)
-  const home = () => heading.current?.focus({ preventScroll: true })
-  const write = useWrite(reread, home)
+  const write = useOwnedChange(reread, home)
   // A re-read keeps showing the watcher until the new read is in.
   useEffect(() => { if (value) setShown(value) }, [value])
   usePanelLanding(home)
@@ -350,7 +354,7 @@ function Detail({ id, onBack }: { id: number; onBack: (notice?: string) => void 
     <h3 ref={heading} tabIndex={-1} className="m-0 min-w-0 flex-1 font-mono text-base/[21px] font-normal wrap-anywhere outline-none focus-visible:focus-indicator focus-visible:outline-offset-3 max-[700px]:order-last max-[700px]:basis-full">
       {watcher?.name ?? 'watcher'}</h3>
   </div>
-  if (error) return <>{bar}<ReadFailed text="cannot load this watcher. it may be deleted." retry={() => { home(); retry() }} /></>
+  if (error) return bar
   if (!watcher) return <>{bar}<StateMessage message="loading the watcher…" /></>
   const toggle = () => void write.run(() => pauseWatcher(watcher.id, watcher.version, watcher.enabled).then(setShown),
     watcher.enabled ? 'paused. it skips new events until you resume it.' : 'resumed. it reads new events again.')
@@ -399,7 +403,7 @@ function WatcherList({ source, kind, attempt, returnTo, home }: {
   source: string; kind: string; attempt: number; returnTo: () => HTMLElement | null; home: () => void
 }) {
   // A re-read keeps the shown rows (and the scroll) until the new list is in.
-  const { value, latest: rows, error, retry } = useRead<WatcherRow[]>(readWatchers, `list-${attempt}`)
+  const { value, latest: rows, error } = useOwnedValue<WatcherRow[]>(readWatchers, `list-${attempt}`, () => 'cannot load watchers.', { land: home })
   useEffect(() => { if (value || error) returnTo()?.focus() }, [value, error])
   const shown = rows?.filter((row) => (!source || row.filter.source === source)
     && (!kind || !row.filter.kinds.length || row.filter.kinds.includes(kind)))
@@ -408,7 +412,7 @@ function WatcherList({ source, kind, attempt, returnTo, home }: {
     {scope && <p className="m-0 flex flex-wrap items-center gap-x-3 px-gutter py-2 font-mono text-xs text-muted">
       <span className="wrap-anywhere">watchers for {scope}</span>
       <Link to={panel()} replace className={`${linkButton} ghost`} onClick={() => requestAnimationFrame(home)}>show all</Link></p>}
-    {error ? <ReadFailed text="cannot load watchers." retry={() => { home(); retry() }} />
+    {error ? null
       : !shown ? <StateMessage message="loading watchers…" />
       : !shown.length ? <StateMessage message={scope ? `no watcher reads ${scope} yet.` : 'no watchers yet. create one, or ask the agent to watch something.'} />
       : <ol className="m-0 list-none p-0">{shown.map((row) => <li key={row.id} className="odd:bg-stripe">

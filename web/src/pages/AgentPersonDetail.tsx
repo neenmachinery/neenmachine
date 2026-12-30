@@ -22,7 +22,7 @@ import {
   personalErrorText,
   sourceChannelLabel,
 } from './agentPeopleLogic'
-import { ReadFailed } from './agentOutage'
+import { useOwnedRead } from './agentOutage'
 import { CommitmentForm, type DeleteRecordTarget, peopleActionStyle, PersonForm } from './AgentPeopleForms'
 import {
   CommitmentRow,
@@ -39,11 +39,13 @@ import {
   type RowScope,
   sectionHeaderStyle,
   StaleBanner,
+  pageFailure,
+  moreFailure,
   type StatusFilter,
   StoreSeparationBar,
   useCompleteCommitment,
 } from './AgentPeopleShared'
-import { type PaginatedReadResult, usePaginatedRead } from './usePaginatedRead'
+import { type PaginatedReadResult, useOwnedPages } from './useOwnedPages'
 
 function PersonFactsCard({
   person,
@@ -155,7 +157,6 @@ function PersonCommitmentsSection({
 }) {
   const headingId = useId()
   const errorText = commitments.error ? personalErrorText(commitments.cause, 'cannot load commitments for this person.').text : ''
-  const moreError = commitments.moreState === 'failed' ? personalErrorText(commitments.moreCause, 'could not load more commitments.').text : ''
 
   return <section aria-labelledby={headingId} className="min-w-0">
     <div className={sectionHeaderStyle}>
@@ -178,10 +179,10 @@ function PersonCommitmentsSection({
     </div>
 
     {commitments.error && !commitments.shown
-      ? <ReadFailed text={errorText} retry={commitments.retry} />
+      ? null
       : !commitments.shown ? <StateMessage message="loading commitments…" />
       : <>
-        {commitments.staleError && <StaleBanner what="commitments" detail={errorText} onRetry={commitments.retry} />}
+        {commitments.staleError && <StaleBanner what="commitments" detail={errorText} />}
         {commitments.items.length === 0
           ? <StateMessage message={detailStatus === 'active'
             ? `no active commitments for ${personName}.`
@@ -211,7 +212,6 @@ function PersonCommitmentsSection({
           loadedCount={commitments.items.length}
           total={commitments.shown.total}
           moreState={commitments.moreState}
-          moreError={moreError}
           onLoadMore={() => void commitments.loadOlder()} />}
       </>}
   </section>
@@ -274,33 +274,37 @@ export function PersonDetail({
     return () => cancelAnimationFrame(frame)
   }, [personId, suppressHeadingFocus])
 
+  // The person's own read: a missing record cannot be read again; a refresh that failed keeps the shown record. Its
+  // retry reads only the person, never the commitments.
+  const personRead = useOwnedRead<PersonDetailData>(() => detailState.notFound
+    ? { text: 'this person record was not found. it may have been deleted.', retry: false }
+    : detailState.error && (detailState.person ? 'cannot refresh person record.' : detailState.error),
+  { land: () => { if (headingRef.current) focusLanding(headingRef.current) } })
+  const { run: runPerson, abort: stopPerson } = personRead
   useEffect(() => {
-    const ctrl = new AbortController()
     setDetailState((cur) => cur.id === personId
       ? { ...cur, loading: true, error: '', notFound: false }
       : { id: personId, person: null, loading: true, error: '', notFound: false })
-    void readPerson(personId, ctrl.signal).then(
-      (detail) => {
-        if (ctrl.signal.aborted) return
-        setDetailState({ id: personId, person: detail, loading: false, error: '', notFound: false })
-      },
-      (err) => {
-        if (ctrl.signal.aborted) return
+    void runPerson((signal) => readPerson(personId, signal), {
+      value: (detail) => setDetailState({ id: personId, person: detail, loading: false, error: '', notFound: false }),
+      error: (err) => {
         const info = personalErrorText(err, 'cannot load this person right now.')
         const missing = info.notFound || (err instanceof Error && 'code' in err && (err as { code?: string }).code === 'invalid_params')
         setDetailState((cur) => ({ ...cur, id: personId, loading: false, error: info.text, notFound: missing }))
       },
-    )
-    return () => ctrl.abort()
-  }, [personId, refreshTick])
+    })
+    return stopPerson
+  }, [personId, refreshTick, runPerson, stopPerson])
 
-  const commitments = usePaginatedRead({
+  const commitments = useOwnedPages({
     scope: `person-commitments:${personId}:${detailStatus}`,
     refreshKey: refreshTick,
     read: (offset, signal) => readCommitments({ person_id: personId, status: detailStatus, limit: PAGE_LIMIT, offset: offset ?? 0 }, signal),
     itemsOf: (page) => page.commitments,
     nextOf: (page) => page.next_offset,
     idOf: (row) => row.id,
+    describe: pageFailure('commitments', 'cannot load commitments for this person.'),
+    describeMore: moreFailure('could not load more commitments.'),
   })
 
   const hostToday = detailState.person?.today ?? commitments.shown?.today
@@ -381,13 +385,13 @@ export function PersonDetail({
     <StoreSeparationBar compact onOpenSavedGroup={onOpenSavedGroup} />
     {statusBanner}
 
-    {detailState.notFound ? <ReadFailed text="this person record was not found. it may have been deleted."><StateMessage
+    {detailState.notFound ? <StateMessage
       message="this person record was not found. it may have been deleted."
-      action={<Button className={peopleActionStyle} onClick={onBack}>back to people</Button>} /></ReadFailed>
-      : detailState.error && !person ? <ReadFailed text={detailState.error} retry={onRefresh} />
+      action={<Button className={peopleActionStyle} onClick={onBack}>back to people</Button>} />
+      : detailState.error && !person ? null
       : !person ? <StateMessage message="loading person record…" />
       : <>
-        {detailState.error && <StaleBanner what="person record" detail={detailState.error} onRetry={onRefresh} />}
+        {detailState.error && <StaleBanner what="person record" detail={detailState.error} />}
 
         <div className="grid min-w-0 gap-3 px-gutter py-3">
           <PersonFactsCard

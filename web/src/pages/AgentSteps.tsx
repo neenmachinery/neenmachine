@@ -4,14 +4,15 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { CodeBlock } from '../Markdown'
 import { Glyph, Icon } from '../ui'
-import { useReadFailure } from './agentOutage'
+import { useOwnedRead } from './agentOutage'
+import { readReasoning, readStep } from './agentMainApi'
 import { date } from '../Time'
 import type { Message, Reasoning, ReasoningDetail, Step as StepRow, StepDetail, Tool, ToolStatus } from './agentApi'
 import { disclosureId, type Disclosures } from './useTranscriptDisclosures'
 
 type Read<T> = (id: string, signal: AbortSignal) => Promise<T>
-// The steps endpoint, read as a tool call's detail or a reasoning block's full text.
-export type Readers = { step: Read<StepDetail>; reasoning: Read<ReasoningDetail> }
+// `read`: the transcript's steps can be read (the main thread's endpoint: a tool call's detail, a reasoning block's full
+// text); a legacy transcript cannot.
 // Fetched details: a step's by id and status (opening fetches once, and once more after a running step ends), a committed
 // reasoning block's full text by id. `shown`: a live block's full text as last shown, kept on screen when its row commits
 // until the read answers.
@@ -152,25 +153,21 @@ function StepBody({ tool, detail, failed }: { tool: Tool; detail?: StepDetail; f
   </div>
 }
 
-// A cached read: `read` runs once per key while it is given (the row is open), and again on retry after a failure. A
-// failure goes to the surface's alert (`what`), whose retry reads this key again.
-function useLoaded<T>(cache: Map<string, T>, key: string, id: string, what: string, read?: Read<T>) {
+// A cached owned read: `read` runs once per key while it is given (the row is open). A failure goes to the surface's
+// alert (`what`), whose retry reads this key again.
+function useOwnedDetail<T>(cache: Map<string, T>, key: string, id: string, what: string, read?: Read<T>) {
   const [, setLoaded] = useState(0)
-  const [failed, setFailed] = useState(false)
-  const [attempt, setAttempt] = useState(0)
+  const on = !!read && !cache.has(key)
+  const detail = useOwnedRead<T>(() => on && what)
+  const reader = useRef(read)
+  reader.current = read
+  const { run, abort } = detail
   useEffect(() => {
-    if (!read || cache.has(key)) return
-    const ctrl = new AbortController()
-    setFailed(false)
-    read(id, ctrl.signal).then((value) => {
-      cache.set(key, value)
-      setLoaded((n) => n + 1)
-    }, () => { if (!ctrl.signal.aborted) setFailed(true) })
-    return () => ctrl.abort()
-  }, [key, attempt, read, cache, id])
-  const shownFailed = failed && !!read && !cache.has(key)
-  useReadFailure(shownFailed && what, () => setAttempt((n) => n + 1))
-  return { value: cache.get(key), failed: shownFailed }
+    if (!on) return
+    void run((signal) => reader.current!(id, signal), { value: (value) => { cache.set(key, value); setLoaded((n) => n + 1) } })
+    return abort
+  }, [key, on, cache, id, run, abort])
+  return { value: cache.get(key), failed: on && detail.failed }
 }
 
 const cut = (text: string, max = 80) => text.length > max ? `${text.slice(0, max)}…` : text
@@ -219,10 +216,10 @@ function StepSummary({ tool, open = false, children }: { tool: Tool; open?: bool
   </>
 }
 
-function Step({ tool, read, cache, disclosures }: { tool: Tool; read?: Readers; cache: DetailCache; disclosures: Disclosures }) {
+function Step({ tool, read, cache, disclosures }: { tool: Tool; read?: boolean; cache: DetailCache; disclosures: Disclosures }) {
   const id = disclosureId.step(tool.call_id)
   const open = disclosures.isOpen(id)
-  const loaded = useLoaded(cache.steps, `${tool.call_id}:${tool.status}`, tool.call_id, 'cannot load step details.', open && tool.detail ? read?.step : undefined)
+  const loaded = useOwnedDetail(cache.steps, `${tool.call_id}:${tool.status}`, tool.call_id, 'cannot load step details.', open && tool.detail && read ? readStep : undefined)
   // When a running step ends, its running detail stays on screen until the final one arrives.
   const detail = loaded.value ?? cache.steps.get(`${tool.call_id}:running`)
   if (!read || !tool.detail) return <li className="agent-step relative box-border flex min-h-target-pointer items-start gap-[6px] px-[4px] py-[11px] pointer-coarse:min-h-target-coarse pointer-coarse:py-[13px]">
@@ -240,9 +237,9 @@ const reasoningBodyStyle = 'm-0 whitespace-pre-wrap wrap-anywhere text-xs text-m
 
 // The full text: a live block's own, an unclipped committed block's own, or a clipped committed block's read once it opens.
 // When a live block commits, its text stays until the read answers, so the region keeps its node and focus.
-function ReasoningBody({ reasoning, read, cache }: { reasoning: Reasoning; read?: Readers; cache: DetailCache }) {
-  const needsRead = !reasoning.live && reasoning.clipped && !!read?.reasoning
-  const loaded = useLoaded(cache.reasoning, reasoning.id, reasoning.id, 'cannot load the reasoning.', needsRead ? read?.reasoning : undefined)
+function ReasoningBody({ reasoning, read, cache }: { reasoning: Reasoning; read?: boolean; cache: DetailCache }) {
+  const needsRead = !reasoning.live && reasoning.clipped && !!read
+  const loaded = useOwnedDetail(cache.reasoning, reasoning.id, reasoning.id, 'cannot load the reasoning.', needsRead ? readReasoning : undefined)
   if (reasoning.live) cache.shown.set(reasoning.id, reasoning.text.trim())
   else if (loaded.value) cache.shown.delete(reasoning.id)
   const text = reasoning.live ? reasoning.text.trim()
@@ -259,7 +256,7 @@ function ReasoningBody({ reasoning, read, cache }: { reasoning: Reasoning; read?
 }
 
 function ReasoningStep({ reasoning, streaming, read, cache, disclosures }: {
-  reasoning: Reasoning; streaming: boolean; read?: Readers; cache: DetailCache; disclosures: Disclosures
+  reasoning: Reasoning; streaming: boolean; read?: boolean; cache: DetailCache; disclosures: Disclosures
 }) {
   const id = disclosureId.step(reasoning.id)
   const open = disclosures.isOpen(id)
@@ -328,7 +325,7 @@ function factLines({ at, host, replies }: TurnFacts) {
 // only `details`, or what is wrong (`N failed`, `stopped`), or, while the turn runs, what runs now and for how long.
 // `streaming`: the id of the reasoning block that streams now, if any.
 export function TurnDetails({ members, steps, facts, live, streaming, read, cache, disclosures }: {
-  members: string[]; steps: StepRow[]; facts: TurnFacts; live: boolean; streaming?: string; read?: Readers; cache: DetailCache
+  members: string[]; steps: StepRow[]; facts: TurnFacts; live: boolean; streaming?: string; read?: boolean; cache: DetailCache
   disclosures: Disclosures
 }) {
   const open = disclosures.groupOpen(members)

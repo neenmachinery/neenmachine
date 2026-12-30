@@ -1,35 +1,17 @@
 // Read-only legacy conversations (NM-248: web makes no new conversations; old ones stay readable).
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import { Ago } from '../Time'
 import { Button, StateMessage } from '../ui'
 import { useUrlParams } from '../urlParams'
-import { ReadFailed } from './agentOutage'
+import { useOwnedValue } from './agentOutage'
 import { plainPreview } from './agentApi'
 import { type LegacyRow, type LegacySnapshot, readHistory, readLegacy } from './agentMainApi'
 import { AgentTranscript } from './AgentTranscript'
 import { Link, useNavigate } from 'react-router'
 import { usePanelLanding } from './agentPanels'
 
-// `key` names what `read` loads: a new key reads again, a new function alone does not. `cause` is what the failed read
-// threw; `latest` is the last value of any key, for a view that keeps showing it while a new key reads.
-export function useRead<T>(read: (signal: AbortSignal) => Promise<T>, key: string) {
-  const [result, setResult] = useState<{ key: string; value?: T; error?: true; cause?: unknown }>()
-  const [latest, setLatest] = useState<T>()
-  const [attempt, setAttempt] = useState(0)
-  const reader = useRef(read)
-  reader.current = read
-  useEffect(() => {
-    const ctrl = new AbortController()
-    void reader.current(ctrl.signal).then((value) => { if (!ctrl.signal.aborted) { setResult({ key, value }); setLatest(value) } },
-      (cause) => { if (!ctrl.signal.aborted) setResult({ key, error: true, cause }) })
-    return () => ctrl.abort()
-  }, [key, attempt])
-  const current = result?.key === key ? result : undefined
-  return { value: current?.value, error: !!current?.error, cause: current?.cause, latest, retry: () => setAttempt((n) => n + 1) }
-}
-
 function Detail({ id, onBack }: { id: string; onBack: () => void }) {
-  const { value, error, retry } = useRead<LegacySnapshot>((signal) => readLegacy(id, signal), id)
+  const { value, error } = useOwnedValue<LegacySnapshot>((signal) => readLegacy(id, signal), id, () => 'cannot load this conversation.')
   const heading = useRef<HTMLHeadingElement>(null)
   usePanelLanding(() => heading.current?.focus({ preventScroll: true }))
   return <section className="flex min-h-0 flex-1 flex-col" aria-labelledby="legacy-detail-title">
@@ -41,14 +23,14 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
       </h3>
       <span className="ms-auto font-mono text-2xs text-muted">read-only</span>
     </div>
-    {error ? <ReadFailed text="cannot load this conversation." retry={retry} />
+    {error ? null
       : <AgentTranscript view={{ messages: value?.messages ?? [], live: [], running: false, loaded: !!value }}
         sending={false} />}
   </section>
 }
 
 export function AgentHistory({ onClose }: { onClose: () => void }) {
-  const { value: rows, error, retry } = useRead<LegacyRow[]>(readHistory, 'history')
+  const { value: rows, error } = useOwnedValue<LegacyRow[]>(readHistory, 'history', () => 'cannot load legacy history.')
   const params = useUrlParams()
   const open = params.get('history')
   const navigate = useNavigate()
@@ -69,7 +51,7 @@ export function AgentHistory({ onClose }: { onClose: () => void }) {
     </div>
     {open ? <Detail key={open} id={open} onBack={() => navigate('/agent?history', { replace: true })} />
       : <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-label="legacy conversations" tabIndex={0}>
-        {error ? <ReadFailed text="cannot load legacy history." retry={retry} />
+        {error ? null
           : !rows ? <StateMessage message="loading legacy history…" />
           : !rows.length ? <StateMessage message="no legacy conversations." />
           : <ol className="m-0 list-none p-0" ref={list}>{rows.map((row) => <li key={row.id} className="odd:bg-stripe">

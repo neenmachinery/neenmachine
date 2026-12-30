@@ -9,7 +9,7 @@ import { type Attachment, type Message, type Step } from './agentApi'
 import { AgentDetails } from './AgentDetails'
 import { hostEvent } from './hostEvent'
 import { groupTurns, type Turn } from './agentTurns'
-import { detailCache, type Readers, TurnDetails } from './AgentSteps'
+import { detailCache, TurnDetails } from './AgentSteps'
 import { useTranscriptDisclosures } from './useTranscriptDisclosures'
 // Image types every supported browser draws inline; any other file is a link.
 const inline = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
@@ -56,7 +56,7 @@ export type TranscriptView = {
   messages: Message[]; live: Step[]; partial?: { id: string; text: string }; running: boolean; loaded: boolean
 }
 
-export function AgentTranscript({ view, sending, read }: { view: TranscriptView; sending: boolean; read?: Readers }) {
+export function AgentTranscript({ view, sending, read }: { view: TranscriptView; sending: boolean; read?: boolean }) {
   const { messages, live, partial, running, loaded } = view
   const [cache] = useState(detailCache)
   const { rows, last } = groupTurns(messages, live, partial && { ...partial, role: 'assistant', state: null, tool: null, delivery_id: null })

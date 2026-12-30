@@ -3,7 +3,7 @@ import { Dialog } from '../Dialog'
 import { Button, Facts, Glyph, Icon, Meter, StatusBadge } from '../ui'
 import { type Account, type Accounts, AgentRefusal, changeAccount, type EngineDetails, holdAccounts, readEngine } from './agentApi'
 import { useAgentLogin, AgentLogin } from './AgentLogin'
-import { SurfaceAlert, useReadFailure, useRefusal } from './agentOutage'
+import { SurfaceAlert, useOwnedRead, useOwnedWrite } from './agentOutage'
 import type { MainThread } from './useMainThread'
 
 const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
@@ -55,52 +55,56 @@ function Usage({ usage }: { usage: Account['usage'] }) {
 
 type Confirmation = { action: 'switch' | 'logout'; account: Account }
 
+const faultText = (cause: unknown) => cause instanceof AgentRefusal ? cause.message : 'change not confirmed. check the account list before trying again.'
+
 // Opened from the agent settings menu; focus goes back to `returnFocus` when it closes.
 export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
   thread: MainThread; open: boolean; onOpenChange: (open: boolean) => void; returnFocus: () => HTMLElement | null
 }) {
   const { conversationId: id } = thread
   const [accounts, setAccounts] = useState<Accounts>()
-  const [accountsError, setAccountsError] = useState(false)
   // Whether a sign-in callback can be pasted here, as last read: a failed accounts read keeps it for the pending
   // attempt, so its paste field stays (account writes stay off until the list is read again).
   const [canPaste, setCanPaste] = useState<boolean>()
   const [details, setDetails] = useState<Partial<EngineDetails>>()
-  const [attempt, retry] = useState(0)
-  const checkAccounts = () => retry((n) => n + 1)
   const engine = thread.kind === 'ready' && id ? 'ready' : 'unavailable'
   const [confirmation, confirm] = useState<Confirmation>()
   const [busy, setBusy] = useState(false)
-  const [fault, setFault] = useState('')
   const [notice, setNotice] = useState('')
   const writing = useRef(false)
   const safe = useRef<HTMLButtonElement>(null)
   const confirmationHeading = useId()
   const accountsHeading = useRef<HTMLHeadingElement>(null)
-  const login = useAgentLogin(open, checkAccounts)
-  // A failed read goes to the dialog's one alert: with a failed sign-in status read it is one line and one retry for both.
-  useReadFailure(open && accountsError && `cannot read accounts${engine === 'ready' ? '' : ': the agent engine is unavailable'}.`, checkAccounts)
-  useRefusal(open && fault)
-  const faultId = useId()
-  // Set before the read below runs: effects run in order.
-  const accountsRead = useRef<ReturnType<typeof holdAccounts>>(undefined)
+  // The accounts list and the engine details are two reads: each has its own failure on the dialog's one alert and its
+  // own retry, which reads only that one again.
+  const accountsRead = useOwnedRead<Accounts>(() => open && `cannot read accounts${engine === 'ready' ? '' : ': the agent engine is unavailable'}.`)
+  const engineRead = useOwnedRead<{ details?: Partial<EngineDetails> }>(() => open && 'cannot read the engine diagnostics.')
+  const changing = useOwnedWrite((cause) => open && faultText(cause))
+  const fault = changing.failed ? faultText(changing.cause) : ''
+  // Set before the reads below run: effects run in order.
+  const hold = useRef<ReturnType<typeof holdAccounts>>(undefined)
   useEffect(() => {
-    const hold = holdAccounts()
-    accountsRead.current = hold
+    const claim = holdAccounts()
+    hold.current = claim
     return () => {
-      hold.release()
-      accountsRead.current = undefined
+      claim.release()
+      hold.current = undefined
     }
   }, [])
+  const { run: runAccounts, abort: stopAccounts } = accountsRead
+  const { run: runEngine, abort: stopEngine } = engineRead
+  const readList = () => void runAccounts((signal) => hold.current!.read(id ?? null, signal), {
+    value: (value) => { setAccounts(value); setCanPaste(value.login_callback === true) }, error: () => setAccounts(undefined) })
+  const readDetails = () => void runEngine(readEngine, { value: ({ details }) => setDetails(details) })
+  // Sign-in and account changes alter both what the list and the diagnostics say: read both again.
+  const refresh = () => { readList(); readDetails() }
+  const login = useAgentLogin(open, refresh)
+  const faultId = useId()
   useEffect(() => {
     if (!open) return
-    const ctrl = new AbortController()
-    void accountsRead.current!.read(id ?? null, ctrl.signal).then((value) => {
-      if (!ctrl.signal.aborted) { setAccounts(value); setCanPaste(value.login_callback === true); setAccountsError(false) }
-    }, () => { if (!ctrl.signal.aborted) { setAccounts(undefined); setAccountsError(true) } })
-    if (open) void readEngine(ctrl.signal).then(({ details }) => { if (!ctrl.signal.aborted) setDetails(details) }, () => {})
-    return () => ctrl.abort()
-  }, [open, id, attempt])
+    refresh()
+    return () => { stopAccounts(); stopEngine() }
+  }, [open, id])
   const current = id && accounts?.resident_conversation_id === id ? accounts.accounts.find((account) => account.current) : undefined
   const locked = !id || engine !== 'ready' || !!thread.active || !!thread.delivery.outgoing
   useLayoutEffect(() => { if (confirmation) safe.current?.focus() }, [confirmation])
@@ -113,16 +117,14 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
     if (locked || writing.current) return
     writing.current = true
     setBusy(true)
-    setFault('')
     setNotice('')
     try {
-      const result = await changeAccount(action, confirmation?.account.id)
+      const result = await changing.run(() => changeAccount(action, confirmation?.account.id))
       setAccounts((old) => old && { ...old, accounts: result.accounts })
       if (confirmation) back()
       setNotice(action === 'switch' ? 'account switched. send again when ready.' : action === 'logout' ? 'account removed locally.' : 'usage checked.')
-    } catch (cause) {
-      setFault(cause instanceof AgentRefusal ? cause.message : 'change not confirmed. check the account list before trying again.')
-    } finally { checkAccounts(); writing.current = false; setBusy(false) }
+    } catch { /* the write's own outcome, at the control and on the dialog's alert */ }
+    finally { refresh(); writing.current = false; setBusy(false) }
   }
 
   const summary = current ?? accounts?.accounts.find((account) => account.default)
@@ -130,7 +132,7 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
   return <>
     <Dialog open={open} onOpenChange={(next) => {
       onOpenChange(next)
-      if (!next) { confirm(undefined); setFault(''); setNotice('') }
+      if (!next) { confirm(undefined); changing.clear(); setNotice('') }
     }} title="accounts and limits" className="agent-settings [box-shadow:none] [&>.dialog-title]:pe-[48px] [&>.dialog-title]:text-(length:--text-lg) [&>.dialog-title]:capitalize" initialFocus="title"
       finalFocus={() => { const target = returnFocus(); return target?.getClientRects().length ? target : false }}
       closeLabel="Close" closeIcon={<Icon name="close" />} busy={busy || login.busy}>
@@ -140,7 +142,7 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
         <section className="border-t border-line-soft py-[12px] [&_p]:my-[6px]">
           <div className="flex items-baseline justify-between gap-[8px]"><h3 className="mx-0 mt-0 mb-[6px] text-(length:--text-xs)" ref={accountsHeading} tabIndex={-1}>accounts</h3>{!!accounts?.accounts.length && <Button disabled={locked || !!confirmation} busy={busy && !confirmation} aria-describedby={fault ? faultId : undefined} onClick={() => void change('usage/refresh')}>refresh usage</Button>}</div>
           {/* A failed read is the dialog's alert with one read-only retry: no sign-in or refresh until the list is known. */}
-          {accountsError ? null
+          {accountsRead.failed ? null
             : !accounts ? <p role="status">loading accounts…</p> : !accounts.accounts.length && <p>no accounts. sign in below.</p>}
           {locked && !!accounts?.accounts.length && <p className="text-2xs/normal text-muted">wait for the main thread to be idle to switch, remove, or refresh accounts.</p>}
           {accounts?.accounts.map((account) => {

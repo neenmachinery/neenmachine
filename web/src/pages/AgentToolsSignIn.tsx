@@ -3,7 +3,8 @@
 // redirect to the engine's loopback address fails, so the operator pastes the address the browser shows.
 import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
 import { Button, Input } from '../ui'
-import { PendingStatusLine, usePendingStatus } from './usePendingStatus'
+import { PendingStatusLine, useOwnedStatus } from './usePendingStatus'
+import { useOwnedRead } from './agentOutage'
 import { cancelMcpSignIn, MainRefusal, type McpSignIn, type McpSignInState, readMcpSignIn, startMcpSignIn, submitMcpSignIn } from './agentMainApi'
 
 export type SignInAttempt = { name: string; state: McpSignInState; submitted?: boolean; provider?: string; closed?: true }
@@ -31,19 +32,18 @@ export function useMcpSignIn(refresh: () => void) {
   const writing = useRef(false)
   const polled = live(attempt?.state) ? attempt!.name : undefined
 
-  // A sign-in started in another tab, or before a reload, is shown on its row so it can be finished or cancelled.
+  // A sign-in started in another tab, or before a reload, is shown on its row so it can be finished or cancelled. A
+  // failed lookup says nothing: no attempt is known, and every row can start one.
+  const { run: discover, abort: stopDiscovery } = useOwnedRead<McpSignIn>(() => false)
   useEffect(() => {
-    const ctrl = new AbortController()
-    void readMcpSignIn(ctrl.signal).then((found) => {
-      if (!ctrl.signal.aborted && found.name && live(found.state)) {
-        setAttempt((current) => current ?? { name: found.name!, state: found.state, submitted: found.submitted })
-      }
-    }, () => undefined)
-    return () => ctrl.abort()
-  }, [])
+    void discover(readMcpSignIn, { value: (found) => {
+      if (found.name && live(found.state)) setAttempt((current) => current ?? { name: found.name!, state: found.state, submitted: found.submitted })
+    } })
+    return stopDiscovery
+  }, [discover, stopDiscovery])
 
   // A new state makes any earlier error stale, so the poll clears it whenever the attempt moves.
-  const status = usePendingStatus(polled, busy, (_, signal) => readMcpSignIn(signal), (found, name) => {
+  const status = useOwnedStatus(polled, busy, (_, signal) => readMcpSignIn(signal), (found, name) => {
     if (found.name !== name || !live(found.state)) {
       setError('')
       set({ name, state: found.name === name ? found.state : 'ended' })
@@ -56,25 +56,21 @@ export function useMcpSignIn(refresh: () => void) {
       return { ...current, state: found.state, submitted: found.submitted }
     })
     return true
-  })
+  }, { outage: () => 'cannot check this sign-in: the agent engine is unavailable.',
+    answered: (cause) => cause instanceof MainRefusal && cause.status < 500 })
 
-  // A failed write on a still pending attempt joins the attempt's one status line; otherwise it is the panel's error. A
-  // paste the server refused is answered inside `callback`: its reason at the field, announced by the line.
-  async function run(action: () => Promise<void>, failure: string) {
+  // One write at a time. `send` runs it through the attempt's status (`status.write`): a failure on a still pending
+  // attempt joins the attempt's one status line (the server's reason when it answered); otherwise it is the panel's
+  // error. A paste the server refused is answered inside `callback`: its reason at the field, announced by the line.
+  async function run(failure: string, send: (pending: () => string | undefined, text: (cause: unknown) => string) => Promise<unknown>) {
     if (writing.current) return
     writing.current = true
     setBusy(true)
     setError('')
-    status.refuse()
-    // A write the engine answered means it is reachable again: polling resumes.
-    try { await action(); status.retry() }
-    catch (cause) {
-      const answered = cause instanceof MainRefusal && cause.status < 500
-      if (answered) status.retry()
-      const text = answered ? cause.message : failure
-      const now = current.current
-      if (now?.state === 'pending') status.unconfirm(now.name, text)
-      else setError(cause instanceof MainRefusal ? cause.message : failure)
+    try {
+      const cause = await send(() => current.current?.state === 'pending' ? current.current.name : undefined,
+        (cause) => cause instanceof MainRefusal && cause.status < 500 ? cause.message : failure)
+      if (cause) setError(cause instanceof MainRefusal ? cause.message : failure)
     }
     finally { writing.current = false; setBusy(false) }
   }
@@ -86,7 +82,7 @@ export function useMcpSignIn(refresh: () => void) {
     opened.opener = null
     try { opened.document.title = 'sign-in'; opened.document.body.textContent = 'opening sign-in…' } catch { /* not ours to write */ }
     set({ name, state: 'starting' })
-    void run(async () => {
+    void run('could not open sign-in. reload the list and try again.', (attemptOf, text) => status.write(async () => {
       try {
         const { provider, authorization_url } = await startMcpSignIn(revision, name)
         const url = new URL(authorization_url)
@@ -109,7 +105,7 @@ export function useMcpSignIn(refresh: () => void) {
         }
         throw cause
       }
-    }, 'could not open sign-in. reload the list and try again.')
+    }, attemptOf, text))
   }
 
   function callback(event: FormEvent<HTMLFormElement>) {
@@ -119,7 +115,7 @@ export function useMcpSignIn(refresh: () => void) {
     field.value = ''
     const name = attempt?.state === 'pending' ? attempt.name : undefined
     if (!name || !value) return
-    void run(async () => {
+    void run('address not confirmed.', (attemptOf, text) => status.write(async () => {
       try {
         const found = await submitMcpSignIn(name, value)
         setAttempt((current) => current && { ...current, submitted: found.submitted })
@@ -131,13 +127,13 @@ export function useMcpSignIn(refresh: () => void) {
         if (!(cause instanceof MainRefusal) || cause.status >= 500) throw cause
         status.refuse(name, cause.code === 'invalid' ? invalid : cause.message)
       }
-    }, 'address not confirmed.')
+    }, attemptOf, text))
   }
 
   function cancel() {
     const name = attempt?.state === 'pending' ? attempt.name : undefined
     if (!name) return
-    void run(async () => {
+    void run('cancel not confirmed.', (attemptOf, text) => status.write(async () => {
       try {
         const { state } = await cancelMcpSignIn(name)
         set({ name, state })
@@ -146,7 +142,7 @@ export function useMcpSignIn(refresh: () => void) {
         if (cause instanceof MainRefusal && cause.code === 'sign_in_not_pending') { set({ name, state: 'ended' }); return }
         throw cause
       }
-    }, 'cancel not confirmed.')
+    }, attemptOf, text))
   }
 
   // Any other write on the row makes its old sign-in result stale.
@@ -194,8 +190,7 @@ export function SignInPanel({ signIn }: { signIn: SignIn }) {
       : <p role="status" className="m-0 wrap-anywhere">{provider
         ? <>sign in at <strong className="font-normal">{provider}</strong>. expires in about 5 minutes.</>
         : 'sign-in is pending. it expires about 5 minutes after it started.'}</p>)}
-    {state === 'pending' && <PendingStatusLine status={status} outage="cannot check this sign-in: the agent engine is unavailable."
-      refused="the sign-in address was refused." />}
+    {state === 'pending' && <PendingStatusLine status={status} refused="the sign-in address was refused." />}
     {state === 'pending' && <form className="grid min-w-0 gap-[6px]" autoComplete="off" onSubmit={callback}>
       {!submitted && <label className="w-full">after you sign in, paste the full address from the browser’s address bar, even if the page did not load.
         <Input ref={paste} className="mt-[4px] w-full bg-canvas!" aria-label="sign-in address" type={shown ? 'text' : 'password'} inputMode="url"

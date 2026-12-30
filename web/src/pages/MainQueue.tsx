@@ -2,7 +2,7 @@
 import { useRef } from 'react'
 import { Button, focusLanding, Icon, Note, StatusBadge } from '../ui'
 import type { QueueItem } from './agentMainApi'
-import { useRefusal } from './agentOutage'
+import { useShown } from './agentOutage'
 import { hostLine } from './hostEvent'
 import type { MainThread } from './useMainThread'
 
@@ -48,7 +48,7 @@ function Row({ item, thread, act }: { item: QueueItem; thread: MainThread; act: 
 // `hideHeading`: the phone summary row already names the queue counts; omit the duplicate heading.
 export function MainQueue({ thread, collapsed, hideHeading, fallback }: { thread: MainThread; collapsed: boolean; hideHeading?: boolean; fallback: () => HTMLElement | null }) {
   const { active, queue, stoppedFromWeb, queueError } = thread
-  useRefusal(queueError)
+  useShown(thread.queueProblem)
   const waiting = queue.filter((item) => item.event_id !== active?.event_id)
   const section = useRef<HTMLElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)

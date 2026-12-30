@@ -1,11 +1,10 @@
 // NM-260 E2: read-only view of the hosted agent's relay inbox items and open attention items.
 // Origin and authority labels come from zeta serve and are shown as data; message bodies are rendered as plain text.
-import { ReadFailed } from './agentOutage'
+import { type Failure, useOwnedValue } from './agentOutage'
 import { type ReactNode, useId, useRef, useState } from 'react'
 import { Ago } from '../Time'
 import { Button, StateMessage, StatusBadge } from '../ui'
 import { AgentDetails } from './AgentDetails'
-import { useRead } from './AgentHistory'
 import {
   type InboxAuthority, type InboxStatus, MainRefusal, readRequestInboxDetail, readRequests,
   type RequestAttentionItem, type RequestInboxDetail, type RequestInboxItem, type RequestsOverview,
@@ -21,17 +20,20 @@ const statusTone: Record<InboxStatus, 'warn' | 'neutral' | 'good'> = { new: 'war
 const authorityLabel = (authority: InboxAuthority) =>
   authority === 'trusted_assignment' ? 'authority: trusted assignment' : 'authority: information'
 
-function ReadFailure({ error, what, retry, focus }: { error: unknown; what: string; retry: () => void; focus: () => void }) {
-  const unsupported = code(error) === 'requests_unsupported'
-  // Unsupported: reading again cannot help, so no retry; the message stays where the content goes.
+// Unsupported: reading again cannot help, so no retry; the message also stays where the content goes.
+const unsupportedRead = (error: unknown) => code(error) === 'requests_unsupported'
+const describe = (what: string) => (error: unknown): Failure => {
   const text = failure(error, `cannot load ${what}.`)
-  return unsupported ? <ReadFailed text={text}><StateMessage message={text} /></ReadFailed>
-    : <ReadFailed text={text} retry={() => { focus(); retry() }} />
+  return unsupportedRead(error) ? { text, retry: false } : text
+}
+function ReadFailure({ error, what }: { error: unknown; what: string }) {
+  return unsupportedRead(error) ? <StateMessage message={failure(error, `cannot load ${what}.`)} /> : null
 }
 
 function InboxDetail({ id, focus }: { id: string; focus: () => void }) {
-  const { value, error, retry, cause } = useRead<RequestInboxDetail>((signal) => readRequestInboxDetail(id, signal), id)
-  if (error) return <ReadFailure error={cause} what="this message" retry={retry} focus={focus} />
+  const { value, error, cause } = useOwnedValue<RequestInboxDetail>((signal) => readRequestInboxDetail(id, signal), id,
+    describe('this message'), { land: focus })
+  if (error) return <ReadFailure error={cause} what="this message" />
   if (!value) return <p className="m-0 text-2xs text-muted">loading message…</p>
   return <div className="grid gap-1 border-s border-line-soft ps-3">
     <pre className="m-0 whitespace-pre-wrap bg-stripe p-2 font-mono text-xs/[18px] wrap-anywhere [font-variant-ligatures:none]">{value.body || '(empty message)'}</pre>
@@ -92,14 +94,15 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 export function AgentRequests({ onClose }: { onClose: () => void }) {
   const [attempt, setAttempt] = useState(0)
   const reread = () => setAttempt((n) => n + 1)
-  const { value, latest: overview, error, retry, cause } = useRead<RequestsOverview>(readRequests, `requests-${attempt}`)
   const heading = useRef<HTMLHeadingElement>(null)
   const home = () => heading.current?.focus({ preventScroll: true })
+  const { value, latest: overview, error, cause } = useOwnedValue<RequestsOverview>(readRequests, `requests-${attempt}`,
+    describe('requests'), { land: home })
   usePanelLanding(home)
   const unsupported = error && code(cause) === 'requests_unsupported'
   const total = overview ? overview.inbox.length + overview.attention.length : 0
   let body: ReactNode
-  if (error) body = <ReadFailure error={cause} what="requests" retry={retry} focus={home} />
+  if (error) body = <ReadFailure error={cause} what="requests" />
   else if (!overview) body = <StateMessage message="loading requests…" />
   else if (!total) body = <StateMessage message="no relay requests or open attention items." />
   // A group with no items is left out; the empty state above covers both.
