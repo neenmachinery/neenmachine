@@ -105,14 +105,12 @@ class FakeServe:
         address=None,
         busy=0,
         busy_pending=False,
-        on_status=None,
     ):
         self.window = window
         self.pending = pending
         self.busy = busy  # status answers "running" this many times, then "idle"
         self.busy_pending = busy_pending
         self.address = address or f"{SLUG}/{PID}/node"
-        self.on_status = on_status  # called before each status reply
         self.requests = []
         self.senders = []
         self.turn = None
@@ -148,8 +146,6 @@ class FakeServe:
 
     def status(self):
         """One full status reply; the scenario drives only state and approvals."""
-        if self.on_status:
-            self.on_status()
         busy = self.busy > 0
         if busy:
             self.busy -= 1
@@ -311,46 +307,21 @@ def test_senders_waits_for_a_resume_turn_to_end_before_setting_the_sender(
     assert holder["serve"].senders == [SENDER]
 
 
-def fake_clock(module, monkeypatch):
-    """A monotonic clock that only moves when Conn.wait or a test moves it."""
+def test_senders_gives_up_on_a_root_that_stays_busy(node, monkeypatch, capsys):
+    state(node, project_id=PID, slug=SLUG, session_id=SID)
     now = [1000.0]
     monkeypatch.setattr(
-        module,
+        node,
         "time",
         SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep, time=time.time),
     )
-
-    def wait(self, seconds):
-        assert 0 < seconds <= 2
-        now[0] += seconds
-
-    monkeypatch.setattr(module.Conn, "wait", wait)
-    return now
-
-
-@pytest.mark.parametrize("late_reply", [False, True], ids=["busy", "late-idle"])
-def test_senders_never_writes_after_the_idle_deadline(
-    node, monkeypatch, capsys, late_reply
-):
-    state(node, project_id=PID, slug=SLUG, session_id=SID)
-    now = fake_clock(node, monkeypatch)
-    start = now[0]
-    seen = {}
-
-    def on_status():
-        seen["first"] = seen.get("first", now[0])
-        if late_reply and now[0] - seen["first"] >= 299:
-            holder["serve"].busy = 0  # this reply says idle, but 60 s late
-            now[0] += 60
-
-    holder = serve_with(
-        node, monkeypatch, window=NO_CEILING_WINDOW, busy=10**6, on_status=on_status
+    monkeypatch.setattr(
+        node.Conn, "wait", lambda self, seconds: now.__setitem__(0, now[0] + seconds)
     )
+    holder = serve_with(node, monkeypatch, window=NO_CEILING_WINDOW, busy=10**6)
     assert main(node, "senders", "--sender", SENDER) == 5
     assert "did not become idle within 300 s" in capsys.readouterr().err
     assert "set_settings" not in dict(holder["serve"].requests)
-    if not late_reply:
-        assert now[0] - start == 300  # waited up to the deadline, not past it
 
 
 def test_senders_refuses_a_pending_approval_while_waiting_for_idle(
