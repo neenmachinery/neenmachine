@@ -19,7 +19,7 @@ from nm_svc_media.config import (
     MediaConfig,
     load_config,
 )
-from nm_svc_media.mount import BootVolumeFacts, MountGuard
+from nm_svc_media.mount import BootVolumeFacts, MountCheckResult, MountGuard
 
 TEST_UUID = "11111111-2222-4333-8444-555555555555"
 RESERVE = 1_000_000
@@ -89,3 +89,20 @@ def make_env(tmp: Path, *, init: bool = True) -> Env:
         storage.initialize(db)
         assert env.guard().init_layout().ok
     return env
+
+
+def make_app(env: Env, reconcile_lock, owner):
+    """The real media app on the scratch volume (no scheduler)."""
+    from nm_svc_media.app import create_app
+    from nm_svc_media.jellyfin import JellyfinProbeResult
+
+    return create_app(
+        config_loader=lambda: env.cfg,
+        mount_checker=lambda _c: MountCheckResult(ok=True, layout_verified=True),
+        jellyfin_prober=lambda _c: JellyfinProbeResult(state="reachable"),
+        database=env.db,
+        enable_scheduler=False,
+        mount_guard_factory=env.guard,
+        reconcile_lock=reconcile_lock,
+        upload_owner=owner,
+    )
