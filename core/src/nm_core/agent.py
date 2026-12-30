@@ -41,7 +41,6 @@ def zeta_environment(data):
     git_config = (
         ("credential.helper", ""),
         ("credential.helper", f"!{shlex.quote(str(helper))}"),
-        ("credential.useHttpPath", "true"),
         ("protocol.ssh.allow", "never"),
     )
     return {
@@ -160,7 +159,7 @@ CODE_FLOW_FEATURES = (
 CODE_AGENT_PROFILES = ("agents/nm-code-worker.md", "agents/nm-code-reviewer.md")
 
 
-# The one repository the hosted GitHub token may push to.
+# The repository the approved code flow targets.
 CODE_REPO = "neenmachinery/neenmachine"
 
 
