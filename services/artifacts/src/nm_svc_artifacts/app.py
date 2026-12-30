@@ -2,9 +2,16 @@ import json
 import logging
 import os
 import re
-from asyncio import CancelledError, create_task, gather, get_running_loop, to_thread
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, asynccontextmanager, closing, contextmanager, suppress
+from asyncio import CancelledError, create_task, get_running_loop, shield, to_thread
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import (
+    AsyncExitStack,
+    ExitStack,
+    asynccontextmanager,
+    closing,
+    contextmanager,
+    suppress,
+)
 from functools import partial
 from pathlib import Path
 from threading import Event
@@ -95,31 +102,23 @@ def open_publisher(root: Path):
         yield publisher
 
 
-@asynccontextmanager
-async def background_recovery(storage: Storage, run_storage):
-    stop = Event()
-    scanner = ThreadPoolExecutor(max_workers=1)
+def _log_recovery_failure(job: Future):
+    if (error := job.exception()) is not None:
+        _LOG.error("Artifact blob recovery failed", exc_info=error)
 
-    async def recover():
-        try:
-            scan = await get_running_loop().run_in_executor(
-                scanner, storage.scan_recovery, stop
-            )
-            if not stop.is_set():
-                await run_storage(storage.recover, scan, stop)
-        except Exception:  # noqa: BLE001 - maintenance failure must not stop serving
-            _LOG.exception("Artifact blob recovery failed")
 
-    task = create_task(recover())
+def _scan_and_queue_recovery(
+    storage: Storage, executor: ThreadPoolExecutor, stop: Event
+):
     try:
-        yield
-    finally:
-        # Cancelling recovery does not stop a running scan. Lifespan owns the join.
-        stop.set()
-        try:
-            await gather(task, return_exceptions=True)
-        finally:
-            await to_thread(scanner.shutdown)
+        scan = storage.scan_recovery(stop)
+    except Exception:  # noqa: BLE001 - maintenance failure must not stop serving
+        _LOG.exception("Artifact blob recovery scan failed")
+        scan = None
+    if not stop.is_set():
+        executor.submit(storage.recover, scan, stop).add_done_callback(
+            _log_recovery_failure
+        )
 
 
 @asynccontextmanager
@@ -131,23 +130,40 @@ async def lifespan(app: FastAPI):
     if max_bytes < 0:
         raise ValueError("NM_ARTIFACTS_MAX_BYTES must be nonnegative")
     origins = pages_origins(os.getenv("NM_PAGES_ORIGIN", ""))
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        app.state.storage_executor = executor
-        run = app.state.run_storage = partial(
-            get_running_loop().run_in_executor, executor
-        )
-        stack = ExitStack()
-        try:
-            publisher = await run(stack.enter_context, open_publisher(root))
-            app.state.publisher = publisher
-            app.state.storage = publisher.storage
-            app.state.pages_origin, app.state.app_origin = origins
-            app.state.max_bytes = max_bytes
-            # Jobs use the storage worker, so the scheduler stops before it closes.
-            async with scheduled(manifest), background_recovery(publisher.storage, run):
-                yield
-        finally:
-            await run(stack.close)
+    executor = ThreadPoolExecutor(max_workers=1)
+    app.state.storage_executor = executor
+    run = app.state.run_storage = partial(get_running_loop().run_in_executor, executor)
+    stack = ExitStack()
+    cleanup = AsyncExitStack()
+    cleanup.push_async_callback(to_thread, executor.shutdown, wait=True)
+    cleanup.push_async_callback(run, stack.close)
+    stop = Event()
+    try:
+        publisher = await run(stack.enter_context, open_publisher(root))
+        app.state.publisher = publisher
+        app.state.storage = publisher.storage
+        app.state.pages_origin, app.state.app_origin = origins
+        app.state.max_bytes = max_bytes
+        await cleanup.enter_async_context(scheduled(manifest))
+        scanner = ThreadPoolExecutor(max_workers=1)
+        cleanup.push_async_callback(to_thread, scanner.shutdown, wait=True)
+        scanner.submit(_scan_and_queue_recovery, publisher.storage, executor, stop)
+        yield
+    finally:
+        # Join the scanner and scheduler before queuing close. The storage worker
+        # finishes any queued recovery job before closing its own connection.
+        stop.set()
+        teardown = create_task(cleanup.aclose())
+        cancelled = None
+        while not teardown.done():
+            try:
+                await shield(teardown)
+            except CancelledError as exc:
+                # Repeated cancellation must not abandon teardown, either.
+                cancelled = exc
+        teardown.result()
+        if cancelled is not None:
+            raise cancelled
 
 
 api = FastAPI(lifespan=lifespan, openapi_url=None)

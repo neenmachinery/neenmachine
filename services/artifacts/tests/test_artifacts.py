@@ -2,11 +2,11 @@ import asyncio
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
-from threading import Barrier, Event
+from threading import Barrier, Event, get_ident
 from zipfile import ZipFile
 
 import nm_svc_artifacts.app as artifacts_app
@@ -399,6 +399,49 @@ def test_recovery_queues_behind_uncommitted_upload(blob_root, monkeypatch):
         assert response.content == b"pending"
 
 
+def test_recovery_reports_missing_blob_after_failed_repair(
+    blob_root, monkeypatch, caplog
+):
+    with TestClient(app) as client:
+        original = upload(client, "original.txt", b"missing")
+    digest = original["sha256"]
+    blob = blob_root / digest[:2] / digest
+    blob.unlink()
+    installed, scanned = Event(), Event()
+    scan_blobs = storage._scan_blobs
+    sync_dir = storage._sync_dir
+    recovered = watch_recovery(monkeypatch)
+
+    def scan_during_repair(*args):
+        assert installed.wait(10)
+        scan = scan_blobs(*args)
+        assert digest in scan[0]
+        scanned.set()
+        return scan
+
+    def fail_repair(path):
+        if path == blob.parent:
+            installed.set()
+            assert scanned.wait(10)
+            raise OSError("repair directory sync failed")
+        sync_dir(path)
+
+    monkeypatch.setattr(storage, "_scan_blobs", scan_during_repair)
+    monkeypatch.setattr(storage, "_sync_dir", fail_repair)
+    with TestClient(app) as client:
+        try:
+            with pytest.raises(OSError, match="repair directory sync failed"):
+                upload(client, "repair.txt", b"missing")
+            assert recovered.wait(5)
+            assert not blob.exists()
+            assert client.get(f"{_FILES}/{original['id']}").json() == original
+            message = f"Missing blob {digest} for artifact {original['id']}"
+            assert message in caplog.messages
+        finally:
+            installed.set()
+            scanned.set()
+
+
 def test_shutdown_stops_recovery_before_cleanup(blob_root, monkeypatch, caplog):
     blob_root.mkdir(parents=True)
     abandoned = blob_root / ".upload-abcdefgh"
@@ -422,51 +465,75 @@ def test_shutdown_stops_recovery_before_cleanup(blob_root, monkeypatch, caplog):
     assert not any(r.levelname == "ERROR" for r in caplog.records)
 
 
-def test_cancelling_recovery_during_scan_does_not_block_lifespan(
-    blob_root, monkeypatch
+def test_cancelling_lifespan_during_recovery_drains_storage_before_close(
+    blob_root, monkeypatch, caplog
 ):
     async def exercise():
         loop = asyncio.get_running_loop()
-        scanning, stopping = asyncio.Event(), asyncio.Event()
-        release, exited = Event(), Event()
-        tasks = []
+        retiring, close_queued, exiting = (asyncio.Event() for _ in range(3))
+        release, retired = Event(), Event()
+        order = []
+        recover = storage.Storage.recover
+        submit = ThreadPoolExecutor.submit
 
-        def capture_task(coro):
-            task = asyncio.create_task(coro)
-            tasks.append(task)
-            return task
+        def pause_recovery(store, scan, stop):
+            loop.call_soon_threadsafe(retiring.set)
+            try:
+                assert release.wait(10)
+                assert stop.is_set()
+                recover(store, scan, stop)
+                order.append(("recovery exited", get_ident()))
+            finally:
+                retired.set()
 
-        def pause_scan(_root, _prefix, stop):
-            loop.call_soon_threadsafe(scanning.set)
-            if stop.wait(5):
-                loop.call_soon_threadsafe(stopping.set)
-                release.wait(10)
-            exited.set()
+        def watch_submit(executor, fn, *args, **kwargs):
+            future = submit(executor, fn, *args, **kwargs)
+            if getattr(fn, "__func__", None) is ExitStack.close:
+                loop.call_soon_threadsafe(close_queued.set)
+            return future
 
-        monkeypatch.setattr(storage, "_scan_blobs", pause_scan)
-        monkeypatch.setattr(artifacts_app, "create_task", capture_task)
-        context = artifacts_app.lifespan(artifacts_app.api)
-        await context.__aenter__()
-        shutdown = None
+        @contextmanager
+        def watch_close(db):
+            order.append(("opened", get_ident()))
+            with closing(db):
+                yield db
+            order.append(("closed", get_ident()))
+
+        async def serve():
+            async with artifacts_app.lifespan(artifacts_app.api):
+                await asyncio.wait_for(exiting.wait(), 10)
+
+        monkeypatch.setattr(storage.Storage, "recover", pause_recovery)
+        monkeypatch.setattr(ThreadPoolExecutor, "submit", watch_submit)
+        monkeypatch.setattr(artifacts_app, "closing", watch_close)
+        task = asyncio.create_task(serve())
         try:
-            await asyncio.wait_for(scanning.wait(), 5)
-            (recovery,) = tasks
-            recovery.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(recovery, 10)
-            assert not exited.is_set(), "cancelling recovery joined the scanner"
-            shutdown = asyncio.create_task(context.__aexit__(None, None, None))
-            await asyncio.wait_for(stopping.wait(), 5)
-            assert not exited.is_set()
-            assert not shutdown.done()
+            await asyncio.wait_for(retiring.wait(), 5)
+            exiting.set()
+            task.cancel()
+            await asyncio.wait_for(close_queued.wait(), 5)
+            # Cancel again with close queued behind the gated recovery job.
+            task.cancel()
+            responsive = asyncio.Event()
+            loop.call_soon(responsive.set)
+            await asyncio.wait_for(responsive.wait(), 5)
+            assert not retired.is_set(), "cancellation blocked the loop on the worker"
+            assert not task.done(), "lifespan returned before storage closed"
         finally:
             release.set()
-            if shutdown is None:
-                shutdown = asyncio.create_task(context.__aexit__(None, None, None))
-            await asyncio.wait_for(shutdown, 10)
-        assert exited.is_set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 10)
+
+        worker = order[0][1]
+        assert worker != get_ident()
+        assert order == [
+            ("opened", worker),
+            ("recovery exited", worker),
+            ("closed", worker),
+        ]
 
     asyncio.run(exercise())
+    assert not any(r.levelname == "ERROR" for r in caplog.records)
 
 
 def create_folder(client, name, parent_id=None):

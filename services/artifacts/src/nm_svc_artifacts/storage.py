@@ -815,6 +815,7 @@ class Storage:
         self.root = root
         self._readers = Counter()
         self._retired = set()
+        self._recovery_rollbacks: set[str] | None = set()
         # Recovery can select only stages from a previous lifetime, even if the
         # clock changes or readdir sees a stage mid-upload.
         self._upload_prefix = f".upload-{uuid4().hex}-"
@@ -888,8 +889,10 @@ class Storage:
         """Filesystem only; run off the storage thread."""
         return _scan_blobs(self.root, self._upload_prefix, stop)
 
-    def recover(self, scan: _BlobScan, stop: Event):
-        if stop.is_set():
+    def recover(self, scan: _BlobScan | None, stop: Event):
+        rolled_back = self._recovery_rollbacks or set()
+        self._recovery_rollbacks = None
+        if scan is None or stop.is_set():
             return
         # Read after the walk. Publication installs bytes and commits their references
         # in one storage-worker call, so this pass cannot observe the gap between them.
@@ -898,7 +901,13 @@ class Storage:
             for row in self.db.execute("SELECT DISTINCT sha256 FROM blob_references")
         }
         physical, aliases, uploads = scan
-        self._report_missing_blobs(referenced - physical - aliases, stop)
+        # A scan hit can be transient if a repair was rolled back before this job.
+        candidates = (referenced - physical - aliases) | (
+            rolled_back & physical & referenced
+        )
+        missing = self._missing_blob_paths(candidates, stop)
+        if missing:
+            self._report_missing_blobs(missing, stop)
 
         for upload in uploads:
             if stop.is_set():
@@ -909,33 +918,35 @@ class Storage:
                 return
             self._retire_unreferenced(sha)
 
-    def _report_missing_blobs(self, candidates: set[str], stop: Event):
-        # An upload may have committed after we visited its shard. Only stat
-        # apparent misses, not references already accounted for by the scan.
+    def _missing_blob_paths(self, candidates: set[str], stop: Event) -> set[str]:
+        # A publication may have committed after we visited its shard. Only stat
+        # apparent misses and scan hits invalidated by a rollback.
         missing = set()
         for sha in candidates:
             if stop.is_set():
-                return
+                break
             if not self.blob_path(sha).is_file():
                 missing.add(sha)
-        if missing:
-            for row in self.db.execute("SELECT id, sha256 FROM files"):
-                if stop.is_set():
-                    return
-                sha = row["sha256"]
-                if sha in missing:
-                    _LOG.error("Missing blob %s for artifact %s", sha, row["id"])
-            for row in self.db.execute(
-                "SELECT sha256, min(snapshot_id) AS snapshot_id FROM page_assets GROUP BY sha256"
-            ):
-                if stop.is_set():
-                    return
-                if row["sha256"] in missing:
-                    _LOG.error(
-                        "Missing blob %s for page snapshot %s",
-                        row["sha256"],
-                        row["snapshot_id"],
-                    )
+        return missing
+
+    def _report_missing_blobs(self, missing: set[str], stop: Event):
+        for row in self.db.execute("SELECT id, sha256 FROM files"):
+            if stop.is_set():
+                return
+            sha = row["sha256"]
+            if sha in missing:
+                _LOG.error("Missing blob %s for artifact %s", sha, row["id"])
+        for row in self.db.execute(
+            "SELECT sha256, min(snapshot_id) AS snapshot_id FROM page_assets GROUP BY sha256"
+        ):
+            if stop.is_set():
+                return
+            if row["sha256"] in missing:
+                _LOG.error(
+                    "Missing blob %s for page snapshot %s",
+                    row["sha256"],
+                    row["snapshot_id"],
+                )
 
     @contextmanager
     def stage(self):
@@ -997,6 +1008,8 @@ class Storage:
                     _sync_dir(self.root)
             except OSError:
                 path.unlink(missing_ok=True)
+                if self._recovery_rollbacks is not None:
+                    self._recovery_rollbacks.add(sha)
                 if new_shard:
                     path.parent.rmdir()
                 raise
