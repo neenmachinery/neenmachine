@@ -387,6 +387,23 @@ def test_service_agent_uses_repo_python_and_loopback(tmp_path):
     assert job["StandardErrorPath"] == str(logs / "hello-admin.err.log")
 
 
+def test_service_agent_gets_fixed_path_with_gh_not_exported_path(tmp_path):
+    # NM-300: without PATH launchd's default lacks Homebrew, so the agent's
+    # GET-only `gh` reads failed with cli_missing.
+    repo, logs, data = tmp_path / "repo", tmp_path / "logs", tmp_path / "data"
+    exported = {"PATH": "/operator/bin:/opt/homebrew/bin:/usr/bin", "NM_TZ": "UTC"}
+    job = plistlib.loads(
+        service_plist(
+            manifest("agent", "/agent", 8105), repo, logs, data, repo, exported
+        )
+    )
+    path = job["EnvironmentVariables"].get("PATH", "")
+    assert "/opt/homebrew/bin" in path.split(":"), "agent plist PATH lacks gh"
+    assert path != exported["PATH"]
+    assert "/operator/bin" not in path.split(":")
+    assert all(Path(entry).is_absolute() for entry in path.split(":"))
+
+
 def test_jobs_up_restarts_unchanged_running_service(tmp_path, monkeypatch):
     calls = []
 

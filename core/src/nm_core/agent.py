@@ -18,6 +18,10 @@ def socket_path(data):
 GITHUB_BIN = "bin"
 GITHUB_GH_CONFIG = "gh"
 GITHUB_GITCONFIG = "gitconfig"
+# The agent API service's fixed PATH: Homebrew first for the real `gh` its
+# GET-only reads use with the `.env` GH_TOKEN. Never the hosted `gh` wrapper
+# directory, and never the operator's exported PATH.
+SERVICE_PATH = "/opt/homebrew/bin:/usr/bin:/bin"
 # Inherited variables the engine launcher drops: launchd gives every job in
 # the GUI domain the operator's ssh-agent socket.
 ZETA_UNSET = ("SSH_AUTH_SOCK",)
