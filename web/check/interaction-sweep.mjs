@@ -76,7 +76,7 @@ const fixtures = [
     },
   },
   {
-    label: 'accounts', path: '/accounts', sentinel: (page) => page.getByRole('button', { name: 'disconnect', exact: true }),
+    label: 'accounts', path: '/accounts', sentinel: (page) => page.getByRole('button', { name: 'disconnect linear ux-workspace', exact: true }),
     responses: {
       '/accounts/api/connections': {
         key: 'ok',
