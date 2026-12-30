@@ -78,6 +78,19 @@ const ERRORS: Record<string, string> = {
 
 const message = (code: string) => ERRORS[code] ?? 'Upload failed'
 
+// What a failed create (first send or recovery by the same UUID) proves. `busy`: the
+// one slot is held, nothing admitted. `refused`: answered before anything was admitted
+// (validation, conflict), or kept as integrity evidence no abort can remove. `unknown`:
+// the intent may have committed (lost reply, timeout, any 5xx, or a gateway error after
+// forwarding), so the UUID is kept and settled before the row goes.
+type CreateOutcome = 'busy' | 'refused' | 'unknown'
+const createOutcome = (err: unknown): CreateOutcome => {
+  if (!(err instanceof UploadHttpError)) return 'unknown'
+  if (err.code === 'upload_busy') return 'busy'
+  if (err.status === 0 || err.status === 408 || err.status === 429 || err.status >= 500) return 'unknown'
+  return 'refused'
+}
+
 export function createUploadQueue(
   onComplete: (candidateId: string | null) => void,
   { api = { createUpload, readUpload, completeUpload, abortUpload, sendChunk }, sleep = realSleep }: { api?: UploadApi; sleep?: Sleep } = {},
@@ -102,16 +115,19 @@ export function createUploadQueue(
         const session = await api.createUpload(entry.clientId, entry.file)
         update(entry, { sessionId: session.id, committed: session.offset ?? 0, create: 'admitted' })
       } catch (err) {
-        if (err instanceof UploadHttpError) {
+        const outcome = createOutcome(err)
+        if (outcome === 'busy') {
           entry.create = 'refused'
-          if (err.code !== 'upload_busy') throw err
           // Another upload (maybe another tab) holds the one slot until it ends or expires.
           update(entry, { phase: 'waiting' })
-          await sleep((err.retryAfter ?? 5) * 1000, signal)
+          await sleep(((err as UploadHttpError).retryAfter ?? 5) * 1000, signal)
           update(entry, { phase: 'uploading' })
           continue
         }
-        entry.create = 'unknown'
+        entry.create = outcome
+        if (outcome === 'refused') throw err
+        // Unknown: the same UUID settles it. Out of room is shown, then retried on demand.
+        if (err instanceof UploadHttpError && err.code === 'space_reserve') throw err
         if (Date.now() > entry.createDeadline) throw new UploadHttpError(0, 'upload_not_found', '', null, null)
         await sleep(2000, signal)
       }
@@ -186,14 +202,19 @@ export function createUploadQueue(
 
   // Cancel settles server state before the row goes: learn a lost create by its UUID,
   // then abort the session. The row stays visible as `canceling` until then.
+  // An outcome that stays unknown for the whole create window is left to the server's
+  // idle expiry.
   const settleCancel = async (entry: Entry) => {
+    const until = Date.now() + CREATE_RETRY_MS
     for (;;) {
       if (!entry.sessionId && entry.create === 'unknown') {
         try {
           const session = await api.createUpload(entry.clientId, entry.file)
           update(entry, { sessionId: session.id, create: 'admitted' })
         } catch (err) {
-          if (err instanceof UploadHttpError) { entry.create = 'refused'; break }
+          const outcome = createOutcome(err)
+          if (outcome !== 'unknown') { entry.create = 'refused'; break }
+          if (Date.now() > until) break
           await sleep(CANCEL_RETRY_MS)
           continue
         }
