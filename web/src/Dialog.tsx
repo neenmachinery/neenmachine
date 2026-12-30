@@ -1,6 +1,6 @@
 import { Dialog as Base } from '@base-ui/react/dialog'
 import { type KeyboardEvent, type MouseEvent, type ReactNode, type SyntheticEvent, type RefObject, useRef, useState } from 'react'
-import { buttonStyle, iconButtonStyle } from './ui'
+import { buttonStyle, expandedTrigger, iconButtonStyle } from './ui'
 import { actsOnOnePress, isSecondPress } from './onePress'
 
 // WebKit does not focus buttons on pointer activation. Give Dialog the real opener.
@@ -91,9 +91,13 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
   if (open !== cycle.open) {
     if (open) {
       const active = document.activeElement
-      // A menu item goes away when its command opens the dialog. Let Base UI restore its trigger.
+      // A menu item goes away when its command opens the dialog. Let Base UI restore its trigger, and give a
+      // finalFocus that trigger as the opener: the expanded trigger outside every popup (still marked in this render).
       const popup = !!active?.closest('.choice-popup')
-      setCycle({ open, popup, opener: !popup && active instanceof HTMLElement && active !== document.body && active.isConnected ? active : null })
+      const opener = popup
+        ? [...document.querySelectorAll<HTMLElement>(expandedTrigger)].find(node => !node.closest('.choice-popup')) ?? null
+        : active instanceof HTMLElement && active !== document.body && active.isConnected ? active : null
+      setCycle({ open, popup, opener })
     } else setCycle({ ...cycle, open })
   }
   const restoreFocus = finalFocus || !cycle.popup ? () => {

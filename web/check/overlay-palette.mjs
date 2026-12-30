@@ -29,6 +29,11 @@ const fixtures = {
   '/agent/api/memory': { project_id: 'p_overlay', revision: '0'.repeat(64), profile: 'messaging', automatic: true,
     kinds: [{ key: 'people', name: 'People', description: 'People', entries: [memoryEntry] }], other: [] },
   '/agent/api/memory/entries/m1': { ...memoryEntry, body: 'overlay fact', truncated: false, sources: [], versions: [] },
+  '/media/api/library': { review: { items: [], next_after: null }, jellyfin_home_url: null, library: { next_after: null, items: [{ id: '4'.repeat(32),
+    title: 'Overlay movie', year: null, state: 'imported', issue: null, version: 1, can_remove: true, link_state: null, jellyfin_url: null,
+    file_count: 1, total_bytes: 1, folder: null, imported_at: now, files: [], files_truncated: false, delivery_problems: [] }] } },
+  '/media/api/status': { root: { readiness: 'ready', reason: null }, capacity: { state: 'ready', free_bytes: 1e12, reserve_bytes: 1 },
+    jellyfin: { state: 'reachable', web_url_state: 'configured' } },
   '/api/services': { checked_at: now, revision: 'fixture', error: null, storage: null, services: [] },
   '/activity/api/sources': {
     sources: [{ name: 'github', status: 'failed', last_polled_at: now, last_success_at: null, error: 'fixture failure' },
@@ -105,7 +110,9 @@ const overlays = [
   { kind: 'FilterDisclosure popover', rule: 'palette', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.getByRole('dialog', { name: 'filter tickets' }), desktop: true, check: checkFilter },
   { kind: 'Popover (new folder)', rule: 'palette', path: '/artifacts', opener: button('new folder'), overlay: (page) => page.getByRole('dialog', { name: 'new folder' }) },
   { kind: 'Dialog (publish page)', rule: 'modal', path: '/pages', opener: button('publish page'), overlay: (page) => page.getByRole('dialog', { name: 'publish page' }) },
-  { kind: 'Dialog (agent accounts)', rule: 'modal', path: '/agent', opener: button('agent settings'), overlay: (page) => page.getByRole('dialog', { name: 'accounts and limits' }), check: checkAccounts },
+  { kind: 'Dialog (agent accounts)', rule: 'modal', path: '/agent', opener: button('agent settings'), overlay: (page) => page.getByRole('dialog', { name: 'accounts and limits' }), item: 'accounts and limits…', check: checkMenuCommand },
+  // A row's actions menu opens the dialog: focus goes back to the menu's trigger, not the row (NM-313).
+  { kind: 'Dialog (media remove, from a row menu)', rule: 'modal', path: '/media', opener: button('Overlay movie actions'), overlay: (page) => page.getByRole('dialog', { name: 'Remove “Overlay movie”?' }), item: 'Remove…', check: checkMenuCommand },
   { kind: 'Dialog (memory delete)', rule: 'modal', path: '/agent?memory', opener: button('delete “overlay fact”'), overlay: (page) => page.getByRole('dialog', { name: 'delete this memory?' }), check: checkMemoryDelete },
   { kind: 'FilterDisclosure sheet', rule: 'modal', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.getByRole('dialog', { name: 'filter tickets' }), phone: true, check: checkFilter },
   { kind: 'sheet (agent dock)', rule: 'modal', path: '/tasks', opener: button('agent dock'), overlay: (page) => page.getByRole('dialog', { name: 'agent', exact: true }), phone: true,
@@ -190,12 +197,12 @@ async function check(page, { rule, path, opener, overlay }) {
   return checkOpenOverlay(page, rule, overlay(page), trigger)
 }
 
-// Accounts and limits open from the agent settings menu; focus returns to the menu's trigger.
-async function checkAccounts(page, { rule, path, opener, overlay }) {
+// A dialog a menu command opens (agent accounts and limits, a media row's remove); focus returns to the menu's trigger.
+async function checkMenuCommand(page, { rule, path, opener, overlay, item }) {
   await page.goto(base + path)
   const trigger = opener(page)
   await trigger.click()
-  await page.getByRole('menuitem', { name: 'accounts and limits…' }).click()
+  await page.getByRole('menuitem', { name: item }).click()
   return checkOpenOverlay(page, rule, overlay(page), trigger)
 }
 

@@ -415,6 +415,30 @@ export async function fetchMediaStatus(signal?: AbortSignal): Promise<MediaStatu
 
 export type MediaProblem = { tone: 'danger' | 'warn'; text: string }
 
+// What each media root reason (services/media mount.py and config.py) means, and the step that fixes it.
+const ROOT_PROBLEMS: Record<string, readonly [cause: string, next: string]> = {
+  volume_unmounted: ["The media drive isn't connected", 'Connect the drive, then retry.'],
+  root_missing: ["The media folder isn't there", 'Connect the media drive (run media-init on the host for a new drive), then retry.'],
+  volume_locked: ['The media drive is locked', 'Unlock the drive on the host, then retry.'],
+  volume_read_only: ['The media drive is mounted read-only', 'Mount it with write access on the host, then retry.'],
+  volume_uuid_mismatch: ["The connected drive isn't the expected media drive", 'Connect the media drive, then retry.'],
+  volume_uuid_unavailable: ["The media drive's identity can't be read", 'Retry; if it stays, reconnect the drive.'],
+  diskutil_unavailable: ["The media drive's identity can't be read", 'Retry; if it stays, reconnect the drive.'],
+  boot_volume: ['The media folder is on the startup disk', 'Point the media folder setting at the media drive, then retry.'],
+  root_inaccessible: ["The media folder can't be read", 'Give the media service access to the drive on the host, then retry.'],
+  root_path_invalid: ['The media folder setting is invalid', 'Fix it in the host settings, then retry.'],
+  volume_uuid_missing: ['The media drive setting is missing', 'Set it in the host settings, then retry.'],
+  volume_uuid_invalid: ['The media drive setting is invalid', 'Fix it in the host settings, then retry.'],
+  unsupported_platform: ["The media drive can't be checked on this host", 'Run media on the macOS host.'],
+}
+// Every other reason is the folder's layout (a symlink, a missing or wrong folder, a folder on another device).
+const LAYOUT_PROBLEM = ["The media folder on the drive isn't set up as expected", 'Check it with media-init on the host, then retry.'] as const
+
+function rootProblem(reason: string | null): string {
+  const [cause, next] = reason === null ? ["The media drive isn't available", 'Check the drive, then retry.'] : ROOT_PROBLEMS[reason] ?? LAYOUT_PROBLEM
+  return `${cause}, so imports and uploads are paused. ${next}`
+}
+
 /** What is wrong with the drive or Jellyfin, worst first; empty when all is well. */
 export function mediaProblems({ root, capacity, jellyfin }: MediaStatus): MediaProblem[] {
   const problems: MediaProblem[] = []
@@ -422,12 +446,7 @@ export function mediaProblems({ root, capacity, jellyfin }: MediaStatus): MediaP
   const reserve = formatBinaryBytes(capacity.reserve_bytes)
   const driveBlocked = root.readiness !== 'ready' || capacity.state === 'blocked' || capacity.state === 'unknown'
   if (root.readiness !== 'ready') {
-    problems.push({
-      tone: 'danger',
-      text: root.reason === 'volume_uuid_mismatch'
-        ? "The connected drive isn't the expected media drive, so imports and uploads are paused. Connect the media drive, then retry."
-        : "The media drive isn't available, so imports and uploads are paused. Connect the drive, then retry.",
-    })
+    problems.push({ tone: 'danger', text: rootProblem(root.reason) })
   } else if (capacity.state === 'blocked') {
     problems.push({ tone: 'danger', text: `The media drive has ${free} free, below the ${reserve} it keeps free, so imports and uploads are paused. Free up space, then retry.` })
   } else if (capacity.state === 'unknown') {

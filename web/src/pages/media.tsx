@@ -165,6 +165,7 @@ function MediaRow({
   retrying,
   onRemove,
   onRetryRemove,
+  jellyfinUp,
 }: {
   row: LibraryRow
   open: boolean
@@ -175,12 +176,18 @@ function MediaRow({
   retrying: boolean
   onRemove: () => void
   onRetryRemove: (version: number) => void
+  /** False while Jellyfin can't be reached: its links would only fail, and the page's alert says why. */
+  jellyfinUp: boolean
 }) {
   const paneId = useId()
-  const url = row.jellyfin_url && isSafeExternalHttpUrl(row.jellyfin_url) ? row.jellyfin_url : null
+  const url = jellyfinUp && row.jellyfin_url && isSafeExternalHttpUrl(row.jellyfin_url) ? row.jellyfin_url : null
   const blocked = row.issue === 'space_reserve' || row.issue === 'removal_pending' || row.issue === 'media_changed'
   const retryVersion = failure ? failure.version : row.issue === 'removal_pending' ? row.version : null
   const review = row.state === 'review'
+  const menu = row.can_remove && retryVersion === null
+  const link = row.state === 'imported' && (url !== null || row.link_state === 'pending')
+  // On a phone a row's actions take their own line only when there are several; one stays beside the facts.
+  const stack = [review, link, retryVersion !== null, menu].filter(Boolean).length > 1
   // An imported row's time sits next to its state, unless a hold names the state.
   const importedAt = row.state === 'imported' && row.issue === null ? row.imported_at : null
   const facts = (
@@ -244,9 +251,9 @@ function MediaRow({
   )
   return (
     <li className="border-b border-line-soft">
-      <div className="flex min-w-0 items-center justify-between gap-3 px-3 py-1.5 font-mono max-[480px]:flex-col max-[480px]:items-stretch max-[480px]:gap-1">
+      <div className={`flex min-w-0 items-center justify-between gap-3 px-3 py-1.5 font-mono ${stack ? 'max-[480px]:flex-col max-[480px]:items-stretch max-[480px]:gap-1' : ''}`}>
         {main}
-        <span className="flex shrink-0 items-center gap-2 text-xs max-[480px]:justify-end">
+        <span className={`flex shrink-0 items-center gap-2 text-xs ${stack ? 'max-[480px]:justify-end' : ''}`}>
           {review && (
             <Button className="max-[700px]:min-h-target-coarse" aria-expanded={open} aria-controls={paneId} onClick={onToggle}>
               {open ? 'Close' : 'Review'}
@@ -269,13 +276,14 @@ function MediaRow({
           {retryVersion !== null && (
             <Button
               className="max-[700px]:min-h-target-coarse"
+              data-row-retry={row.id}
               busy={retrying}
               onClick={() => onRetryRemove(retryVersion)}
             >
               Retry
             </Button>
           )}
-          {row.can_remove && retryVersion === null && (
+          {menu && (
             <Menu
               label={`${row.title} actions`}
               trigger={
@@ -335,7 +343,8 @@ function RemoveDialog({
       busy={busy}
       closeLabel="Cancel"
       onOpenChange={onClose}
-      finalFocus={() => next.current ?? rowMain(row.id) ?? false}
+      // Back to the opener (the row's actions button) while the row stays; after a removal, the next row.
+      finalFocus={(opener) => next.current ?? opener ?? rowMain(row.id) ?? false}
     >
       {(cancel, complete) => (
         <div className="actions dialog-actions mt-2.5 flex flex-wrap items-center gap-1.5">
@@ -417,6 +426,8 @@ export function Component() {
       refresh()
       return
     }
+    // A retry button takes the place of the row's actions menu, the opener focus went back to.
+    if (failure && failure.version !== null) landOn.current = id
     if (!failure) {
       queryClient.setQueriesData<LibraryWindow>(
         { queryKey: ['media', 'library'] },
@@ -442,11 +453,12 @@ export function Component() {
   const library = useLibrarySection('library', anyUploads)
   const sections = { review: review.rows, library: library.rows }
   useEffect(() => {
-    const target = landOn.current && rowMain(landOn.current)
+    const id = landOn.current
+    const target = id && (document.querySelector<HTMLElement>(`[data-row-retry="${CSS.escape(id)}"]`) ?? rowMain(id))
     if (!target) return
     landOn.current = null
     target.focus()
-  }, [review.rows, library.rows])
+  }, [review.rows, library.rows, failures])
   const homeUrl = library.query.data?.jellyfin_home_url ?? review.query.data?.jellyfin_home_url ?? null
   const status = useQuery({
     queryKey: ['media', 'status'],
@@ -456,6 +468,8 @@ export function Component() {
     refetchInterval: IDLE_POLL_MS,
   })
   const problems = status.data ? mediaProblems(status.data) : []
+  // While Jellyfin can't be reached its links would only fail; the alert above the lists says why.
+  const jellyfinUp = status.data?.jellyfin.state !== 'unreachable'
   const loading = review.query.isLoading || library.query.isLoading
   const failed = (review.query.isError && !review.query.data) || (library.query.isError && !library.query.data)
   const loaded = review.query.data !== undefined && library.query.data !== undefined
@@ -470,7 +484,7 @@ export function Component() {
 
   const headerActions = (
     <div className="flex items-center gap-2">
-      {homeUrl && isSafeExternalHttpUrl(homeUrl) && (
+      {jellyfinUp && homeUrl && isSafeExternalHttpUrl(homeUrl) && (
         <a
           className="inline-flex min-h-target-pointer items-center gap-1 rounded-control px-2 font-mono text-sm text-fg no-underline outline-none focus-visible:focus-indicator max-[700px]:min-h-target-coarse"
           href={homeUrl}
@@ -527,6 +541,7 @@ export function Component() {
                 retrying={retrying === row.id}
                 onRemove={() => setConfirming(row)}
                 onRetryRemove={(version) => void retryRemove(row, version)}
+                jellyfinUp={jellyfinUp}
               />
             ))}
           </ul>
