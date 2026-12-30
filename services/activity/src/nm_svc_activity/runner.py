@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from nm_core.db import connect, transaction
 from nm_core.errors import SafeError
 
-from . import detail, github, linear, neenmachine, store
+from . import detail, github, linear, neenmachine, slack, store
 from .model import Event, NotConfigured, utc_timestamp
 
 # Events per source whose detail panel is prefetched after each poll: this many of the
@@ -144,6 +144,11 @@ def poll_neenmachine() -> None:
 
 def poll_linear() -> None:
     _poll_and_warm("linear", linear.poll)
+
+
+def poll_slack() -> None:
+    """The backstop: the Events API stores each message as it comes."""
+    run_poll("slack", slack.poll)
 
 
 def feed_source(name: str) -> str:

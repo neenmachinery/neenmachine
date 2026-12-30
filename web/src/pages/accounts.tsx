@@ -11,7 +11,11 @@ type Connection = {
   id: string
   provider: string
   account: string
-  identity: { user?: string; workspace?: string; admin?: boolean; login?: string; id?: number }
+  identity: {
+    user?: string; workspace?: string; admin?: boolean; login?: string; id?: number
+    // slack: the workspace's app and its event subscription
+    team_name?: string; app_id?: string; events?: 'pending' | 'on' | 'failing'; error?: string | null
+  }
   status: string
   scopes: string[]
   expires_at: string | null
@@ -21,11 +25,29 @@ type Connection = {
 type Setup = { provider: string; command: string; revoke: string }
 type Snapshot = { key: 'ok' | 'key_unavailable'; connections: Connection[]; setup: Setup[] }
 
-const statusTone: Record<string, 'good' | 'warn' | 'bad' | 'neutral'> = { connected: 'good', revoked: 'bad', refresh_failed: 'bad', needs_admin: 'warn' }
+const statusTone: Record<string, 'good' | 'warn' | 'bad' | 'neutral'> = {
+  connected: 'good', revoked: 'bad', refresh_failed: 'bad', failing: 'bad', needs_admin: 'warn', app_ready: 'warn',
+}
+const statusLabel = (connection: Connection) =>
+  connection.provider === 'slack' && connection.status === 'needs_admin' ? 'needs admin approval' : connection.status.replaceAll('_', ' ')
+// A Slack workspace whose app exists but has no user token yet: consent on Slack connects it.
+const canConnect = (connection: Connection) => connection.provider === 'slack' && !!connection.identity.app_id
+const slackNotice: Record<string, string> = {
+  state: 'the sign-in link was used or came from another browser. press connect again.',
+  expired: 'the sign-in link expired. press connect again.',
+  wrong_workspace: 'Slack connected a different workspace. press connect on the row of the workspace you approved.',
+  access_denied: 'Slack consent was cancelled.',
+}
 const valid = (body: any) => Array.isArray(body?.connections) && Array.isArray(body?.setup) && ['ok', 'key_unavailable'].includes(body?.key)
 
 async function readAccounts(signal: AbortSignal): Promise<Snapshot> {
   return readJson(await fetch('/accounts/api/connections', { signal, cache: 'no-store' }), valid)
+}
+
+async function connectSlack(id: string) {
+  const response = await fetch(`/accounts/api/connect/slack/${encodeURIComponent(id)}`, { method: 'POST' })
+  const body = await readJson<{ authorize_url: string }>(response, (body) => typeof body?.authorize_url === 'string' && body.authorize_url.startsWith('https://slack.com/'))
+  window.location.assign(body.authorize_url)
 }
 
 async function disconnect(id: string) {
@@ -54,21 +76,32 @@ function Scopes({ scopes }: { scopes: string[] }) {
   </details>
 }
 
-function Row({ connection, subdued, busy, onDisconnect }: {
-  connection: Connection; subdued: boolean; busy: boolean; onDisconnect: (event: MouseEvent<HTMLButtonElement>) => void
+function Events({ connection }: { connection: Connection }) {
+  if (connection.provider !== 'slack') return <span className="text-muted">polling</span>
+  const state = connection.identity.events ?? 'pending'
+  return <div><span className={state === 'failing' ? 'text-danger' : state === 'on' ? '' : 'text-muted'}>events {state}</span>
+    {connection.identity.error && <div className="text-2xs text-muted">{connection.identity.error.replaceAll('_', ' ')}</div>}</div>
+}
+
+function Row({ connection, subdued, busy, connecting, onConnect, onDisconnect }: {
+  connection: Connection; subdued: boolean; busy: boolean; connecting: boolean; onConnect: () => void
+  onDisconnect: (event: MouseEvent<HTMLButtonElement>) => void
 }) {
   const user = connection.identity.user
   const [provider, account, status, scopes, expires, used, webhooks, actions] = columns
   return <tr className="max-[700px]:block max-[700px]:border-b max-[700px]:border-line-soft max-[700px]:py-2">
     <td className={short} data-label={provider}>{connection.provider}</td>
-    <td className={wide} data-label={account}><div className="min-w-0"><div>{connection.account}</div>{user && <div className="text-2xs text-muted">as {user}</div>}</div></td>
-    <td className={short} data-label={status}><StatusBadge subdued={subdued} tone={statusTone[connection.status] ?? 'neutral'}>{connection.status.replaceAll('_', ' ')}</StatusBadge></td>
+    <td className={wide} data-label={account}><div className="min-w-0"><div>{connection.identity.team_name ?? connection.account}</div>{user && <div className="text-2xs text-muted">as {user}</div>}</div></td>
+    <td className={short} data-label={status}><StatusBadge subdued={subdued} tone={statusTone[connection.status] ?? 'neutral'}>{statusLabel(connection)}</StatusBadge></td>
     <td className={wide} data-label={scopes}><Scopes scopes={connection.scopes} /></td>
     <td className={short} data-label={expires}><Expires iso={connection.expires_at} /></td>
     <td className={short} data-label={used}><div>{connection.last_used_at ? <Ago iso={connection.last_used_at} /> : <span className="text-muted">not yet</span>}
       {connection.clients.length > 0 && <div className="text-2xs text-muted">{connection.clients.map((item) => item.client).join(', ')}</div>}</div></td>
-    <td className={short} data-label={webhooks}><span className="text-muted">polling</span></td>
+    <td className={short} data-label={webhooks}><Events connection={connection} /></td>
     <td className={short} data-label={actions}>
+      {canConnect(connection) && <Button className="ghost -my-2 max-[700px]:my-0" busy={connecting} onClick={onConnect}
+        aria-label={`${connection.status === 'connected' ? 'reconnect' : 'connect'} slack ${connection.identity.team_name ?? connection.account}`}>
+        {connecting ? 'opening slack…' : connection.status === 'connected' ? 'reconnect' : 'connect'}</Button>}
       <Button className="ghost -my-2 max-[700px]:my-0" busy={busy} onClick={onDisconnect}
         aria-label={`disconnect ${connection.provider} ${connection.account}`}>{busy ? 'disconnecting…' : 'disconnect'}</Button>
     </td>
@@ -86,6 +119,17 @@ export function Component() {
     onMutate: () => setDone(undefined),
     onSuccess: (_, connection) => setDone(`disconnected ${connection.provider} ${connection.account}.`),
     onSettled: () => client.invalidateQueries({ queryKey: ['accounts'] }),
+  })
+  const connect = useMutation({ mutationFn: (connection: Connection) => connectSlack(connection.id) })
+  // The OAuth callback lands here with the outcome; read once, never a token.
+  const [returned] = useState(() => {
+    const params = new URLSearchParams(window.location.search)
+    const error = params.get('error')
+    if (error?.startsWith('slack_')) {
+      const code = error.slice('slack_'.length)
+      return { tone: 'danger' as const, text: slackNotice[code] ?? `Slack did not connect (${code.replaceAll('_', ' ')}).` }
+    }
+    return params.get('connected') === 'slack' ? { tone: 'muted' as const, text: 'slack workspace connected.' } : undefined
   })
   const reload = () => { void accounts.refetch({ cancelRefetch: false }) }
   const data = accounts.data
@@ -106,6 +150,8 @@ export function Component() {
         {accounts.isError && <Button className="mt-3" onClick={reload}>retry</Button>}
       </> : <>
         {keyState !== 'ok' && <Note tone="danger" role="alert" label="key unavailable">the token store key cannot be read. the login keychain is possibly locked. every caller fails closed. unlock the login keychain, then run <code>bin/nm up accounts</code> from deploy.</Note>}
+        {returned && <p role={returned.tone === 'danger' ? 'alert' : 'status'} className={`my-2 mx-0 font-mono text-2xs ${returned.tone === 'danger' ? 'text-deleted' : 'text-muted'}`}>{returned.text}</p>}
+        {connect.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">cannot open Slack. reload and try again.</p>}
         {remove.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">disconnect failed. reload and try again.</p>}
         {done && <p role="status" className="my-2 mx-0 font-mono text-2xs text-muted">{done}</p>}
         {connections.length > 0 ? <div className="mt-4">
@@ -116,9 +162,13 @@ export function Component() {
             </thead>
             <tbody className="max-[700px]:block">{connections.map((connection) => <Row key={connection.id} connection={connection} subdued={keyState !== 'ok'}
               busy={remove.isPending && remove.variables?.id === connection.id}
+              connecting={(connect.isPending || connect.isSuccess) && connect.variables?.id === connection.id}
+              onConnect={() => connect.mutate(connection)}
               onDisconnect={(event) => openDialog(event, () => setConfirm(connection))} />)}</tbody>
           </table>
         </div> : <p className={`${line} text-muted`}>no connected accounts yet.</p>}
+        {connections.some((connection) => connection.provider === 'slack') && <p className={`${line} text-2xs text-muted`}>
+          another Slack workspace: from the deploy checkout run <code>bin/nm accounts-import slack-config</code> with that workspace's configuration refresh token.</p>}
         {missing.length > 0 && <section className="mt-8">
           <h2 className="mx-0 mt-0 mb-2 font-mono text-sm font-semibold">not connected</h2>
           <ul className="m-0 list-none p-0 font-mono text-sm">{missing.map((item) => <li key={item.provider} className="border-b border-line-soft py-2">

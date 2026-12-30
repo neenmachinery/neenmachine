@@ -30,6 +30,8 @@ def test_lifespan_serves_the_public_paths_unconfigured(monkeypatch):
             "/webhooks/slack",
             "/webhooks/google",
         )
-        assert [post(port, path) for path in paths] == [401] * 4
+        # Slack is served: with no accounts broker to read its secrets from it
+        # answers 503, so Slack retries; the others are not served yet (401).
+        assert [post(port, path) for path in paths] == [401, 401, 503, 401]
         assert post(port, "/webhooks/linq") == 404
         assert post(port, "/activity/api/events") == 404

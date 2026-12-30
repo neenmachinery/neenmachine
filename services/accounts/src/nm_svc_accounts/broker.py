@@ -3,7 +3,8 @@
 Endpoints:
 - `POST /v1/token {client, provider, purpose, account?}` -> `{access_token, expires_at,
   scopes, account}`; `409 ambiguous_account` when several connections match.
-- `GET /v1/webhook-secrets/{provider}` (activity) -> `{secrets: [...]}`.
+- `GET /v1/webhook-secrets/{provider}` (activity) -> `{secrets: [...]}`; Slack: one
+  row per workspace app `{connection, account, app_id, current, previous?}`.
 - `GET /v1/connections` -> `{key, connections}`; metadata only.
 - `POST /v1/import {provider, kind, value}` (accounts-cli) -> `{connection, account,
   scopes, status}`; never echoes the value.
@@ -33,7 +34,7 @@ from urllib.parse import unquote
 from nm_core.accounts import CLIENT_HEADER
 from nm_core.sealed import KeyUnavailable, SealedOpenError, load_or_create_key
 
-from . import github, linear, policy, store
+from . import github, linear, policy, slack_app, store
 from .errors import ImportRefused
 
 _LOG = logging.getLogger("nm_core.accounts.broker")
@@ -45,6 +46,8 @@ MAX_VALUE = 4096
 IMPORTS = {("linear", "api_key"): linear, ("github", "classic"): github}
 # The credential kind each provider's token comes from.
 TOKEN_KIND = {"linear": "api_key", "github": "classic"}
+# Imports that set a provider up rather than store one credential.
+SETUP_IMPORTS = {("slack", "config_refresh"): slack_app.import_config}
 
 
 class Vault:
@@ -194,7 +197,13 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _Refusal(503, "unavailable")
             try:
                 connection = store.select_connection(provider, account)
-                token = store.open_secret(key, connection, TOKEN_KIND[provider])
+                if provider == slack_app.PROVIDER:
+                    token, expires_at = slack_app.access_token(key, connection)
+                else:
+                    token = store.open_secret(key, connection, TOKEN_KIND[provider])
+                    expires_at = connection.expires_at
+            except slack_app.TokenUnavailable:
+                raise _Refusal(503, "unavailable") from None
             except store.NotConnected, KeyError:
                 raise _Refusal(404, "not_connected") from None
             except store.Ambiguous:
@@ -215,7 +224,7 @@ class _Handler(BaseHTTPRequestHandler):
         )
         return 200, {
             "access_token": token,
-            "expires_at": connection.expires_at,
+            "expires_at": expires_at,
             "scopes": list(connection.scopes),
             "account": connection.account,
         }
@@ -234,9 +243,17 @@ class _Handler(BaseHTTPRequestHandler):
         except _Refusal as refusal:
             self._audit(**audit, outcome=refusal.code)
             raise
-        # Provider hooks and their secrets arrive with the hook slices; none exist yet.
+        # Other providers' hooks and secrets arrive with their hook slices.
+        rows = []
+        if provider == slack_app.PROVIDER:
+            try:
+                rows = slack_app.webhook_secrets(self.server.vault.key)
+            except SealedOpenError:
+                _LOG.warning("broker could not open a sealed secret")
+                self._audit(**audit, outcome="unavailable")
+                raise _Refusal(503, "unavailable") from None
         self._audit(**audit, outcome="granted")
-        return 200, {"secrets": []}
+        return 200, {"secrets": rows}
 
     def _import(self, client: str, body: dict) -> tuple[int, dict]:
         if set(body) != {"provider", "kind", "value"}:
@@ -249,7 +266,8 @@ class _Handler(BaseHTTPRequestHandler):
             if client not in policy.IMPORT:
                 raise _Refusal(403, "forbidden")
             importer = IMPORTS.get((provider, kind))
-            if importer is None:
+            setup = SETUP_IMPORTS.get((provider, kind))
+            if importer is None and setup is None:
                 raise _Refusal(422, "unsupported_kind")
             if (
                 not isinstance(value, str)
@@ -261,15 +279,25 @@ class _Handler(BaseHTTPRequestHandler):
             if key is None:
                 raise _Refusal(503, "unavailable")
             try:
-                importer.check_shape(value)
-                found = importer.identify(value)
+                if setup is not None:
+                    done = setup(key, value)
+                else:
+                    importer.check_shape(value)
+                    found = importer.identify(value)
             except ImportRefused as refused:
                 raise _Refusal(422, refused.code) from None
         except _Refusal as refusal:
             self._audit(**audit, outcome=refusal.code)
             raise
+        if setup is not None:
+            self._audit(
+                **audit | {"account": done["account"]},
+                connection_id=done["connection"],
+                outcome="imported",
+            )
+            return 200, done
         saved = store.save_connection(
-            key, provider=provider, kind=kind, value=value, **found
+            key, provider=provider, secrets_by_kind={kind: value}, **found
         )
         self._audit(
             **audit | {"account": saved["account"]},

@@ -17,11 +17,16 @@ from typing import TextIO
 from nm_core import accounts
 
 # `bin/nm accounts-import <kind>` -> the broker's (provider, credential kind).
-KINDS = {"github": ("github", "classic"), "linear": ("linear", "api_key")}
+KINDS = {
+    "github": ("github", "classic"),
+    "linear": ("linear", "api_key"),
+    "slack-config": ("slack", "config_refresh"),
+}
 
 _PROMPTS = {
     "github": "GitHub personal access token (hidden): ",
     "linear": "Linear API key (hidden): ",
+    "slack-config": "Slack configuration refresh token, xoxe-... (hidden): ",
 }
 _REFUSALS = {
     "invalid_shape": "the value is not a {label} (wrong shape); nothing was stored",
@@ -36,10 +41,11 @@ _REFUSALS = {
         "(Keychain locked); run bin/nm up accounts and try again"
     ),
 }
-_NAMES = {"github": "GitHub", "linear": "Linear"}
+_NAMES = {"github": "GitHub", "linear": "Linear", "slack": "Slack"}
 _LABELS = {
     "github": "GitHub personal access token (ghp_..., gho_..., or github_pat_...)",
     "linear": "Linear API key (lin_api_...)",
+    "slack-config": "Slack configuration refresh token (xoxe-...)",
 }
 
 
@@ -76,6 +82,13 @@ def run_import(
             file=err,
         )
         return 1
+    if provider == "slack":
+        print(
+            f"accounts: slack app for workspace {result.get('account')} is "
+            f"{str(result.get('status')).replace('_', ' ')}; open /accounts and press connect",
+            file=out,
+        )
+        return 0
     print(
         f"accounts: {provider} connected as {result.get('account')} "
         f"(status {result.get('status')})",

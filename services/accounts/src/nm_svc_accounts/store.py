@@ -131,10 +131,12 @@ def save_connection(
     account_id: str,
     identity: dict,
     scopes: list[str],
-    kind: str,
-    value: str,
+    secrets_by_kind: dict[str, str],
+    expires_at: str | None = None,
+    status: str = "connected",
 ) -> dict:
-    """Insert or replace the connection for (provider, account id) and seal its secret."""
+    """Insert or replace the connection for (provider, account id) and seal its
+    secrets (kind -> value); `expires_at` is the access credential's expiry."""
     stamp = now()
     with closing(connect(SERVICE)) as db, transaction(db, write=True):
         row = db.execute(
@@ -146,10 +148,11 @@ def save_connection(
             """
             INSERT INTO connections (id, provider, account, account_id, identity, scopes,
                 status, expires_at, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'connected', NULL, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (id) DO UPDATE SET account = excluded.account,
                 identity = excluded.identity, scopes = excluded.scopes,
-                status = 'connected', expires_at = NULL, updated_at = excluded.updated_at
+                status = excluded.status, expires_at = excluded.expires_at,
+                updated_at = excluded.updated_at
             """,
             (
                 connection_id,
@@ -158,30 +161,147 @@ def save_connection(
                 account_id,
                 json.dumps(identity),
                 json.dumps(scopes),
+                status,
+                expires_at,
                 stamp,
                 stamp,
             ),
         )
-        sealed = seal(
-            key,
-            value.encode(),
-            _context(provider, connection_id, kind, KEY_VERSION),
-        )
-        db.execute(
-            """
-            INSERT INTO secrets (connection_id, kind, nonce, ciphertext, key_version, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT (connection_id, kind) DO UPDATE SET nonce = excluded.nonce,
-                ciphertext = excluded.ciphertext, key_version = excluded.key_version,
-                created_at = excluded.created_at
-            """,
-            (connection_id, kind, sealed.nonce, sealed.ciphertext, KEY_VERSION, stamp),
-        )
+        for kind, value in secrets_by_kind.items():
+            _put_secret(db, key, provider, connection_id, kind, value, stamp)
         return _metadata(
             db.execute(
                 "SELECT * FROM connections WHERE id = ?", (connection_id,)
             ).fetchone()
         )
+
+
+def _put_secret(
+    db: sqlite3.Connection,
+    key: bytes,
+    provider: str,
+    connection_id: str,
+    kind: str,
+    value: str,
+    stamp: str,
+) -> None:
+    sealed = seal(
+        key, value.encode(), _context(provider, connection_id, kind, KEY_VERSION)
+    )
+    db.execute(
+        """
+        INSERT INTO secrets (connection_id, kind, nonce, ciphertext, key_version, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (connection_id, kind) DO UPDATE SET nonce = excluded.nonce,
+            ciphertext = excluded.ciphertext, key_version = excluded.key_version,
+            created_at = excluded.created_at
+        """,
+        (connection_id, kind, sealed.nonce, sealed.ciphertext, KEY_VERSION, stamp),
+    )
+
+
+_UNSET = object()
+
+
+def update_connection(
+    key: bytes | None,
+    connection_id: str,
+    *,
+    account: str | None = None,
+    identity: dict | None = None,
+    scopes: list[str] | None = None,
+    status: str | None = None,
+    expires_at=_UNSET,
+    secrets_by_kind: dict[str, str] | None = None,
+    drop_kinds: tuple[str, ...] = (),
+) -> dict | None:
+    """Change some fields and secrets of one connection in one transaction; None
+    when it is gone (disconnected meanwhile). `identity` is merged into the stored one."""
+    stamp = now()
+    with closing(connect(SERVICE)) as db, transaction(db, write=True):
+        row = db.execute(
+            "SELECT * FROM connections WHERE id = ?", (connection_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        merged = json.loads(row["identity"]) | (identity or {})
+        db.execute(
+            """
+            UPDATE connections SET account = ?, identity = ?, scopes = ?, status = ?,
+                expires_at = ?, updated_at = ? WHERE id = ?
+            """,
+            (
+                account if account is not None else row["account"],
+                json.dumps(merged),
+                json.dumps(scopes) if scopes is not None else row["scopes"],
+                status if status is not None else row["status"],
+                row["expires_at"] if expires_at is _UNSET else expires_at,
+                stamp,
+                connection_id,
+            ),
+        )
+        if secrets_by_kind:
+            if key is None:
+                raise ValueError("sealing needs the key")
+            for kind, value in secrets_by_kind.items():
+                _put_secret(db, key, row["provider"], connection_id, kind, value, stamp)
+        for kind in drop_kinds:
+            db.execute(
+                "DELETE FROM secrets WHERE connection_id = ? AND kind = ?",
+                (connection_id, kind),
+            )
+        return _metadata(
+            db.execute(
+                "SELECT * FROM connections WHERE id = ?", (connection_id,)
+            ).fetchone()
+        )
+
+
+def find_connection(connection_id: str) -> dict | None:
+    """One connection's metadata, or None."""
+    with closing(connect(SERVICE)) as db:
+        row = db.execute(
+            "SELECT * FROM connections WHERE id = ?", (connection_id,)
+        ).fetchone()
+    return None if row is None else _metadata(row)
+
+
+def provider_connections(provider: str) -> list[dict]:
+    """Metadata of every connection of a provider, whatever its status."""
+    with closing(connect(SERVICE)) as db:
+        rows = db.execute(
+            "SELECT * FROM connections WHERE provider = ? ORDER BY id", (provider,)
+        ).fetchall()
+    return [_metadata(row) for row in rows]
+
+
+def read_secrets(key: bytes, connection_id: str) -> dict[str, tuple[str, str]]:
+    """Every secret of one connection: kind -> (value, sealed at). Callers keep
+    the values in memory only."""
+    with closing(connect(SERVICE)) as db:
+        row = db.execute(
+            "SELECT provider FROM connections WHERE id = ?", (connection_id,)
+        ).fetchone()
+        if row is None:
+            return {}
+        rows = db.execute(
+            "SELECT kind, nonce, ciphertext, key_version, created_at FROM secrets"
+            " WHERE connection_id = ?",
+            (connection_id,),
+        ).fetchall()
+    return {
+        item["kind"]: (
+            open_sealed(
+                key,
+                Sealed(item["nonce"], item["ciphertext"]),
+                _context(
+                    row["provider"], connection_id, item["kind"], item["key_version"]
+                ),
+            ).decode(),
+            item["created_at"],
+        )
+        for item in rows
+    }
 
 
 def list_connections() -> list[dict]:

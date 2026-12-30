@@ -38,6 +38,7 @@ KINDS = {
         "ci_fixed",
         "ci_completed",
     ),
+    "slack": ("message", "reaction"),
     "linear": (
         "issue_created",
         "issue_assigned",
@@ -97,6 +98,21 @@ EXTRA_KEYS = {
             "conclusion",
             "pr",
         ),
+    },
+    "slack": {
+        "message": (
+            "team",
+            "channel",
+            "channel_type",
+            "channel_name",
+            "ts",
+            "thread_ts",
+            "user",
+            "mention",
+            "subtype",
+            "from_me",
+        ),
+        "reaction": ("team", "channel", "ts", "reaction", "user", "removed"),
     },
     "linear": {
         "issue_created": ("identifier", "team"),
