@@ -103,15 +103,17 @@ const pageActions = 'page-actions flex min-w-0 items-center gap-2'
 
 // Place inside the route's main; the route supplies its primary control and owns its behavior.
 // The title's top inset centers its first line on the action target, even when the text wraps.
-// On a phone the description runs full width under the title and actions, not in the
-// narrow column the actions leave beside the title.
+// When the header is narrow (a phone, or a tablet column beside the sidebar) the description runs full width under the
+// title and actions, not in the narrow column the actions leave beside the title: the header's own width decides.
 export function PageHeader({ title, description, action }: { title: string; description?: ReactNode; action?: ReactNode }) {
-  return <header className={classes('grid min-w-0 shrink-0 items-start gap-x-5 font-mono max-[700px]:gap-x-3', action ? 'grid-cols-[minmax(0,1fr)_auto]' : 'grid-cols-1')}>
-    <div className={classes('min-w-0', action ? 'pt-[5px] max-[700px]:contents pointer-coarse:min-[701px]:pt-[7px]' : undefined)}>
-      <h1 tabIndex={-1} className={classes('m-0 min-w-0 font-mono text-title font-normal tracking-[-.01em] wrap-anywhere max-[700px]:text-2xl', action ? 'max-[700px]:pt-2.5' : undefined)}>{title}</h1>
-      {description && <p className={classes('m-0 text-sm/[17px] text-muted wrap-anywhere', action ? 'max-[700px]:col-span-2 max-[700px]:row-start-2' : undefined)}>{description}</p>}
+  return <header className="@container/header min-w-0 shrink-0 font-mono [--title-inset:5px] pointer-coarse:min-[701px]:[--title-inset:7px] max-[700px]:[--title-inset:10px]">
+    <div className={classes('grid min-w-0 items-start gap-x-5', action ? 'grid-cols-[minmax(0,1fr)_auto] @max-[50rem]/header:gap-x-3' : 'grid-cols-1')}>
+      <div className={classes('min-w-0', action ? 'pt-(--title-inset) @max-[50rem]/header:contents' : undefined)}>
+        <h1 tabIndex={-1} className={classes('m-0 min-w-0 font-mono text-title font-normal tracking-[-.01em] wrap-anywhere max-[700px]:text-2xl', action ? '@max-[50rem]/header:pt-(--title-inset)' : undefined)}>{title}</h1>
+        {description && <p className={classes('m-0 text-sm/[17px] text-muted wrap-anywhere', action ? '@max-[50rem]/header:col-span-2 @max-[50rem]/header:row-start-2' : undefined)}>{description}</p>}
+      </div>
+      {action && <div className="col-start-2 row-start-1">{action}</div>}
     </div>
-    {action && <div className="col-start-2 row-start-1">{action}</div>}
   </header>
 }
 

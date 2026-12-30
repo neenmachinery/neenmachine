@@ -7,6 +7,7 @@ import { Button, Glyph, IconButton, Menu, Note, PageHeader, StatusBadge } from '
 import { setUrlParams, useUrlParams } from '../urlParams'
 import {
   fetchCandidateDetail,
+  drivePaused,
   fetchMediaStatus,
   formatBinaryBytes,
   LIBRARY_PAGE,
@@ -155,6 +156,11 @@ function fileSummary(row: LibraryRow): string {
   return `${row.file_count} ${row.file_count === 1 ? 'file' : 'files'} · ${formatBinaryBytes(row.total_bytes)}`
 }
 
+// A row and its actions box, when the actions take their own line under the facts on a narrow screen.
+const stackBelow480 = ['max-[480px]:flex-col max-[480px]:items-stretch max-[480px]:gap-1', 'max-[480px]:justify-end']
+const stackBelow360 = ['max-[360px]:flex-col max-[360px]:items-stretch max-[360px]:gap-1', 'max-[360px]:justify-end']
+const noStack = ['', '']
+
 function MediaRow({
   row,
   open,
@@ -165,6 +171,7 @@ function MediaRow({
   retrying,
   onRemove,
   onRetryRemove,
+  jellyfinUp,
 }: {
   row: LibraryRow
   open: boolean
@@ -175,9 +182,11 @@ function MediaRow({
   retrying: boolean
   onRemove: () => void
   onRetryRemove: (version: number) => void
+  /** False while Jellyfin can't be reached: its links would only fail, and the page's alert says why. */
+  jellyfinUp: boolean
 }) {
   const paneId = useId()
-  const url = row.jellyfin_url && isSafeExternalHttpUrl(row.jellyfin_url) ? row.jellyfin_url : null
+  const url = jellyfinUp && row.jellyfin_url && isSafeExternalHttpUrl(row.jellyfin_url) ? row.jellyfin_url : null
   const blocked = row.issue === 'space_reserve' || row.issue === 'removal_pending' || row.issue === 'media_changed'
   const retryVersion = failure ? failure.version : row.issue === 'removal_pending' ? row.version : null
   const review = row.state === 'review'
@@ -242,58 +251,67 @@ function MediaRow({
       {facts}
     </div>
   )
+  const actions = [
+    review && (
+      <Button key="review" className="max-[700px]:min-h-target-coarse" aria-expanded={open} aria-controls={paneId} onClick={onToggle}>
+        {open ? 'Close' : 'Review'}
+      </Button>
+    ),
+    row.state === 'imported' &&
+      (url ? (
+        <a
+          key="jellyfin"
+          className="inline-flex min-h-target-pointer items-center gap-1 rounded-control border border-line-strong px-2 text-fg no-underline outline-none focus-visible:focus-indicator max-[700px]:min-h-target-coarse"
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Open ${row.title}${row.year !== null ? ` (${row.year})` : ''} in Jellyfin`}
+        >
+          Jellyfin <Glyph name="open-page" />
+        </a>
+      ) : row.link_state === 'pending' ? (
+        <span key="jellyfin" className="text-muted">Link pending</span>
+      ) : null),
+    retryVersion !== null && (
+      <Button
+        key="retry"
+        className="max-[700px]:min-h-target-coarse"
+        data-row-retry={row.id}
+        busy={retrying}
+        onClick={() => onRetryRemove(retryVersion)}
+      >
+        Retry
+      </Button>
+    ),
+    row.can_remove && retryVersion === null && (
+      <Menu
+        key="menu"
+        label={`${row.title} actions`}
+        trigger={
+          <IconButton
+            className="max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse"
+            aria-label={`${row.title} actions`}
+            title="Actions"
+          >
+            <Glyph name="more" />
+          </IconButton>
+        }
+      >
+        <button type="button" onClick={onRemove}>
+          Remove…
+        </button>
+      </Menu>
+    ),
+  ].filter(Boolean)
+  // On a phone a row's actions take their own line when there are several. One stays beside the facts while it is
+  // the icon-sized menu, or while the screen leaves the facts room beside a text action.
+  const iconOnly = actions.length === 1 && row.can_remove && retryVersion === null
+  const [rowStack, actionStack] = actions.length > 1 ? stackBelow480 : actions.length === 1 && !iconOnly ? stackBelow360 : noStack
   return (
     <li className="border-b border-line-soft">
-      <div className="flex min-w-0 items-center justify-between gap-3 px-3 py-1.5 font-mono max-[480px]:flex-col max-[480px]:items-stretch max-[480px]:gap-1">
+      <div className={`flex min-w-0 items-center justify-between gap-3 px-3 py-1.5 font-mono ${rowStack}`}>
         {main}
-        <span className="flex shrink-0 items-center gap-2 text-xs max-[480px]:justify-end">
-          {review && (
-            <Button className="max-[700px]:min-h-target-coarse" aria-expanded={open} aria-controls={paneId} onClick={onToggle}>
-              {open ? 'Close' : 'Review'}
-            </Button>
-          )}
-          {row.state === 'imported' &&
-            (url ? (
-              <a
-                className="inline-flex min-h-target-pointer items-center gap-1 rounded-control border border-line-strong px-2 text-fg no-underline outline-none focus-visible:focus-indicator max-[700px]:min-h-target-coarse"
-                href={url}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label={`Open ${row.title}${row.year !== null ? ` (${row.year})` : ''} in Jellyfin`}
-              >
-                Jellyfin <Glyph name="open-page" />
-              </a>
-            ) : row.link_state === 'pending' ? (
-              <span className="text-muted">Link pending</span>
-            ) : null)}
-          {retryVersion !== null && (
-            <Button
-              className="max-[700px]:min-h-target-coarse"
-              busy={retrying}
-              onClick={() => onRetryRemove(retryVersion)}
-            >
-              Retry
-            </Button>
-          )}
-          {row.can_remove && retryVersion === null && (
-            <Menu
-              label={`${row.title} actions`}
-              trigger={
-                <IconButton
-                  className="max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse"
-                  aria-label={`${row.title} actions`}
-                  title="Actions"
-                >
-                  <Glyph name="more" />
-                </IconButton>
-              }
-            >
-              <button type="button" onClick={onRemove}>
-                Remove…
-              </button>
-            </Menu>
-          )}
-        </span>
+        {actions.length > 0 && <span className={`flex shrink-0 items-center gap-2 text-xs ${actionStack}`}>{actions}</span>}
       </div>
       {failure && failure.message.replace(/\.$/, '') !== rowState(row) && (
         <p className="m-0 px-3 pb-2 font-mono text-xs text-danger" role="alert">
@@ -335,7 +353,8 @@ function RemoveDialog({
       busy={busy}
       closeLabel="Cancel"
       onOpenChange={onClose}
-      finalFocus={() => next.current ?? rowMain(row.id) ?? false}
+      // Back to the opener (the row's actions button) while the row stays; after a removal, the next row.
+      finalFocus={(opener) => next.current ?? opener ?? rowMain(row.id) ?? false}
     >
       {(cancel, complete) => (
         <div className="actions dialog-actions mt-2.5 flex flex-wrap items-center gap-1.5">
@@ -417,6 +436,8 @@ export function Component() {
       refresh()
       return
     }
+    // A retry button takes the place of the row's actions menu, the opener focus went back to.
+    if (failure && failure.version !== null) landOn.current = id
     if (!failure) {
       queryClient.setQueriesData<LibraryWindow>(
         { queryKey: ['media', 'library'] },
@@ -442,11 +463,12 @@ export function Component() {
   const library = useLibrarySection('library', anyUploads)
   const sections = { review: review.rows, library: library.rows }
   useEffect(() => {
-    const target = landOn.current && rowMain(landOn.current)
+    const id = landOn.current
+    const target = id && (document.querySelector<HTMLElement>(`[data-row-retry="${CSS.escape(id)}"]`) ?? rowMain(id))
     if (!target) return
     landOn.current = null
     target.focus()
-  }, [review.rows, library.rows])
+  }, [review.rows, library.rows, failures])
   const homeUrl = library.query.data?.jellyfin_home_url ?? review.query.data?.jellyfin_home_url ?? null
   const status = useQuery({
     queryKey: ['media', 'status'],
@@ -456,6 +478,11 @@ export function Component() {
     refetchInterval: IDLE_POLL_MS,
   })
   const problems = status.data ? mediaProblems(status.data) : []
+  // Media refuses every upload while the drive is paused, so Add media and drops wait; the drive's alert says why.
+  const paused = status.data ? drivePaused(status.data) : false
+  const pausedReason = useId()
+  // While Jellyfin can't be reached its links would only fail; the alert above the lists says why.
+  const jellyfinUp = status.data?.jellyfin.state !== 'unreachable'
   const loading = review.query.isLoading || library.query.isLoading
   const failed = (review.query.isError && !review.query.data) || (library.query.isError && !library.query.data)
   const loaded = review.query.data !== undefined && library.query.data !== undefined
@@ -465,12 +492,12 @@ export function Component() {
   const onDrop = (event: DragEvent) => {
     event.preventDefault()
     setDragging(false)
-    if (event.dataTransfer.files.length) uploads.add(Array.from(event.dataTransfer.files))
+    if (!paused && event.dataTransfer.files.length) uploads.add(Array.from(event.dataTransfer.files))
   }
 
   const headerActions = (
     <div className="flex items-center gap-2">
-      {homeUrl && isSafeExternalHttpUrl(homeUrl) && (
+      {jellyfinUp && homeUrl && isSafeExternalHttpUrl(homeUrl) && (
         <a
           className="inline-flex min-h-target-pointer items-center gap-1 rounded-control px-2 font-mono text-sm text-fg no-underline outline-none focus-visible:focus-indicator max-[700px]:min-h-target-coarse"
           href={homeUrl}
@@ -480,7 +507,14 @@ export function Component() {
           Jellyfin <Glyph name="open-page" />
         </a>
       )}
-      <Button className="primary max-[700px]:min-h-target-coarse" onClick={() => fileInput.current?.click()}>
+      <Button
+        className="primary max-[700px]:min-h-target-coarse"
+        aria-disabled={paused || undefined}
+        aria-describedby={paused ? pausedReason : undefined}
+        onClick={() => {
+          if (!paused) fileInput.current?.click()
+        }}
+      >
         Add media
       </Button>
       <input
@@ -527,6 +561,7 @@ export function Component() {
                 retrying={retrying === row.id}
                 onRemove={() => setConfirming(row)}
                 onRetryRemove={(version) => void retryRemove(row, version)}
+                jellyfinUp={jellyfinUp}
               />
             ))}
           </ul>
@@ -551,7 +586,12 @@ export function Component() {
       className={`media mx-auto box-border flex min-h-full w-full max-w-data flex-col px-12 pt-6 pb-12 max-[900px]:px-5 max-[700px]:pt-3 ${dragging ? 'outline outline-1 -outline-offset-8 outline-fg' : ''}`}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes('Files')) return
+        // always cancel a file drag: otherwise the browser opens the dropped file in the tab
         event.preventDefault()
+        if (paused) {
+          event.dataTransfer.dropEffect = 'none'
+          return
+        }
         setDragging(true)
       }}
       onDragLeave={(event) => {
@@ -573,7 +613,7 @@ export function Component() {
       {(problems.length > 0 || (status.isError && !status.isFetching)) && (
         <Note tone={problems.some((p) => p.tone === 'danger') || problems.length === 0 ? 'danger' : 'warn'} role="alert" className="mt-5 max-w-none!">
           <ul className="m-0 flex list-none flex-col gap-1 p-0 text-xs">
-            {problems.length ? problems.map((p) => <li key={p.text}>{p.text}</li>) : <li>Couldn't check the media drive and Jellyfin.</li>}
+            {problems.length ? problems.map((p, index) => <li key={p.text} id={paused && index === 0 ? pausedReason : undefined}>{p.text}</li>) : <li>Couldn't check the media drive and Jellyfin.</li>}
           </ul>
           <Button className="mt-2" busy={status.isFetching} onClick={() => void status.refetch()}>
             Retry
