@@ -9,7 +9,7 @@ import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { Button, buttonStyle, type ChoiceOption, Glyph as FileGlyph, Icon, PageHeader, Popover, SearchField, Select, metaStyle, Facts as ContentFacts, ReadingHeading, readingStyle, StatusBadge } from '../ui'
+import { Button, buttonStyle, type ChoiceOption, Glyph as FileGlyph, Icon, PageHeader, SearchField, Select, metaStyle, Facts as ContentFacts, ReadingHeading, readingStyle, StatusBadge } from '../ui'
 import { kindOfName } from './artifactsApi'
 import { kindLabel as label } from '../activityKinds'
 import { assertPageBoardContext, boardKindTone, hasPageBoardHeading, PageBoardDetail, pageBoardSubject, type PageBoardContext } from './activityPageBoardDetail'
@@ -238,17 +238,16 @@ export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate 
   return currentUrl.pathname === nextUrl.pathname && currentUrl.search !== nextUrl.search ? false : defaultShouldRevalidate
 }
 
-// A failed source is a button: its popover gives the reason, for touch and keyboard too.
-function PollStatus({ source }: { source: Source }) {
-  const { name, status, last_polled_at, last_success_at, error } = source
-  const dot = <StatusDot source={source} />
-  if (status === 'failed') return <Popover label={`${name} poll failed`} trigger={<Button className="max-[700px]:px-0" title={`${name} poll failed`}>
-    <span className="inline-flex items-center gap-[6px] whitespace-nowrap">{dot}{name}<span className="inline-flex items-center gap-[6px] whitespace-nowrap">· <strong className="text-danger">failed</strong></span></span></Button>}>
-    {() => <p>{error ?? 'unknown error'}. last success: {last_success_at ? date.format(new Date(last_success_at)) : 'never'}.</p>}
-  </Popover>
-  return <span className="inline-flex items-center gap-[6px] whitespace-nowrap [@media(max-width:700px)]:hidden" title={last_polled_at ? `polled ${date.format(new Date(last_polled_at))}` : undefined}>
-    {dot}{name}<span className="inline-flex items-center gap-[6px] whitespace-nowrap [@media(min-width:701px)_and_(max-width:1100px)]:hidden">· {pollText(source)}</span>
-  </span>
+// A failed poll shows on its own row above the list, with its reason. Retry only reads the sources again.
+function SourceFailures({ sources, retrying, onRetry }: { sources: Source[]; retrying: boolean; onRetry: () => void }) {
+  const failed = sources.filter(source => source.status === 'failed')
+  if (!failed.length) return null
+  return <div className="mb-2 grid shrink-0 gap-1" role="alert">
+    {failed.map(({ name, error, last_success_at }) => <p key={name} className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 border border-line-strong px-3 py-1 font-mono text-2xs">
+      <span className="min-w-0 wrap-anywhere"><strong className="font-medium text-danger">{name} poll failed</strong>: {error ?? 'unknown error'}. last success: {last_success_at ? date.format(new Date(last_success_at)) : 'never'}.</span>
+      <Button className="ghost max-[700px]:min-h-target-coarse" busy={retrying} onClick={onRetry} aria-label={`retry ${name}`}>{retrying ? 'retrying…' : 'retry'}</Button>
+    </p>)}
+  </div>
 }
 const StatusDot = ({ source }: { source: Source }) => <i className={`size-[6px] rounded-full ${source.status === 'ok' ? 'bg-positive' : source.status === 'failed' ? 'bg-danger' : 'bg-muted'}`} aria-hidden="true" />
 function pollText({ status, last_polled_at }: Source): ReactNode {
@@ -825,7 +824,7 @@ function Timeline({ state, dispatch, page, showInitialFooter, onClear }: {
       key={shown?.query ?? state.query} busy={!!shown && shown.query !== state.query}
       items={items}
       group={event => dayLabel(event.occurred_at)}
-      renderGroupHeader={(name, rows) => <h2 className="group-label sticky top-0 z-[2] m-0 flex h-(--group-label-height) items-center gap-2 bg-toolbar px-4 font-mono text-sm font-semibold">{name} <span className="font-normal text-(length:--text-2xs) text-muted tabular-nums">{rows.length}</span></h2>}
+      renderGroupHeader={name => <h2 className="group-label sticky top-0 z-[2] m-0 flex h-(--group-label-height) items-center gap-2 bg-toolbar px-4 font-mono text-sm font-semibold">{name}</h2>}
       // The glyph is decoration; screen readers hear the kind word instead.
       title={event => <><Glyph source={event.source} kind={event.kind} title={event.title} /><span className="sr-only">{label(event.kind)}: </span><span className="row-title min-w-0 wrap-anywhere font-mono text-md/[1.35]">
         {displayTitle(event)}
@@ -865,12 +864,19 @@ export function Component() {
     }
   }, [])
   const [sources, setSources] = useState(loadedSources)
+  const [sourcesAttempt, setSourcesAttempt] = useState(0)
+  const [sourcesRetrying, setSourcesRetrying] = useState(false)
   useEffect(() => {
-    if (!tick) return
+    if (!tick && !sourcesAttempt) return
     const controller = new AbortController()
     void loadSources(controller.signal).then(body => setSources(body.sources), () => {})
+      .finally(() => { if (!controller.signal.aborted) setSourcesRetrying(false) })
     return () => controller.abort()
-  }, [tick])
+  }, [tick, sourcesAttempt])
+  const retrySources = () => {
+    setSourcesRetrying(true)
+    setSourcesAttempt(attempt => attempt + 1)
+  }
 
   const filterBar = useRef<HTMLDivElement>(null)
   const timelineState = useTimeline(filter, filter === initialQuery ? initial : undefined, tick)
@@ -893,11 +899,7 @@ export function Component() {
     [--pr-tabs-height:calc(var(--spacing-target-pointer)+13px)] pointer-coarse:[--pr-tabs-height:calc(var(--spacing-target-coarse)+13px)] max-[700px]:[--pr-tabs-height:calc(var(--spacing-target-coarse)+13px)]
     [&_.detail-panel:has([role=tablist])]:[--sticky-tabs:var(--pr-tabs-height)]">
     <title>activity · neenmachine</title>
-    <PageHeader title="Activity" description="Events from connected sources." action={
-      <div className="flex max-w-[24rem] flex-wrap justify-end gap-x-4 gap-y-1 font-mono text-2xs text-muted max-[700px]:max-w-[8.5rem] max-[700px]:[&_button]:min-h-target-coarse" role="group" aria-label="source status">
-        {sources.map(source => <PollStatus key={source.name} source={source} />)}
-      </div>
-    } />
+    <PageHeader title="Activity" />
     <div ref={filterBar} className="relative mt-2 [@media(max-width:700px)]:mt-1 mb-2 flex shrink-0 flex-nowrap items-center gap-1.5 bg-toolbar px-3 py-1 max-[700px]:[&_:is(button,input)]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse max-[700px]:[&_input]:text-input-touch
       [&>.search-field]:ml-auto [&>.search-field]:min-w-0 [&_.choice-trigger-label]:sr-only [&_.choice-value]:flex-1 [&_.choice-value]:text-start
       [@media(max-width:700px)]:grid [@media(max-width:700px)]:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_auto] [@media(max-width:700px)]:items-stretch
@@ -928,6 +930,7 @@ export function Component() {
       </div>
       <SearchField value={search} onChange={setSearch} label="search titles" placeholder="search titles" />
     </div>
+    <SourceFailures sources={sources} retrying={sourcesRetrying} onRetry={retrySources} />
     <Timeline state={timelineState.state} dispatch={timelineState.dispatch} page={timelineState.page} showInitialFooter={timelineState.showInitialFooter}
       onClear={source || kind !== keyActivity || q ? () => {
         // The button goes away with the empty state: focus moves to the first filter, not the page.
