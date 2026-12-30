@@ -154,6 +154,14 @@ from deploy, restore only the affected database:
 2. run `bin/nm down <name>` and confirm the service is stopped. move its old database and any `-wal`, `-shm`, or `-journal` files aside together so no old SQLite journal can be replayed against the restored database.
 3. copy the verified snapshot to `$NM_DATA_DIR/<name>/<name>.db` (default data root `~/.neenmachine/data`). run `bin/nm up <name>`, then verify health with `bin/nm status`.
 
+`media.db` uses its own order instead of steps 2 and 3 (browser upload handoffs can be newer than the snapshot), all from deploy:
+
+1. stop: `bin/nm down media`; pause external copies into `incoming/`.
+2. preserve: move the current `media.db` and its `-wal`, `-shm`, and `-journal` files together into a quarantine directory; keep every byte on the media volume. copy the verified snapshot to a working file outside `$NM_DATA_DIR/media/`.
+3. inventory (dry run, changes nothing): `uv run python -m nm_svc_media.restore_cli --working <working.db> --current <preserved media.db>`. it accepts the working copy only when it is a media DB that passes integrity and foreign key checks, and trusts the preserved DB only when it is a media DB (the current schema, or a media schema from before the upload journal). it prints counts only. exit 0: nothing to do; 1: actions pending; 2: the preserved DB is unreadable or not a media DB, so intake cannot be classified: keep media stopped, or add `--quarantine-unresolved` to move every unowned `incoming/` file to `.staging/.web-uploads/restore-held/` (bytes kept; copy the real drops back by hand); 3: error, nothing changed.
+4. apply: the same command with `--apply`. it moves pending handoff files out of intake, then strips upload rows and Jellyfin links from the working copy and checks it again.
+5. install the working copy as `$NM_DATA_DIR/media/media.db` (no old journal files), run `bin/nm media-init --verify-only`, then `bin/nm up media`, `bin/nm status`, and `bin/nm doctor`.
+
 a restored `artifacts.db` can list page versions whose blobs were deleted after the backup; restoring such a version returns 409 and `bin/nm logs artifacts` names the missing blobs.
 
 after restoring `artifacts.db`, reader notes written after the backup are gone and new note ids can repeat ids agents already saw. tell agents to reset their notes cursor to 0; a cursor above every issued id already gets `reset_required` (see notes under publish pages).
