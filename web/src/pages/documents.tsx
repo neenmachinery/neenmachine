@@ -147,6 +147,13 @@ export function Component() {
   }, [])
 
   const activeFilterCount = countActiveFilters(filters)
+  // The applied Options filters stay in view beside search, not only as a count on the Options trigger.
+  const appliedFilters = [
+    filters.category && categoryLabel(filters.category),
+    filters.review && reviewFilterLabel(filters.review),
+    filters.expiry && expiryWindowLabel(filters.expiry),
+    filters.taxYear && `tax year ${filters.taxYear}`,
+  ].filter((part): part is string => Boolean(part))
   const hasSearch = Boolean(filters.q.trim())
   const listIds = useMemo(() => new Set(list.items.map((item) => item.id)), [list.items])
 
@@ -274,17 +281,7 @@ export function Component() {
                 }}
               />
             </div>
-            {hasAnyQueryOrFilter(filters) && (
-              <Button className="ghost filter-clear" onClick={clearAllFilters}>
-                Clear filters
-              </Button>
-            )}
           </>
-        )}
-        {view === 'vault' && (
-          <p className="m-0 font-mono text-2xs text-muted">
-            Upload up to {MAX_UPLOAD_SELECTION} files at a time, {MAX_UPLOAD_BYTES / (1024 * 1024)} MiB each.
-          </p>
         )}
       </div>
     </FilterDisclosure>
@@ -293,6 +290,19 @@ export function Component() {
   const toolbar = (
     <div className="documents-toolbar sticky top-0 z-[2] border-b border-line-soft bg-toolbar px-gutter py-2 [&_.search-field]:w-full">
       <SearchField value={searchValue} onChange={setSearchValue} label="Search documents" placeholder="Search documents…" />
+      {appliedFilters.length > 0 && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <p className="m-0 min-w-0 font-mono text-2xs text-fg wrap-anywhere">{appliedFilters.join(' · ')}</p>
+          <Button className="ghost" onClick={clearAllFilters}>
+            Clear filters
+          </Button>
+        </div>
+      )}
+      {view === 'vault' && (
+        <p className="m-0 mt-1.5 font-mono text-2xs text-muted">
+          Upload up to {MAX_UPLOAD_SELECTION} files at a time, {MAX_UPLOAD_BYTES / (1024 * 1024)} MiB each.
+        </p>
+      )}
       {list.candidatesTruncated && (
         <p className="m-0 mt-1.5 font-mono text-2xs text-orange">
           Over 1,000 documents match. Add a word or filter to see them all.
@@ -416,7 +426,7 @@ export function Component() {
               {hasAnyQueryOrFilter(filters) ? (
                 <>
                   <p className="m-0 font-mono text-sm text-fg">No documents match.</p>
-                  <Button onClick={clearAllFilters}>Clear filters</Button>
+                  {appliedFilters.length === 0 && <Button onClick={clearAllFilters}>Clear filters</Button>}
                 </>
               ) : (
                 <p className="m-0 font-mono text-sm text-muted">

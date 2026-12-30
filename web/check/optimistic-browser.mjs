@@ -115,8 +115,8 @@ for (const [engine, browserType] of Object.entries(engines)) {
         assert.equal(await page.getByLabel('title', { exact: true }).inputValue(), 'unsaved draft')
         assert.match(page.url(), /id=NM-1/)
         await page.getByRole('button', { name: 'reload current' }).click()
-        await page.getByText('show the current ticket').click()
-        await page.getByText('server title', { exact: true }).last().waitFor()
+        // The current version shows beside the kept draft, with no toggle to open.
+        await page.getByRole('region', { name: 'current version' }).getByText('server title', { exact: true }).waitFor()
         response = gate()
         await page.getByRole('button', { name: 'save', exact: true }).click()
         await page.locator('a.brand').evaluate((link) => link.click())

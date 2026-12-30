@@ -56,6 +56,20 @@ export function ticketFilterCount(filters: Filters) {
   return [filters.project, filters.arc, filters.status.length, filters.priority.length, filters.labels.length, filters.archived].filter(Boolean).length
 }
 
+// The applied filters in words, shown beside the filter trigger so they are not only a count on it.
+export function appliedFilters(filters: Filters, search: string, projectName: (key: string) => string | undefined, arcTitle: (id: string) => string | undefined) {
+  const { view, project, arc, status, priority, labels, archived } = filters
+  return [
+    view !== 'projects' && project && (projectName(project) ?? project),
+    arc && (arc === 'none' ? 'unassigned arc' : arcTitle(arc) ?? 'arc'),
+    status.map(statusName).join(', '),
+    priority.map((value) => value === 'none' ? 'no priority' : `${value} priority`).join(', '),
+    labels.map((label) => `#${label}`).join(' '),
+    view === 'projects' && archived && 'archived included',
+    search.trim() && `“${search.trim()}”`,
+  ].filter((part): part is string => !!part)
+}
+
 export function TicketFilters({ filters, projectOptions, arcOptions, setFilter }: {
   filters: Filters; projectOptions: ChoiceOption[]; arcOptions: ChoiceOption[]; setFilter: (changes: ParamChanges) => void
 }) {
@@ -107,6 +121,9 @@ export function TaskViewSwitcher({ filters }: { filters: Filters }) {
     ? <span role="status">{isPending ? 'loading saved views…' : 'no saved views'}</span>
     : undefined
   return <>
+    {isError && <span className="mr-1.5 inline-flex flex-wrap items-center gap-x-1.5 text-2xs/[15px] text-danger" role="alert">
+      saved views did not load.<Button type="button" className="ghost" aria-label="retry loading saved views" onClick={() => void refetch()}>retry</Button>
+    </span>}
     <Menu
       label="ticket views"
       note={savedViewsNote}
@@ -134,7 +151,6 @@ export function TaskViewSwitcher({ filters }: { filters: Filters }) {
         <Menu.Item onClick={() => { nextAction.current = { kind: 'rename', view } }}>rename view</Menu.Item>
         <Menu.Item onClick={() => { nextAction.current = { kind: 'delete', view } }}>delete view</Menu.Item>
       </Menu.Submenu>)}
-      {isError && <Menu.Item closeOnClick={false} onClick={() => void refetch()}>retry loading saved views</Menu.Item>}
     </Menu>
     {action && <ViewDialog action={action} close={() => setAction(null)} />}
   </>
