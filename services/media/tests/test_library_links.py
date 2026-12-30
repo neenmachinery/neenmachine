@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import threading
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -151,7 +152,7 @@ def _link(env: Env, import_id: str):
 
 def _cache_link(env: Env, imp: str, item: str) -> None:
     with storage._tx(env.db, write=True) as db:
-        links._seed_rows(db, "2000-01-01T00:00:00.000000Z")
+        links._seed_rows(db, "2000-01-01T00:00:00.000000Z", str(env.root))
         db.execute(
             "UPDATE media_links SET item_id = ? WHERE import_id = ?", (item, imp)
         )
@@ -256,9 +257,9 @@ def test_stale_result_discarded_when_import_path_changes_during_lookup(env):
 # --- library ---------------------------------------------------------------------
 
 
-def _app(env: Env):
+def _app(env: Env, cfg=None):
     return create_app(
-        config_loader=lambda: env.cfg,
+        config_loader=lambda: cfg or env.cfg,
         mount_checker=lambda _c: MountCheckResult(ok=True, layout_verified=True),
         jellyfin_prober=lambda _c: JellyfinProbeResult(state="reachable"),
         database=env.db,
@@ -268,13 +269,34 @@ def _app(env: Env):
     )
 
 
+def test_a_new_media_root_hides_old_links_and_looks_up_the_new_path(env):
+    _cand, imp = _imported(env, "Moved", seen="2026-01-01T00:00:00.000000Z")
+    lib = _Library([JellyfinMovieItem(ID_A, _path(env, "Moved"))])
+    now = datetime.now(UTC)
+    assert links.refresh_links(env.cfg, lib, database=env.db, now=now).linked == 1
+    moved = env.tmp / "destination"  # the drive move: same relative tree, new root
+    cfg = replace(env.cfg, root=moved)
+    lib.items = [JellyfinMovieItem(ID_B, f"{moved}/{_link(env, imp)['video_relpath']}")]
+
+    def shown(cfg) -> tuple[str, str | None]:
+        with TestClient(_app(env, cfg)) as c:
+            (row,) = c.get("/media/api/library").json()["library"]["items"]
+        return row["link_state"], row["jellyfin_url"]
+
+    assert shown(cfg) == ("pending", None), "an old root's item was served as ready"
+    later = now + timedelta(minutes=1)
+    assert links.refresh_links(cfg, lib, database=env.db, now=later).linked == 1
+    state, url = shown(cfg)
+    assert state == "ready" and url is not None and url.endswith(ID_B)
+
+
 def test_library_sections_keyset_paging_and_links(env):
     ids = []
     for n in range(3):
         cid, imp = _imported(env, f"Film{n}", seen=f"2026-01-0{n + 1}T00:00:00.000000Z")
         ids.append(cid)
     with storage._tx(env.db, write=True) as db:
-        links._seed_rows(db, "2000-01-01T00:00:00.000000Z")
+        links._seed_rows(db, "2000-01-01T00:00:00.000000Z", str(env.root))
         db.execute(
             "UPDATE media_links SET item_id = ? WHERE import_id = ?", (ID_A, imp)
         )

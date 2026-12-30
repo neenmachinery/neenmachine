@@ -331,17 +331,34 @@ def test_short_or_substituted_partial_is_an_integrity_error(client, env):
     assert slot.read_bytes() == b"abc"
 
 
+class _Recording:
+    """A connection that remembers whether a chunk commit's offset CAS ran in it."""
+
+    def __init__(self, db: sqlite3.Connection) -> None:
+        self._db = db
+        self.offset_cas = False
+
+    def execute(self, sql: str, *args):
+        self.offset_cas |= sql.startswith("UPDATE web_uploads SET committed")
+        return self._db.execute(sql, *args)
+
+    def __getattr__(self, name: str):
+        return getattr(self._db, name)
+
+
 @contextmanager
 def _failing_commit(env: Env, *, after_commit: bool):
+    """Only the chunk commit's write transaction fails (before or after it commits)."""
     real = storage._tx
 
     @contextmanager
     def tx(database=None, *, write=False):
         with real(database, write=write) as db:
-            yield db
-            if write and not after_commit:
+            rec = _Recording(db)
+            yield rec
+            if rec.offset_cas and not after_commit:
                 raise sqlite3.OperationalError("disk I/O error")
-        if write and after_commit:
+        if rec.offset_cas and after_commit:
             raise sqlite3.OperationalError("disk I/O error")
 
     storage._tx = tx

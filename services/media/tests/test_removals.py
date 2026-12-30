@@ -471,11 +471,7 @@ def test_changed_slot_goes_back_and_hold_blocks_every_pass(client, env, lock):
         for r in client.get(f"{API}/library").json()["review"]["items"]
         if r["id"] == clip
     )
-    assert (row["issue"], row["can_remove"], row["can_manual_import"]) == (
-        "media_changed",
-        False,
-        False,
-    )
+    assert (row["issue"], row["can_remove"]) == ("media_changed", False)
     r = _delete(client, clip, v)
     assert (r.status_code, r.json()["code"]) == (409, "media_changed")
     r = client.post(

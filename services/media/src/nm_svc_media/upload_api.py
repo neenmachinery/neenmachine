@@ -31,7 +31,6 @@ from .config import MediaConfig
 from .links import item_url
 from .model import (
     CandidateDetailRecord,
-    candidate_can_manual_import,
     candidate_display_name,
 )
 from .removals import removable
@@ -173,7 +172,6 @@ def waiting_row(row: storage.WaitingUpload) -> dict:
         "state": "waiting",
         "issue": None,
         "version": 0,
-        "can_manual_import": False,
         "can_remove": False,
         "link_state": None,
         "jellyfin_url": None,
@@ -222,8 +220,6 @@ def library_row(
         "state": state,
         "issue": _issue(detail, removal),
         "version": cand.version,
-        "can_manual_import": removal is None
-        and candidate_can_manual_import(cand, detail.plan),
         "can_remove": removal != "conflict" and removable(detail) is not None,
         "link_state": link_state,
         "jellyfin_url": url,
@@ -314,18 +310,21 @@ def build_upload_router(
         r_after = _decode_cursor(review_after)
         l_after = _decode_cursor(library_after)
         cfg = await to_thread(config_loader)
+        root = None if cfg.root is None else str(cfg.root)
 
         def _read():
             review = storage.list_library_section(
                 storage.REVIEW_SECTION_STATES,
                 after=r_after,
                 limit=limit,
+                link_root=root,
                 database=database,
             )
             lib = storage.list_library_section(
                 storage.LIBRARY_SECTION_STATES,
                 after=l_after,
                 limit=limit,
+                link_root=root,
                 uploads_at=uploads.now_iso(),
                 database=database,
             )

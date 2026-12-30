@@ -239,6 +239,60 @@ os._exit(9)
     assert (rig.env.incoming / NAME).read_bytes() == b"abcdef"
 
 
+def test_sweep_never_expires_an_upload_while_its_body_is_received(rig: Rig):
+    t0 = datetime.now(UTC)
+    now = [t0]
+    a = uploads.UploadAuthority(
+        config_loader=lambda: rig.env.cfg,
+        mount_guard_factory=rig.env.guard,
+        database=rig.env.db,
+        owner=rig.owner,
+        body=rig.body,
+        now_fn=lambda: now[0],
+    )
+    cid = str(uuid.uuid4())
+    view, _ = a.create(cid, name=NAME, size=6)
+    first = a.chunk(view.id, offset=0, length=3)
+    first.write(b"abc")
+    first.commit()
+    first.close(committed=True)
+    admitted_at = (
+        t0 + uploads.IDLE_EXPIRY - timedelta(seconds=1)
+    )  # resumed just in time
+    now[0] = admitted_at
+    active = a.chunk(view.id, offset=3, length=3)
+    try:
+        # Admission restarts the idle deadline.
+        assert [r["expires_at"] for r in _rows(rig.env)] == [
+            uploads._iso(admitted_at + uploads.IDLE_EXPIRY)
+        ]
+        active.write(b"def")
+        # Past even the refreshed deadline while the body still streams: only the held
+        # body slot keeps the sweep away.
+        now[0] = admitted_at + uploads.IDLE_EXPIRY + timedelta(seconds=1)
+        a.sweep()
+        try:
+            receipt: object = active.commit()
+            active.close(committed=True)
+        except uploads.UploadError as exc:
+            receipt = exc.code
+    finally:
+        active.close(committed=False)
+    assert isinstance(receipt, uploads.UploadView), (
+        f"the sweep discarded an admitted upload: {receipt}"
+    )
+    assert (receipt.id, receipt.offset) == (view.id, 6)
+    assert [(rig.env.private / p).read_bytes() for p in _partials(rig.env)] == [
+        b"abcdef"
+    ]
+    again, created = a.create(cid, name=NAME, size=6)
+    assert (created, again.id, again.offset) == (False, view.id, 6)
+    # Idle control: a day with no PATCH still expires it.
+    now[0] += uploads.IDLE_EXPIRY + timedelta(seconds=1)
+    a.sweep()
+    assert _rows(rig.env) == [] and _partials(rig.env) == []
+
+
 # --- finalize -------------------------------------------------------------------------
 
 
@@ -410,6 +464,22 @@ def test_name_taken_at_finish_publishes_under_the_next_name_once(rig: Rig):
     files = {p.name: p.read_bytes() for p in rig.env.incoming.iterdir() if p.is_file()}
     assert files == {"Clip (2020) (2).mkv": b"abcdef"}
     assert _partials(rig.env) == []
+
+
+def test_a_collision_renamed_upload_imports_under_its_original_title(rig: Rig):
+    (rig.env.incoming / NAME).mkdir()  # not a movie: only the name is taken
+    _, uid = _full_upload(rig)
+    assert rig.complete(uid).json()["state"] == "complete"
+    (rig.env.incoming / "Clip (2020) (3).mkv").write_bytes(b"other")  # no upload's
+    t0 = _two_passes(rig, execute=True)
+    rig.reconcile(t0 + timedelta(seconds=180), execute=True)
+    sections = rig.c.get(f"{API}/library").json()
+    got = {
+        (i["title"], i["state"], i["issue"])
+        for section in ("library", "review")
+        for i in sections[section]["items"]
+    }
+    assert got == {("Clip", "imported", None), ("Clip (3)", "review", "no_match")}
 
 
 def test_every_name_taken_at_finish_keeps_the_partial_and_the_fence(rig: Rig):

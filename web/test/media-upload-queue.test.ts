@@ -314,16 +314,146 @@ test('retry after an admission left in doubt past its window reuses the same UUI
   await next('chunk', 2)
 }, TEST_MS)
 
-test('stop (leaving the page) admits nothing more: the next file gets no create', async () => {
-  const { api, calls, next } = fakeApi()
-  const queue = makeQueue(() => {}, { api, sleep: noSleep })
-  queue.add([file(), new File(['abc'], 'second.mkv')])
-  ;(await next('create', 0)).reply.resolve(session('s1'))
-  await next('chunk', 1) // held: never answered
-  queue.stop()
-  await until(queue, () => queue.get()[0]?.phase !== 'uploading')
-  expect(calls.map((c) => c.op)).toEqual(['create', 'chunk'])
-  queue.add([new File(['abc'], 'third.mkv')])
-  queue.retry(queue.get()[0].key)
-  expect(calls.map((c) => c.op)).toEqual(['create', 'chunk'])
+// A sleep the test releases by hand; it honors its signal like the real one.
+function heldSleeps() {
+  const sleeps: { signal?: AbortSignal; release: () => void }[] = []
+  const waiters: (() => void)[] = []
+  const sleep = (_ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) { reject(new DOMException('aborted', 'AbortError')); return }
+    signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+    sleeps.push({ signal, release: resolve })
+    for (const w of waiters.splice(0)) w()
+  })
+  const nextSleep = (at: number) => new Promise<(typeof sleeps)[number]>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no sleep #${at}`)), GUARD_MS)
+    const wake = () => { if (sleeps.length > at) { clearTimeout(timer); resolve(sleeps[at]) } else waiters.push(wake) }
+    wake()
+  })
+  return { sleep, sleeps, nextSleep }
+}
+
+// Several turns of the event loop: room for any continuation the queue still has.
+const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 5)) }
+
+const reserve = () => new UploadHttpError(507, 'space_reserve', '', null, null)
+const busy = () => new UploadHttpError(409, 'upload_busy', '', null, 1)
+const unavailable = () => new UploadHttpError(503, 'media_unavailable', '', null, null)
+type Fake = ReturnType<typeof fakeApi>
+type Held = ReturnType<typeof heldSleeps>
+// Each loop and wait of the queue, driven to the point where stop() lands. `late`
+// answers whatever was in flight at stop, after stop.
+const lifetimeCases: [string, (f: Fake, h: Held, q: UploadQueue) => Promise<() => void>][] = [
+  ['the create request', async (f) => { const c = await f.next('create', 0); return () => c.reply.resolve(session('s1')) }],
+  ['the create backoff', async (f, h) => { (await f.next('create', 0)).reply.reject(unavailable()); const s = await h.nextSleep(0); return s.release }],
+  ['a chunk request', async (f) => { (await f.next('create', 0)).reply.resolve(session('s1')); const c = await f.next('chunk', 1); return () => c.reply.resolve(session('s1', 3)) }],
+  ['the chunk busy backoff', async (f, h) => {
+    (await f.next('create', 0)).reply.resolve(session('s1'))
+    ;(await f.next('chunk', 1)).reply.reject(busy())
+    return (await h.nextSleep(0)).release
+  }],
+  ['the lost-reply wait before the offset read', async (f, h) => {
+    (await f.next('create', 0)).reply.resolve(session('s1'))
+    ;(await f.next('chunk', 1)).reply.reject(new TypeError('network'))
+    return (await h.nextSleep(0)).release
+  }],
+  ['the offset read', async (f, h) => {
+    (await f.next('create', 0)).reply.resolve(session('s1'))
+    ;(await f.next('chunk', 1)).reply.reject(new TypeError('network'))
+    ;(await h.nextSleep(0)).release()
+    const r = await f.next('read', 2)
+    return () => r.reply.resolve(session('s1', 0))
+  }],
+  ['the finish request', async (f) => {
+    (await f.next('create', 0)).reply.resolve(session('s1'))
+    ;(await f.next('chunk', 1)).reply.resolve(session('s1', 3))
+    const c = await f.next('complete', 2)
+    return () => c.reply.resolve(session('s1', 3, 'complete'))
+  }],
+  ['the finish backoff', async (f, h) => {
+    (await f.next('create', 0)).reply.resolve(session('s1'))
+    ;(await f.next('chunk', 1)).reply.resolve(session('s1', 3))
+    ;(await f.next('complete', 2)).reply.reject(unavailable())
+    return (await h.nextSleep(0)).release
+  }],
+  ['the cancel request', async (f, _h, q) => {
+    (await f.next('create', 0)).reply.reject(reserve())
+    await until(q, () => q.get()[0]?.phase === 'blocked')
+    q.cancel(q.get()[0].key)
+    const d = await f.next('abortClient', 1)
+    return () => d.reply.reject(new TypeError('network'))
+  }],
+  // The reviewer's replay: PATCH 507, Cancel, the first DELETE loses its reply, stop in the backoff.
+  ['the cancel backoff', async (f, h, q) => {
+    (await f.next('create', 0)).reply.resolve(session('s1'))
+    ;(await f.next('chunk', 1)).reply.reject(reserve())
+    await until(q, () => q.get()[0]?.phase === 'blocked')
+    q.cancel(q.get()[0].key)
+    ;(await f.next('abortClient', 2)).reply.reject(new TypeError('network'))
+    return (await h.nextSleep(0)).release
+  }],
+]
+for (const [label, drive] of lifetimeCases) {
+  test(`stop during ${label}: no request after it, every wait ends, a late reply changes nothing`, async () => {
+    const f = fakeApi()
+    const h = heldSleeps()
+    const done: (string | null)[] = []
+    const queue = makeQueue((id) => done.push(id), { api: f.api, sleep: h.sleep })
+    // A second file waits behind the first, except where the first is blocked and canceled.
+    queue.add(label.startsWith('the cancel') ? [file()] : [file(), new File(['abc'], 'second.mkv')])
+    const late = await drive(f, h, queue)
+    const before = f.calls.length
+    const shown = queue.get()
+    queue.stop()
+    let published = 0
+    queue.subscribe(() => { published++ })
+    expect(h.sleeps.every((s) => s.signal?.aborted)).toBe(true)
+    late()
+    for (const s of h.sleeps) s.release()
+    await settle()
+    queue.add([new File(['abc'], 'third.mkv')])
+    for (const item of queue.get()) { queue.retry(item.key); queue.cancel(item.key) }
+    await settle()
+    expect(f.calls.slice(before).map((c) => c.op)).toEqual([])
+    expect([published, done]).toEqual([0, []])
+    expect(queue.get()).toBe(shown)
+  }, TEST_MS)
+}
+
+// A fulfilled reply cannot be revoked: stop lands after the finish reply resolved, at each
+// point of the queue's continuations, and the page is never told after it.
+test('stop after the finish reply resolved: the page is not told of the completion', async () => {
+  for (let ticks = 0; ticks < 10; ticks++) {
+    const f = fakeApi()
+    let stopped = false
+    const afterStop: (string | null)[] = []
+    const queue = makeQueue((id) => { if (stopped) afterStop.push(id) }, { api: f.api, sleep: noSleep })
+    queue.add([file()])
+    ;(await f.next('create', 0)).reply.resolve(session('s1'))
+    ;(await f.next('chunk', 1)).reply.resolve(session('s1', 3))
+    const complete = await f.next('complete', 2)
+    const stoppedAt = complete.reply.promise.then(async () => {
+      for (let tick = 0; tick < ticks; tick++) await Promise.resolve()
+      queue.stop()
+      stopped = true
+    })
+    complete.reply.resolve(session('s1', 3, 'complete'))
+    await stoppedAt
+    await settle()
+    expect([ticks, afterStop]).toEqual([ticks, []])
+  }
+}, TEST_MS)
+
+test('a subscriber that stops the queue when a lost cancel shows added: the page is not told', async () => {
+  const f = fakeApi()
+  let stopped = false
+  const afterStop: (string | null)[] = []
+  const queue = makeQueue((id) => { if (stopped) afterStop.push(id) }, { api: f.api, sleep: noSleep })
+  queue.subscribe(() => { if (!stopped && queue.get()[0]?.phase === 'added') { queue.stop(); stopped = true } })
+  queue.add([file()])
+  ;(await f.next('create', 0)).reply.reject(reserve())
+  await until(queue, () => queue.get()[0]?.phase === 'blocked' && !queue.get()[0].settling)
+  queue.cancel(queue.get()[0].key)
+  ;(await f.next('abortClient', 1)).reply.reject(new UploadHttpError(409, 'already_complete', '', null, null))
+  await settle()
+  expect([stopped, afterStop]).toEqual([true, []])
 }, TEST_MS)

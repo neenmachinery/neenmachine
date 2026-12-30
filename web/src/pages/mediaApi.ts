@@ -348,7 +348,6 @@ export type LibraryRow = {
   state: LibraryRowState
   issue: string | null
   version: number
-  can_manual_import: boolean
   can_remove: boolean
   link_state: LinkState | null
   jellyfin_url: string | null

@@ -4,8 +4,8 @@ import { type LibraryRow, type LibraryWindow, libraryWindowQuery } from '../src/
 
 // A fake library endpoint: `rows` newest first; each request waits until the test answers.
 const row = (n: number, state: LibraryRow['state'] = 'imported'): LibraryRow => ({
-  id: n.toString(16).padStart(32, '0'), title: `Film ${n}`, year: 2001, state, issue: null, version: 1,
-  can_manual_import: false, link_state: 'ready', jellyfin_url: null,
+  id: n.toString(16).padStart(32, '0'), title: `Film ${n}`, year: 2001, state, issue: null,
+  link_state: 'ready', jellyfin_url: null,
 })
 
 type Pending = { url: URL; answer: (rows: LibraryRow[] | null) => void; signal?: AbortSignal | null }
