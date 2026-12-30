@@ -869,6 +869,23 @@ def cmd_upgrade(args):
     raise Fail(1, f"upgrade failed and rolled back: {line}")
 
 
+def cmd_update(args):
+    """Check out <sha> in the kit checkout, then run upgrade from its new node.py."""
+    sha = args.sha
+    if not HEX40.fullmatch(sha):
+        raise Fail(2, "update needs a full 40-hex commit sha")
+    # Untracked files count too: they would survive the checkout and run.
+    if git(REPO, "status", "--porcelain", "--untracked-files=all"):
+        raise Fail(1, "the kit checkout has local changes; clean them first")
+    git(REPO, "fetch", "origin")
+    if run(["git", "-C", REPO, "cat-file", "-e", sha + "^{commit}"]).returncode != 0:
+        raise Fail(1, "commit not found in the kit checkout after fetch")
+    git(REPO, "checkout", "--quiet", "--detach", sha)
+    print(f"update checkout={sha[:9]}", flush=True)
+    python = sys.executable or "/usr/bin/python3"
+    os.execv(python, [python, str(KIT / "node.py"), "upgrade"])
+
+
 def cmd_uninstall(args):
     cmd_stop(args)
     if plist_path().exists():
@@ -914,6 +931,10 @@ def parser():
     sub.add_parser("stop", help="unload and disable the LaunchAgent")
     sub.add_parser("status", help="launchd state and resident health")
     sub.add_parser("upgrade", help="move to the zeta.rev of this checkout")
+    update = sub.add_parser(
+        "update", help="check out a kit commit, then upgrade with its node.py"
+    )
+    update.add_argument("sha", help="full 40-hex commit sha")
     uninstall = sub.add_parser(
         "uninstall", help="stop, remove the LaunchAgent, log out"
     )
@@ -935,6 +956,7 @@ COMMANDS = {
     "stop": cmd_stop,
     "status": cmd_status,
     "upgrade": cmd_upgrade,
+    "update": cmd_update,
     "uninstall": cmd_uninstall,
 }
 
