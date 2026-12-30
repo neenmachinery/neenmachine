@@ -3,8 +3,13 @@
 import { type Message, type Step } from './agentApi'
 import { hostLine } from './hostEvent'
 
+// The two notices the server writes: the reminder turn's terminal notice (main_thread `main-silent`), which ends its
+// turn, and a reply's delivery failure (imessage `DELIVERY_NOTICE`), which belongs to no turn.
+const terminal = 'the reminder turn ended without a message; nothing was texted'
+const deliveryFailure = (message: Message) => message.role === 'notice' && message.text.startsWith('imessage delivery failed: ')
+
 // `user` is its first input, `host` whether that input is a host event; `of` is the engine turn the server marked its
-// rows with, and `ended` is set by a notice in a turn without that mark.
+// rows with, and `ended` is set by the terminal notice in a turn without that mark.
 export type Turn = { type: 'turn'; key: string; user?: Message; host: boolean; steps: Step[]; replies: Message[]; of?: string; ended?: boolean }
 export type TranscriptRow = { type: 'message'; message: Message } | Turn
 
@@ -18,7 +23,7 @@ function stepOf(message: Message): Step | undefined {
 }
 
 // For rows the server did not mark (stored before the mark): whether `message` (not a notice) opens a new turn after
-// `turn`. A notice ends its turn, so any row after it opens the next one. A host event (a wake, a reminder, a watcher
+// `turn`. The terminal notice ends its turn, so any row after it opens the next one. A host event (a wake, a reminder, a watcher
 // hit) is a boundary before and after it. An operator input joins a run of inputs with nothing between them (a joined
 // or steered text). Otherwise steps and replies belong to the turn they follow.
 function opens(turn: Turn, message: Message) {
@@ -28,8 +33,9 @@ function opens(turn: Turn, message: Message) {
 }
 
 // Message rows, each turn's details row after its last message. A row marked with its engine turn (`turn`) belongs to
-// that turn, whatever its role; a turn is keyed by its first row. A note outside any turn (a delivery failure) is shown
-// where it is and belongs to none. Live steps belong to the running turn: a marked turn is committed, so it has ended;
+// that turn, whatever its role; a turn is keyed by its first row. A delivery failure, marked or not, is shown where it
+// is and belongs to none. An unmarked terminal notice ends its turn, or is a turn of its own when the window starts at
+// it. Live steps belong to the running turn: a marked turn is committed, so it has ended;
 // an unmarked one runs on unless it ended with a reply or notice. The live reply (`partial`) streams above the running
 // turn's details; after an ended or committed turn it opens the next one, keyed by itself.
 export function groupTurns(messages: Message[], live: Step[] = [], partial?: Message) {
@@ -45,10 +51,14 @@ export function groupTurns(messages: Message[], live: Step[] = [], partial?: Mes
   for (const message of messages) {
     const step = stepOf(message)
     const user = message.role === 'user' ? message : undefined
+    if (deliveryFailure(message)) { shown.push(message); continue }
     if (message.turn) { if (turn?.of !== message.turn) turn = begin(message.id, user, message.turn) }
     else if (message.role === 'notice') {
       shown.push(message)
-      if (turn && turn.of === undefined) { turn.ended = true; place() }
+      if (message.text !== terminal) continue
+      if (!turn || turn.of !== undefined || turn.ended) turn = begin(message.id)
+      turn.ended = true
+      place()
       continue
     }
     else if (!turn || opens(turn, message)) turn = begin(message.id, user)
@@ -59,7 +69,7 @@ export function groupTurns(messages: Message[], live: Step[] = [], partial?: Mes
     }
     place()
   }
-  const tail = messages.filter((message) => message.turn || message.role !== 'notice').at(-1)
+  const tail = messages.filter((message) => !deliveryFailure(message) && (message.turn || message.role !== 'notice')).at(-1)
   const done = !turn || turn.of !== undefined || turn.ended
   if (live.length) {
     if (done || tail?.role === 'assistant') turn = begin(live[0].id)
