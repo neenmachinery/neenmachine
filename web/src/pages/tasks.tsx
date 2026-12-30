@@ -7,7 +7,7 @@ import { notice } from '../notice'
 import { Button, type ChoiceOption, PageHeader, Glyph, Note } from '../ui'
 import { selectRow, setUrlParams, type ParamChanges, useUrlParams, useUrlSearch } from '../urlParams'
 import { type Doc, type Page, type Project, unreachable, type TrashEntry } from './tasksApi'
-import { TaskViewSwitcher, TicketFilters, ticketFilterCount, statusName, plural } from './tasksFilters'
+import { appliedFilters, TaskViewSwitcher, TicketFilters, ticketFilterCount, statusName, plural } from './tasksFilters'
 import { NEW, isTicketView, type loadTasks, readFilters } from './tasksLoader'
 import { hasTaskDraft, TaskDraftGuard, TaskDraftScope, useTaskDraftScope } from './tasksForms'
 import { Projects, Tickets, Docs } from './tasksLists'
@@ -187,14 +187,16 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loadT
   const next = pending ? readFilters(new URLSearchParams(navigation.location.search)) : filters
   const shown = next.view === view ? next : filters
 
-  const filterControl = (
+  const applied = appliedFilters(shown, search, (key) => data.projects.find((item) => item.key === key)?.name, (id) => data.arcs?.find((item) => item.id === id)?.title)
+  const filterControl = <div className="flex flex-wrap items-center justify-end gap-x-2">
+    {applied.length > 0 && <span className="min-w-0 text-2xs/[15px] text-muted normal-case wrap-anywhere">{applied.join(' · ')}</span>}
     <FilterDisclosure label={`filter ${listName}`} activeCount={ticketFilterCount(shown)}
       resultTarget={() => main.current?.querySelector<HTMLElement>('.list-column [tabindex="0"]')}
       search={view !== 'docs' || project ? { label: `search ${listName}`, placeholder: `search ${listName}`, value: search, onChange: setSearch } : undefined}>
       <TicketFilters filters={shown} projectOptions={projectOptions} arcOptions={arcOptions} setFilter={setFilter} />
       {view === 'projects' && <Button type="button" className="ghost" aria-pressed={shown.archived} onClick={() => setFilter({ archived: shown.archived ? null : 'all' })}>include archived</Button>}
     </FilterDisclosure>
-  )
+  </div>
   return (
     <TaskDraftScope scope={drafts}>
     <main ref={main} className={`${workspaceStyle} [&_.list-detail]:min-h-0 [&_.list-detail]:flex-1 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_.list-column]:overscroll-auto [&_:is(.list-column,.detail-panel)]:box-border [&_:is(.list-column,.detail-panel)]:pb-[calc(var(--spacing-notice-action)+42px+env(safe-area-inset-bottom))] [&_.panel-bar]:justify-start [@media(min-width:701px)]:[&_.panel-bar]:h-auto [@media(min-width:701px)]:[&_.panel-bar]:min-h-(--spacing-target-coarse) [@media(min-width:701px)]:[&_.panel-bar]:py-1 [&_.panel-bar_.button]:min-h-(--spacing-target-coarse) [&_.panel-bar_.button]:min-w-(--spacing-target-coarse)
@@ -208,7 +210,7 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loadT
           {changes.paused === 'failed' && <Button ref={keepFocus} type="button" className="ghost" onClick={() => void changes.retry()}>retry</Button>}
           {tickets && changes.updates > 0 && <Button ref={keepFocus} type="button" onClick={showUpdates}>{plural(changes.updates, 'update')}</Button>}
         </span>
-        <nav aria-label="views"><TaskViewSwitcher filters={filters} /></nav>
+        <nav aria-label="views" className="flex min-w-0 flex-wrap items-center justify-end"><TaskViewSwitcher filters={filters} /></nav>
       </div>
 
       {view === 'projects' && <Projects filterControl={filterControl} backFocus={createOpener} data={data.list as Page<Project>} path={data.path} q={filters.q}

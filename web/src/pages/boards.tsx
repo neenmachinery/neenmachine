@@ -80,10 +80,9 @@ export function Component() {
             <li key={board.id} data-board={board.id} className="group/board flex items-center gap-1 odd:bg-stripe pr-1">
               <ListRow className="flex min-h-[47px] min-w-0 flex-1 items-center justify-between gap-4 px-4 py-2 text-fg no-underline [@media(width<=480px)]:flex-col [@media(width<=480px)]:items-start [@media(width<=480px)]:gap-0.5 [@media(width<=480px)]:py-2" to={`/board/${encodeURIComponent(board.id)}`}>
                 <span className="min-w-0 wrap-anywhere font-mono text-md/[1.35]">{board.title}</span>
-                <span className="flex-none whitespace-nowrap font-mono text-2xs text-muted"><Ago iso={board.updated_at} /></span>
+                <span className="flex-none whitespace-nowrap font-mono text-2xs text-muted tabular-nums">revision {board.revision} · <Ago iso={board.updated_at} /></span>
               </ListRow>
-              {/* Row details (revision) and the row's one action sit behind one quiet menu. */}
-              <Menu label={`${board.title} actions`} note={`revision ${board.revision}`} trigger={
+              <Menu label={`${board.title} actions`} trigger={
                 <IconButton className="flex-none max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover/board:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/board:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:data-[popup-open]:opacity-100" aria-label={`${board.title} actions`} title="board actions"
                   aria-disabled={trashing.has(board.id) || undefined} failed={trashFailed === board.id}><Glyph name="more" /></IconButton>}>
                 <button type="button" className="danger" disabled={trashing.has(board.id)} onClick={() => void trash(board)}>move to trash</button>

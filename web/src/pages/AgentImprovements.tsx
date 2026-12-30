@@ -33,7 +33,6 @@ import {
   rollbackImprovement,
   sendMain,
 } from './agentMainApi'
-import { AgentDetails } from './AgentDetails'
 import { usePanelLanding } from './agentPanels'
 
 type Tab = 'proposals' | 'batches' | 'corrections'
@@ -350,10 +349,9 @@ function CorrectionRow({ item, detailUrl, onOpenProposal }: {
         </Link>)}
       </span>}
     </div>
-    <AgentDetails>
-      <span>{item.id} · {item.confirmed ? 'confirmed' : 'unconfirmed'} · {label(item.source)} · severity {item.severity} · {item.area} · {item.channel}</span>
-      <span>class {item.class_key} · event {item.event_id}</span>
-    </AgentDetails>
+    <p className="m-0 font-mono text-2xs text-muted wrap-anywhere">
+      {item.id} · {item.confirmed ? 'confirmed' : 'unconfirmed'} · {label(item.source)} · severity {item.severity} · {item.area} · {item.channel} · class {item.class_key} · event {item.event_id}
+    </p>
   </li>
 }
 
@@ -558,8 +556,8 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
             </>}
           </dl>
 
-          {/* The proposal's provenance and integrity facts: kept, not shown by default. */}
-          <AgentDetails>
+          {/* The proposal's provenance and integrity facts, under its decision facts. */}
+          <div className="grid min-w-0 gap-1 font-mono text-2xs text-muted wrap-anywhere">
             <span>{shown.id} · created <Ago iso={shown.created_at} /> · updated <Ago iso={shown.updated_at} /></span>
             {shown.base_revision && <span>base revision {shown.base_revision}</span>}
             {shown.content_hash && <span>content hash {shown.content_hash}</span>}
@@ -570,7 +568,7 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
               <span>at r{shown.batch.proposal_revision} · <Ago iso={shown.batch.created_at} /></span>
               <Link to={batchesUrl} className={inlineLink}>all batches</Link>
             </span>}
-          </AgentDetails>
+          </div>
 
           {blockedReason && <Note tone="warn" className="my-0! max-w-none! text-xs!">
             <p className="m-0">blocked: {blockedReason}{gateClosed ? '' : ' send the approval again to retry once.'}</p>
@@ -808,11 +806,16 @@ function BatchesTab({ attempt, onOpenProposal, detailUrl, returnTo, home }: {
         <ol ref={listRef} className="m-0 list-none p-0">
           {list.items.map((batch) => <li key={batch.id} data-seq={batch.seq} tabIndex={-1}
             className="grid min-w-0 gap-2 border-b border-line-soft px-gutter py-3 outline-none focus-visible:focus-indicator focus-visible:-outline-offset-2 odd:bg-stripe">
-            {/* When it was prepared, and a delivery that went wrong; its ids, trigger, and links are behind its details. */}
+            {/* When it was prepared, its delivery (a badge when it went wrong), its ids, trigger, and links: one row. */}
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
               <Ago iso={batch.created_at} />
               {(batch.delivery_state === 'failed' || batch.delivery_state === 'skipped')
-                && <StatusBadge tone={deliveryTone[batch.delivery_state]}>{`delivery: ${batch.delivery_state}`}</StatusBadge>}
+                ? <StatusBadge tone={deliveryTone[batch.delivery_state]}>{`delivery: ${batch.delivery_state}`}</StatusBadge>
+                : <span>delivery {batch.delivery_state}</span>}
+              <span className="min-w-0 wrap-anywhere">{batch.id} · slot {batch.slot} · {label(batch.trigger_kind)}</span>
+              {batch.main_event_id && <span className="min-w-0 wrap-anywhere">event {batch.main_event_id}</span>}
+              {batch.activity_event_id != null && <Link to={`/activity?id=${batch.activity_event_id}`} className={inlineLink}>
+                activity #{batch.activity_event_id}</Link>}
             </div>
             {batch.summary && <p className="m-0 font-mono text-xs/[18px] text-fg wrap-anywhere">{batch.summary}</p>}
             {batch.items.length > 0
@@ -824,21 +827,14 @@ function BatchesTab({ attempt, onOpenProposal, detailUrl, returnTo, home }: {
                     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-2xs text-muted">
                       <StatusBadge tone={proposalStateTone[item.state]}>{label(item.state)}</StatusBadge>
                       <StatusBadge tone="neutral">{`${item.target_kind}: ${item.target_name}`}</StatusBadge>
-                      {item.risk === 'high' && <StatusBadge tone={riskTone[item.risk]}>{`risk: ${item.risk}`}</StatusBadge>}
+                      {item.risk === 'high' ? <StatusBadge tone={riskTone[item.risk]}>{`risk: ${item.risk}`}</StatusBadge> : <span>risk {item.risk}</span>}
+                      <span className="tabular-nums">{item.proposal_id} r{item.proposal_revision}</span>
                     </span>
                     <span className="font-mono text-xs/[18px] text-fg wrap-anywhere">{item.title}</span>
                   </Link>
                 </li>)}
               </ol>
               : <p className="m-0 font-mono text-2xs text-muted">no proposals in this batch.</p>}
-            <AgentDetails>
-              <span>{batch.id} · slot {batch.slot} · {label(batch.trigger_kind)} · delivery {batch.delivery_state}</span>
-              {batch.items.map((item) => <span key={`${item.position}-${item.proposal_id}`} className="tabular-nums">
-                #{item.position} {item.proposal_id} r{item.proposal_revision} · risk {item.risk}</span>)}
-              {batch.main_event_id && <span>event {batch.main_event_id}</span>}
-              {batch.activity_event_id != null && <Link to={`/activity?id=${batch.activity_event_id}`} className={`${inlineLink} w-fit`}>
-                activity #{batch.activity_event_id}</Link>}
-            </AgentDetails>
           </li>)}
         </ol>
         {list.nextBefore && <div className="px-gutter py-3">

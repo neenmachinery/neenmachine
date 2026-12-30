@@ -4,9 +4,8 @@ import { type Failure, useOwnedValue } from './agentOutage'
 import { type ReactNode, useId, useRef, useState } from 'react'
 import { Ago } from '../Time'
 import { Button, StateMessage, StatusBadge } from '../ui'
-import { AgentDetails } from './AgentDetails'
 import {
-  type InboxAuthority, type InboxStatus, MainRefusal, readRequestInboxDetail, readRequests,
+  type InboxStatus, MainRefusal, readRequestInboxDetail, readRequests,
   type RequestAttentionItem, type RequestInboxDetail, type RequestInboxItem, type RequestsOverview,
 } from './agentMainApi'
 import { usePanelLanding } from './agentPanels'
@@ -17,8 +16,6 @@ const label = (value: string) => value.replace(/_/g, ' ')
 const quote = (text: string) => `“${text.length > 60 ? `${text.slice(0, 60)}…` : text}”`
 
 const statusTone: Record<InboxStatus, 'warn' | 'neutral' | 'good'> = { new: 'warn', claimed: 'neutral', done: 'good' }
-const authorityLabel = (authority: InboxAuthority) =>
-  authority === 'trusted_assignment' ? 'authority: trusted assignment' : 'authority: information'
 
 // Unsupported: reading again cannot help, so no retry; the message also stays where the content goes.
 const unsupportedRead = (error: unknown) => code(error) === 'requests_unsupported'
@@ -48,10 +45,12 @@ function InboxRow({ item }: { item: RequestInboxItem }) {
   const about = `${label(item.kind)} ${quote(item.title || 'untitled')} from ${item.sender || 'unknown sender'}`
   return <li className="grid gap-1.5 px-gutter py-2 odd:bg-stripe">
     <p className="m-0 font-mono text-sm/[20px] wrap-anywhere">{item.title || <span className="text-muted">(no title)</span>}</p>
-    {/* Who sent it and whether it may assign work decide how to read it: they stay on the row. */}
+    {/* What it is, its state, whether it may assign work, and who sent it decide how to read it: one row, always shown
+        (the origin is always relay: the group heading says it). */}
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
-      {item.status === 'new' && <StatusBadge tone={statusTone[item.status]}>{item.status}</StatusBadge>}
-      {item.authority === 'trusted_assignment' && <StatusBadge tone="good">trusted assignment</StatusBadge>}
+      <StatusBadge tone={statusTone[item.status]}>{item.status}</StatusBadge>
+      {item.authority === 'trusted_assignment' ? <StatusBadge tone="good">trusted assignment</StatusBadge> : <span>information</span>}
+      <span>{label(item.kind)}</span>
       {item.sender && <span className="min-w-0 wrap-anywhere">from {item.sender}</span>}
       {item.created_at && <Ago iso={item.created_at} />}
     </div>
@@ -61,10 +60,6 @@ function InboxRow({ item }: { item: RequestInboxItem }) {
         onClick={() => setOpen((shown) => !shown)}>{open ? 'hide message' : 'show message'}</Button>
     </div>}
     {open && <div id={detail}><InboxDetail id={item.id} focus={() => toggle.current?.focus()} /></div>}
-    <AgentDetails>
-      <span>{authorityLabel(item.authority)}</span>
-      <span>status: {item.status} · kind: {label(item.kind)} · origin: {item.origin}</span>
-    </AgentDetails>
   </li>
 }
 
@@ -73,11 +68,10 @@ function AttentionRow({ item }: { item: RequestAttentionItem }) {
     <p className="m-0 font-mono text-sm/[20px] wrap-anywhere">{item.title || <span className="text-muted">(no title)</span>}</p>
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
       {item.requires_action && <StatusBadge tone="warn">action needed</StatusBadge>}
+      <span>{label(item.kind)}</span>
+      {item.session_id && <span className="min-w-0 wrap-anywhere">session {item.session_id}</span>}
       {item.created_at && <Ago iso={item.created_at} />}
     </div>
-    <AgentDetails>
-      <span>kind: {label(item.kind)}{item.session_id && ` · session ${item.session_id}`}</span>
-    </AgentDetails>
   </li>
 }
 

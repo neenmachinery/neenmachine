@@ -43,16 +43,12 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
 
     await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }))
     await page.goto(`${base}/artifacts`)
-    const helpButton = page.getByRole('button', { name: 'keyboard shortcuts' })
-    const help = page.getByRole('dialog', { name: 'keyboard shortcuts' })
     for (const [name, role, control] of [
-      ['keyboard shortcuts'],
-      ['upload with curl', 'button', 'copy'],
       ['new folder', 'textbox', 'folder name'],
     ]) {
       const trigger = page.getByRole('button', { name, exact: true })
       const dialog = page.getByRole('dialog', { name, exact: true })
-      const target = role ? dialog.getByRole(role, { name: control, exact: true }) : dialog
+      const target = dialog.getByRole(role, { name: control, exact: true })
       await trigger.press('Enter')
       await target.waitFor()
       // Base UI moves focus into the popup a frame after it shows.
@@ -61,7 +57,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const active = document.activeElement
         return { matches: active === node, actual: active.tagName, label: active.getAttribute('aria-label') }
       })
-      const label = `${engine}: ${name} focuses ${control ?? 'the dialog'} (active: ${focus.actual}${focus.label ? ` ${focus.label}` : ''})`
+      const label = `${engine}: ${name} focuses ${control} (active: ${focus.actual}${focus.label ? ` ${focus.label}` : ''})`
       if (focus.matches) console.log(`ok ${label}`)
       else focusFailures.push(label)
       await page.keyboard.press('Escape')
@@ -69,48 +65,13 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       assert.equal(await trigger.evaluate(node => document.activeElement === node), true, `${engine}: Escape returns focus to ${name}`)
     }
 
-    // NM-130: `/` and `?` inside an open popover are its keys, not the page's: no jump to search, no shortcuts list.
-    const curl = page.getByRole('dialog', { name: 'upload with curl', exact: true })
-    const copy = curl.getByRole('button', { name: 'copy', exact: true })
-    await page.getByRole('button', { name: 'upload with curl', exact: true }).press('Enter')
-    await copy.and(page.locator(':focus')).waitFor({ timeout: 2000 })
-    for (const key of ['/', '?']) {
-      await page.keyboard.press(key)
-      await page.waitForTimeout(100)
-      const state = await page.evaluate(() => ({ focus: document.activeElement?.textContent?.trim(), dialogs: [...document.querySelectorAll('[role="dialog"]')].map(node => node.getAttribute('aria-label')) }))
-      assert.deepEqual(state, { focus: 'copy', dialogs: ['upload with curl'] }, `${engine}: ${key} inside the open curl popover acts on the page`)
-    }
-    await page.keyboard.press('Escape')
-    await curl.waitFor({ state: 'hidden' })
-    console.log(`ok ${engine}: / and ? inside the curl popover leave the page alone`)
+    // The curl upload shows in the folder overview, with its copy button.
+    await page.getByRole('complementary', { name: 'folder overview' }).getByRole('button', { name: 'copy', exact: true }).waitFor()
 
     const filters = page.getByRole('button', { name: /^filters/ })
-    const clickHelp = () => helpButton.click()
-    // A press while the popover is open lands on its dismiss layer: it only closes the popover.
-    const pressAt = async (target) => {
-      const box = await target.boundingBox()
-      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
-    }
-    const hotkey = () => page.keyboard.press('?')
     const folderActions = page.getByRole('button', { name: 'nested folder actions', exact: true })
     const folderMenu = page.getByRole('menu', { name: 'nested folder actions', exact: true })
     const rename = folderMenu.getByRole('menuitem', { name: 'rename', exact: true })
-    for (const [name, open, close, target, dialog = help, initial = dialog] of [
-      ['click → trigger toggle', clickHelp, () => pressAt(helpButton), helpButton],
-      ['hotkey → Escape', hotkey, () => page.keyboard.press('Escape'), helpButton],
-      ['click → hotkey', clickHelp, hotkey, helpButton],
-      ['hotkey → outside', hotkey, () => pressAt(filters), helpButton],
-    ]) {
-      await open()
-      await dialog.waitFor()
-      await initial.and(page.locator(':focus')).waitFor({ timeout: 2000 }).catch(() => assert.fail(`${engine}: ${name} opens with expected focus`))
-      await close()
-      await dialog.waitFor({ state: 'hidden' })
-      const active = await target.evaluate(node => document.activeElement === node ? 'expected target' : document.activeElement.tagName)
-      assert.equal(active, 'expected target', `${engine}: ${name} close focus (active: ${active})`)
-      console.log(`ok ${engine} ${name}: dialog and close focus`)
-    }
-
     await page.goto(`${base}/artifacts?folder=nested`)
     await folderActions.click()
     await rename.click()
@@ -122,8 +83,10 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await renameDialog.waitFor({ state: 'detached' })
     await folderActions.and(page.locator(':focus')).waitFor()
 
-    await helpButton.press('Enter')
-    const rows = await help.locator('dl > div').evaluateAll(nodes => nodes.map(node => [
+    // `?` opens the shortcuts page, which lists the Finder's keys.
+    await page.keyboard.press('?')
+    await page.waitForURL('**/shortcuts')
+    const rows = await page.locator('main dl > div').evaluateAll(nodes => nodes.map(node => [
       [...node.querySelectorAll('kbd')].map(key => key.textContent).join(' '), node.querySelector('dd').textContent,
     ].join(' — ')))
     assert.deepEqual([
@@ -134,11 +97,9 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       'enter — rename selected folder',
       '⌘ ↑ — go to parent folder',
       '⌘ backspace — move selected item to trash',
-    ].filter(row => !rows.includes(row)), [], `${engine}: desktop artifacts help is missing Finder shortcuts`)
-
-    await page.keyboard.press('Escape')
-    await help.waitFor({ state: 'hidden' })
-    assert.equal(await helpButton.evaluate(node => document.activeElement === node), true, `${engine}: Escape returns focus to the help trigger`)
+    ].filter(row => !rows.includes(row)), [], `${engine}: the shortcuts page is missing Finder shortcuts`)
+    await page.goBack()
+    await page.waitForURL(url => url.pathname === '/artifacts')
 
     const opener = page.getByRole('listbox', { name: 'parent', exact: true })
     for (const [key, name, control, dismiss] of [

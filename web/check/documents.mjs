@@ -656,7 +656,11 @@ async function runCoreInteractions(browser, engine, base) {
   await page.getByRole('link', { name: /Passport Renewal/ }).click()
   await page.getByRole('heading', { level: 2, name: 'Passport Renewal' }).waitFor()
   await page.waitForFunction(() => window.__nmBlobAudit.created.length === 1)
-  await page.getByRole('button', { name: 'Details' }).click()
+  // The selected document shows its fields, facts, and text directly: no Details toggle or section picker.
+  assert.equal(await page.getByRole('button', { name: 'Details' }).count(), 0, 'no Details toggle')
+  await page.getByLabel('Display name').waitFor()
+  await page.getByRole('region', { name: 'Info' }).getByText('v1', { exact: true }).waitFor()
+  await page.getByRole('region', { name: 'Extracted text' }).waitFor()
   await page.getByRole('button', { name: 'Hide preview' }).click()
   await page.waitForFunction(() => window.__nmBlobAudit.revoked.length === 1)
   await page.getByRole('button', { name: 'Show preview' }).click()
@@ -687,10 +691,9 @@ async function runCoreInteractions(browser, engine, base) {
   // 6. Switch to 100-page PDF doc (revokes doc 1 object URL, creates doc 2 object URL) + confirm fields + page 2 text
   await page.getByRole('link', { name: new RegExp(longName.slice(0, 24)) }).click()
   await page.waitForFunction(() => window.__nmBlobAudit.created.length === 3 && window.__nmBlobAudit.revoked.length === 2)
-  await page.getByRole('button', { name: 'Review' }).click()
+  await page.getByRole('region', { name: 'Review' }).getByText('Needs review').waitFor()
   await page.getByRole('button', { name: 'Confirm all' }).click()
   await page.getByRole('button', { name: 'Confirm all' }).waitFor({ state: 'detached' })
-  await page.getByRole('radio', { name: 'Text', exact: true }).check()
   await page.locator('pre').getByText(/marker-page-two/).waitFor()
   await assertNoOverflowAndTargets(page, { width: 1440, height: 900 }, `${engine} detail-100p-long`)
 
@@ -731,7 +734,6 @@ async function runCoreInteractions(browser, engine, base) {
   await page.waitForFunction(() => new URL(location.href).searchParams.get('trash') === 'true')
   await page.getByRole('link', { name: /Old Insurance Policy/ }).click()
   await page.getByRole('heading', { level: 2, name: 'Old Insurance Policy' }).waitFor()
-  await page.getByRole('button', { name: 'Details' }).click()
   const purgeOpener = page.getByRole('button', { name: 'Delete permanently…' })
   await purgeOpener.click()
   const dialog = page.getByRole('dialog', { name: 'Delete document permanently?' })
@@ -775,13 +777,12 @@ async function runCoreInteractions(browser, engine, base) {
   await page.waitForFunction(() => !new URL(location.href).searchParams.get('trash'))
   await page.getByRole('link', { name: /Corrupt Scan/ }).click()
   await page.getByRole('heading', { level: 2, name: 'Corrupt Scan' }).waitFor()
-  await page.getByRole('button', { name: 'Details' }).click()
   await page.getByRole('button', { name: 'Move to trash' }).click()
   await page.getByText('Moved to trash.').waitFor()
   await openView('Trash')
   await page.getByRole('link', { name: /Corrupt Scan/ }).click()
   await page.getByRole('heading', { level: 2, name: 'Corrupt Scan' }).waitFor()
-  // Restore meets a newer version and its reload fails: the problem shows by Restore with Details closed, its Retry
+  // Restore meets a newer version and its reload fails: the problem shows by Restore, its Retry
   // repeats only the read. After the read succeeds no recovery Retry remains: only the regular Restore writes again.
   const scan = vault.docs.get(docId(3))
   scan.version += 1

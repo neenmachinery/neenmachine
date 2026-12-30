@@ -271,7 +271,7 @@ export type ShownNote = PageNote & { pending?: true }
 export type NoteFilter = 'open' | 'all'
 
 // The notes the list shows, in their order: all of them under `all`; under `open`, the open ones and those resolved in
-// this panel (`kept`), which stay in their place until the notes close or the filter changes. A row that left at once
+// this reader (`kept`), which stay in their place until the filter changes or the reader leaves the page. A row that left at once
 // would put the next note's resolve under a still pointer, and the second press of a slow double press would resolve it too.
 export const shownNotes = (notes: ShownNote[], filter: NoteFilter, kept: ReadonlySet<number>) =>
   filter === 'all' ? notes : notes.filter(note => note.status === 'open' || kept.has(note.id))

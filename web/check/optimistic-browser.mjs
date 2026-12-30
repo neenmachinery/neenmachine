@@ -115,8 +115,8 @@ for (const [engine, browserType] of Object.entries(engines)) {
         assert.equal(await page.getByLabel('title', { exact: true }).inputValue(), 'unsaved draft')
         assert.match(page.url(), /id=NM-1/)
         await page.getByRole('button', { name: 'reload current' }).click()
-        await page.getByText('show the current ticket').click()
-        await page.getByText('server title', { exact: true }).last().waitFor()
+        // The current version shows beside the kept draft, with no toggle to open.
+        await page.getByRole('region', { name: 'current version' }).getByText('server title', { exact: true }).waitFor()
         response = gate()
         await page.getByRole('button', { name: 'save', exact: true }).click()
         await page.locator('a.brand').evaluate((link) => link.click())
@@ -167,8 +167,7 @@ for (const [engine, browserType] of Object.entries(engines)) {
         assert.equal(await undo.evaluate((node) => document.activeElement === node), false)
         // Copy completion uses the same shell stack as an actionable undo.
         await page.evaluate(() => { Object.defineProperty(navigator.clipboard, 'writeText', { value: async () => {} }) })
-        await page.locator('.artifact-details > summary').click()
-        const copy = page.getByRole('button', { name: 'copy', exact: true })
+        const copy = page.getByRole('button', { name: 'copy sha256', exact: true })
         await copy.click()
         await copy.click()
         await page.waitForFunction(() => document.querySelectorAll('[data-sonner-toast]').length === 3)

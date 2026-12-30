@@ -20,16 +20,13 @@ type Command = { action: 'publish'; kind?: never } | { action: 'publish'; kind: 
 
 const sourceKinds = [{ value: 'upload', label: 'upload file' }, { value: 'artifact', label: 'artifact' }, { value: 'folder', label: 'folder' }]
 
-// The publishing rules, folded. A replace also says what it keeps: the link, the page's history, and its title.
+// The publishing rules, on one short line by the source. A replace also says what it keeps: the link and the history.
 function PublishLimits({ replace }: { replace: boolean }) {
-  return <details className="text-muted [&>summary]:w-fit [&>summary]:content-center [&>summary]:cursor-pointer [&_p]:text-base/[1.6]">
-    <summary>publishing limits</summary>
-    {replace && <p>the published link stays the same. a page.json title in the new files renames the page. the current version stays in history, which keeps the newest 20 versions.</p>}
-    <pre className="my-2 border p-3 whitespace-pre-wrap wrap-anywhere font-mono text-xs/[1.6]"><code>{'page.zip / folder\n├── index.html  (required)\n└── assets/     (use relative paths)'}</code></pre>
-    <p>you can also publish a standalone HTML file.</p>
-    <p>no authored <code>&lt;base&gt;</code>, direct workers (including module workers), forms, popups, persistent storage, or server router fallback.</p>
-    <p>external loads are limited to scripts and styles from cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com, and esm.sh.</p>
-  </details>
+  return <p className="publish-limits text-(length:--text-2xs) text-muted">
+    {replace && 'the link stays; the current version goes to history (newest 20 kept); a page.json title renames the page. '}
+    an HTML file, or a ZIP or folder with <code>index.html</code> at its root and relative paths. no <code>&lt;base&gt;</code>, direct workers,
+    forms, popups, storage or router fallback; outside scripts and styles only from cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com and esm.sh.
+  </p>
 }
 
 // Server messages may lack a final period ("invalid ZIP archive"); the draft note follows as its own sentence.
@@ -37,10 +34,10 @@ const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
 
 // Keep the dialog top fixed and bounded inside short desktop viewports; the new-page flow holds one desktop height
 // across steps, while the phone sheet stays content-sized and wraps its footer in DOM order.
-const publicationDialog = `publication wrap-anywhere [&_.choice-trigger]:mb-[10px] [&_:is(p,details)]:m-0 [&_:is(p,details)]:mb-[10px]
+const publicationDialog = `publication wrap-anywhere [&_.choice-trigger]:mb-[10px] [&_p]:m-0 [&_p]:mb-[10px]
       [&_.input]:box-border [&_.input]:w-full [&_.input]:min-w-0 [&_.choice-fieldset-items]:mb-[8px]
       [&_.choice-fieldset_legend]:absolute [&_.choice-fieldset_legend]:size-px [&_.choice-fieldset_legend]:overflow-hidden [&_.choice-fieldset_legend]:[clip-path:inset(50%)] [&_.choice-fieldset_legend]:whitespace-nowrap
-      [&_.form-error]:mt-[8px] [&_.form-error]:mb-[12px] [&_.form-error>:last-child]:mb-0 [&_.publication-status+.actions]:[--error-row:0px] [&_:is(.button:not([data-primitive]),.input,summary)]:min-h-(--spacing-target-coarse) [&_:is(.button:not([data-primitive]),.input,summary)]:min-w-(--spacing-target-coarse)
+      [&_.form-error]:mt-[8px] [&_.form-error]:mb-[12px] [&_.form-error>:last-child]:mb-0 [&_.publication-status+.actions]:[--error-row:0px] [&_:is(.button:not([data-primitive]),.input)]:min-h-(--spacing-target-coarse) [&_:is(.button:not([data-primitive]),.input)]:min-w-(--spacing-target-coarse)
       [@media(min-width:701px)]:mt-[min(12vh,96px)] [@media(min-width:701px)]:max-h-[calc(100dvh-min(12vh,96px)-16px)] [@media(max-width:700px)]:[&_form>.actions>.button]:flex-[1_1_auto] [@media(max-width:700px)]:[&_form>.actions>.button]:whitespace-nowrap [@media(max-width:700px)]:[&_form>.actions>.button.primary]:basis-full
       [@media(max-width:700px)]:[&_:is(.input,.choice-input)]:text-input-touch pointer-coarse:[&_:is(.input,.choice-input)]:text-input-touch`
 const newPublicationDesktop = '[@media(min-width:701px)]:h-[460px]'

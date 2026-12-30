@@ -10,7 +10,6 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { settledExit, settledOpen } from './settled-overlay.mjs'
 import { chromium, webkit } from 'playwright'
 import { boardBlockedChords } from '../src/shortcuts.ts'
 
@@ -72,7 +71,7 @@ const linkNotice = 'links are not supported on this board'
 const elbowNotice = 'elbow arrows cannot be created or reshaped on this board'
 const canvas = page => page.locator('.excalidraw canvas.interactive').first()
 const revision = (page, n) => page.locator(`.board-title[data-revision="${n}"]`).waitFor()
-// The editor's secondary actions (history, image, trash) live in its one "board actions" menu.
+// The editor's trash action lives in its one "board actions" menu; history and the board image show beside the canvas.
 const actions = page => page.getByRole('button', { name: 'board actions', exact: true })
 const boardAction = async (page, name) => {
   await actions(page).click()
@@ -246,17 +245,24 @@ async function namedControls(page, state) {
 }
 
 async function imageSurface(page) {
-  await boardAction(page, 'view board image…')
-  const dialog = page.getByRole('dialog', { name: 'board image', exact: true })
-  await dialog.waitFor()
-  const popup = await dialog.elementHandle()
-  await settledOpen(page, popup)
-  await namedControls(page, 'board image open')
-  await dialog.getByRole('link', { name: /download/i }).waitFor()
+  const image = page.getByRole('region', { name: 'board image', exact: true })
+  await namedControls(page, 'board image idle')
+  // A failed render stays retryable at the same revision.
+  let failed = 0
+  await page.route('**/render.png?*', route => failed++ ? route.fallback() : route.fulfill({ status: 500, body: '' }))
+  await image.getByRole('button', { name: 'render board image', exact: true }).click()
+  await image.getByRole('alert').waitFor()
+  await namedControls(page, 'board image failed')
+  const retry = image.getByRole('button')
+  const retryName = await retry.textContent()
+  await retry.click()
+  assert.equal(await image.getByRole('img').waitFor({ timeout: 10_000 }).then(() => true, () => false), true,
+    'retry after a failed render must show the board image')
+  assert.match(retryName ?? '', /^retry revision \d+$/)
+  await page.unroute('**/render.png?*')
+  await image.getByRole('link', { name: /download/i }).waitFor()
+  await image.getByRole('img').waitFor()
   await namedControls(page, 'board image ready')
-  await page.keyboard.press('Escape')
-  await settledExit(page, popup)
-  await actions(page).and(page.locator(':focus')).waitFor()
 }
 
 async function menuMatrix(page, { stored }) {
@@ -823,7 +829,6 @@ async function selectiveUndo(page, { id, apply, stored }) {
 
   await update({ ...peer, y: 160 }, 3)
   await revision(page, 6)
-  await boardAction(page, 'history…')
   const target = page.locator('.board-history > li').filter({ has: page.getByText('revision 6', { exact: true }) })
   await target.waitFor()
   await namedControls(page, 'board history')
@@ -865,11 +870,6 @@ async function selectiveUndo(page, { id, apply, stored }) {
   await target.getByText("this operation can't be undone", { exact: true }).waitFor()
   assert.equal(await target.getByRole('button', { name: 'undo operation' }).count(), 0)
   await namedControls(page, 'history conflict')
-  const popup = await page.getByRole('dialog', { name: 'board history' }).elementHandle()
-  await settledOpen(page, popup)
-  await page.keyboard.press('Escape')
-  await settledExit(page, popup)
-  await actions(page).and(page.locator(':focus')).waitFor()
   await revision(page, 7)
   assert.deepEqual(await stored(), beforeUndo)
   console.log(`  ${id}: draft retained and recoverable; peer revision 7, real HTTP 409, exact feedback, unchanged durable scene, history recovery`)

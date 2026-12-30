@@ -92,6 +92,20 @@ function Conflict({ what, editing, reloaded = false, onReload, children }: { wha
   )
 }
 
+// The server's current version beside the kept draft in the form below; a long body scrolls in its own box.
+function CurrentVersion({ title, meta, body }: { title: string; meta?: string; body: string }) {
+  return (
+    <section aria-label="current version" className="mt-[8px] [&>h3]:mt-[4px]! [&>h3]:mb-[4px]!">
+      <p className={`${metaStyle} m-0 font-mono text-2xs`}>current version</p>
+      <h3>{title}</h3>
+      {meta && <p className={`${metaStyle} m-0 text-[.9em]`}>{meta}</p>}
+      {body && <div tabIndex={0} aria-label="current text" className="max-h-[20rem] overflow-auto focus-visible:focus-indicator">
+        <Markdown text={body} />
+      </div>}
+    </section>
+  )
+}
+
 function Actions({ children }: { children: ReactNode }) {
   return <p className="actions flex flex-wrap items-center gap-1.5 gap-[6px] -ml-[10px] mt-[16px] mb-0 mr-0 tasks-commands gap-y-[max(6px,calc(var(--spacing-target-pointer)-var(--spacing-control)))] [&_.button]:relative [&_.button]:after:absolute [&_.button]:after:inset-x-0 [&_.button]:after:inset-y-[min(0px,calc((var(--spacing-control)-var(--spacing-target-pointer))/2-1px))] [@media(any-pointer:coarse)]:[&_.button]:min-h-target-coarse">{children}</p>
 }
@@ -474,9 +488,8 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
       <TicketIdentity ticket={ticket} project={<Link className="min-w-0 wrap-anywhere" to={`/tasks?view=tickets&project=${encodeURIComponent(ticket.project.key)}`}>{ticket.project.name}</Link>} />
       {mode === 'edit' ? <>
         {writes.conflict && <Conflict what="ticket" editing reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent}>
-          <details className="mt-[8px] [&>summary]:cursor-pointer [&>summary]:text-muted [&>h3]:mt-[12px]! [&>h3]:mb-[4px]!"><summary>show the current ticket</summary><h3>{ticket.title}</h3>
-            <p className={`${metaStyle} m-0 text-[.9em]`}>{statusName(ticket.status)} · {ticket.priority} priority{ticket.arc && ` · ${ticket.arc.title}`}{ticket.labels.length > 0 && ` · ${ticket.labels.join(', ')}`}</p>
-            {ticket.body && <Markdown text={ticket.body} />}</details>
+          <CurrentVersion title={ticket.title} body={ticket.body}
+            meta={`${statusName(ticket.status)} · ${ticket.priority} priority${ticket.arc ? ` · ${ticket.arc.title}` : ''}${ticket.labels.length > 0 ? ` · ${ticket.labels.join(', ')}` : ''}`} />
         </Conflict>}
         <TicketForm ticket={ticket} arcs={Array.isArray(arcs) ? arcs : []} arcError={Array.isArray(arcs) ? '' : arcs.error} busy={ticketChange.isPending} gone={deleted} error={writes.error} formRef={writes.form}
           onSubmit={patch} onCancel={() => { writes.reset(); setMode('view') }} />
@@ -776,7 +789,7 @@ export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string;
       <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-2xs font-medium text-muted"><Glyph name="text" />doc in <Link to={`/tasks?view=docs&project=${encodeURIComponent(doc.project.key)}`}>{doc.project.name}</Link></p>
       {mode === 'edit' ? <>
         {writes.conflict && <Conflict what="doc" editing reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent}>
-          <details className="mt-[8px] [&>summary]:cursor-pointer [&>summary]:text-muted [&>h3]:mt-[12px]! [&>h3]:mb-[4px]!"><summary>show the current doc</summary><h3>{doc.title}</h3>{doc.body && <Markdown text={doc.body} />}</details>
+          <CurrentVersion title={doc.title} body={doc.body} />
         </Conflict>}
         <DocForm doc={doc} busy={writes.busy} gone={deleted} error={writes.error} formRef={writes.form} onCancel={() => { writes.reset(); setMode('view') }}
           onSubmit={(fields, clear) => writes.run(async () => {

@@ -92,6 +92,7 @@ const documentDetail = {
 const documents = {
   '/documents/api/documents': { items: [documentRow, { ...documentRow, id: `doc_${'e'.repeat(32)}`, state: 'ready', review_state: 'reviewed', needs_review: false, display_name: 'Fixture passport' }], limit: 50, has_more: false, next_cursor: null, candidates_truncated: false },
   [`/documents/api/documents/${documentRow.id}`]: documentDetail,
+  [`/documents/api/documents/${documentRow.id}/text`]: { document_id: documentRow.id, version: 1, page: null, page_count: 1, offset: 0, limit: 20000, total_chars: 120, returned_chars: 120, has_more: false, next_offset: null, truncated: false, text: `Fixture lease text ${digest}` },
   [`/documents/api/documents/${documentRow.id}/raw`]: { contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') },
 }
 const folders = ['Archive', 'Manifests', 'Migration', 'Scheduled builds', `snapshot-${digest}`].map((name, i) => ({ id: `folder-${i}`, name, parent_id: i ? `folder-${i - 1}` : null, created_at: now }))
@@ -175,6 +176,8 @@ const pages = {
   '/artifacts/api/pages': request => ({ json: (request.searchParams.has('q') ? [{ ...seriesPart, match: { at: null, snippet: [{ text: `Snapshot ${url}`, hit: true }] } }] : [seriesPart, secondPart]).map(part => ({ ...part, url: new URL(readerPath, request).href })) }),
   [`/artifacts/api/pages/${publication.id}`]: request => ({ json: { ...seriesPart, url: new URL(readerPath, request).href } }),
   '/artifacts/api/page-notes': { notes: [readerNote], next_after: 1, has_more: false, reset_required: false },
+  [`/artifacts/api/pages/${publication.id}/versions`]: [2, 1].map(version => ({ version, current: version === 2, title: seriesPart.title, note: version === 1 ? 'first draft' : null,
+    created_at: now, published_by: 'reader', file_count: 1, size: 2048, restored_from: null })),
   [readerPath]: { contentType: 'text/html; charset=utf-8', body: readerHtml },
   '/_kit/v2/nm-page.css': { contentType: 'text/css; charset=utf-8', headers: { 'access-control-allow-origin': 'null' }, body: kitCss },
   ...kitFonts,
@@ -421,7 +424,7 @@ const fixtures = [
   { label: 'artifact-image-viewer', path: `/artifacts/${artifacts[3].id}`, responses: artifactResponses, sentinel: 'main .preview img', setup: page => page.locator('.preview-open').press('Enter'), settled: '[role=dialog] .viewer-stage' },
   { label: 'board-empty', path: '/board', responses: { '/board/api/boards': collection([]) }, sentinel: 'main :text-is("no boards yet.")', setup: page => page.locator('#board-title').fill(board.title) },
   { label: 'board-editor', path: boardPath, responses: editor, sentinel: '.board-connection.live', content: [board.title], wideShot: true, boardPresence: true },
-  { label: 'board-history', path: boardPath, responses: editor, sentinel: '.board-canvas .excalidraw', setup: async page => { await click('button', 'board actions')(page); await click('menuitem', 'history…')(page) }, settled: '[role=dialog] .board-history li', boardPresence: true },
+  { label: 'board-history', path: boardPath, responses: editor, sentinel: '.board-canvas .excalidraw', settled: '.board-history li', boardPresence: true },
   { label: 'board-loading', path: boardPath, responses: editor, hold: `${boardApi}/scene`, boardPresence: true, sentinel: '.board-loading' },
   { label: 'board-error', path: boardPath, responses: { [`${boardApi}/scene`]: failed }, boardPresence: true, sentinel: 'h1:text-is("board unavailable")' },
   { label: 'board-trashed', path: boardPath, responses: { [`${boardApi}/scene`]: { status: 410, json: { code: 'board_trashed', detail: 'board is in trash' } } }, boardPresence: true, sentinel: 'main :text("restore it from trash to keep working")' },
@@ -430,7 +433,7 @@ const fixtures = [
   { label: 'board-index', path: '/board', responses: boards, sentinel: 'a[href="/board/' + board.id + '"]', content: [board.title] },
   { label: 'board-trash', path: '/board/trash', responses: boards, sentinel: '.board-trash-actions', content: [board.title] },
   { label: 'documents-list', path: '/documents', responses: documents, sentinel: '.list-column .row', content: [documentRow.display_name] },
-  { label: 'documents-detail', path: `/documents?id=${documentRow.id}`, responses: documents, sentinel: '.detail-panel h2', setup: click('button', 'Details'), settled: '.detail-panel form' },
+  { label: 'documents-detail', path: `/documents?id=${documentRow.id}`, responses: documents, sentinel: '.detail-panel h2', settled: '.detail-panel form' },
   { label: 'documents-setup', path: '/documents', responses: { '/documents/api/documents': { status: 503, json: { code: 'setup_required', detail: 'Vault setup is required.' } } }, sentinel: 'main [role=alert]' },
   { label: 'health-retired', path: '/health', responses: { '/api/machines': { machines: health['/api/machines'].machines.map(machine => ({ ...machine, state: 'retired', warnings: [] })) } }, sentinel: 'main section.machines article h3:text("fixture retired")', content: ['no active machines. restore a retired machine below.'] },
   { label: 'health-empty', path: '/health', responses: { '/api/machines': { machines: [] } }, sentinel: 'main :text("no reports yet")' },
@@ -449,8 +452,8 @@ const fixtures = [
   { label: 'pages-error', path: '/pages', responses: { ...pages, '/artifacts/api/pages': failed }, sentinel: 'main [role=alert]' },
   { label: 'reader-loading', path: `/pages/${publication.id}`, responses: pages, hold: '/artifacts/api/pages', sentinel: '.page-reader[aria-busy]' },
   { label: 'reader-error', path: '/pages/missing', responses: { ...pages, '/artifacts/api/pages': failed }, sentinel: 'main :text("could not load this page")' },
-  { label: 'reader-notes', path: `/pages/${publication.id}`, responses: pages, sentinel: '.page-reader iframe', setup: page => page.locator('.page-reader-notes').press('Enter'), settled: '.page-note', content: ['note line 13', ...anchorLabels], targets: ['.page-notes-compose [aria-pressed]'], wrappedTargets: true },
-  { label: 'reader-notes-zoom-150', path: `/pages/${publication.id}`, responses: zoomPages, sentinel: '.page-reader iframe', setup: page => page.locator('.page-reader-notes').press('Enter'), settled: '.page-note', viewports: [{ width: 260, height: 563, deviceScaleFactor: 3, mobile: true }], content: ['Verify section heading spacing', 'notes.longsurname@example.org'], targets: ['.page-notes-compose [aria-pressed]', '.page-notes-compose button[type="submit"]', '.page-notes-sheet > .actions button'] },
+  { label: 'reader-notes', path: `/pages/${publication.id}`, responses: pages, sentinel: '.page-reader iframe', setup: page => page.locator('#page-note-text').focus(), settled: '.page-note', content: ['note line 13', ...anchorLabels], targets: ['.page-notes-compose [aria-pressed]'], wrappedTargets: true },
+  { label: 'reader-notes-zoom-150', path: `/pages/${publication.id}`, responses: zoomPages, sentinel: '.page-reader iframe', setup: page => page.locator('.page-reader-notes').press('Enter'), settled: '.page-note', viewports: [{ width: 260, height: 563, deviceScaleFactor: 3, mobile: true }], content: ['Verify section heading spacing', 'notes.longsurname@example.org'], targets: ['.page-notes-compose [aria-pressed]', '.page-notes-compose button[type="submit"]'] },
   { label: 'pages-reader', path: `/pages/${publication.id}`, responses: pages, sentinel: '.page-reader iframe', content: [seriesPart.title] },
   ...['conversations', 'joins', 'machines'].flatMap(view => [
     { label: `relay-${view}`, path: `/relay?view=${view}`, responses: populatedRelay, sentinel: '.list-column .row' },
@@ -489,6 +492,7 @@ const fixtures = [
       created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:00:00Z', last_used_at: null, clients: [],
       push: { state: 'failed', error: 'push_not_supported_for_this_calendar', calendars: 12, poll_only: [], renew_at: null } }],
   } } },
+  { label: 'shortcuts', path: '/shortcuts', responses: {}, sentinel: 'main h1:text-is("Keyboard shortcuts")' },
   { label: 'timeline-feed', path: '/timeline', responses: timelineResponses, sentinel: 'main h1:text-is("timeline")' },
   { label: 'timeline-profile', path: '/timeline/profile/alpha', responses: timelineResponses, sentinel: 'main h1:text-is("Alpha Agent")' },
   { label: 'timeline-post', path: `/timeline/post/${timelinePostId}`, responses: timelineResponses, sentinel: 'main h2:text-is("replies")' },
@@ -517,7 +521,7 @@ const main = await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8')
 const inventory = [...main.matchAll(/path: '(\/[^']*|\*)', (?:name|Component):/g)].map(([, path]) => ({ path }))
 const representatives = ['home-services', 'accounts', 'activity-list', 'agent-transcript', 'artifacts-root', 'board-index',
   'documents-list', 'health-machines', 'mcp-gateway', 'media-review', 'pages-library-series-continue', 'relay-conversations', 'tasks-tickets',
-  'timeline-feed', 'timeline-profile', 'timeline-post', 'artifact-text', 'board-trash', 'board-editor', 'pages-reader', 'not-found', 'board-history']
+  'timeline-feed', 'timeline-profile', 'timeline-post', 'shortcuts', 'artifact-text', 'board-trash', 'board-editor', 'pages-reader', 'not-found', 'board-history']
 const routeFor = fixture => matchRoutes(inventory, fixture.path)?.at(-1)?.route.path
 assert.deepEqual(new Set(fixtures.filter(f => representatives.includes(f.label)).map(routeFor)), new Set(inventory.map(r => r.path)),
   'representative fixtures must cover every registered route in main.tsx')
@@ -622,47 +626,28 @@ async function inspect(page, fixture, viewport, engine) {
       }
     }
     if (fixture.label === 'reader-notes-zoom-150') {
-      const sheet = document.querySelector('.page-notes-sheet')
-      const body = sheet?.querySelector('.page-notes-body')
-      const ol = body?.querySelector('ol')
-      const field = sheet?.querySelector('#page-note-text')
-      const close = sheet?.querySelector(':scope > .actions button')
-      const filter = sheet?.querySelector('.segmented')
-      if (!sheet || !body || !ol || !field || !close || !filter) {
-        findings.push({ assertion: 'zoomed notes sheet renders sheet, body, list, composer, filter, and close button' })
+      // Narrow and zoomed: the rail (facts, notes, history) comes under the frame, and the reader body scrolls to it.
+      const body = document.querySelector('.reader-body')
+      const frame = body?.querySelector('.html-preview-frame')
+      const rail = body?.querySelector('.page-rail')
+      const field = rail?.querySelector('#page-note-text')
+      const ol = rail?.querySelector('.page-notes ol')
+      const history = rail?.querySelector('.page-history')
+      if (!body || !frame || !rail || !field || !ol || !history) {
+        findings.push({ assertion: 'zoomed reader renders the frame, then the rail with the composer, notes, and history' })
       } else {
-        const sBox = sheet.getBoundingClientRect()
-        const fBox = field.getBoundingClientRect()
-        const cBox = close.getBoundingClientRect()
-        if (sBox.top < 11.5) findings.push({ assertion: 'zoomed notes sheet keeps top safe-area margin', top: sBox.top })
-        if (Math.abs(sBox.bottom - viewport.height) > 1.5) findings.push({ assertion: 'zoomed notes sheet anchors to bottom', bottom: sBox.bottom, height: viewport.height })
-        if (sBox.height < viewport.height - 20) findings.push({ assertion: 'zoomed notes sheet uses available viewport height', sheetHeight: +sBox.height.toFixed(1), viewportHeight: viewport.height })
-        if (body.clientHeight < 400) findings.push({ assertion: 'zoomed notes body exposes usable scroll height', bodyClientHeight: body.clientHeight })
-        if (sheet.scrollHeight > sheet.clientHeight + 1) findings.push({ assertion: 'outer notes sheet must not steal vertical scroll', sheetScrollHeight: sheet.scrollHeight, sheetClientHeight: sheet.clientHeight })
-        if (body.scrollHeight <= body.clientHeight) findings.push({ assertion: 'notes body owns vertical scroll', bodyScrollHeight: body.scrollHeight, bodyClientHeight: body.clientHeight })
+        if (rail.getBoundingClientRect().top < frame.getBoundingClientRect().bottom - 1) findings.push({ assertion: 'the rail comes under the frame' })
+        if (body.scrollHeight <= body.clientHeight) findings.push({ assertion: 'the reader body owns vertical scroll', scrollHeight: body.scrollHeight, clientHeight: body.clientHeight })
+        if (document.activeElement !== field) findings.push({ assertion: 'the notes button focuses the note field' })
         if (parseFloat(getComputedStyle(field).fontSize) < 16) findings.push({ assertion: 'composer textarea stays at least 16px', fontSize: getComputedStyle(field).fontSize })
-        if (fBox.height < 44 || cBox.height < 44 || cBox.bottom > sBox.bottom + 1) findings.push({ assertion: 'composer and close button stay visible at 44px+', fieldHeight: fBox.height, closeHeight: cBox.height })
+        if (field.getBoundingClientRect().height < 44) findings.push({ assertion: 'composer stays 44px+', fieldHeight: field.getBoundingClientRect().height })
         const prevScroll = body.scrollTop
-        body.scrollTop = ol.offsetTop - body.offsetTop
-        const bBox = body.getBoundingClientRect()
-        const measureRows = () => [...ol.querySelectorAll('.page-note')].map(row => {
+        ol.scrollIntoView({ block: 'start' })
+        const visible = [...ol.querySelectorAll('.page-note')].filter(row => {
           const r = row.getBoundingClientRect()
-          const vis = Math.max(0, Math.min(r.bottom, bBox.bottom) - Math.max(r.top, bBox.top))
-          return { height: +r.height.toFixed(1), visible: +vis.toFixed(1), frac: r.height > 0 ? +(vis / r.height).toFixed(2) : 0 }
-        })
-        const atListTop = measureRows()
-        const fullOrdinary = atListTop.filter(row => row.frac >= 0.99).length
-        if (fullOrdinary < 2) findings.push({ assertion: 'at least two ordinary note rows fit after scrolling to the list', bodyClientHeight: body.clientHeight, atListTop })
-        const longRow = ol.querySelectorAll('.page-note')[2]
-        if (longRow) {
-          body.scrollTop = longRow.offsetTop - body.offsetTop
-          const atLong = measureRows()
-          const longVis = atLong[2]
-          const nextVis = atLong[3]
-          if (!longVis || longVis.frac < 0.99 || !nextVis || nextVis.frac < 0.5) {
-            findings.push({ assertion: 'long-author note plus materially more of the next row fit after scroll', bodyClientHeight: body.clientHeight, longVis, nextVis })
-          }
-        }
+          return r.top >= -0.5 && r.bottom <= viewport.height + 0.5
+        }).length
+        if (visible < 2) findings.push({ assertion: 'at least two note rows fit after scrolling to the list', visible })
         body.scrollTop = prevScroll
       }
     }
@@ -940,19 +925,6 @@ export async function assertRouteWidths(browser, engine, base, shard) {
         await page.screenshot({ path: join(directory, `${engine}-${viewport.width}-${colorScheme}-${fixture.label}.png`), animations: 'disabled', timeout: 5000 })
       }
       failures.push(...(await inspect(page, fixture, viewport, engine)).map(finding => `${label}: ${JSON.stringify(finding)}`))
-      if (fixture.label === 'reader-notes-zoom-150') {
-        const shortcut = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k')
-        await page.keyboard.press(shortcut)
-        const paletteOpen = await page.locator('.dialog.palette').count()
-        const focusInside = await page.evaluate(() => !!document.activeElement?.closest('.page-notes-sheet'))
-        if (paletteOpen !== 0 || !focusInside) {
-          failures.push(`${label}: modal Cmd-K block failed (paletteOpen=${paletteOpen}, focusInside=${focusInside})`)
-        }
-        await page.keyboard.press('Escape')
-        await page.locator('.page-notes-sheet').waitFor({ state: 'detached', timeout: 3500 })
-        const returned = await page.locator('button.page-reader-notes').evaluate(el => el === document.activeElement)
-        if (!returned) failures.push(`${label}: Escape did not return focus to notes opener`)
-      }
       cases++
     } catch (error) {
       const text = await page?.locator('main').first().innerText({ timeout: 250 }).catch(() => '')

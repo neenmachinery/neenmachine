@@ -9,7 +9,7 @@ export const shortcuts = {
     palette: { keys: ['k'], mod: true, what: 'go to a page or search' },
     search: { keys: ['/'], what: 'search this page' },
     agent: { keys: [']'], what: 'open or close the agent dock' },
-    help: { keys: ['?'], what: 'show these shortcuts' },
+    help: { keys: ['?'], what: 'open the keyboard shortcuts' },
   },
   'finder columns': {
     step: { keys: ['ArrowDown', 'ArrowUp'], what: 'next or previous item' },
@@ -34,7 +34,7 @@ export const shortcuts = {
   },
   pages: {
     back: { keys: ['Escape'], what: 'back to pages, in the page reader' },
-    notes: { keys: ['n'], what: 'open or close notes, in the page reader' },
+    notes: { keys: ['n'], what: 'write a note, in the page reader' },
   },
   'image viewer': {
     step: { keys: ['ArrowLeft', 'ArrowRight'], what: 'previous or next image' },
