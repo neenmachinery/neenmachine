@@ -1,7 +1,8 @@
-"""Confirmed permanent removal of library (imported) and placed review groups.
+"""Confirmed permanent removal of library (imported) groups, placed review groups, and
+waiting imports (no member moved yet).
 
 ```text
-confirm + CAS ──→ claimed ──[exclusive dir move to private slot + sync + full verify]
+confirm + CAS ──→ claimed ──[exclusive move into the private slot + sync + full verify]
                                    ↓
                        captured (durable unlink authority)
                                    ↓
@@ -9,6 +10,11 @@ confirm + CAS ──→ claimed ──[exclusive dir move to private slot + sync
                                    ↓
      one transaction: import, candidate and intent gone (+ published-only dirty mark)
 ```
+
+A directory group (`Movies/<leaf>/`, `review/<id>/`) moves as one exclusive directory
+rename. A waiting incoming group is loose files in `incoming/`: the claim makes an empty
+slot directory first, and capture moves each member into it with an exclusive rename,
+so from `captured` on every kind is the same verified slot.
 
 Authority: a `media_removals` row is the hold. From claim to final commit it keeps
 the candidate and its member identities out of C1 (incoming scans and review
@@ -32,7 +38,6 @@ import os
 import sqlite3
 import stat
 import threading
-from collections import Counter
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -40,7 +45,7 @@ from pathlib import Path
 
 from . import storage
 from .config import MediaConfig
-from .discovery import Holds
+from .discovery import Holds, ObservedFile, hash_observed_file
 from .fs import MediaFilesystem, PosixMediaFilesystem
 from .importer import _source_entry
 from .jellyfin import JellyfinClient
@@ -62,6 +67,9 @@ from .outbox import RandomFn, compute_next_attempt_at
 logger = logging.getLogger("nm_core.media")
 
 PRIVATE_DIR = ".web-removals"
+# Candidate states whose import has not begun to move anything (C2 owns `staging` and
+# `publishing`; the row becomes removable again once it settles).
+WAITING_STATES = frozenset({"observing", "matching", "queued", "blocked_space"})
 GATE_WAIT_SECONDS = 2.0
 _O_DIR = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
 
@@ -107,7 +115,9 @@ class Member:
     ino: int
     size: int
     mtime_ns: int
-    sha256: str
+    # None only on the `Source` of a waiting file C1 has not hashed yet; the claim
+    # hashes it, and every intent member carries its hash.
+    sha256: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,17 +137,43 @@ class Intent:
 
     @property
     def parent(self) -> str:
-        return "Movies" if self.published else "review"
+        """The tree area the group came from. A waiting incoming group has no directory
+        of its own: its intent records the slot as its leaf (`source_leaf == slot`)."""
+        if self.published:
+            return "Movies"
+        return "incoming" if self.source_leaf == self.slot else "review"
+
+    @property
+    def leaf(self) -> str | None:
+        """The group's directory in `parent`; None for loose incoming files."""
+        return None if self.parent == "incoming" else self.source_leaf
 
 
 @dataclass(frozen=True, slots=True)
 class Source:
-    """Where a removable group lives: `<parent>/<leaf>/` with exactly `members`."""
+    """Where a removable group lives: `<parent>/<leaf>/` (or loose in `incoming/` when
+    `leaf` is None) with exactly `members`. `waiting`: an import that moved nothing."""
 
     parent: str
-    leaf: str
+    leaf: str | None
     members: tuple[Member, ...]
     published: bool
+    waiting: bool = False
+
+    def frozen_by(self, intent: Intent) -> bool:
+        """This roster is the one `intent` froze at claim: same area, leaf, and member
+        identities. A member not hashed yet takes the hash frozen at claim."""
+        frozen = {m.name: m for m in intent.members}
+
+        def same(m: Member) -> bool:
+            f = frozen.get(m.name)
+            return f is not None and replace(m, sha256=m.sha256 or f.sha256) == f
+
+        return (
+            (self.parent, self.leaf) == (intent.parent, intent.leaf)
+            and len(self.members) == len(frozen)
+            and all(same(m) for m in self.members)
+        )
 
 
 def settled_area(state: object, location: object, capture_phase: object) -> str | None:
@@ -191,7 +227,8 @@ def member_areas(
 
 
 def removable(detail: CandidateDetailRecord) -> Source | None:
-    """DB-only eligibility: a settled published import or a placed review group.
+    """DB-only eligibility: a settled published import, a placed review group, or a
+    waiting import (`_waiting`).
 
     Every member is settled in one area (`settled_area`). Published groups also need
     the settled import and its published plan (their rows are inactive); review
@@ -199,6 +236,8 @@ def removable(detail: CandidateDetailRecord) -> Source | None:
     recorded identity and SHA-256.
     """
     cand = detail.candidate
+    if cand.state in WAITING_STATES:
+        return _waiting(detail)
     areas = {
         settled_area(cand.state, cand.location, f.capture_phase) for f in cand.files
     }
@@ -235,9 +274,46 @@ def removable(detail: CandidateDetailRecord) -> Source | None:
     return Source(parent, leaf, tuple(members), published)
 
 
-def settled_roster(db: sqlite3.Connection, candidate_id: str) -> Source | None:
-    """One candidate's settled roster read on `db` (rows as `sqlite3.Row`): `removable`
-    over its current rows, or None when it is not a settled group. Claim and the
+def _waiting(detail: CandidateDetailRecord) -> Source | None:
+    """An import that has not begun to move: every member still at its source, loose in
+    `incoming/` or in `review/<id>/` (a manual queue), with no plan past `planned`. C1 may
+    not have hashed an incoming member yet; a review member always has its hash."""
+    cand = detail.candidate
+    plan = detail.plan
+    if detail.import_record is not None or (
+        plan is not None and plan.phase != "planned"
+    ):
+        return None
+    if cand.location == "incoming":
+        parent, leaf = "incoming", None
+    elif cand.location == "review":
+        parent, leaf = "review", cand.id
+    else:
+        return None
+    members: list[Member] = []
+    for f in cand.files:
+        try:
+            parts = recorded_relpath(f.current_relpath, (parent,))
+            ident = recorded_identity(f.source_dev, f.source_ino, f.size, f.mtime_ns)
+            if f.sha256 is not None:
+                validate_sha256(f.sha256)
+        except ValidationError:
+            return None
+        if (
+            f.capture_phase != "source"
+            or parts[1:-1] != ([] if leaf is None else [leaf])
+            or (f.sha256 is None and leaf is not None)
+        ):
+            return None
+        members.append(Member(parts[-1], *ident, f.sha256))
+    if not members:
+        return None
+    return Source(parent, leaf, tuple(members), False, waiting=True)
+
+
+def removal_roster(db: sqlite3.Connection, candidate_id: str) -> Source | None:
+    """One candidate's removable roster read on `db` (rows as `sqlite3.Row`): `removable`
+    over its current rows, or None when it is not removable. Claim and the
     shared intent reader (live holds, replay, and restore) read it the same way.
     Raises ValueError or TypeError on a row the record loaders cannot read."""
     cand = storage._load_candidate_with_files(db, candidate_id)
@@ -377,9 +453,9 @@ def _intent(db: sqlite3.Connection, r: sqlite3.Row) -> Intent:
 def _roster(db: sqlite3.Connection, intent: Intent, count: int, digest: object) -> None:
     """One roster per removal. The member rows must be exactly the set the intent
     froze at claim (its count and digest), and, while the candidate still exists, the
-    settled roster it records now (`settled_roster`: same kind, leaf, and members). A
-    lost, added, or changed row on either side, or a candidate that no longer records
-    a settled group, is MalformedIntent: the reader fails closed."""
+    roster it records now (`removal_roster`, `Source.frozen_by`). A lost, added, or
+    changed row on either side, or a candidate that no longer records a removable
+    group, is MalformedIntent: the reader fails closed."""
     try:
         for m in intent.members:
             recorded_relpath(
@@ -399,14 +475,10 @@ def _roster(db: sqlite3.Connection, intent: Intent, count: int, digest: object) 
     ):
         return
     try:
-        source = settled_roster(db, intent.candidate_id)
+        source = removal_roster(db, intent.candidate_id)
     except ValueError, TypeError:
         raise MalformedIntent from None
-    if (
-        source is None
-        or (source.published, source.leaf) != (intent.published, intent.source_leaf)
-        or Counter(source.members) != Counter(intent.members)
-    ):
+    if source is None or not source.frozen_by(intent):
         raise MalformedIntent
 
 
@@ -515,6 +587,16 @@ def _open_private(mount: VerifiedMount, *, create: bool) -> int:
     return fd
 
 
+def _drop_empty_slot(private_fd: int, slot: str) -> None:
+    """Undo the empty slot of a refused loose-file claim (rmdir removes only an empty
+    directory, so nothing else can go)."""
+    try:
+        os.rmdir(slot, dir_fd=private_fd)
+        os.fsync(private_fd)
+    except OSError:
+        logger.warning("media: removal_slot_kept")
+
+
 def _same_dir(st: os.stat_result | None, intent: Intent) -> bool:
     return (
         st is not None
@@ -605,11 +687,18 @@ class Removals:
         if not result.ok or mount is None:
             raise _unavailable()
         with mount:
+            if source.waiting:
+                self._clear_unstarted_staging(mount, candidate_id)
             parent_fd = mount.child_fds[source.parent]
+            slot = storage.new_id()
             try:
-                dir_ino = self._verify_dir(
-                    parent_fd, source.leaf, source.members, dev=mount.root_dev
-                )
+                if source.leaf is None:
+                    members = self._verify_loose(parent_fd, source.members, mount)
+                else:
+                    dir_ino = self._verify_dir(
+                        parent_fd, source.leaf, source.members, dev=mount.root_dev
+                    )
+                    members = source.members
             except _Conflict:
                 raise _changed() from None
             except OSError:
@@ -619,10 +708,25 @@ class Removals:
             except _Conflict, OSError:
                 raise _unavailable() from None
             try:
-                now = _iso(self._now())
+                if source.leaf is None:
+                    # Loose files have no directory to move: their slot exists first.
+                    try:
+                        self._fs.mkdir_exclusive(private_fd, slot)
+                        os.fsync(private_fd)
+                        dir_ino = os.lstat(slot, dir_fd=private_fd).st_ino
+                    except OSError:
+                        raise _unavailable() from None
+                    # Hashing took time: a member edited meanwhile is a plain 409, not
+                    # a held conflict.
+                    if not all(
+                        _same_file(self._fs.lstat_entry(parent_fd, m.name), m)
+                        for m in members
+                    ):
+                        _drop_empty_slot(private_fd, slot)
+                        raise _changed()
                 intent = Intent(
                     candidate_id=candidate_id,
-                    slot=storage.new_id(),
+                    slot=slot,
                     phase="claimed",
                     conflict=False,
                     confirmed_version=expected_version,
@@ -630,15 +734,25 @@ class Removals:
                     volume_dev=mount.root_dev,
                     private_ino=os.fstat(private_fd).st_ino,
                     parent_ino=os.fstat(parent_fd).st_ino,
-                    source_leaf=source.leaf,
+                    source_leaf=slot if source.leaf is None else source.leaf,
                     dir_ino=dir_ino,
-                    members=source.members,
+                    members=members,
                 )
-                self._claim(intent, source, now)
+                try:
+                    self._claim(intent, source, _iso(self._now()))
+                except MediaError as exc:
+                    # A refused claim wrote nothing; an unknown commit keeps the slot.
+                    if source.leaf is None and exc.code != "removal_pending":
+                        _drop_empty_slot(private_fd, slot)
+                    raise
                 self._run(intent, mount, private_fd, fresh=True)
             finally:
                 os.close(private_fd)
-        logger.info("media: removed published=%d", int(source.published))
+        logger.info(
+            "media: removed published=%d waiting=%d",
+            int(source.published),
+            int(source.waiting),
+        )
 
     def _claim(self, intent: Intent, source: Source, now: str) -> None:
         try:
@@ -650,7 +764,7 @@ class Removals:
                 if (
                     cur is None
                     or cur["version"] != intent.confirmed_version
-                    or settled_roster(db, intent.candidate_id) != source
+                    or removal_roster(db, intent.candidate_id) != source
                 ):
                     raise ConflictError("version_conflict", "This item changed.")
                 if _upload_publishing(db, intent.members):
@@ -745,7 +859,8 @@ class Removals:
             if os.fstat(parent_fd).st_ino != intent.parent_ino:
                 raise _Conflict
             if intent.phase == "claimed":
-                self._capture(intent, parent_fd, private_fd, fresh=fresh)
+                capture = self._capture if intent.leaf is not None else self._gather
+                capture(intent, parent_fd, private_fd, fresh=fresh)
                 intent = self._commit_captured(intent)
             self._purge(intent, parent_fd, private_fd, fresh=fresh)
             self._commit_removed(intent)
@@ -785,9 +900,57 @@ class Removals:
             self._put_back(intent, parent_fd, private_fd)
             raise
 
+    def _gather(
+        self, intent: Intent, parent_fd: int, private_fd: int, *, fresh: bool
+    ) -> None:
+        """Loose incoming files: move each member still in `incoming/` into the slot the
+        claim made, then verify the slot. A member in neither place is a conflict, and
+        every moved member goes back with no-replace."""
+        try:
+            slot_fd = self._open_slot(private_fd, intent)
+            try:
+                moved = set(self._fs.list_dir(slot_fd))
+                if not moved <= {m.name for m in intent.members}:
+                    raise _Conflict
+                for m in intent.members:
+                    if m.name in moved:
+                        continue
+                    if not _same_file(self._fs.lstat_entry(parent_fd, m.name), m):
+                        raise _Conflict
+                    if not fresh:
+                        self._verify_file(parent_fd, m)
+                    self._fs.rename_exclusive(parent_fd, m.name, slot_fd, m.name)
+                os.fsync(parent_fd)
+                os.fsync(slot_fd)
+            finally:
+                os.close(slot_fd)
+            os.fsync(private_fd)
+            self._verify_dir(
+                private_fd, intent.slot, intent.members, dev=intent.volume_dev
+            )
+        except _Conflict:
+            self._put_back(intent, parent_fd, private_fd)
+            raise
+
+    def _open_slot(self, private_fd: int, intent: Intent) -> int:
+        """Open the intent's own slot directory (no-follow, its recorded inode)."""
+        if not _same_dir(self._fs.lstat_entry(private_fd, intent.slot), intent):
+            raise _Conflict
+        slot_fd, _st = self._fs.open_dir_nofollow(
+            private_fd, intent.slot, expected_dev=intent.volume_dev
+        )
+        if os.fstat(slot_fd).st_ino != intent.dir_ino:
+            os.close(slot_fd)
+            raise _Conflict
+        return slot_fd
+
     def _put_back(self, intent: Intent, parent_fd: int, private_fd: int) -> None:
-        """A wrong or changed object in the slot goes back with no-replace, else stays."""
+        """A wrong or changed object in the slot goes back with no-replace, else stays.
+        Loose incoming members go back one by one; anything else stays in the slot."""
         if self._fs.lstat_entry(private_fd, intent.slot) is None:
+            return
+        if intent.leaf is None:
+            self._put_back_loose(intent, parent_fd, private_fd)
             return
         try:
             self._fs.rename_exclusive(
@@ -797,6 +960,24 @@ class Removals:
             os.fsync(parent_fd)
         except OSError:
             logger.warning("media: removal_conflict_kept_private")
+
+    def _put_back_loose(self, intent: Intent, parent_fd: int, private_fd: int) -> None:
+        try:
+            slot_fd = self._open_slot(private_fd, intent)
+        except _Conflict, OSError:
+            logger.warning("media: removal_conflict_kept_private")
+            return
+        try:
+            names = {m.name for m in intent.members}
+            for name in self._fs.list_dir(slot_fd):
+                if name in names:
+                    self._fs.rename_exclusive(slot_fd, name, parent_fd, name)
+            os.fsync(slot_fd)
+            os.fsync(parent_fd)
+        except OSError:
+            logger.warning("media: removal_conflict_kept_private")
+        finally:
+            os.close(slot_fd)
 
     def _purge(
         self, intent: Intent, parent_fd: int, private_fd: int, *, fresh: bool
@@ -863,6 +1044,58 @@ class Removals:
         finally:
             os.close(fd)
 
+    def _verify_loose(
+        self, parent_fd: int, members: tuple[Member, ...], mount: VerifiedMount
+    ) -> tuple[Member, ...]:
+        """Each loose member is a single-link regular file with its recorded identity
+        and content; a member C1 has not hashed yet is hashed now (no-follow, identity
+        checked before and after). Returns the members with every hash."""
+        hashed: list[Member] = []
+        for m in members:
+            if not _same_file(self._fs.lstat_entry(parent_fd, m.name), m):
+                raise _Conflict
+            if m.sha256 is None:
+                result = hash_observed_file(
+                    parent_fd,
+                    ObservedFile(
+                        kind="video",  # unused by the hash
+                        relpath=f"incoming/{m.name}",
+                        basename=m.name,
+                        stem=m.name,
+                        ext="",
+                        source_dev=m.dev,
+                        source_ino=m.ino,
+                        size=m.size,
+                        mtime_ns=m.mtime_ns,
+                    ),
+                    expected_dev=mount.root_dev,
+                )
+                if not result.ok or result.sha256 is None:
+                    raise _Conflict
+                m = replace(m, sha256=result.sha256)
+            else:
+                self._verify_file(parent_fd, m)
+            hashed.append(m)
+        return tuple(hashed)
+
+    def _clear_unstarted_staging(self, mount: VerifiedMount, candidate_id: str) -> None:
+        """A waiting import moved nothing, but C2 may have made its owned staging
+        directory (`.staging/<id>[.review]`, at most an empty `ready/`) before a space
+        refusal. Remove it so no orphan stays; rmdir removes only empty directories, so
+        any member C2 began to move refuses the removal (409: the import owns it)."""
+        staging_fd = mount.child_fds[".staging"]
+        for name in (candidate_id, f"{candidate_id}.review"):
+            try:
+                if self._fs.lstat_entry(staging_fd, name) is None:
+                    continue
+                try:
+                    self._fs.rmdir_owned_staging(mount, name, sub_name="ready")
+                except FileNotFoundError:
+                    pass
+                self._fs.rmdir_owned_staging(mount, name)
+            except OSError:
+                raise _busy() from None
+
     def _verify_file(self, dir_fd: int, m: Member) -> None:
         ok, _reason = self._fs.verify_regular_file(
             dir_fd,
@@ -914,6 +1147,16 @@ class Removals:
                     raise _Retry
                 if cand["version"] != intent.confirmed_version:
                     raise _Conflict
+                # A completed upload of a removed file keeps its display window: record
+                # the candidate it became, so it never shows again as waiting to import.
+                db.execute(
+                    "UPDATE web_uploads SET candidate_id = ? WHERE phase = 'complete'"
+                    " AND candidate_id IS NULL AND id IN (SELECT w.id FROM web_uploads w"
+                    " JOIN candidate_files f ON "
+                    + storage.UPLOAD_CANDIDATE_MATCH
+                    + " WHERE f.candidate_id = ?)",
+                    (intent.candidate_id, intent.candidate_id),
+                )
                 # The import goes first (cascades C3 deliveries and the link cache);
                 # the candidate cascades its files and plan.
                 db.execute(
