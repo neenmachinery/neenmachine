@@ -23,7 +23,6 @@ from nm_core.agent import (
     OverlayError,
     check_learned,
     compose_overlay,
-    github_dir,
     mcp_env_path,
     socket_path,
     split_overlay,
@@ -267,7 +266,7 @@ def github_token(data, value):
     if not agent.exists():
         raise ValueError("the agent is not provisioned; run bin/nm up agent first")
     private(agent)
-    hosted_github.save(private(github_dir(data)), value)
+    hosted_github.save(data, value)
 
 
 def relay_enroll(repo, data, machine, gateway):
@@ -689,7 +688,7 @@ def _activate_job(
     try:
         # A shared or malformed secret file fails here, not in a restart loop.
         mcp_env.read(mcp_env_path(data))
-        hosted_github.provision(private(github_dir(data)), repo / ".venv/bin/python")
+        hosted_github.provision(data, repo / ".venv/bin/python")
         written = prepare_state(args, env, settings, replace)
         content = agent_plist(NAME, [*_loader(repo, data), *args], repo, logs, env)
         jobs.up(NAME, path, state, content)

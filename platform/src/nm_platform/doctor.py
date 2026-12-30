@@ -11,12 +11,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
-from nm_core.agent import (
-    WEBHOOK_HTTPS,
-    github_credential_path,
-    mcp_env_path,
-    zeta_environment,
-)
+from nm_core import agent_github
+from nm_core.agent import WEBHOOK_HTTPS, mcp_env_path, zeta_environment
 from nm_core.backup import latest_backup
 from nm_core.config import data_dir as service_data_dir
 from nm_core.config import load_env, read_env
@@ -230,30 +226,13 @@ def _check_agent_github_token(
     """The hosted GitHub token's presence and safety, by name only: never its
     value, identity, or path. Missing is informational: code proposals stay
     off until it is set."""
-    path = github_credential_path(data)
-    try:
-        info = path.lstat()
-        folder = path.parent.lstat()
-    except FileNotFoundError:
+    problems = agent_github.inspect(data)
+    if problems is None:
         print(
             "agent github token: missing (informational; code proposals stay off "
             "until bin/nm agent-github-token)"
         )
         return
-    except OSError:
-        report("agent github token", False, "", "could not check the token file")
-        return
-    problems = []
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-        problems.append("not a regular file of this user")
-    elif stat.S_IMODE(info.st_mode) & 0o077:
-        problems.append(f"unsafe mode {stat.S_IMODE(info.st_mode):04o}, expected 0600")
-    if (
-        not stat.S_ISDIR(folder.st_mode)
-        or folder.st_uid != os.getuid()
-        or stat.S_IMODE(folder.st_mode) != 0o700
-    ):
-        problems.append("its directory is not owner-only (0700)")
     report(
         "agent github token",
         not problems,

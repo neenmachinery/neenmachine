@@ -11,7 +11,8 @@ from typing import ClassVar
 from unittest.mock import Mock
 
 import pytest
-from nm_core.agent import github_dir, zeta_environment
+from nm_core import agent_github
+from nm_core.agent import zeta_environment
 from nm_platform import cli, doctor, hosted_github
 
 TOKEN = "github_pat_" + "Q7" * 41
@@ -91,7 +92,7 @@ def test_the_setter_refuses_argv_without_echoing_it(monkeypatch, capsys, argv):
 def test_the_setter_saves_a_checked_token_with_get_only_calls(
     monkeypatch, capsys, deploy, github
 ):
-    folder = github_dir(deploy)
+    folder = agent_github.directory(deploy)
     folder.mkdir(mode=0o700)
     (folder / "token").write_text(OLD)
     (folder / "token").chmod(0o600)
@@ -150,7 +151,7 @@ def test_a_refused_token_is_never_written_or_printed(
     assert out == ""
     assert message in err
     assert "Q7Q7" not in out + err
-    assert not (github_dir(deploy) / "token").exists()
+    assert not (agent_github.directory(deploy) / "token").exists()
 
 
 def test_a_network_failure_does_not_leak_the_token(monkeypatch, capsys, deploy):
@@ -166,11 +167,13 @@ def test_a_network_failure_does_not_leak_the_token(monkeypatch, capsys, deploy):
 
 
 def _saved(tmp_path, token=TOKEN, mode=0o600):
-    folder = tmp_path / "github"
+    """The data dir of a saved token."""
+    data = tmp_path / "data"
+    folder = agent_github.directory(data)
     folder.mkdir(parents=True, mode=0o700)
     (folder / "token").write_text(token)
     (folder / "token").chmod(mode)
-    return folder
+    return data
 
 
 @pytest.mark.parametrize(
@@ -225,9 +228,9 @@ def _saved(tmp_path, token=TOKEN, mode=0o600):
 def test_the_credential_helper_answers_only_for_the_code_repository(
     tmp_path, request_lines, answers
 ):
-    folder = _saved(tmp_path)
+    data = _saved(tmp_path)
     stream = io.StringIO("\n".join(request_lines) + "\n\n")
-    answer = hosted_github.credential(folder, "get", stream)
+    answer = hosted_github.credential(data, "get", stream)
     if answers:
         assert answer == f"username=x-access-token\npassword={TOKEN}\n"
     else:
@@ -236,9 +239,9 @@ def test_the_credential_helper_answers_only_for_the_code_repository(
 
 def test_the_credential_helper_answers_nothing_else(tmp_path):
     request = "protocol=https\nhost=github.com\npath=neenmachinery/neenmachine.git\n\n"
-    folder = _saved(tmp_path)
+    data = _saved(tmp_path)
     for operation in ("store", "erase", ""):
-        assert hosted_github.credential(folder, operation, io.StringIO(request)) == ""
+        assert hosted_github.credential(data, operation, io.StringIO(request)) == ""
     shared = _saved(tmp_path / "shared", mode=0o644)
     assert hosted_github.credential(shared, "get", io.StringIO(request)) == "", (
         "a group- or world-readable token file is not used"
@@ -251,7 +254,8 @@ def test_the_credential_helper_answers_nothing_else(tmp_path):
 def test_hosted_gh_gets_only_the_saved_token_and_refuses_auth(
     tmp_path, monkeypatch, capsys
 ):
-    folder = _saved(tmp_path)
+    data = _saved(tmp_path)
+    folder = agent_github.directory(data)
     real = tmp_path / "real"
     real.mkdir()
     (real / "gh").write_text("#!/bin/sh\n")
@@ -266,11 +270,11 @@ def test_hosted_gh_gets_only_the_saved_token_and_refuses_auth(
     monkeypatch.setattr(hosted_github.os, "execve", lambda *args: calls.append(args))
 
     for args in (["auth", "token"], ["auth", "status", "--show-token"]):
-        assert hosted_github.gh(folder, args) == 2
+        assert hosted_github.gh(data, args) == 2
     assert calls == []
     assert TOKEN not in "".join(capsys.readouterr())
 
-    hosted_github.gh(folder, ["pr", "view", "1"])
+    hosted_github.gh(data, ["pr", "view", "1"])
     [(program, argv, env)] = calls
     assert program == str(real / "gh") and argv == [program, "pr", "view", "1"]
     assert env["GH_TOKEN"] == TOKEN and "GITHUB_TOKEN" not in env
@@ -278,7 +282,7 @@ def test_hosted_gh_gets_only_the_saved_token_and_refuses_auth(
 
     calls.clear()
     (folder / "token").unlink()
-    assert hosted_github.gh(folder, ["pr", "view", "1"]) == 1
+    assert hosted_github.gh(data, ["pr", "view", "1"]) == 1
     assert calls == [], "without the hosted token gh never runs"
 
 
@@ -292,7 +296,7 @@ def test_doctor_reports_the_token_by_name_only(tmp_path, capsys):
     data = tmp_path / "data"
     doctor._check_agent_github_token(data, report)
     assert results == [], "a missing token is informational"
-    folder = github_dir(data)
+    folder = agent_github.directory(data)
     folder.mkdir(parents=True, mode=0o700)
     (folder / "token").write_text(TOKEN)
     (folder / "token").chmod(0o600)
@@ -309,12 +313,12 @@ def test_hosted_git_uses_only_the_token_helper_for_the_code_repository(tmp_path)
     """Real git in the hosted environment: no system or other helper runs, and
     the provisioned helper answers only for the code repository."""
     data = tmp_path / "data"
-    folder = github_dir(data)
+    folder = agent_github.directory(data)
     folder.mkdir(parents=True, mode=0o700)
     (folder / "token").write_text(TOKEN)
     (folder / "token").chmod(0o600)
     (folder / "identity.json").write_text('{"login": "octo-bot", "id": 42}')
-    hosted_github.provision(folder, Path(sys.executable))
+    hosted_github.provision(data, Path(sys.executable))
     env = zeta_environment(data)
 
     def git(*args, stdin=None):

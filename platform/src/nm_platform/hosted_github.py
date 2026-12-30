@@ -14,7 +14,9 @@ small programs read the file only when git or gh needs it.
 - `gh`: earlier in the hosted PATH than the real gh. It sets GH_TOKEN in the
   real gh's process only and refuses `gh auth`, which could print the token.
 
-Run the two as `python -I -m nm_platform.hosted_github {credential,gh} <dir> ...`.
+The token itself is owned by `nm_core.agent_github`; this module only uses it.
+
+Run the two as `python -I -m nm_platform.hosted_github {credential,gh} <data> ...`.
 """
 
 import http.client
@@ -22,19 +24,15 @@ import json
 import os
 import re
 import shlex
-import stat
 import sys
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
+from nm_core import agent_github
 from nm_core.agent import CODE_REPO, GITHUB_BIN, GITHUB_GH_CONFIG, GITHUB_GITCONFIG
 
-TOKEN = "token"
-IDENTITY = "identity.json"
 # A fine-grained personal access token. Classic tokens are refused: they cannot
 # be limited to one repository.
 _TOKEN = re.compile(r"github_pat_[A-Za-z0-9_]{20,240}")
-_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 API = "api.github.com"
 _MAX_RESPONSE = 1024 * 1024
 # gh reads a token from its config before the keychain. This placeholder makes
@@ -96,12 +94,7 @@ def validate(token):
     if status != 200 or not isinstance(user, dict):
         raise TokenError(f"GitHub refused the token (HTTP {status})")
     login, number = user.get("login"), user.get("id")
-    if (
-        not isinstance(login, str)
-        or not _LOGIN.fullmatch(login)
-        or type(number) is not int
-        or number <= 0
-    ):
+    if not isinstance(login, str) or type(number) is not int or number <= 0:
         raise TokenError("GitHub returned an unexpected user")
     status, repo = _get(f"/repos/{CODE_REPO}", token)
     if status != 200 or not isinstance(repo, dict):
@@ -112,72 +105,17 @@ def validate(token):
     return login, number
 
 
-def _replace(path, content, mode=0o600):
-    # NamedTemporaryFile creates the file 0600 in the same directory.
-    with NamedTemporaryFile(
-        dir=path.parent, prefix=f".{path.name}.", delete=False
-    ) as file:
-        tmp = Path(file.name)
-        try:
-            file.write(content)
-            file.flush()
-            os.fsync(file.fileno())
-            file.close()
-            tmp.chmod(mode)
-            tmp.replace(path)
-        finally:
-            tmp.unlink(missing_ok=True)
-
-
-def save(directory, token):
-    """Validate the token, then replace the token and identity files in the
-    owner-only `directory`."""
+def save(data, token):
+    """Validate the token, then save it with its identity."""
     login, number = validate(token)
-    _replace(directory / IDENTITY, json.dumps({"login": login, "id": number}).encode())
-    _replace(directory / TOKEN, token.encode())
+    agent_github.save(data, token, login, number)
 
 
-def read_token(directory):
-    """The saved token, or None when it is missing or not an owner-only
-    regular file of this user."""
-    try:
-        fd = os.open(directory / TOKEN, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:
-        return None
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.getuid()
-            or info.st_mode & 0o077
-        ):
-            return None
-        raw = stream.read(512)
-    try:
-        token = raw.decode("ascii").strip()
-    except UnicodeDecodeError:
-        return None
-    return token if _TOKEN.fullmatch(token) else None
-
-
-def identity(directory):
-    """(login, id) saved with the token, or None."""
-    try:
-        value = json.loads((directory / IDENTITY).read_text())
-    except OSError, ValueError:
-        return None
-    login = value.get("login") if isinstance(value, dict) else None
-    number = value.get("id") if isinstance(value, dict) else None
-    if isinstance(login, str) and _LOGIN.fullmatch(login) and type(number) is int:
-        return login, number
-    return None
-
-
-def gitconfig(directory):
+def gitconfig(data):
     """The hosted global git config: the token's identity as the author, and
     no author at all (commits fail) without one."""
     text = "[user]\n\tuseConfigOnly = true\n"
-    saved = identity(directory)
+    saved = agent_github.identity(data)
     if saved:
         login, number = saved
         text += (
@@ -186,8 +124,9 @@ def gitconfig(directory):
     return text
 
 
-def provision(directory, python):
-    """Write the hosted git and gh files into the owner-only `directory`."""
+def provision(data, python):
+    """Write the hosted git and gh files beside the token."""
+    directory = agent_github.ensure_directory(data)
     for name in (GITHUB_BIN, GITHUB_GH_CONFIG):
         path = directory / name
         if path.is_symlink():
@@ -198,11 +137,15 @@ def provision(directory, python):
         launcher = (
             "#!/bin/sh\n"
             f"exec {shlex.quote(str(python))} -I -m nm_platform.hosted_github "
-            f'{mode} {shlex.quote(str(directory))} "$@"\n'
+            f'{mode} {shlex.quote(str(data))} "$@"\n'
         )
-        _replace(directory / GITHUB_BIN / program, launcher.encode(), 0o700)
-    _replace(directory / GITHUB_GH_CONFIG / "config.yml", b'version: "1"\n')
-    _replace(
+        agent_github.replace_file(
+            directory / GITHUB_BIN / program, launcher.encode(), 0o700
+        )
+    agent_github.replace_file(
+        directory / GITHUB_GH_CONFIG / "config.yml", b'version: "1"\n'
+    )
+    agent_github.replace_file(
         directory / GITHUB_GH_CONFIG / "hosts.yml",
         (
             "github.com:\n"
@@ -213,10 +156,10 @@ def provision(directory, python):
             "    user: nm-hosted\n"
         ).encode(),
     )
-    _replace(directory / GITHUB_GITCONFIG, gitconfig(directory).encode())
+    agent_github.replace_file(directory / GITHUB_GITCONFIG, gitconfig(data).encode())
 
 
-def credential(directory, operation, stream):
+def credential(data, operation, stream):
     """git credential helper output for one request: the token only for
     `get` on exactly https://github.com/<CODE_REPO>(.git), else nothing."""
     if operation != "get":
@@ -235,14 +178,14 @@ def credential(directory, operation, stream):
         or request.get("path") not in _ALLOWED_PATHS
     ):
         return ""
-    token = read_token(directory)
+    token = agent_github.read(data)
     if token is None:
         return ""
     return f"username=x-access-token\npassword={token}\n"
 
 
-def _real_gh(directory):
-    own = (directory / GITHUB_BIN).resolve()
+def _real_gh(data):
+    own = (agent_github.directory(data) / GITHUB_BIN).resolve()
     for entry in os.environ.get("PATH", "").split(os.pathsep):
         if not entry or Path(entry).resolve() == own:
             continue
@@ -252,7 +195,7 @@ def _real_gh(directory):
     return None
 
 
-def gh(directory, args):
+def gh(data, args):
     """Run the real gh with the saved token in its environment only."""
     if args and args[0] == "auth":
         print(
@@ -260,7 +203,7 @@ def gh(directory, args):
             file=sys.stderr,
         )
         return 2
-    token = read_token(directory)
+    token = agent_github.read(data)
     if token is None:
         print(
             "gh: no GitHub token is set up for the agent; the operator runs "
@@ -268,7 +211,7 @@ def gh(directory, args):
             file=sys.stderr,
         )
         return 1
-    program = _real_gh(directory)
+    program = _real_gh(data)
     if program is None:
         print("gh: the GitHub CLI is not installed", file=sys.stderr)
         return 1
@@ -279,13 +222,13 @@ def gh(directory, args):
 
 def main(argv):
     if len(argv) < 2 or argv[0] not in ("credential", "gh"):
-        print("usage: hosted_github {credential,gh} <dir> ...", file=sys.stderr)
+        print("usage: hosted_github {credential,gh} <data> ...", file=sys.stderr)
         return 2
-    directory = Path(argv[1])
+    data = Path(argv[1])
     if argv[0] == "gh":
-        return gh(directory, argv[2:])
+        return gh(data, argv[2:])
     operation = argv[2] if len(argv) > 2 else ""
-    sys.stdout.write(credential(directory, operation, sys.stdin))
+    sys.stdout.write(credential(data, operation, sys.stdin))
     return 0
 
 

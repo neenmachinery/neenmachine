@@ -20,11 +20,11 @@ from pathlib import Path
 
 import pytest
 import yaml
+from nm_core import agent_github
 from nm_core.agent import (
     CHILD_RUN_SPAWN_REPOSITORY,
     CODE_AGENT_PROFILES,
     CODE_FLOW_FEATURES,
-    github_credential_path,
 )
 from nm_core.db import connect
 from nm_core.github import WorkflowRun
@@ -64,7 +64,7 @@ FETCHES: list[str] = []
 
 
 def credential(tmp_path, mode=0o600):
-    path = github_credential_path(tmp_path)
+    path = agent_github.token_path(tmp_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("never read")
     os.chmod(path, mode)
@@ -301,7 +301,7 @@ def test_gate_open_approval_queues_one_worker_and_repeat_event_replays(tmp_path)
         assert worker["operation_id"] == "nm265:IMP-001:r1:worker:1"
         assert worker["branch"] == "imp-001-r1" and worker["repository"] == REPO
         assert proposal()["state"] == "approved"
-        assert github_credential_path(tmp_path).read_text() == "never read"
+        assert agent_github.token_path(tmp_path).read_text() == "never read"
 
     run(check)
 

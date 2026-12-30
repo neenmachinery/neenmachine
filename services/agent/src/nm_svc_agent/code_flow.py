@@ -32,7 +32,8 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from nm_core.agent import CODE_REPO, github_credential_present
+from nm_core import agent_github
+from nm_core.agent import CODE_REPO
 from nm_core.config import data_dir
 from nm_core.db import DatabaseBusy, connect, transaction
 from nm_core.github import GitHub, GitHubError
@@ -449,7 +450,7 @@ def _receipt(public_id, revision, state, transition_id, event_id, audit_id, *, a
 def gate_open(engine_ready: bool) -> bool:
     """The live gate: the resident engine echoed every spawn feature and the
     hosted GitHub credential file exists (presence only, never read)."""
-    return engine_ready and github_credential_present(data_dir())
+    return engine_ready and agent_github.present(data_dir())
 
 
 def begin(

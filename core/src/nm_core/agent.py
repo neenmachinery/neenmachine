@@ -2,8 +2,9 @@
 
 import re
 import shlex
-import stat
 from pathlib import Path
+
+from . import agent_github
 
 ACCOUNT_PROVIDERS = {"claude": "anthropic", "codex": "codex"}
 
@@ -12,15 +13,11 @@ def socket_path(data):
     return data / "agent" / "s" / "z"
 
 
-# NM-300: the hosted git and gh files beside the token (`github_dir`),
+# NM-300: the hosted git and gh files beside the token (`agent_github`),
 # written by provisioning (`nm_platform.hosted_github`).
 GITHUB_BIN = "bin"
 GITHUB_GH_CONFIG = "gh"
 GITHUB_GITCONFIG = "gitconfig"
-
-
-def github_dir(data):
-    return data / "agent" / "github"
 
 
 def zeta_environment(data):
@@ -33,7 +30,7 @@ def zeta_environment(data):
     helper and the `gh` wrapper read the token file only when called. The
     token itself is never in this environment."""
     bun_bin = str(Path.home() / ".bun" / "bin")
-    github = github_dir(data)
+    github = agent_github.directory(data)
     helper = github / GITHUB_BIN / "git-credential-nm"
     git_config = (
         ("credential.helper", ""),
@@ -158,21 +155,6 @@ CODE_AGENT_PROFILES = ("agents/nm-code-worker.md", "agents/nm-code-reviewer.md")
 
 # The one repository the hosted GitHub token may push to.
 CODE_REPO = "neenmachinery/neenmachine"
-
-
-def github_credential_path(data):
-    """The hosted GitHub credential for code-flow pushes and PRs. Only its
-    presence is checked here; its content is never read or logged."""
-    return github_dir(data) / "token"
-
-
-def github_credential_present(data) -> bool:
-    """True for an owner-only (no group or other bits) regular file."""
-    try:
-        info = github_credential_path(data).lstat()
-    except OSError:
-        return False
-    return stat.S_ISREG(info.st_mode) and not info.st_mode & 0o077
 
 
 # NM-265 S6: the hosted zeta home `AGENTS.md` has two parts. The base is the
