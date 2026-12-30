@@ -38,7 +38,7 @@ try {
     try {
       for (const width of [390, 1440]) for (const colorScheme of ['light', 'dark']) {
         await check(browser, { viewport: { width, height: 844 }, colorScheme })
-        console.log(`PASS ${engine.name()} ${width} ${colorScheme}: shared cache, delayed success, errors/offline, focus/visibility, navigation abort, service deep link`)
+        console.log(`PASS ${engine.name()} ${width} ${colorScheme}: shared cache, delayed success, errors/offline, focus/visibility, navigation abort, service deep link, visible rows and strip`)
       }
     } finally {
       await browser.close()
@@ -57,10 +57,11 @@ async function check(browser, options) {
   const requests = new EventEmitter()
   let holdNext = false
   let held
-  const snapshot = () => ({
+  let rich = null
+  const snapshot = () => rich ?? {
     checked_at, revision, error: manifestError,
     services: manifestError ? [] : [{ name: `${revision} service`, route: '/pages', health: { state: 'up' }, schedule: [] }],
-  })
+  }
   serveSnapshot = (response) => {
     hits++
     if (holdNext) {
@@ -76,6 +77,63 @@ async function check(browser, options) {
     await row(page, 'first').waitFor()
     await page.waitForFunction(() => navigator.serviceWorker.controller?.scriptURL === `${location.origin}/sw.js`)
     return page
+  }
+  const snapshotStrip = (page) => page.locator('.home .home-snapshot')
+  const serviceRow = (page, name) => page.locator('.home .rows > li').filter({ has: page.locator('.row-title').getByText(name, { exact: true }) })
+  // Every service fact is on its row, and the platform facts are on one strip: nothing waits behind a toggle.
+  const rows = async (page) => {
+    const gb = 1_000_000_000
+    const long = `archive-maintenance-${'x'.repeat(60)}`
+    const job = (name, last_run_at, status, next_run_at = '2026-12-03T12:01:00Z') => ({ name, cron: '* * * * *', last_run_at, status, next_run_at })
+    const services = [
+      { name: 'media', route: '/media', health: { state: 'up', latency_ms: 3, detail: null }, schedule: [job('reconcile', '2026-12-03T11:59:00Z', 'ok')] },
+      { name: 'activity', route: '/activity', health: { state: 'down', latency_ms: null, detail: 'timeout' }, schedule: [job('poll', '2026-12-03T11:58:00Z', 'failed'), job('prune', null, null)] },
+      { name: long, route: '/pages', health: { state: 'up', latency_ms: 1, detail: null }, schedule: [job(`${long}-job`, null, 'unreadable', null)] },
+      { name: 'relay', route: '/relay', health: { state: 'up', latency_ms: 1, detail: null }, schedule: [] },
+      { name: 'documents', route: '/documents', health: { state: 'down', latency_ms: null, detail: 'not reachable' }, schedule: [] },
+    ]
+    for (const [storage, expected] of [
+      [{ shared: true, data: { total: 250 * gb, free: 82 * gb }, artifacts: { total: 250 * gb, free: 82 * gb } }, ['shared volume 82 GB free of 250 GB · 33%']],
+      [{ shared: false, data: { total: 250 * gb, free: 82 * gb }, artifacts: { total: 500 * gb, free: 400 * gb } }, ['data 82 GB free of 250 GB · 33%', 'artifacts 400 GB free of 500 GB · 80%']],
+      [{ shared: false, data: { total: 250 * gb, free: 82 * gb }, artifacts: null }, ['data 82 GB free of 250 GB · 33%', 'artifacts unavailable']],
+      [{ shared: null, data: null, artifacts: null }, ['storage unavailable']],
+    ]) {
+      rich = { checked_at, revision: 'abcdef0123456789abcdef0123456789abcdef01', error: null, storage, services }
+      await refresh(page).click()
+      await serviceRow(page, 'media').waitFor()
+      for (const item of expected) await snapshotStrip(page).locator('> span').getByText(item, { exact: true }).waitFor()
+      await refresh(page).waitFor()
+      const strip = await snapshotStrip(page).locator('> span').allTextContents()
+      assert.equal(strip[0], 'platform abcdef0', 'the platform revision shows once, short')
+      assert.match(strip[1], /^checked /)
+      assert.deepEqual(strip.slice(2), expected, 'storage shows each volume once, never per service')
+    }
+    assert.equal(await page.getByText('abcdef0', { exact: true }).count(), 1, 'one revision on the page')
+    assert.equal(await page.locator('main details').count(), 0, 'no disclosure on home')
+    const text = async (name) => (await serviceRow(page, name).innerText()).replace(/\s+/g, ' ')
+    assert.match(await text('media'), /^media up reconcile · \* \* \* \* \* · ran .+ ok · next .+$/)
+    assert.doesNotMatch(await text('media'), /\/media|ms\b/, 'no route string or latency on a row')
+    assert.match(await text('activity'), /^activity down · timeout retry poll · .* · ran .+ ?failed · next .+ prune · .* · not run yet · next .+$/)
+    assert.match(await text(long), /history unreadable$/)
+    assert.equal(await text('relay'), 'relay up', 'a service without jobs has no job line')
+    const issue = serviceRow(page, 'activity').getByRole('link', { name: 'poll failed — view operational issues' })
+    assert.equal(await issue.getAttribute('href'), '/activity?kind=operational')
+    assert.ok(await serviceRow(page, 'activity').getByRole('button', { name: 'retry activity' }).isVisible())
+    assert.equal(await serviceRow(page, 'media').getByRole('link').first().getAttribute('href'), '/media', 'the name opens the service')
+    assert.deepEqual(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, 'no horizontal overflow')
+    // A down service is the row the page exists for: its state and retry never squeeze the name into a broken word.
+    const viewport = page.viewportSize()
+    for (const width of [viewport.width, 320]) {
+      await page.setViewportSize({ ...viewport, width })
+      const lines = await serviceRow(page, 'documents').locator('.row-title').evaluate((title) => {
+        const range = document.createRange()
+        range.selectNodeContents(title)
+        return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size
+      })
+      assert.equal(lines, 1, `a down service name renders on one line at ${width} px`)
+    }
+    await page.setViewportSize(viewport)
+    rich = null
   }
   const row = (page, version) => page.locator('.row-title').getByText(`${version} service`, { exact: true })
   const refresh = (page) => page.getByRole('button', { name: 'Refresh', exact: true })
@@ -122,9 +180,7 @@ async function check(browser, options) {
     assert.ok(await row(a, 'second').isVisible(), 'a delayed refresh keeps stale rows visible')
     json(held, snapshot())
     await row(a, 'third').waitFor()
-    await a.locator('main details > summary').click()
-    await a.locator('main details').getByText('third', { exact: true }).waitFor()
-    await a.locator('main details > summary').click()
+    await snapshotStrip(a).getByText('third', { exact: true }).waitFor()
     await refresh(a).waitFor()
     assert.equal(await alert(a).count(), 0, 'the successful refresh must not report an error')
 
@@ -158,15 +214,14 @@ async function check(browser, options) {
     await refresh(a).waitFor()
     assert.equal(await alert(a).count(), 0, 'cancellation must not surface as a cache error')
 
-    // `/?id=<service>` opens details and lands on that service; plain `/` and an unknown id keep details closed.
-    const details = (page) => page.locator('main details').evaluate((node) => node.open)
+    // `/?id=<service>` focuses and scrolls to that visible row; plain `/` and an unknown id leave focus alone.
     const landed = (page, name) => page.waitForFunction((name) => {
-      const section = document.activeElement
-      const box = section?.getBoundingClientRect()
-      return section?.matches('main details[open] section') && section.querySelector('h3')?.textContent === name &&
-        box.top >= 0 && box.top < innerHeight
+      const row = document.activeElement
+      const box = row?.getBoundingClientRect()
+      return row?.matches('.home .rows > li') && row.dataset.service === name && box.top >= 0 && box.top < innerHeight
     }, name)
-    assert.equal(await details(a), false, 'plain / keeps details closed')
+    const onRow = (page) => page.evaluate(() => !!document.activeElement?.matches('.home .rows > li'))
+    assert.equal(await onRow(a), false, 'plain / does not focus a row')
     await a.goto(`${base}/?id=${encodeURIComponent('fourth service')}`)
     await landed(a, 'fourth service')
     await row(a, 'fourth').click()
@@ -175,7 +230,19 @@ async function check(browser, options) {
     await landed(a, 'fourth service')
     await a.goto(`${base}/?id=missing`)
     await row(a, 'fourth').waitFor()
-    assert.equal(await details(a), false, 'an unknown id behaves like /')
+    assert.equal(await onRow(a), false, 'an unknown id behaves like /')
+
+    // A deep link to a row that arrives late still lands once the data is there.
+    revision = 'fifth'
+    holdNext = true
+    const late = await context.newPage()
+    await late.clock.setFixedTime(now)
+    await Promise.all([once(requests, 'held', { signal: AbortSignal.timeout(5000) }), late.goto(`${base}/?id=${encodeURIComponent('fifth service')}`)])
+    json(held, snapshot())
+    await landed(late, 'fifth service')
+    await late.close()
+
+    await rows(a)
   } finally {
     held?.destroy()
     await context.close()

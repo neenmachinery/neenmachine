@@ -112,7 +112,7 @@ const fixtures = [
     },
   },
   {
-    label: 'health', path: '/health', sentinel: (page) => page.getByRole('list', { name: 'machines' }).getByText('fixture desktop', { exact: true }),
+    label: 'health', path: '/health', sentinel: (page) => page.getByRole('article', { name: 'fixture desktop', exact: true }),
     responses: { '/api/machines': { machines: healthFixture() } },
   },
   {

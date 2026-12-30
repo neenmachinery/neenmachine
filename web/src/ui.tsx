@@ -387,15 +387,6 @@ export function Note({ tone = 'neutral', label, children, className = '', ...sem
   </div>
 }
 
-export function StatGrid({ rows }: { rows: FactRows }) {
-  if (!rows.length) return null
-  return <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-3 font-mono wrap-anywhere">
-    {rows.map(([label, value]) => <div key={label} className="flex min-w-0 flex-col border-l-2 border-fg bg-stripe px-3 py-2">
-      <dt className="order-last text-2xs/[1.4] text-muted">{label}</dt><dd className="text-[1.5rem]/[1.25] tabular-nums">{value}</dd>
-    </div>)}
-  </dl>
-}
-
 // A bounded measurement, not task progress. Callers name the measurement and set its thresholds.
 export function Meter({ value, max = 100, warn = max * .75, danger = max * .9, label }: {
   value: number; max?: number; warn?: number; danger?: number; label: string

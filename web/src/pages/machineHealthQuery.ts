@@ -23,10 +23,12 @@ export type Machine = {
   latest: Report | null
   history: { observed_at: string; disk_free_bytes: number }[]
 }
-type Snapshot = { machines: Machine[]; ambiguity?: 'unresolved' | 'reconciled' }
+// An unknown write outcome belongs to one machine; the next read reconciles it.
+type Ambiguity = { state: 'unresolved' | 'reconciled'; id: string }
+type Snapshot = { machines: Machine[]; ambiguity?: Ambiguity }
 type Change = { id: string; retired: boolean }
 
-// One snapshot lets the visibility toggle and the active summary use the same report data.
+// One snapshot holds active and retired reports, so a retire or restore moves a row between groups without a second read.
 const query = queryOptions({
   queryKey: ['machine-health'],
   queryFn: async ({ signal, client, queryKey }): Promise<Snapshot> => {
@@ -34,7 +36,7 @@ const query = queryOptions({
       await fetch('/api/machines?include_retired=1', { signal }), (body) => Array.isArray(body?.machines))
     // Commit reconciliation with the server snapshot, regardless of what triggered the read.
     const ambiguity = client.getQueryData<Snapshot>(queryKey)?.ambiguity
-    return { machines, ambiguity: ambiguity && 'reconciled' }
+    return { machines, ambiguity: ambiguity && { ...ambiguity, state: 'reconciled' } }
   },
   retry: false,
 })
@@ -69,10 +71,10 @@ export function useMachineHealth() {
       await client.cancelQueries(filter)
       updateSnapshot((data) => ({ machines: project(data.machines, update), ambiguity: undefined }))
     },
-    onError: async (error) => {
+    onError: async (error, update) => {
       if (!(error instanceof UnknownWrite)) return
       await client.cancelQueries(filter)
-      updateSnapshot((data) => ({ ...data, ambiguity: 'unresolved' }))
+      updateSnapshot((data) => ({ ...data, ambiguity: { state: 'unresolved', id: update.id } }))
     },
     onSettled: () => { void client.invalidateQueries(filter) },
   })
@@ -80,9 +82,9 @@ export function useMachineHealth() {
   const [pending] = useMutationState({ filters: { mutationKey: writeKey, status: 'pending' },
     select: (mutation) => mutation.state.variables as Change })
   const { machines, ambiguity } = snapshot.data ?? {}
-  const notice = ambiguity === 'reconciled' ? 'write not confirmed. current state refreshed.'
-    : ambiguity === 'unresolved' ? 'status unknown. refresh before retrying.'
-    : change.isError && !(change.error instanceof UnknownWrite)
-      ? `could not ${change.variables?.retired ? 'retire' : 'restore'} machine. ${change.error.message}` : undefined
+  // A write notice names its machine, so the page can show it on that machine's row.
+  const notice = ambiguity ? { id: ambiguity.id, text: ambiguity.state === 'reconciled' ? 'write not confirmed. current state refreshed.' : 'status unknown. refresh before retrying.' }
+    : change.isError && !(change.error instanceof UnknownWrite) && change.variables
+      ? { id: change.variables.id, text: `could not ${change.variables.retired ? 'retire' : 'restore'} machine. ${change.error.message}` } : undefined
   return { snapshot, change: change.mutate, pending, notice, machines: machines && pending ? project(machines, pending) : machines }
 }

@@ -10,15 +10,15 @@ if (shots) await mkdir(shots, { recursive: true })
 const button = (scope, name) => scope.getByRole('button', { name, exact: true })
 const card = (page, suffix) => page.getByRole('article', { name: `fixture ${suffix}`, exact: true })
 const focused = (target) => target.and(target.page().locator(':focus')).waitFor()
-const rows = (page) => page.getByRole('list', { name: 'machines', exact: true }).locator('> li')
-const summary = (page) => page.locator('main details > summary')
-async function openDetails(page) {
-  if (!await page.locator('main details[open]').count()) await summary(page).click()
-  await page.locator('main details[open]').waitFor()
-}
+const rows = (page) => page.locator('main section.machines > article')
+// Where a row sits: 'active' above the Retired heading, 'retired' below it.
+const group = (target) => target.evaluate((node) => {
+  const heading = [...node.parentElement.children].find((child) => child.tagName === 'H2')
+  return heading && heading.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING ? 'retired' : 'active'
+})
 
 async function fixtures(page) {
-  const api = { machines: healthFixture(), failRead: false, failWrite: false, loseWriteResponse: false, writes: [] }
+  const api = { machines: healthFixture(), failRead: false, failWrite: false, loseWriteResponse: false, expire: false, writes: [] }
   let nextRead, nextWrite
   const delay = (set) => {
     let release
@@ -56,6 +56,7 @@ async function fixtures(page) {
     if (api.loseWriteResponse === 'before-commit') return route.abort()
     machine.state = body.retired ? 'retired' : 'healthy'
     machine.warnings = []
+    if (api.expire) api.machines = api.machines.filter((other) => other !== machine)
     if (api.loseWriteResponse) return route.abort()
     return route.fulfill({ json: { ok: true } })
   })
@@ -85,51 +86,56 @@ async function matrix(page, api, width, engine, theme) {
   const dialog = page.getByRole('dialog', { name: 'retire machine?' })
   await page.goto(`${base}/health`)
   await page.getByRole('heading', { name: 'Machine health', exact: true }).waitFor()
-  // The page lists active machines; only a machine with a problem says more, with how to clear it.
+  // Every report is a visible row, sorted by severity, with the retired machines listed directly below.
   await rows(page).first().waitFor()
-  const row = (suffix) => rows(page).filter({ has: page.getByText(`fixture ${suffix}`, { exact: true }) })
-  assert.deepEqual(await rows(page).locator('> span').allTextContents(),
-    ['fixture critical disk', 'fixture low disk', 'fixture failed sync', 'fixture stale', 'fixture desktop', 'fixture missing data'])
-  await row('critical disk').getByText('free space until at least 25 GB and 10% are available; the next full nm-sync run refreshes this report.', { exact: true }).waitFor()
-  assert.match(await row('critical disk').innerText(), /no report since .* · critical disk · sync failed/)
-  assert.deepEqual((await row('low disk').innerText()).split(/\n+/), ['fixture low disk', 'low disk'])
-  assert.equal(await row('stale').locator('time').getAttribute('datetime'), api.machines.at(-1).last_report_at)
-  for (const quiet of ['desktop', 'missing data']) assert.equal(await row(quiet).innerText(), `fixture ${quiet}`, 'a healthy row shows only its name')
-  assert.equal(await page.getByText(/machines? ·|show retired|last refreshed/).filter({ visible: true }).count(), 0, 'no summary on the page')
-  // Every report, retired ones included, waits behind the one details entry.
-  const reports = page.locator('main details article')
-  assert.equal(await reports.count(), 7)
-  assert.equal(await reports.first().isVisible(), false)
-  await summary(page).evaluate((node) => node.focus({ preventScroll: true }))
-  await page.keyboard.press('Enter')
-  await page.locator('main details[open]').waitFor()
+  assert.equal(await page.locator('main details').count(), 0, 'no disclosure on the page')
+  assert.deepEqual(await rows(page).locator('h3').allTextContents(),
+    ['fixture critical disk', 'fixture low disk', 'fixture failed sync', 'fixture stale', 'fixture desktop', 'fixture missing data', 'fixture retired'])
+  assert.deepEqual(await page.locator('main section.machines > h2').allTextContents(), ['Retired'])
+  assert.equal(await group(retired), 'retired')
+  assert.equal(await group(stale), 'active')
+  await critical.getByText('free space until at least 25 GB and 10% are available; the next full nm-sync run refreshes this report.', { exact: true }).waitFor()
+  await critical.getByText('critical disk', { exact: true }).waitFor()
+  assert.match(await critical.innerText(), /no report since /)
+  await critical.getByText('failed', { exact: true }).waitFor()
+  await critical.getByText('2 failures', { exact: false }).waitFor()
+  await low.getByText('low disk', { exact: true }).waitFor()
+  await low.getByText('path names hidden on this machine', { exact: true }).waitFor()
+  assert.equal(await low.locator('code').count(), 0, 'an aggregate report invents no path names')
+  assert.equal(await stale.getByText(/^no report since/).locator('time').getAttribute('datetime'), api.machines.at(-1).last_report_at)
+  await stale.getByText(/last known/).waitFor()
   await desktop.getByRole('img', { name: /^90-day history · lowest .* · latest 142 GB$/ }).waitFor()
   assert.match(await desktop.locator('polyline').getAttribute('points'), /^(?:\S+ ){89}\S+$/)
   await desktop.getByText('healthy', { exact: true }).waitFor()
-  await desktop.getByText('battery unavailable', { exact: true }).waitFor()
+  await desktop.locator('p').filter({ hasText: /^142 GB free of 512 GB · 27\.7%$/ }).waitFor()
+  await desktop.getByText('macOS 26.1 · up 3 d 4 h', { exact: true }).waitFor()
+  assert.equal(await desktop.getByText(/battery/).count(), 0, 'a missing battery reading is not repeated as text')
   assert.deepEqual(await desktop.getByRole('list').first().locator('li > span').allTextContents(), ['5.7 GB', '2.3 GB'])
-  await low.getByText('path names hidden on this machine', { exact: true }).waitFor()
-  assert.equal(await low.locator('code').count(), 0)
-  await critical.getByText('critical', { exact: true }).waitFor()
+  await desktop.getByText('largest worktree paths', { exact: true }).waitFor()
+  await desktop.getByText(/^uploaded 760 MB · freed 2\.4 GB · 2 worktrees removed \(800 MB\)$/).waitFor()
+  await desktop.getByText(/^scratch 9\.2 GB · worktrees 5\.8 GB · 4 worktrees$/).waitFor()
   await card(page, 'failed sync').getByText('failed', { exact: true }).waitFor()
   await card(page, 'missing data').getByText('disk unavailable', { exact: true }).waitFor()
   await card(page, 'missing data').getByText('sync result unavailable', { exact: true }).waitFor()
-  await stale.getByText(/last known/).waitFor()
-  assert.equal(await stale.getByText(/^last received/).locator('time').getAttribute('datetime'), api.machines.at(-1).last_report_at)
+  await card(page, 'missing data').getByText('no disk history in the last 90 days', { exact: true }).waitFor()
+  await card(page, 'low disk').getByText(/battery 92% · 85 cycles · normal/).waitFor()
   await retired.getByText('retired', { exact: true }).waitFor()
+  await retired.getByText(/last known/).waitFor()
+  assert.equal(await retired.getByText(/^last received/).locator('time').getAttribute('datetime'), api.machines.find(({ state }) => state === 'retired').last_report_at)
   await button(retired, 'restore').waitFor()
-  await page.getByText(/^last refreshed/).waitFor()
-  const columns = await card(page, 'desktop').locator('..').evaluate((node) => getComputedStyle(node).gridTemplateColumns.split(' ').length)
-  assert.equal(phone ? columns === 1 : columns > 1, true, 'phone stacks cards; desktop keeps a grid')
-  await measure(page, minimum, 'main [data-ui], main details > summary')
+  assert.equal(await page.getByText(/last refreshed|open details|from details/).count(), 0, 'no copy about hidden details')
+  const columns = await desktop.evaluate((node) => getComputedStyle(node).gridTemplateColumns.split(' ').length)
+  assert.equal(phone ? columns === 1 : columns > 1, true, 'phone stacks a row; desktop aligns its columns')
+  await measure(page, minimum, 'main [data-ui]')
   if (shots && engine === 'chromium' && (width === 1440 || width === 390)) {
-    await page.screenshot({ path: join(shots, `after-${width}-${theme}.png`) })
+    await page.screenshot({ path: join(shots, `after-${width}-${theme}.png`), fullPage: true })
     if (phone && theme === 'light') await critical.screenshot({ path: join(shots, 'after-390-critical.png') })
   }
   await refresh.focus()
   await page.keyboard.press(engine === 'webkit' ? 'Alt+Tab' : 'Tab')
-  await focused(summary(page))
-  assert.ok(await summary(page).evaluate((node) => node.matches(':focus-visible') && parseFloat(getComputedStyle(node).outlineWidth) === 2))
+  const first = button(critical, 'retire machine')
+  await focused(first)
+  assert.ok(await first.evaluate((node) => node.matches(':focus-visible') && parseFloat(getComputedStyle(node).outlineWidth) === 2))
   await retire.click()
   await dialog.getByText(/keeps history/).waitFor()
   await focused(button(dialog, 'cancel'))
@@ -155,12 +161,12 @@ async function matrix(page, api, width, engine, theme) {
       await retire.press('Enter')
       await button(dialog, 'retire machine').click()
       await desktop.getByText('retired', { exact: true }).waitFor()
-      await row('desktop').waitFor({ state: 'detached' })
+      assert.equal(await group(desktop), 'retired', 'a retiring machine moves below the active rows')
     } finally { release() }
     if (fail) {
-      await page.getByRole('alert').filter({ hasText: 'could not retire machine' }).waitFor()
+      await desktop.getByRole('alert').filter({ hasText: 'could not retire machine' }).waitFor()
       await focused(retire)
-      await row('desktop').waitFor()
+      assert.equal(await group(desktop), 'active')
     } else await focused(button(desktop, 'restore'))
   }
   await retireWith(true)
@@ -173,10 +179,10 @@ async function matrix(page, api, width, engine, theme) {
     try {
       await restore.press('Enter')
       await desktop.getByText('checking', { exact: true }).waitFor()
-      await row('desktop').waitFor()
+      assert.equal(await group(desktop), 'active')
     } finally { release() }
     if (fail) {
-      await page.getByRole('alert').filter({ hasText: 'could not restore machine' }).waitFor()
+      await desktop.getByRole('alert').filter({ hasText: 'could not restore machine' }).waitFor()
       await restore.waitFor()
     } else await desktop.getByText('healthy', { exact: true }).waitFor()
     await focused(fail ? restore : retire)
@@ -218,12 +224,11 @@ async function behaviorCases(page, api, engine) {
       if (duplicate) api.machines[0].state = 'retired'
       await page.goto(`${base}/health`)
       await ready()
-      await openDetails(page)
       if (badge) {
         const machine = card(page, suffix)
         const report = api.machines.find(({ name }) => name === `fixture ${suffix}`)
         await machine.getByText(/last known/).waitFor()
-        assert.equal(await machine.getByText(/^last received/).locator('time').getAttribute('datetime'), report.last_report_at)
+        assert.equal(await machine.getByText(/^no report since/).locator('time').getAttribute('datetime'), report.last_report_at)
         const status = machine.getByText(badge, { exact: true })
         await status.waitFor()
         assert.ok(await status.evaluate((node, tone) => node.classList.contains(tone), badge === 'critical' ? 'text-danger' : 'text-orange'),
@@ -268,10 +273,10 @@ async function behaviorCases(page, api, engine) {
           }
         }
         if (failWrite) await alerts.filter({ hasText: refused }).waitFor()
-        await openDetails(page)
         await restored.getByText(failWrite ? 'retired' : 'healthy', { exact: true }).waitFor()
         await ready()
         assert.deepEqual(await alerts.allTextContents(), notice, 'settled read must show the expected write notice exactly once')
+        assert.deepEqual(await restored.getByRole('alert').allTextContents(), notice, 'a write notice shows on its machine row')
         if (whileRemounting) assert.ok(whileRemounting.includes(unknown), 'remount before read success must still say unknown')
         assert.deepEqual(api.writes, recover === 'retry' ? [false, false] : [false])
         if (duplicate) {
@@ -294,6 +299,23 @@ async function behaviorCases(page, api, engine) {
       failures.push(name)
     }
   }
+  const expired = 'lost PATCH + report expired'
+  try {
+    // A notice for a machine whose report is gone falls back to the page, once.
+    Object.assign(api, { machines: healthFixture(), failRead: false, failWrite: false, loseWriteResponse: true, expire: true, writes: [] })
+    await page.goto(`${base}/health`)
+    await ready()
+    await button(restored, 'restore').click()
+    await alerts.filter({ hasText: refreshed }).waitFor()
+    await restored.waitFor({ state: 'detached' })
+    assert.deepEqual(await alerts.allTextContents(), [refreshed])
+    assert.equal(await page.locator('main article [role=alert]').count(), 0)
+    assert.deepEqual(api.writes, [false])
+    console.log(`PASS ${engine} /health :: ${expired}`)
+  } catch (error) {
+    console.error(`FAIL ${engine} /health :: ${expired}`, error)
+    failures.push(expired)
+  } finally { api.expire = false }
   return failures
 }
 
@@ -327,7 +349,13 @@ async function readStates(page, api) {
   } finally { finish() }
   await page.getByRole('alert').filter({ hasText: 'refresh failed' }).waitFor()
   await focused(refresh)
-  await page.locator('main details article').first().waitFor({ state: 'attached' })
+  await rows(page).first().waitFor()
+  // Only retired machines: the empty-state note points at the retired rows, which stay visible.
+  api.failRead = false
+  api.machines = full.filter(({ state }) => state === 'retired')
+  await refresh.click()
+  await page.getByText('no active machines. restore a retired machine below.', { exact: true }).waitFor()
+  await button(card(page, 'retired'), 'restore').waitFor()
 }
 
 const failures = []
