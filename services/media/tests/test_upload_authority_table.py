@@ -238,6 +238,45 @@ os._exit(9)
     assert (rig.env.incoming / NAME).read_bytes() == b"abcdef"
 
 
+def test_sweep_never_expires_an_upload_while_its_body_is_received(rig: Rig):
+    t0 = datetime.now(UTC)
+    now = [t0]
+    a = uploads.UploadAuthority(
+        config_loader=lambda: rig.env.cfg,
+        mount_guard_factory=rig.env.guard,
+        database=rig.env.db,
+        owner=rig.owner,
+        body=rig.body,
+        now_fn=lambda: now[0],
+    )
+    cid = str(uuid.uuid4())
+    view, _ = a.create(cid, name=NAME, size=6)
+    first = a.chunk(view.id, offset=0, length=3)
+    first.write(b"abc")
+    first.commit()
+    first.close(committed=True)
+    now[0] = t0 + uploads.IDLE_EXPIRY - timedelta(seconds=1)  # resumed just in time
+    active = a.chunk(view.id, offset=3, length=3)
+    try:
+        active.write(b"def")
+        now[0] += timedelta(seconds=2)  # past the old deadline while the body streams
+        a.sweep()
+        try:
+            done: object = active.commit().offset
+            active.close(committed=True)
+        except uploads.UploadError as exc:
+            done = exc.code
+    finally:
+        active.close(committed=False)
+    assert done == 6, "the sweep discarded an admitted upload"
+    again, created = a.create(cid, name=NAME, size=6)
+    assert (created, again.id, again.offset) == (False, view.id, 6)
+    # Idle control: a day with no PATCH still expires it.
+    now[0] += uploads.IDLE_EXPIRY + timedelta(seconds=1)
+    a.sweep()
+    assert _rows(rig.env) == [] and _partials(rig.env) == []
+
+
 # --- finalize -------------------------------------------------------------------------
 
 

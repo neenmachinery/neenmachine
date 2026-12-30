@@ -625,6 +625,7 @@ class UploadAuthority:
                         self, cfg, row, place, fd, offset, length, promised
                     )
                     writer.require_room()
+                    self._touch(row.id)
                 except BaseException:
                     if fd >= 0:
                         os.close(fd)
@@ -634,6 +635,16 @@ class UploadAuthority:
             self.body.release()
             raise
         return writer
+
+    def _touch(self, upload_id: str) -> None:
+        """An admitted PATCH restarts the idle deadline (its commit does again)."""
+        now = self._now()
+        with storage._tx(self._db, write=True) as db:
+            db.execute(
+                "UPDATE web_uploads SET updated_at = ?, expires_at = ?"
+                " WHERE id = ? AND phase = 'receiving'",
+                (_iso(now), _iso(now + IDLE_EXPIRY), upload_id),
+            )
 
     @staticmethod
     def _receiving(row: UploadRow | None) -> UploadRow:
@@ -860,15 +871,28 @@ class UploadAuthority:
 
         Runs at startup and on the scheduler tick. Only `receiving` rows expire; every
         other row stays as its UUID's fence. Touches only `.nmpart` names in the
-        private dir.
+        private dir. While a PATCH holds the body slot (from admission through its
+        commit and tail settlement) the receiving and orphan pass waits for the next
+        tick, so a partial in use is never expired or unlinked.
         """
+        idle = self.body.acquire(blocking=False)
+        try:
+            return self._sweep(receiving=idle)
+        finally:
+            if idle:
+                self.body.release()
+
+    def _sweep(self, *, receiving: bool) -> int:
+        removed = 0
+        gone: list[str] = []
         with self._owned():
             with storage._tx(self._db, write=True) as db:
-                db.execute(
-                    "DELETE FROM web_uploads WHERE phase = 'receiving'"
-                    " AND expires_at <= ?",
-                    (_iso(self._now()),),
-                )
+                if receiving:
+                    db.execute(
+                        "DELETE FROM web_uploads WHERE phase = 'receiving'"
+                        " AND expires_at <= ?",
+                        (_iso(self._now()),),
+                    )
                 pending = [
                     _row(r)
                     for r in db.execute(
@@ -877,9 +901,9 @@ class UploadAuthority:
                 ]
             place = _open_place(self._cfg(), self._guards, create=bool(pending))
             if place is None:
-                live = self._open_rows()
-                gone = [r.id for r in live if r.phase == "receiving"]
-                removed = 0
+                if receiving:
+                    live = self._open_rows()
+                    gone = [r.id for r in live if r.phase == "receiving"]
             else:
                 try:
                     for row in pending:
@@ -887,6 +911,8 @@ class UploadAuthority:
                             self._settle(place, row)
                         except UploadError:
                             pass  # stays `publishing` (its leaf kept) until it can settle
+                    if not receiving:
+                        return 0
                     live = self._open_rows()
                     gone = [
                         r.id
