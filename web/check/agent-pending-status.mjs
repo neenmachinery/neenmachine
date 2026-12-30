@@ -114,8 +114,8 @@ const table = [
     // A read that answers settles the write: the attempt is what the engine says, with no error left.
     t.plan = ['pending']
     await t.retry()
-    await t.scope.getByRole('button', { name: 'retry', exact: true }).waitFor({ state: 'detached' })
-    assert.equal(await t.scope.getByRole('alert').count(), 0)
+    await t.surface.getByRole('button', { name: 'retry', exact: true }).waitFor({ state: 'detached' })
+    assert.equal(await t.surface.getByRole('alert').count(), 0)
   } },
   // A paste the server refused (4xx) says so at its field, described by it, while the attempt keeps its one line.
   { name: 'refused paste while status stays 503', plan: [down], async run(t) {
@@ -190,27 +190,31 @@ async function verify(browser, s, row) {
   const page = await context.newPage()
   try {
     const scope = await s.open(page)
+    // The surface whose one alert announces the attempt's problems: the accounts dialog, or the tools page.
+    const surface = s === surfaces.login ? scope : page
+    const alert = surface.getByRole('alert')
     Object.assign(t, {
-      page, scope,
-      see: (key) => scope.getByText(s[key], { exact: true }).waitFor(),
-      retry: () => scope.getByRole('button', { name: 'retry', exact: true }).click(),
+      page, scope, surface,
+      // A text the attempt shows (an outcome, or a problem in the surface's alert and beside its controls).
+      see: (key) => surface.getByText(s[key], { exact: true }).first().waitFor(),
+      retry: () => surface.getByRole('button', { name: 'retry', exact: true }).click(),
       async seeOutage() {
-        await scope.getByText(s.outage, { exact: true }).waitFor()
+        await alert.filter({ hasText: s.outage }).waitFor()
         const reads = t.reads
         await page.waitForTimeout(2_500)
         assert.equal(t.reads, reads, 'polling stops after a failed read')
         // The attempt is still the operator's: its paste field and cancel stay; only a read is offered.
         await scope.getByLabel(s.paste).waitFor()
         await scope.getByRole('button', { name: 'cancel sign-in', exact: true }).waitFor()
-        assert.equal(await scope.getByRole('alert').count(), 1, 'one outage line')
+        assert.equal(await alert.count(), 1, 'one outage line')
       },
       // The attempt's one error line, with its controls still there.
       async seeOneLine(text) {
         // The write has ended once its controls are back.
         const cancel = scope.getByRole('button', { name: 'cancel sign-in', exact: true })
         for (let i = 0; !await cancel.isEnabled() && i < 50; i++) await page.waitForTimeout(100)
-        assert.equal(await scope.getByRole('alert').count(), 1, 'one error line for the attempt')
-        await scope.getByText(text, { exact: true }).waitFor()
+        assert.equal(await alert.count(), 1, 'one error line for the attempt')
+        await alert.filter({ hasText: text }).waitFor()
         await scope.getByLabel(s.paste).waitFor()
         await cancel.waitFor()
       },
@@ -237,8 +241,8 @@ async function verify(browser, s, row) {
         assert.equal(await text.getAttribute('role'), null, 'the field text is not a live region')
       },
       async noOutage() {
-        assert.equal(await scope.getByText(s.outage, { exact: true }).count(), 0)
-        assert.equal(await scope.getByRole('button', { name: 'retry', exact: true }).count(), 0)
+        assert.equal(await alert.filter({ hasText: s.outage }).count(), 0)
+        assert.equal(await surface.getByRole('button', { name: 'retry', exact: true }).count(), 0)
       },
     })
     const popup = context.waitForEvent('page')

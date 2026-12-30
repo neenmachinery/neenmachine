@@ -81,12 +81,13 @@ export function ReadFailed({ text, retry, children }: { text: string; retry?: ()
 
 export const lineText = 'm-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))] outline-none focus-visible:focus-indicator'
 
-// The surface's one alert region: always in place, shown while there is a problem.
+// The surface's one alert region: always mounted, shown only while there is a problem (a role=alert that appears is
+// announced), so an empty region takes no space and is not in the accessibility tree.
 export function SurfaceAlert({ className = 'px-gutter py-2' }: { className?: string }) {
   const owner = useOwner()
   useSyncExternalStore(owner.subscribe, owner.snapshot)
   const { text, retries } = owner.line()
-  return <div className={`agent-alert flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px] ${className}`} hidden={!text}>
+  return <div className={`agent-alert ${text ? 'flex' : 'hidden'} flex-wrap items-baseline gap-x-[12px] gap-y-[6px] ${className}`}>
     <p role="alert" className={lineText}>{text}</p>
     {retries.length > 0 && <Button onClick={() => { for (const retry of retries) retry() }}>retry</Button>}
   </div>
