@@ -161,6 +161,23 @@ test('cancel that loses to the finish shows the row as added and deletes nothing
   expect(calls.map((c) => c.op)).toEqual(['create', 'chunk', 'abortClient'])
 }, TEST_MS)
 
+test('cancel while finishing that the finish wins keeps the row as added and deletes nothing', async () => {
+  const { api, calls, next } = fakeApi()
+  const done: (string | null)[] = []
+  const queue = makeQueue((id) => done.push(id), { api, sleep: noSleep })
+  queue.add([file()])
+  ;(await next('create', 0)).reply.resolve(session('s1'))
+  ;(await next('chunk', 1)).reply.resolve(session('s1', 3))
+  const complete = await next('complete', 2)
+  expect(queue.get()[0].phase).toBe('finishing')
+  queue.cancel(queue.get()[0].key)
+  complete.reply.resolve({ ...session('s1', 0, 'complete'), offset: null, size: null })
+  await until(queue, () => queue.get()[0]?.phase === 'added')
+  expect(queue.get().map((i) => [i.phase, i.error, i.settling])).toEqual([['added', null, false]])
+  expect(done).toEqual(['c'.repeat(32)])
+  expect(calls.map((c) => c.op)).toEqual(['create', 'chunk', 'complete'])
+}, TEST_MS)
+
 // Only 204 or 410 confirms a cancel; 409 already_complete is the truthful "added".
 const cancelReplies: [string, () => unknown, 'dropped' | 'added' | 'unconfirmed' | 'retried'][] = [
   ['204', () => undefined, 'dropped'],

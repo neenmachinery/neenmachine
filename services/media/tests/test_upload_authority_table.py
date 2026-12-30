@@ -388,6 +388,55 @@ def test_name_taken_in_intake_keeps_the_partial_until_retry(rig: Rig):
     assert rig.complete(uid).json()["state"] == "complete"
 
 
+def _sweep_after(rig: Rig, hours: int) -> None:
+    uploads.UploadAuthority(
+        config_loader=lambda: rig.env.cfg,
+        mount_guard_factory=rig.env.guard,
+        database=rig.env.db,
+        owner=rig.owner,
+        body=rig.body,
+        now_fn=lambda: datetime.now(UTC) + timedelta(hours=hours),
+    ).sweep()
+
+
+def _incoming(env: Env) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in env.incoming.iterdir()}
+
+
+def test_name_taken_after_the_intent_publishes_under_the_next_name_once(rig: Rig):
+    cid, uid = _full_upload(rig)
+    _kill_at_rename(rig, uid, after=False)
+    (rig.env.incoming / NAME).write_bytes(b"unrelated")  # someone else's file
+    rig.restart()
+    _sweep_after(rig, 25)
+    again = rig.create(6, cid=cid)
+    assert again.status_code == 200, "a publishing UUID was admitted again"
+    assert (again.json()["id"], again.json()["state"]) == (uid, "complete")
+    assert _incoming(rig.env) == {
+        NAME: b"unrelated",
+        "Clip (2020) (2).mkv": b"abcdef",
+    }
+    assert _partials(rig.env) == []
+    assert [r["phase"] for r in _rows(rig.env)] == ["complete"]
+
+
+def test_every_name_taken_after_the_intent_keeps_the_partial_and_the_fence(rig: Rig):
+    cid, uid = _full_upload(rig)
+    _kill_at_rename(rig, uid, after=False)
+    taken = {NAME} | {f"Clip (2020) ({n}).mkv" for n in range(2, 101)}
+    for name in taken:
+        (rig.env.incoming / name).write_bytes(b"unrelated")
+    rig.restart()
+    _sweep_after(rig, 25)
+    again = rig.create(6, cid=cid)
+    assert again.status_code == 200, "a publishing UUID was admitted again"
+    assert (again.json()["id"], again.json()["state"]) == (uid, "outcome_unknown")
+    assert len(_partials(rig.env)) == 1, "the fully sent file was discarded"
+    assert set(_incoming(rig.env)) == taken
+    assert set(_incoming(rig.env).values()) == {b"unrelated"}
+    assert uploads.COLLISION_NAMES <= 99  # every name it may try was taken
+
+
 # --- cancel and admission ----------------------------------------------------------------
 
 
