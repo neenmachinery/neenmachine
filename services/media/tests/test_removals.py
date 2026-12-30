@@ -35,6 +35,7 @@ from nm_svc_media.mount import MountCheckResult
 from nm_svc_media.outbox import verify_import_destination
 from nm_svc_media.reconciler import reconcile_once
 from nm_svc_media.removals import Removals, refresh_dirty_library
+from nm_svc_media.uploads import UploadAuthority
 
 API = "/media/api"
 TESTS = Path(__file__).resolve().parent
@@ -138,7 +139,18 @@ def _remover(env: Env, lock, fs=None) -> Removals:
         mount_guard_factory=env.guard,
         database=env.db,
         reconcile=lock,
+        holds=_authority(env, lock).holds,
         fs=fs,
+    )
+
+
+def _authority(env: Env, lock) -> UploadAuthority:
+    return UploadAuthority(
+        config_loader=lambda: env.cfg,
+        mount_guard_factory=env.guard,
+        database=env.db,
+        owner=threading.Lock(),
+        reconcile=lock,
     )
 
 
@@ -282,10 +294,14 @@ from pathlib import Path
 from media_upload_env import make_env
 from nm_svc_media import removals
 from nm_svc_media.fs import PosixMediaFilesystem
+from nm_svc_media.uploads import UploadAuthority
 env = make_env(Path({str(env.tmp)!r}), init=False)
 {patch}
+lock = threading.Lock()
+auth = UploadAuthority(config_loader=lambda: env.cfg, mount_guard_factory=env.guard,
+                       database=env.db, owner=threading.Lock(), reconcile=lock)
 r = removals.Removals(config_loader=lambda: env.cfg, mount_guard_factory=env.guard,
-                      database=env.db, reconcile=threading.Lock())
+                      database=env.db, reconcile=lock, holds=auth.holds)
 r.remove({cid!r}, {version})
 os._exit(9)
 """
@@ -384,7 +400,9 @@ def test_changed_slot_goes_back_and_hold_blocks_every_pass(client, env, lock):
         json={"expected_version": v, "title": "Mystery", "year": 2000},
     )
     assert (r.status_code, r.json()["code"]) == (409, "item_busy")
-    assert storage.list_c2_candidates(database=env.db) == ()
+    # One hold view: the removal's members are in it, as for an upload intent.
+    held = storage.get_candidate_detail(clip, database=env.db).candidate.files
+    assert _authority(env, lock).holds().covers(held)
     # Imported hold: C3 deliveries and the link job skip it.
     assert len(storage.list_pending_outbox_items(database=env.db)) == 2
     with storage._tx(env.db, write=True) as db:
@@ -589,6 +607,7 @@ def test_rebind_proves_copies_then_c3_and_removal_work_on_the_new_drive(
         mount_guard_factory=new.guard,
         database=env.db,
         reconcile=lock,
+        holds=_authority(env, lock).holds,
     )
     remover.remove(movie, _version(env, movie))
     remover.remove(clip, _version(env, clip))

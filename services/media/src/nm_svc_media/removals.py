@@ -39,6 +39,7 @@ from pathlib import Path
 
 from . import storage
 from .config import MediaConfig
+from .discovery import Holds
 from .fs import MediaFilesystem, PosixMediaFilesystem
 from .jellyfin import JellyfinClient
 from .model import (
@@ -121,14 +122,6 @@ class Intent:
     @property
     def parent(self) -> str:
         return "Movies" if self.published else "review"
-
-
-@dataclass(frozen=True, slots=True)
-class Holds:
-    """Held candidate ids and the `(dev, ino)` identities of their recorded members."""
-
-    candidate_ids: frozenset[str]
-    identities: frozenset[tuple[int, int]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,13 +231,16 @@ def read_intents(db: sqlite3.Connection) -> list[Intent]:
     ]
 
 
-def holds_of(intents: Iterable[Intent]) -> Holds:
-    ids: set[str] = set()
-    identities: set[tuple[int, int]] = set()
-    for intent in intents:
-        ids.add(intent.candidate_id)
-        identities.update((m.dev, m.ino) for m in intent.members)
-    return Holds(frozenset(ids), frozenset(identities))
+def removal_identities(*, database: Path | None) -> frozenset[tuple[int, int]]:
+    """Member identities of every unresolved removal (raises on an unreadable DB).
+
+    They join the one hold view (`UploadAuthority.holds`), so C1, both C2 passes, and
+    the manual queue leave a group alone from claim until the final commit.
+    """
+    with storage._tx(database) as db:
+        return frozenset(
+            (m.dev, m.ino) for intent in read_intents(db) for m in intent.members
+        )
 
 
 def mark_library_dirty(db: sqlite3.Connection, now: str) -> None:
@@ -310,6 +306,7 @@ class Removals:
         mount_guard_factory: MountGuardFactory,
         database: Path | None,
         reconcile: threading.Lock,
+        holds: Callable[[], Holds | None],
         fs: MediaFilesystem | None = None,
         now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -317,6 +314,7 @@ class Removals:
         self._guards = mount_guard_factory
         self._db = database
         self._lock = reconcile
+        self._holds = holds
         self._fs: MediaFilesystem = PosixMediaFilesystem() if fs is None else fs
         self._now = now_fn
 
@@ -357,6 +355,12 @@ class Removals:
             raise ConflictError("version_conflict", "This item changed.")
         source = removable(detail)
         if source is None:
+            raise _busy()
+        # The one hold view, read inside the gate: held scope is left alone.
+        holds = self._holds()
+        if holds is None:
+            raise _unavailable()
+        if holds.covers(detail.candidate.files):
             raise _busy()
 
         result, mount = self._guards(self._cfg()).open_verified()
@@ -438,17 +442,18 @@ class Removals:
 
     # --- replay -----------------------------------------------------------------------
 
-    def replay_pass(self) -> Holds | None:
-        """Reconcile lock held: drive unfinished intents, then return the holds.
+    def replay_pass(self) -> None:
+        """Reconcile lock held: drive unfinished intents read inside it.
 
-        Returns None when the intents cannot be read (callers stop C1 mutations).
+        An unreadable journal is logged only; the hold view then reads None and the
+        pass mutates nothing in held scope.
         """
         try:
             with storage._tx(self._db) as db:
                 intents = read_intents(db)
         except sqlite3.Error:
             logger.warning("media: removal_journal_unreadable")
-            return None
+            return
         for intent in intents:
             if intent.conflict:
                 continue
@@ -456,11 +461,6 @@ class Removals:
                 self._settle(intent, fresh=False)
             except MediaError as exc:
                 logger.warning("media: removal_replay code=%s", exc.code)
-        try:
-            with storage._tx(self._db) as db:
-                return holds_of(read_intents(db))
-        except sqlite3.Error:
-            return None
 
     def _settle(self, intent: Intent, *, fresh: bool) -> None:
         result, mount = self._guards(self._cfg()).open_verified()

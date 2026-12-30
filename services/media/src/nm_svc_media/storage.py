@@ -1451,10 +1451,6 @@ def _check_review_queue_preconditions(
         raise ConflictError(
             "plan_already_exists", "Candidate already has an import plan."
         )
-    if db.execute(
-        "SELECT 1 FROM media_removals WHERE candidate_id = ?", (candidate_id,)
-    ).fetchone():
-        raise ConflictError("item_busy", "This item is being removed.")
 
 
 def queue_review_import(
@@ -1599,7 +1595,6 @@ def list_c2_candidates(
             SELECT id
             FROM candidates
             WHERE state IN ('publishing', 'staging', 'queued', 'blocked_space')
-              AND id NOT IN (SELECT candidate_id FROM media_removals)
             ORDER BY
               CASE state
                 WHEN 'publishing' THEN 0

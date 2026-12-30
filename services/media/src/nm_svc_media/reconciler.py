@@ -26,6 +26,7 @@ from .discovery import (
     DiscoveredGroup,
     HashChunkHook,
     HeldIdentities,
+    Holds,
     ObservedFile,
     hash_observed_file,
     scan_incoming,
@@ -46,7 +47,7 @@ from .mount import MountGuard, VerifiedMount
 from .outbox import C3Summary, DeliveryHook, RandomFn, deliver_pending_outboxes
 from .removals import Removals, refresh_dirty_library
 from .timeline_client import TimelineClient
-from .uploads import UPLOAD_OWNER, Uploads
+from .uploads import UPLOAD_OWNER, UploadAuthority
 
 logger = logging.getLogger("nm_core.media")
 _RECONCILE_LOCK = threading.Lock()
@@ -231,18 +232,15 @@ def _files_match_observed(
 def _reconcile_review_dirs(
     mount,
     *,
-    held_ids: frozenset[str],
+    holds: Holds,
     now_iso: str,
     database: Path | None,
 ) -> tuple[int, int]:
-    """Verify importer-owned `review/<id>/` directories without creating new candidates.
-
-    Groups held by a removal intent are skipped: their directory is being removed.
-    """
+    """Verify importer-owned `review/<id>/` directories without creating new candidates."""
     active_review = [
         c
         for c in storage.list_active_candidates(location="review", database=database)
-        if c.state == "review" and c.id not in held_ids
+        if c.state == "review" and not holds.covers(c.files)
     ]
     if not active_review:
         return 0, 0
@@ -907,31 +905,31 @@ def reconcile_once(
         now_dt = clock()
         now_iso = _format_utc(now_dt)
 
-        # Phase 0a: settle durable browser-upload handoffs and read their intake holds.
-        upload_held = Uploads(
+        # Phase 0a: drive unfinished removals inside the gate (rows read inside it).
+        authority = UploadAuthority(
             config_loader=lambda: cfg,
             mount_guard_factory=mount_guard_factory,
             database=database,
             owner=upload_owner,
             reconcile=active_lock,
             now_fn=lambda: now_dt,
-        ).reconcile_pass()
-        # Phase 0b: drive unfinished removals; their holds gate C1, C2, C3 and links.
-        removal_holds = Removals(
+        )
+        Removals(
             config_loader=lambda: cfg,
             mount_guard_factory=mount_guard_factory,
             database=database,
             reconcile=active_lock,
+            holds=authority.holds,
             fs=fs,
             now_fn=lambda: now_dt,
         ).replay_pass()
-        held = (
-            None
-            if upload_held is None or removal_holds is None
-            else upload_held | removal_holds.identities
-        )
+        # Phase 0b: settle durable browser-upload handoffs and read the one hold view
+        # (upload intents and unresolved removals).
+        holds = authority.reconcile_pass()
 
-        # Phase 0: recover and execute any already-durable C2 plans before scanning incoming/review.
+        # Phase 0: recover and execute any already-durable C2 plans before scanning
+        # incoming/review. Without a hold view no plan runs (fail closed); a plan whose
+        # members are held is left alone.
         c2_pre = (
             execute_c2_plans(
                 cfg,
@@ -940,8 +938,9 @@ def reconcile_once(
                 now_iso=now_iso,
                 database=database,
                 on_transition=on_transition,
+                holds=holds,
             )
-            if execute_plans
+            if execute_plans and holds is not None
             else C2Summary()
         )
         if c2_pre.mount_blocked:
@@ -1002,40 +1001,34 @@ def reconcile_once(
                 mount.free_bytes, cfg.reserve_bytes, cfg.warning_bytes
             )
 
-            # Phase 1: verify importer-owned `review/<id>/` directories.
-            review_verified, review_conflicts = (
-                (0, 0)
-                if removal_holds is None
-                else _reconcile_review_dirs(
-                    mount,
-                    held_ids=removal_holds.candidate_ids,
-                    now_iso=now_iso,
-                    database=database,
-                )
-            )
-
-            if held is None:
+            if holds is None:
                 # Intake scope cannot be established: no C1 mutations this pass.
                 return _maybe_log_summary(
                     ReconcileSummary(
                         skipped_reason="upload_holds_unavailable",
                         capacity_state=capacity.state,
-                        imported=c2_pre.imported,
-                        review_placed=c2_pre.review_placed,
-                        blocked_space=c2_pre.blocked_space,
-                        conflicts=c2_pre.conflicts + review_conflicts,
-                        review_verified=review_verified,
                     )
                 )
+            held = holds.identities
+
+            # Phase 1: verify importer-owned `review/<id>/` directories.
+            review_verified, review_conflicts = _reconcile_review_dirs(
+                mount, holds=holds, now_iso=now_iso, database=database
+            )
 
             # Phase 2: direct scan of `incoming/` and active candidate reconciliation.
+            # Candidates with a held member are not revalidated, released, or planned.
             incoming_scan = scan_incoming(mount, held=held)
             obs_by_relpath, group_by_relpath = _index_incoming_groups(
                 incoming_scan.groups
             )
-            active_incoming = storage.list_active_candidates(
-                location="incoming", database=database
-            )
+            active_incoming = [
+                c
+                for c in storage.list_active_candidates(
+                    location="incoming", database=database
+                )
+                if not holds.covers(c.files)
+            ]
             planned_owned_relpaths, observing_candidates, planned_conflicts = (
                 _reconcile_planned_incoming(
                     active_incoming,
@@ -1091,7 +1084,9 @@ def reconcile_once(
                 on_hash_chunk=on_hash_chunk,
             )
 
-        # Phase 6: execute newly committed durable C1 plans via C2 (with fresh MountGuard/capacity).
+        # Phase 6: execute newly committed durable C1 plans via C2 (with fresh MountGuard/
+        # capacity), under a hold view read again inside the gate.
+        post_holds = authority.holds() if execute_plans and newly_planned_ids else None
         c2_post = (
             execute_c2_plans(
                 cfg,
@@ -1101,8 +1096,9 @@ def reconcile_once(
                 database=database,
                 on_transition=on_transition,
                 only_candidate_ids=newly_planned_ids,
+                holds=post_holds,
             )
-            if execute_plans and newly_planned_ids
+            if post_holds is not None
             else C2Summary()
         )
 

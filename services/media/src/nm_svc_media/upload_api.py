@@ -39,8 +39,8 @@ from .uploads import (
     MAX_CHUNK_BYTES,
     WRITE_SLICE_BYTES,
     ChunkWriter,
+    UploadAuthority,
     UploadError,
-    Uploads,
     validate_client_id,
     validate_upload_id,
     validate_upload_name,
@@ -221,24 +221,10 @@ def build_upload_router(
     *,
     prefix: str,
     config_loader: Callable[[], MediaConfig],
-    uploads: Uploads,
+    uploads: UploadAuthority,
     database: Path | None,
 ) -> APIRouter:
     api = APIRouter(prefix=prefix)
-
-    def _owned(fn, *args):
-        """Run one owner-held blocking step; a held owner is busy, never a queue."""
-        if not uploads.owner.acquire(blocking=False):
-            raise UploadError(
-                409,
-                "upload_busy",
-                "Another upload step is running. Try again.",
-                retry_after=1,
-            )
-        try:
-            return fn(*args)
-        finally:
-            uploads.owner.release()
 
     @api.post("/uploads")
     async def create_upload(request: Request) -> JSONResponse:
@@ -258,7 +244,9 @@ def build_upload_router(
         client_id = validate_client_id(payload["client_id"])
         name = validate_upload_name(payload["name"])
         size = validate_upload_size(payload["size"])
-        view, created = await to_thread(_owned, uploads.create, client_id, name, size)
+        view, created = await to_thread(
+            uploads.mutate, "create", client_id, name=name, size=size
+        )
         return JSONResponse(asdict(view), status_code=201 if created else 200)
 
     @api.get("/uploads/{upload_id}")
@@ -280,13 +268,6 @@ def build_upload_router(
     async def patch_upload(upload_id: str, request: Request) -> JSONResponse:
         clean = validate_upload_id(upload_id)
         offset, length = parse_chunk_headers(request)
-        if not uploads.owner.acquire(blocking=False):
-            raise UploadError(
-                409,
-                "upload_busy",
-                "Another upload step is running. Try again.",
-                retry_after=1,
-            )
         owner = asyncio.get_running_loop().create_task(
             _own_chunk(uploads, request, clean, offset, length)
         )
@@ -321,7 +302,7 @@ def build_upload_router(
         clean = validate_upload_id(upload_id)
         if await _read_bounded(request, 0):
             raise _bad()
-        await to_thread(uploads.abort, clean)
+        await to_thread(uploads.mutate, "cancel", clean)
         return Response(status_code=204)
 
     @api.get("/library")
@@ -397,17 +378,23 @@ async def _join(fn, *args, release=None, **kwargs):
 
 
 async def _own_chunk(
-    uploads: Uploads, request: Request, upload_id: str, offset: int, length: int
+    uploads: UploadAuthority,
+    request: Request,
+    upload_id: str,
+    offset: int,
+    length: int,
 ) -> int:
-    """Owner task: holds the owner lock until the writer is joined and settled."""
+    """Owner task: the writer keeps the authority's lifetime until it is joined and
+    settled; no body byte is received before the chunk intent is admitted."""
     writer: ChunkWriter | None = None
     committed = False
     try:
         writer = await _join(
-            uploads.begin_chunk,
+            uploads.mutate,
+            "chunk",
             upload_id,
-            offset,
-            length,
+            offset=offset,
+            length=length,
             release=lambda w: w.close(committed=False),
         )
         deadline = time.monotonic() + CHUNK_TOTAL_SECONDS
@@ -450,8 +437,5 @@ async def _own_chunk(
             503, "media_unavailable", "Media storage is not available."
         ) from None
     finally:
-        try:
-            if writer is not None:
-                await _join(writer.close, committed=committed)
-        finally:
-            uploads.owner.release()
+        if writer is not None:
+            await _join(writer.close, committed=committed)

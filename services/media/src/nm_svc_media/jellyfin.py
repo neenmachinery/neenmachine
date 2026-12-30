@@ -12,6 +12,7 @@ import http.client
 import json
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 from .config import JellyfinApiOrigin, MediaConfig
 from .model import JellyfinReachability
@@ -376,33 +377,22 @@ class JellyfinClient:
             return JellyfinRefreshResult(ok=False, reason="jellyfin_redirect_rejected")
         return JellyfinRefreshResult(ok=False, reason="jellyfin_http_error")
 
-    def movie_page(
-        self, config: MediaConfig, *, start_index: int, limit: int = MAX_MOVIE_PAGE
+    def find_movies(
+        self, config: MediaConfig, *, search_term: str, limit: int
     ) -> JellyfinMoviePage:
-        """One stable page of native movies (`SortName`, then `DateCreated`) with `Path`."""
+        """Native movies matching a title search term, with `Path` (one bounded reply).
+
+        `/Items` binds `searchTerm`, `recursive`, `includeItemTypes`, `fields`, `limit`
+        and `enableTotalRecordCount` (Jellyfin `ItemsController.GetItems`); the reply is
+        a `QueryResult` with `Items` and `TotalRecordCount`.
+        """
         limit = max(1, min(limit, MAX_MOVIE_PAGE))
         return self._items_query(
             config,
             f"{_ITEMS_PATH}?Recursive=true&IncludeItemTypes=Movie&Fields=Path"
-            "&SortBy=SortName,DateCreated,ProductionYear&SortOrder=Ascending"
-            f"&StartIndex={int(start_index)}&Limit={limit}"
+            f"&searchTerm={quote(search_term, safe='')}&Limit={limit}"
             "&EnableTotalRecordCount=true&EnableImages=false&EnableUserData=false",
             limit=limit,
-        )
-
-    def movies_by_id(
-        self, config: MediaConfig, item_ids: tuple[str, ...]
-    ) -> JellyfinMoviePage:
-        """Current `Path` of up to `MAX_MOVIE_PAGE` known native ids (absent ids are omitted)."""
-        if not item_ids or len(item_ids) > MAX_MOVIE_PAGE:
-            return JellyfinMoviePage(ok=False, reason="jellyfin_bad_request")
-        if not all(_valid_item_id(i) for i in item_ids):
-            return JellyfinMoviePage(ok=False, reason="jellyfin_bad_request")
-        return self._items_query(
-            config,
-            f"{_ITEMS_PATH}?Ids={','.join(item_ids)}&Fields=Path"
-            "&EnableTotalRecordCount=true&EnableImages=false&EnableUserData=false",
-            limit=len(item_ids),
         )
 
     def _items_query(

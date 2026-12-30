@@ -73,9 +73,11 @@ from .mount import MountCheckResult, MountGuard
 from .reconciler import _RECONCILE_LOCK
 from .removals import Removals
 from .upload_api import _bad, _read_bounded, _single, build_upload_router
-from .uploads import UPLOAD_OWNER, UploadError, Uploads
+from .uploads import UPLOAD_OWNER, UploadAuthority, UploadError
 
 logger = logging.getLogger("nm_core.media")
+_STRONG_VERSION = re.compile(r'"([1-9][0-9]{0,17})"')
+_HEX32 = re.compile(r"[0-9a-f]{32}")
 manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 
 _NO_STORE_HEADERS = {"Cache-Control": "no-store"}
@@ -93,8 +95,6 @@ JellyfinProber = Callable[[MediaConfig], JellyfinProbeResult]
 MountGuardFactory = Callable[[MediaConfig], MountGuard]
 
 _GATE_WAIT_SECONDS = 2.0
-_STRONG_VERSION = re.compile(r'"([1-9][0-9]{0,17})"')
-_HEX32 = re.compile(r"[0-9a-f]{32}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,6 +339,7 @@ def _build_api_router(
     jellyfin_prober: JellyfinProber,
     database: Path | None,
     reconcile_lock: threading.Lock,
+    authority: UploadAuthority,
     removals: Removals,
 ) -> APIRouter:
     api = APIRouter(prefix=f"{manifest.route}/api")
@@ -436,6 +437,20 @@ def _build_api_router(
                     retry_after=5,
                 )
             try:
+                # The hold view is read inside the gate; held scope is left alone.
+                holds = authority.holds()
+                if holds is None:
+                    raise UploadError(
+                        503, "media_unavailable", "Media storage is not available."
+                    )
+                detail = storage.get_candidate_detail(candidate_id, database=database)
+                if holds.covers(detail.candidate.files):
+                    raise UploadError(
+                        409,
+                        "item_busy",
+                        "This item is being processed. Try again.",
+                        retry_after=5,
+                    )
                 return storage.queue_review_import(
                     candidate_id,
                     expected_version=payload.expected_version,
@@ -585,6 +600,13 @@ def create_app(
             headers["Retry-After"] = str(exc.retry_after)
         return JSONResponse(body, status_code=exc.status, headers=headers)
 
+    authority = UploadAuthority(
+        config_loader=config_loader,
+        mount_guard_factory=mount_guard_factory,
+        database=database,
+        owner=upload_owner,
+        reconcile=reconcile_lock,
+    )
     application.include_router(
         _build_api_router(
             config_loader=config_loader,
@@ -592,11 +614,13 @@ def create_app(
             jellyfin_prober=jellyfin_prober,
             database=database,
             reconcile_lock=reconcile_lock,
+            authority=authority,
             removals=Removals(
                 config_loader=config_loader,
                 mount_guard_factory=mount_guard_factory,
                 database=database,
                 reconcile=reconcile_lock,
+                holds=authority.holds,
             ),
         )
     )
@@ -604,13 +628,7 @@ def create_app(
         build_upload_router(
             prefix=f"{manifest.route}/api",
             config_loader=config_loader,
-            uploads=Uploads(
-                config_loader=config_loader,
-                mount_guard_factory=mount_guard_factory,
-                database=database,
-                owner=upload_owner,
-                reconcile=reconcile_lock,
-            ),
+            uploads=authority,
             database=database,
         )
     )

@@ -29,7 +29,7 @@ from nm_svc_media.jellyfin import (
 )
 from nm_svc_media.mount import MountCheckResult
 from nm_svc_media.reconciler import reconcile_once
-from nm_svc_media.uploads import METADATA_ALLOWANCE_BYTES, Uploads
+from nm_svc_media.uploads import METADATA_ALLOWANCE_BYTES, UploadAuthority
 
 API = "/media/api"
 TESTS = Path(__file__).resolve().parent
@@ -135,6 +135,15 @@ def test_create_rejects_unsafe_or_non_video_names(client, env, name, status):
     assert not env.private.exists() or os.listdir(env.private) == []
 
 
+def test_lone_surrogate_name_gets_the_fixed_invalid_name_reply(client, env):
+    cid = uuid.uuid4()
+    body = f'{{"client_id": "{cid}", "name": "a\\ud800.mkv", "size": 3}}'
+    r = client.post(
+        f"{API}/uploads", content=body, headers={"content-type": "application/json"}
+    )
+    assert r.status_code == 422 and r.json()["code"] == "invalid_name", r.text
+
+
 @pytest.mark.parametrize("size", [0, -1, 1.5, "10", True, 1 << 51])
 def test_create_rejects_bad_sizes(client, size):
     r = _create(client, size=size)
@@ -194,7 +203,7 @@ def test_create_is_idempotent_per_tab_uuid_and_journals_private_slot(client, env
 
 def test_one_admitted_session_is_kept_until_its_durable_idle_expiry(env, locks):
     clock = [datetime(2026, 6, 1, tzinfo=UTC)]
-    u = Uploads(
+    u = UploadAuthority(
         config_loader=lambda: env.cfg,
         mount_guard_factory=env.guard,
         database=env.db,
@@ -202,16 +211,19 @@ def test_one_admitted_session_is_kept_until_its_durable_idle_expiry(env, locks):
         reconcile=locks[0],
         now_fn=lambda: clock[0],
     )
-    first, _ = u.create(str(uuid.uuid4()), "a.mkv", 5)
+    first, _ = u.mutate("create", str(uuid.uuid4()), name="a.mkv", size=5)
     # A second tab during a long network pause of the first: busy, never a supersede.
     for later in (timedelta(minutes=11), uploads.IDLE_EXPIRY - timedelta(seconds=1)):
         clock[0] = datetime(2026, 6, 1, tzinfo=UTC) + later
         with pytest.raises(uploads.UploadError) as exc:
-            u.create(str(uuid.uuid4()), "b.mkv", 5)
+            u.mutate("create", str(uuid.uuid4()), name="b.mkv", size=5)
         assert exc.value.code == "upload_busy"
         assert _row(env, first.id).phase == "receiving"
     clock[0] = datetime(2026, 6, 1, tzinfo=UTC) + uploads.IDLE_EXPIRY
-    second, created = u.create(str(uuid.uuid4()), "b.mkv", 5)
+    # Only the reconcile pass carries out the expiry; admission then succeeds.
+    with locks[0]:
+        u.reconcile_pass()
+    second, created = u.mutate("create", str(uuid.uuid4()), name="b.mkv", size=5)
     assert created and _row(env, first.id) is None
     assert os.listdir(env.private) == [f"{second.id}.part"]
 
@@ -493,7 +505,7 @@ from pathlib import Path
 from media_upload_env import make_env
 from nm_svc_media import uploads
 env = make_env(Path({str(env.tmp)!r}), init=False)
-u = uploads.Uploads(config_loader=lambda: env.cfg, mount_guard_factory=env.guard,
+u = uploads.UploadAuthority(config_loader=lambda: env.cfg, mount_guard_factory=env.guard,
                     database=env.db, owner=threading.Lock(), reconcile=threading.Lock())
 {body}
 """
@@ -514,8 +526,8 @@ def test_process_kill_between_create_intent_and_exclusive_create(env, locks):
     _run_killed(
         env,
         f"""
-uploads.Uploads._create_slot = lambda self, place, row: os._exit(9)
-u.create({cid!r}, "a.mkv", 4)
+uploads.UploadAuthority._create_slot = lambda self, place, row: os._exit(9)
+u.mutate("create", {cid!r}, name="a.mkv", size=4)
 """,
     )
     (row,) = [r for r in _all_rows(env)]
@@ -535,7 +547,7 @@ def test_process_kill_after_write_before_offset_commit(client, env, locks):
     _run_killed(
         env,
         f"""
-w = u.begin_chunk({uid!r}, 0, 6)
+w = u.mutate("chunk", {uid!r}, offset=0, length=6)
 w.write(b"abcdef")
 os.fsync(w._fd)
 os._exit(9)
@@ -554,7 +566,7 @@ def test_process_kill_after_rename_before_registration(client, env, locks):
     _run_killed(
         env,
         f"""
-uploads.Uploads._register = lambda self, row, mount: os._exit(9)
+uploads.UploadAuthority._register = lambda self, row, mount: os._exit(9)
 u.complete({uid!r})
 """,
     )
