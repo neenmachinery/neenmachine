@@ -29,7 +29,7 @@ const surfaces = {
       return page.getByRole('dialog', { name: 'accounts and limits' })
     },
     signIn: (scope) => scope.getByRole('button', { name: 'sign in to codex', exact: true }),
-    paste: 'sign-in callback URL',
+    paste: 'sign-in callback URL', submit: 'submit URL', pasted: 'URL not confirmed.',
     outage: 'cannot check the codex sign-in: the agent engine is unavailable.',
     succeeded: 'signed in to codex.',
     failed: 'sign-in failed. start again or use the host command.',
@@ -48,7 +48,7 @@ const surfaces = {
       return row
     },
     signIn: (scope) => scope.getByRole('button', { name: /^sign in to server .linear.$/ }),
-    paste: 'sign-in address',
+    paste: 'sign-in address', submit: 'submit address', pasted: 'address not confirmed.',
     outage: 'cannot check this sign-in: the agent engine is unavailable.',
     succeeded: 'signed in. the main agent uses it after bin/nm up agent.',
     failed: 'sign-in failed. check the server’s sign-in settings, then sign in again.',
@@ -91,6 +91,30 @@ const table = [
     await t.scope.getByText('sign-in cancelled.', { exact: true }).waitFor()
     assert.equal(t.cancels, 1)
   } },
+  // A write the engine does not answer during an outage joins the outage line; nothing says it happened.
+  { name: 'failed cancel during an outage', plan: [down], async run(t) {
+    await t.seeOutage()
+    t.writesDown = true
+    await t.scope.getByRole('button', { name: 'cancel sign-in', exact: true }).click()
+    await t.seeOneLine(`${t.s.outage} cancel not confirmed.`)
+    assert.equal(await t.scope.getByText('sign-in cancelled.', { exact: true }).count(), 0, 'an unconfirmed cancel is not reported as done')
+    await t.retryReadsOnly(`${t.s.outage} cancel not confirmed.`)
+    assert.equal(t.cancels, 1, 'retry does not cancel again')
+  } },
+  { name: 'failed callback during an outage', plan: [down], async run(t) {
+    await t.seeOutage()
+    t.writesDown = true
+    await t.scope.getByLabel(t.s.paste).fill('http://127.0.0.1:1455/auth/callback?code=x&state=y')
+    await t.scope.getByRole('button', { name: t.s.submit, exact: true }).click()
+    await t.seeOneLine(`${t.s.outage} ${t.s.pasted}`)
+    await t.retryReadsOnly(`${t.s.outage} ${t.s.pasted}`)
+    assert.equal(t.callbacks, 1, 'retry does not paste again')
+    // A read that answers settles the write: the attempt is what the engine says, with no error left.
+    t.plan = ['pending']
+    await t.retry()
+    await t.scope.getByRole('button', { name: 'retry', exact: true }).waitFor({ state: 'detached' })
+    assert.equal(await t.scope.getByRole('alert').count(), 0)
+  } },
 ]
 
 let failures = 0
@@ -110,7 +134,7 @@ if (failures) { console.log(`${failures} failed`); process.exit(1) }
 async function verify(browser, s, row) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
   context.setDefaultTimeout(5_000)
-  const t = { plan: [...row.plan], reads: 0, starts: 0, cancels: 0, started: false }
+  const t = { s, plan: [...row.plan], reads: 0, starts: 0, cancels: 0, callbacks: 0, started: false, writesDown: false }
   await context.route('https://login.example.invalid/**', (route) => route.fulfill({ body: 'mock provider' }))
   await context.route(/\/api\/(?!main\/events)/, (route) => {
     const req = route.request()
@@ -118,12 +142,19 @@ async function verify(browser, s, row) {
     const method = req.method()
     const reply = (json, code = 200) => route.fulfill({ json, status: code })
     if (method === 'POST' && path === s.startPath) { t.starts++; t.started = true; return reply(s.started, 202) }
-    if (method === 'DELETE' && path === s.startPath) { t.cancels++; t.started = false; return reply(s.reply('cancelled')) }
+    const unavailable = () => reply({ code: 'engine_unavailable', detail: 'the agent engine is unavailable.' }, 503)
+    if (method === 'DELETE' && path === s.startPath) {
+      t.cancels++
+      if (t.writesDown) return unavailable()
+      t.started = false
+      return reply(s.reply('cancelled'))
+    }
+    if (method === 'POST' && path === `${s.startPath}/callback`) { t.callbacks++; return unavailable() }
     if (method === 'GET' && path === s.statusPath) {
       if (!t.started) return reply(s.reply('idle'))
       t.reads++
       const next = t.plan.length > 1 ? t.plan.shift() : t.plan[0]
-      if (next === down) return reply({ code: 'engine_unavailable', detail: 'the agent engine is unavailable.' }, 503)
+      if (next === down) return unavailable()
       if (next !== 'pending') t.started = false
       return reply(s.reply(next === 'gone' ? s.gone : next))
     }
@@ -152,6 +183,24 @@ async function verify(browser, s, row) {
         await scope.getByLabel(s.paste).waitFor()
         await scope.getByRole('button', { name: 'cancel sign-in', exact: true }).waitFor()
         assert.equal(await scope.getByRole('alert').count(), 1, 'one outage line')
+      },
+      // The attempt's one error line, with its controls still there.
+      async seeOneLine(text) {
+        // The write has ended once its controls are back.
+        const cancel = scope.getByRole('button', { name: 'cancel sign-in', exact: true })
+        for (let i = 0; !await cancel.isEnabled() && i < 50; i++) await page.waitForTimeout(100)
+        assert.equal(await scope.getByRole('alert').count(), 1, 'one error line for the attempt')
+        await scope.getByText(text, { exact: true }).waitFor()
+        await scope.getByLabel(s.paste).waitFor()
+        await cancel.waitFor()
+      },
+      // Retry during the outage reads once and writes nothing; the line stays as it was.
+      async retryReadsOnly(text) {
+        const reads = t.reads
+        await t.retry()
+        await page.waitForTimeout(2_500)
+        assert.equal(t.reads, reads + 1, 'a retry reads once')
+        await t.seeOneLine(text)
       },
       async noOutage() {
         assert.equal(await scope.getByText(s.outage, { exact: true }).count(), 0)

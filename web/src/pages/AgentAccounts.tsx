@@ -78,8 +78,9 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
   const confirmationHeading = useId()
   const accountsHeading = useRef<HTMLHeadingElement>(null)
   const login = useAgentLogin(open, checkAccounts)
-  // Both reads failed: one line and one retry for both.
-  const outage = accountsError && login.unavailable
+  // The accounts read failed while the pending sign-in has its own line (a failed status read or an unconfirmed write):
+  // one line and one retry for both.
+  const outage = accountsError && (login.status.unavailable || !!login.status.unconfirmed)
   // Set before the read below runs: effects run in order.
   const accountsRead = useRef<ReturnType<typeof holdAccounts>>(undefined)
   useEffect(() => {
@@ -137,9 +138,9 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
         <section className="border-t border-line-soft py-[12px] [&_p]:my-[6px]">
           <div className="flex items-baseline justify-between gap-[8px]"><h3 className="mx-0 mt-0 mb-[6px] text-(length:--text-xs)" ref={accountsHeading} tabIndex={-1}>accounts</h3>{!!accounts?.accounts.length && <Button disabled={locked || !!confirmation} busy={busy && !confirmation} onClick={() => void change('usage/refresh')}>refresh usage</Button>}</div>
           {/* A failed read is one error and one read-only retry: no sign-in or refresh until the list is known. */}
-          {accountsError ? <PendingStatusError retry={() => { checkAccounts(); login.retry() }}>{outage
+          {accountsError ? <PendingStatusError retry={() => { checkAccounts(); login.status.retry() }}>{[login.status.unavailable
             ? `the agent engine is unavailable: cannot read accounts or check the ${login.pending} sign-in.`
-            : `cannot read accounts${engine === 'ready' ? '' : ': the agent engine is unavailable'}.`}</PendingStatusError>
+            : `cannot read accounts${engine === 'ready' ? '' : ': the agent engine is unavailable'}.`, outage && login.status.unconfirmed].filter(Boolean).join(' ')}</PendingStatusError>
             : !accounts ? <p role="status">loading accounts…</p> : !accounts.accounts.length && <p>no accounts. sign in below.</p>}
           {locked && !!accounts?.accounts.length && <p className="text-2xs/normal text-muted">wait for the main thread to be idle to switch, remove, or refresh accounts.</p>}
           {accounts?.accounts.map((account) => {

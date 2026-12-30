@@ -321,7 +321,7 @@ export type TurnFacts = { at?: string; host: boolean; replies: Message[] }
 const clip = (text: string) => text.length > 60 ? `${text.slice(0, 60).trimEnd()}…` : text
 function factLines({ at, host, replies }: TurnFacts) {
   const time = at && Number.isFinite(Date.parse(at)) ? date.format(new Date(at)) : ''
-  const lines = [host ? `host event${time && ` · ${time}`}` : time && `recorded ${time}`]
+  const lines = [host ? 'host event' : '', time && `recorded ${time}`]
   const texted = replies.filter((reply) => reply.state === 'sent')
   if (texted.length) lines.push(...texted.map((reply) => `texted to your phone: ${reply.attachment ? reply.attachment.name : `“${clip(reply.text)}”`}`))
   else if (replies.length) lines.push('replies shown here only, not texted')
