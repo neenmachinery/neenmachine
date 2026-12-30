@@ -98,13 +98,21 @@ class FakeServe:
     """A zeta serve stand-in: one client, one JSON object per line."""
 
     def __init__(
-        self, sock_path, window, pending=False, address=None, busy=0, busy_pending=False
+        self,
+        sock_path,
+        window,
+        pending=False,
+        address=None,
+        busy=0,
+        busy_pending=False,
+        on_status=None,
     ):
         self.window = window
         self.pending = pending
         self.busy = busy  # status answers "running" this many times, then "idle"
         self.busy_pending = busy_pending
         self.address = address or f"{SLUG}/{PID}/node"
+        self.on_status = on_status  # called before each status reply
         self.requests = []
         self.senders = []
         self.turn = None
@@ -135,22 +143,24 @@ class FakeServe:
         if method == "session_settings":
             return {"relay_assignment_senders": self.senders}
         if method == "status":
-            if self.busy:
-                self.busy -= 1
-                return {
-                    "state": "running",
-                    "pending_approvals": [{"id": "y"}] if self.busy_pending else [],
-                }
-            return {
-                "state": "idle",
-                "pending_approvals": [{"id": "x"}]
-                if self.pending and self.turn
-                else [],
-                "last_turn_outcome": {"turn_id": self.turn, "reason": "completed"},
-                "session_tree_budget_window": self.window,
-                "relay": {"state": "live", "address": self.address},
-            }
+            return self.status()
         return {}
+
+    def status(self):
+        """One full status reply; the scenario drives only state and approvals."""
+        if self.on_status:
+            self.on_status()
+        busy = self.busy > 0
+        if busy:
+            self.busy -= 1
+        pending = self.busy_pending if busy else self.pending and self.turn
+        return {
+            "state": "running" if busy else "idle",
+            "pending_approvals": [{"id": "x"}] if pending else [],
+            "last_turn_outcome": {"turn_id": self.turn, "reason": "completed"},
+            "session_tree_budget_window": self.window,
+            "relay": {"state": "live", "address": self.address},
+        }
 
     def serve(self):
         conn, _ = self.listener.accept()
@@ -296,19 +306,51 @@ def test_senders_waits_for_a_resume_turn_to_end_before_setting_the_sender(
     holder = serve_with(node, monkeypatch, window=NO_CEILING_WINDOW, busy=3)
     assert main(node, "senders", "--sender", SENDER) == 0
     methods = [method for method, _ in holder["serve"].requests]
-    assert methods.count("status") >= 4
-    assert methods.index("set_settings") > 3 + methods.index("resume")
+    before_write = methods[: methods.index("set_settings")]
+    assert before_write.count("status") == 4  # three running, then idle
     assert holder["serve"].senders == [SENDER]
 
 
-def test_senders_times_out_when_the_root_never_becomes_idle(node, monkeypatch, capsys):
+def fake_clock(module, monkeypatch):
+    """A monotonic clock that only moves when Conn.wait or a test moves it."""
+    now = [1000.0]
+    monkeypatch.setattr(
+        module,
+        "time",
+        SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep, time=time.time),
+    )
+
+    def wait(self, seconds):
+        assert 0 < seconds <= 2
+        now[0] += seconds
+
+    monkeypatch.setattr(module.Conn, "wait", wait)
+    return now
+
+
+@pytest.mark.parametrize("late_reply", [False, True], ids=["busy", "late-idle"])
+def test_senders_never_writes_after_the_idle_deadline(
+    node, monkeypatch, capsys, late_reply
+):
     state(node, project_id=PID, slug=SLUG, session_id=SID)
-    no_wait(node, monkeypatch)
-    monkeypatch.setattr(node, "IDLE_TIMEOUT", 0)
-    holder = serve_with(node, monkeypatch, window=NO_CEILING_WINDOW, busy=10**6)
+    now = fake_clock(node, monkeypatch)
+    start = now[0]
+    seen = {}
+
+    def on_status():
+        seen["first"] = seen.get("first", now[0])
+        if late_reply and now[0] - seen["first"] >= 299:
+            holder["serve"].busy = 0  # this reply says idle, but 60 s late
+            now[0] += 60
+
+    holder = serve_with(
+        node, monkeypatch, window=NO_CEILING_WINDOW, busy=10**6, on_status=on_status
+    )
     assert main(node, "senders", "--sender", SENDER) == 5
-    assert "did not become idle" in capsys.readouterr().err
+    assert "did not become idle within 300 s" in capsys.readouterr().err
     assert "set_settings" not in dict(holder["serve"].requests)
+    if not late_reply:
+        assert now[0] - start == 300  # waited up to the deadline, not past it
 
 
 def test_senders_refuses_a_pending_approval_while_waiting_for_idle(

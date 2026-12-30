@@ -64,6 +64,10 @@ class Fail(Exception):
         self.text = text
 
 
+class DeadlineReached(Exception):
+    """A serve call ran out of its caller's deadline before a reply."""
+
+
 # paths and state
 
 
@@ -444,12 +448,25 @@ class Conn:
                 raise Fail(2, "serve closed the connection")
             self.buf += chunk
 
-    def call(self, method, params):
+    def call(self, method, params, deadline=None):
+        """One request; a deadline (monotonic) bounds the write and the reply."""
+        end = time.monotonic() + self.timeout
+        if deadline is not None and deadline < end:
+            end = deadline
+        left = end - time.monotonic()
+        if left <= 0:
+            raise DeadlineReached(method)
         self.next_id += 1
         rid = self.next_id
         request = {"jsonrpc": "2.0", "id": rid, "method": method, "params": params}
-        self.sock.sendall(json.dumps(request).encode() + b"\n")
-        for msg in self.frames(time.monotonic() + self.timeout):
+        self.sock.settimeout(left)
+        try:
+            self.sock.sendall(json.dumps(request).encode() + b"\n")
+        except socket.timeout:
+            raise self.expired(method, end, deadline) from None
+        finally:
+            self.sock.settimeout(self.timeout)
+        for msg in self.frames(end):
             if msg.get("method") == "event" or msg.get("id") != rid:
                 continue
             if "error" in msg:
@@ -462,7 +479,13 @@ class Conn:
                     ),
                 )
             return msg["result"]
-        raise Fail(2, f"timeout waiting for {method}")
+        raise self.expired(method, end, deadline)
+
+    @staticmethod
+    def expired(method, end, deadline):
+        if deadline is not None and end == deadline:
+            return DeadlineReached(method)
+        return Fail(2, f"timeout waiting for {method}")
 
     def wait(self, seconds):
         for _ in self.frames(time.monotonic() + seconds):
@@ -528,21 +551,30 @@ def join(conn, sid, deadline_s=None):
 
 
 def wait_idle(conn, sid):
-    """Wait for the root to finish any running turn; never approve anything."""
+    """Wait for the root to finish any running turn; never approve anything.
+
+    One monotonic deadline bounds the whole wait, including each status reply,
+    so the sender is never changed after IDLE_TIMEOUT seconds.
+    """
     deadline = time.monotonic() + IDLE_TIMEOUT
+    late = Fail(
+        5,
+        f"root did not become idle within {IDLE_TIMEOUT} s;"
+        " a turn is still running; run senders again later",
+    )
     while True:
-        status = conn.call("status", {"session_id": sid})
+        try:
+            status = conn.call("status", {"session_id": sid}, deadline=deadline)
+        except DeadlineReached:
+            raise late from None
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise late
         if status.get("pending_approvals"):
             raise Fail(4, "root turn asked for approval; not approving")
         if status.get("state") == "idle":
             return status
-        if time.monotonic() >= deadline:
-            raise Fail(
-                5,
-                f"root did not become idle within {IDLE_TIMEOUT} s;"
-                " a turn is still running; run senders again later",
-            )
-        conn.wait(2)
+        conn.wait(min(2, left))
 
 
 def wait_live(conn, sid, deadline_s=60):
