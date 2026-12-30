@@ -252,11 +252,35 @@ async function verify(browser, name, width, colorScheme) {
     assert.equal(reads, stalledReads, 'polling stops while the engine is unavailable')
     assert.equal(await dialog.getByText(/waiting for codex/).count(), 0)
     loginDown = false
-    await press(button(dialog, 'check again'))
+    await press(button(dialog, 'retry'))
     await dialog.getByText(/waiting for codex/).waitFor()
     assert.ok(reads > stalledReads)
     await press(button(dialog, 'cancel sign-in'))
     await dialog.getByText('sign-in cancelled.').waitFor()
+    // Both reads fail while a pasteable sign-in is pending: one outage line, and the paste field stays.
+    capable = true
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    await openAccounts()
+    await openLogin()
+    await field.waitFor()
+    loginDown = true
+    accountsDown = true
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    await openAccounts()
+    await dialog.getByText('the agent engine is unavailable: cannot read accounts or check the codex sign-in.').waitFor()
+    assert.equal(await dialog.getByRole('alert').count(), 1, 'one outage line for both reads')
+    await field.waitFor()
+    assert.equal(await button(dialog, 'refresh usage').count(), 0, 'no account write while the list is unknown')
+    loginDown = false
+    accountsDown = false
+    await press(button(dialog, 'retry'))
+    await dialog.getByText(/waiting for codex/).waitFor()
+    await button(dialog, 'refresh usage').waitFor()
+    await press(button(dialog, 'cancel sign-in'))
+    await dialog.getByText('sign-in cancelled.').waitFor()
+    capable = false
     // A failed accounts read: one error with a read-only retry, and no sign-in or refresh controls.
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'hidden' })
