@@ -489,6 +489,21 @@ export function Component() {
 
   const toggle = (id: string) => void setUrlParams({ id: selected === id ? null : id }, { push: false })
 
+  // A file dropped outside the drop zone (sidebar, top bar) is ignored instead of opening in the tab and leaving the page.
+  useEffect(() => {
+    const ignore = (event: globalThis.DragEvent) => {
+      if (event.defaultPrevented || !event.dataTransfer?.types.includes('Files')) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'none'
+    }
+    window.addEventListener('dragover', ignore)
+    window.addEventListener('drop', ignore)
+    return () => {
+      window.removeEventListener('dragover', ignore)
+      window.removeEventListener('drop', ignore)
+    }
+  }, [])
+
   const onDrop = (event: DragEvent) => {
     event.preventDefault()
     setDragging(false)
