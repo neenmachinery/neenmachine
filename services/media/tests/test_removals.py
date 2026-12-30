@@ -740,6 +740,11 @@ class _Interrupt(Exception):
     pass
 
 
+def _stop_after_first_capture(step, _cid, _detail):
+    if step == "after_capture_member_commit":
+        raise _Interrupt
+
+
 STEM = "Amber.Horizon.2001"
 VIDEO = f"{STEM}.mkv"
 DROP = "Other.Film.1999.mkv"
@@ -772,6 +777,33 @@ def _unrelated_drop(env: Env, _tmp: Path) -> None:
     (env.incoming / DROP).write_bytes(b"d" * 512)
 
 
+def _reused_name_two_generations(env: Env, tmp: Path) -> None:
+    """The backup records the video (inode A) of the interrupted import; that import
+    then finishes, and a later drop reuses the names and is interrupted the same way,
+    so the current DB records the video's path with inode B."""
+    with (
+        closing(sqlite3.connect(env.db)) as src,
+        closing(sqlite3.connect(tmp / "working.db")) as dst,
+    ):
+        src.backup(dst)
+    first = (env.incoming / VIDEO).stat().st_ino
+    lock = threading.Lock()
+    _reconcile(env, lock, T0 + timedelta(seconds=122))
+    assert list(env.incoming.iterdir()) == []
+    (env.incoming / VIDEO).write_bytes(b"v" * 4096)
+    (env.incoming / f"{STEM}.en.srt").write_bytes(b"second subtitle")
+    _reconcile(env, lock, T0 + timedelta(seconds=183))
+    with pytest.raises(_Interrupt):
+        _reconcile(
+            env,
+            lock,
+            T0 + timedelta(seconds=244),
+            on_transition=_stop_after_first_capture,
+        )
+    assert [p.name for p in env.incoming.iterdir()] == [VIDEO]
+    assert (env.incoming / VIDEO).stat().st_ino != first
+
+
 def _case_insensitive(directory: Path) -> bool:
     probe = directory / "CaseProbe"
     probe.write_bytes(b"")
@@ -790,6 +822,14 @@ _INTAKE_ROWS = [
     ("member_renamed", True, _member_renamed, False, {RENAMED}, set()),
     ("unrelated_drop", True, _unrelated_drop, False, {VIDEO}, {DROP}),
     ("no_unfinished_groups", False, _unrelated_drop, False, set(), {DROP}),
+    (
+        "reused_name_two_generations",
+        True,
+        _reused_name_two_generations,
+        True,
+        {VIDEO},
+        set(),
+    ),
 ]
 
 
@@ -820,17 +860,12 @@ def test_restore_classifies_intake_by_inode(
         src.backup(dst)  # before C1 saw the drop
     if group:
         _reconcile(env, lock, T0)
-
-        def stop_after_first_capture(step, _cid, _detail):
-            if step == "after_capture_member_commit":
-                raise _Interrupt
-
         with pytest.raises(_Interrupt):
             _reconcile(
                 env,
                 lock,
                 T0 + timedelta(seconds=61),
-                on_transition=stop_after_first_capture,
+                on_transition=_stop_after_first_capture,
             )
         assert [p.name for p in env.incoming.iterdir()] == [VIDEO]
     change(env, tmp_path)
@@ -841,7 +876,16 @@ def test_restore_classifies_intake_by_inode(
         return {p.name: (p.stat().st_ino, p.read_bytes()) for p in directory.iterdir()}
 
     before = tree(env.incoming)
+    movies = {
+        p: p.read_bytes() for p in (env.root / "Movies").rglob("*") if p.is_file()
+    }
     held_dir = env.root / ".staging" / ".web-uploads" / restore_cli.HELD_DIR
+
+    def states(database: Path = working) -> dict[str, str]:
+        with closing(sqlite3.connect(database)) as db:
+            return dict(db.execute("SELECT id, state FROM candidates").fetchall())
+
+    planned = states()
 
     def restore(*args: str) -> tuple[int, str]:
         out = io.StringIO()
@@ -859,21 +903,33 @@ def test_restore_classifies_intake_by_inode(
         assert code == 2, out  # a recorded path holds another identity
         assert "unresolved intake entries: 1" in out
         assert tree(env.incoming) == before and tree(held_dir) == {}
+        assert states() == planned
         code, out = restore(*flags, "--quarantine-unresolved")
     assert code == 0, out
     assert f"moved out of intake: {len(moved)}" in out
     assert tree(held_dir) == {name: before[name] for name in moved}
     assert tree(env.incoming) == {name: before[name] for name in untouched}
 
+    retired = states()
+    assert retired == {cid: "conflict" for cid in planned}
     _install(env, working)
-    _reconcile(env, lock, T0 + timedelta(seconds=180))
-    _reconcile(env, lock, T0 + timedelta(seconds=300))
+    _reconcile(env, lock, T0 + timedelta(seconds=400))
+    _reconcile(env, lock, T0 + timedelta(seconds=520))
     with storage._tx(env.db) as db:
         paths = db.execute(
-            "SELECT current_relpath, source_relpath FROM candidate_files"
+            "SELECT candidate_id, current_relpath, source_relpath FROM candidate_files"
         ).fetchall()
-    assert not [p for row in paths for p in row if p and STEM.lower() in p.lower()]
-    assert not any(p.is_file() for p in (env.root / "Movies").rglob("*"))
+    # No new candidate takes up any part of the group; the retired ones stay retired.
+    assert not [
+        p
+        for cid, *row in paths
+        for p in row
+        if cid not in retired and p and STEM.lower() in p.lower()
+    ]
+    assert {cid: states(env.db).get(cid) for cid in retired} == retired
+    assert {
+        p: p.read_bytes() for p in (env.root / "Movies").rglob("*") if p.is_file()
+    } == movies
     assert tree(held_dir) == {name: before[name] for name in moved}
 
 

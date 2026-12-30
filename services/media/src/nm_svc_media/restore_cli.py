@@ -306,9 +306,10 @@ def classify_intake(
 
     Each recorded path is resolved relative to the verified `incoming` descriptor; the
     entry it resolves to (its occupant) is matched to the listing by device and inode.
-    In order: an entry occupying a recorded path whose recorded identity differs is
-    unresolved (this wins over every match below); one occupying a recorded path
-    with that identity is a proven member; an upload handoff's inode or an aborted
+    In order: an entry occupying a recorded path that differs from any identity
+    recorded there (in either DB) is unresolved (this wins over every match below);
+    one occupying a recorded path with the identity of every record there is a
+    proven member; an upload handoff's inode or an aborted
     partial's exact state is held; an exact member identity at no recorded path is
     a proven renamed member; a member's inode with a changed size or mtime is
     unresolved. With no current DB
@@ -334,7 +335,8 @@ def classify_intake(
     at_path: set[str] = set()
     for name, idents in expected.items():
         occupant = _occupant(incoming_fd, name)
-        (at_path if occupant in idents else mismatched).update(entries(occupant))
+        # A proven member must match every record at this path, from both DBs.
+        (at_path if idents == {occupant} else mismatched).update(entries(occupant))
     accepted: set[str] = set()
     for group in snapshot_groups or []:
         occupants = [(_occupant(incoming_fd, name), ident) for name, ident in group]
