@@ -1,5 +1,5 @@
 import { type KeyboardEvent, type RefObject, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, composing, focusLanding, Glyph, IconButton, Menu, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
+import { Button, composing, focusLanding, Glyph, IconButton, Menu, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
 import { useNavigate } from 'react-router'
 import type { ReactNode } from 'react'
 import { useAgentPageContext } from '../AgentContextRef'
@@ -8,7 +8,7 @@ import { actsOnOnePress } from '../onePress'
 import { useUrlParams } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { AgentMemoryHeader } from './AgentMemoryHeader'
-import { OutageSurface, useInlineError, useOutage } from './agentOutage'
+import { OutageSurface, SurfaceAlert, useReadFailure, useRefusal } from './agentOutage'
 import { hostPanels, loadPanels, type Panel, PanelLanding, panelOf, panels } from './agentPanels'
 import { type BlockKind, readReasoning, readStep, type SearchHit, searchMain } from './agentMainApi'
 import { MainQueue } from './MainQueue'
@@ -32,9 +32,8 @@ const causeText: Record<string, string> = {
   session_tools_restricted: 'session tools restricted',
   engine_rejected: 'engine rejected request',
 }
-// The body's loading and load-error lines.
+// The body's loading line.
 const loadingText = 'loading main thread…'
-const loadErrorText = 'cannot load the main thread. retrying…'
 const causeLabel = (raw: string, kind: 'transport' | 'configuration') =>
   causeText[raw] ?? (kind === 'transport' ? 'connection lost' : 'configuration error')
 
@@ -93,8 +92,9 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
   // Kept while a query is active, so the field does not move under the typing.
   const showOlderDesc = !compact && thread.hasOlder
   const shown = problem(thread)
-  const errorRole = useInlineError(outgoing ? undefined : delivery.error)
-  // The live region holds only this text; the error alert and the stop-retrying control sit beside it.
+  const errorId = useId()
+  useRefusal(!outgoing && delivery.error)
+  // The live region holds only this text; the error and the stop-retrying control sit beside it.
   const line = outgoing?.retrying ? <span className="text-orange">sending, retrying (attempt {outgoing.attempt + 1})</span>
     : outgoing ? 'sending…'
     : loading ? (thread.loadError ? 'sending is off until the thread loads.' : '')
@@ -131,7 +131,7 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
           {stopping ? 'stopping…' : 'stop'}
         </Button>}
         <Button type="submit" className="primary w-target-pointer shrink-0 px-0! pointer-coarse:w-target-coarse disabled:bg-transparent! disabled:text-muted! disabled:opacity-45!"
-          aria-label="send message" title="send message" busy={!!outgoing && !outgoing.retrying}
+          aria-label="send message" title="send message" aria-describedby={!outgoing && delivery.error ? errorId : undefined} busy={!!outgoing && !outgoing.retrying}
           disabled={blocked || !!outgoing || !delivery.text.trim()} failed={!!delivery.error}><Glyph name="up" /></Button>
       </div>
       <div id={hint} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-2 font-mono text-2xs text-muted empty:hidden">
@@ -139,7 +139,7 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
         {shown && <span className="[&>span]:leading-(--text-2xs--line-height)!" aria-hidden="true"><StatusBadge tone={shown.tone}>{shown.text}</StatusBadge></span>}
         <span className="agent-thread-state sr-only" role="status" aria-live="polite">{shown?.text}</span>
         {line !== undefined && <span className="min-w-0 wrap-anywhere" aria-live="polite">{line}</span>}
-        {!outgoing && delivery.error && <span className="min-w-0 text-danger wrap-anywhere" role={errorRole}>{delivery.error}</span>}
+        {!outgoing && delivery.error && <span id={errorId} className="min-w-0 text-danger wrap-anywhere">{delivery.error}</span>}
         {outgoing?.retryAt && <Button onClick={() => { delivery.stopRetrying(); field.current?.focus() }}>stop retrying</Button>}
       </div>
     </form>
@@ -157,12 +157,6 @@ function ThreadState({ message }: { message: string }) {
   return <div className={stateColumn}><StateMessage message={message} /></div>
 }
 
-// A read of the thread that failed (it reads again by itself): the surface's outage line when this one shows it.
-function ThreadOutage({ message }: { message: string }) {
-  const { line } = useOutage({ text: message, outage: true })
-  return line ? <div className={`${stateColumn} px-gutter pt-7`}>{line}</div> : <ThreadState message={message} />
-}
-
 // A host event's hit shows its human line, never its stored JSON: the query's words are marked where the line has them
 // (the server matches the same words, each as a prefix).
 function marked(line: string, query: string) {
@@ -173,17 +167,23 @@ function marked(line: string, query: string) {
 
 function Search({ query }: { query: string }) {
   const [result, setResult] = useState<{ q: string; hits?: SearchHit[]; error?: true }>()
+  // Set by the alert's retry: reads the same query again at once.
+  const [attempt, setAttempt] = useState(0)
+  const now = useRef(false)
   useEffect(() => {
+    const wait = now.current ? 0 : 250
+    now.current = false
     const ctrl = new AbortController()
     const timer = setTimeout(() => void searchMain(query, ctrl.signal).then((hits) => { if (!ctrl.signal.aborted) setResult({ q: query, hits }) },
-      () => { if (!ctrl.signal.aborted) setResult({ q: query, error: true }) }), 250)
+      () => { if (!ctrl.signal.aborted) setResult({ q: query, error: true }) }), wait)
     return () => { clearTimeout(timer); ctrl.abort() }
-  }, [query])
+  }, [query, attempt])
   const current = result?.q === query ? result : undefined
+  useReadFailure(current?.error && 'cannot search the main thread.', () => { now.current = true; setResult(undefined); setAttempt((n) => n + 1) })
   // The transcript's column and gutter, so results keep the composer's edges.
   return <div className="@container flex min-h-0 flex-1 flex-col"><div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]" role="region" aria-label="search results" tabIndex={0}>
     <div className={`${scrollColumn} [&_.page-state]:max-w-none [&_.page-state]:px-0 [&_.page-state_p]:leading-(--text-base--line-height)!`}>
-      {current?.error ? <ThreadOutage message="cannot search the main thread." />
+      {current?.error ? null
         : !current?.hits ? <StateMessage message="searching…" />
         : !current.hits.length ? <StateMessage message="no matching messages." />
         : <>
@@ -202,32 +202,32 @@ function Search({ query }: { query: string }) {
 }
 
 // Opened before the panel views arrive, a panel shows its loading line (memory keeps its header) and takes focus there at
-// once, as the panel's heading would; a failed load moves it to retry. Focus moves only while it is still in that slot
+// once, as the panel's heading would; a failed load keeps it on that line (the retry is the surface's alert). Focus moves only while it is still in that slot
 // (or lost with it), and the arriving views take it only then: a reader who moved on keeps focus where it is.
 function PanelView({ panel, onClose }: { panel: Panel; onClose: () => void }) {
   const { module, failed, retry } = useLazyModule(loadPanels)
+  const label = panels.find((row) => row.panel === panel)!.label
+  useReadFailure(!module && failed && `cannot load ${label}. check the connection, then retry.`, retry)
   const late = useRef(!module)
   const opened = useRef(false)
   const slot = useRef<HTMLDivElement>(null)
   const line = useRef<HTMLDivElement>(null)
-  const retryButton = useRef<HTMLButtonElement>(null)
   const lost = (held: Element | null) => !held || held === document.body || !!slot.current?.contains(held)
   useEffect(() => {
     if (module) { late.current = false; return }
     if (opened.current && !lost(document.activeElement)) return
     opened.current = true
-    const landing = failed ? retryButton.current : panel === 'memory' ? slot.current!.querySelector('h1') : line.current
+    const landing = panel === 'memory' && !failed ? slot.current!.querySelector('h1') : line.current
     if (landing) focusLanding(landing)
   }, [module, failed])
   if (module) return <PanelLanding value={() => !late.current || lost(document.activeElement)}>
     <module.AgentPanel panel={panel} onClose={onClose} />
   </PanelLanding>
-  const label = panels.find((row) => row.panel === panel)!.label
   return <div ref={slot} className="contents">
     {panel === 'memory' && <AgentMemoryHeader />}
     <div ref={line} tabIndex={-1} className={`${stateColumn} outline-none focus-visible:focus-indicator`}>
-      {failed ? <Note role="alert">cannot load {label}. check the connection, then retry.{' '}
-        <Button ref={retryButton} onClick={retry}>retry</Button></Note> : <StateMessage role="status" message={`loading ${label}…`} />}
+      {/* A failed load is the surface's alert, with its retry. */}
+      <StateMessage role="status" message={failed ? `${label} did not load.` : `loading ${label}…`} />
     </div>
   </div>
 }
@@ -245,13 +245,16 @@ const useMedia = (media: string) => useSyncExternalStore((change) => {
   return () => query.removeEventListener('change', change)
 }, () => window.matchMedia(media).matches)
 
+// The page is one surface (its problems are one alert); the dock is another (AgentDock).
 export function Component() {
-  return <AgentMain />
+  return <OutageSurface><AgentMain /></OutageSurface>
 }
 
 // `onLeave`: the dock's close, called when a settings entry opens a panel on the agent page.
 export function AgentMain({ dockControls, fieldRef, onLeave }: { dockControls?: ReactNode; fieldRef?: RefObject<HTMLTextAreaElement | null>; onLeave?: () => void }) {
   const thread = useResidentThread()
+  // A failed snapshot read, cold or loaded, whatever the body shows (thread, search, or a panel); its retry reads it now.
+  useReadFailure(thread.loadError, thread.reread)
   const compact = !!dockControls
   const desktop = useDesktop() && !compact
   // The page from 1100 px keeps the queue column at all times, so the thread column never changes width.
@@ -301,7 +304,7 @@ export function AgentMain({ dockControls, fieldRef, onLeave }: { dockControls?: 
     {/* A modal of its own: its outage is announced inside it. */}
     <OutageSurface><AgentAccounts thread={thread} open={accountsOpen} onOpenChange={setAccountsOpen} returnFocus={() => panelMenu.current} /></OutageSurface>
   </>
-  return <OutageSurface><Surface onKeyDownCapture={ignoreHeldKeys} className={`agent-main mx-auto box-border flex min-h-0 h-full w-full max-w-data flex-col ${compact ? '' : 'px-12 pt-6 max-[900px]:px-5 max-[700px]:px-0 max-[700px]:pt-2 max-[700px]:[&_button]:min-h-target-coarse'}`}>
+  return <Surface onKeyDownCapture={ignoreHeldKeys} className={`agent-main mx-auto box-border flex min-h-0 h-full w-full max-w-data flex-col ${compact ? '' : 'px-12 pt-6 max-[900px]:px-5 max-[700px]:px-0 max-[700px]:pt-2 max-[700px]:[&_button]:min-h-target-coarse'}`}>
     {compact ? <header className="flex min-w-0 items-center gap-2 bg-toolbar px-gutter">
       <span className="me-auto font-mono text-base font-normal">main agent</span>
       {settings}
@@ -310,11 +313,11 @@ export function AgentMain({ dockControls, fieldRef, onLeave }: { dockControls?: 
     <div className="mb-2 shrink-0 max-[700px]:mb-1 max-[700px]:px-gutter">
       <PageHeader title="main agent" action={!panel && settings} />
     </div></>}
+    <SurfaceAlert className={`shrink-0 py-2 ${compact ? 'px-gutter' : 'max-[700px]:px-gutter'}`} />
     {panel ? <PanelView panel={panel} onClose={close} /> : <>
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto_auto] [main_&]:min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(16rem,22rem)] [main_&]:min-[1100px]:grid-rows-[minmax(0,1fr)_auto]">
         <div className="flex min-h-0 min-w-0 flex-col">
-          {q ? <Search query={q} /> : thread.loadError && !conversation
-            ? <ThreadOutage message={loadErrorText} />
+          {q ? <Search query={q} /> : thread.loadError && !conversation ? null
             : !conversation ? <ThreadState message={loadingText} />
             : empty ? <ThreadState message="no messages yet. write below or text the agent." />
             : <AgentTranscript view={{ messages: thread.messages, live: thread.live, partial: thread.partial, running: !!active,
@@ -336,5 +339,5 @@ export function AgentMain({ dockControls, fieldRef, onLeave }: { dockControls?: 
         </aside>
       </div>
     </>}
-  </Surface></OutageSurface>
+  </Surface>
 }

@@ -1,6 +1,6 @@
 // NM-260: watchers, the agent's stored filters over the activity stream. A hit is handed to the main agent as an event;
 // the agent decides whether to text. Every operator write is a compare-and-set on the version this view read.
-import { ReadFailed } from './agentOutage'
+import { ReadFailed, useReadFailure, useRefusal } from './agentOutage'
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { kindLabel } from '../activityKinds'
@@ -59,7 +59,9 @@ function useWrite(reread: () => void, home: () => void) {
   }
   // Focus the report once it shows its text: an empty report is hidden and cannot take focus (WebKit).
   useEffect(() => { if (outcome) line.current?.focus({ preventScroll: true }) }, [outcome])
-  const report = <p ref={line} tabIndex={-1} role={outcome?.tone === 'danger' ? 'alert' : 'status'}
+  // A refused or unconfirmed change goes to the surface's alert; the report keeps it as plain text.
+  useRefusal(outcome?.tone !== 'good' && outcome?.text)
+  const report = <p ref={line} tabIndex={-1} role={outcome?.tone === 'good' ? 'status' : undefined}
     className={`m-0 flex min-h-target-pointer flex-wrap items-center gap-x-3 gap-y-1 px-gutter font-mono text-xs outline-none focus-visible:focus-indicator empty:hidden ${
       outcome?.tone === 'danger' ? 'text-danger' : outcome?.tone === 'warn' ? 'text-orange' : 'text-muted'}`}>
     {outcome && <span className="min-w-0 wrap-anywhere">{outcome.text}</span>}
@@ -146,6 +148,8 @@ function WatcherForm({ watcher, source, kind, onSaved, onCancel }: {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState<'save' | 'test'>()
   const [dry, setDry] = useState<DryRun>()
+  const errorId = useId()
+  useRefusal(error)
   const set = (key: keyof Draft) => (event: { currentTarget: { value: string } }) => {
     const value = event.currentTarget.value
     setDraft((current) => ({ ...current, [key]: value }))
@@ -197,10 +201,10 @@ function WatcherForm({ watcher, source, kind, onSaved, onCancel }: {
             value={draft.threshold} onChange={set('threshold')} />}</Field>
       </>}
     </div>
-    <p className="m-0 text-2xs text-danger empty:hidden wrap-anywhere" role="alert">{error}</p>
+    <p id={errorId} className="m-0 text-2xs text-danger empty:hidden wrap-anywhere">{error}</p>
     <div className="flex flex-wrap items-center gap-2">
       {/* Busy labels keep their button's width (a grid stack of both labels), so the row does not move. */}
-      <Button type="submit" className="primary" busy={busy === 'save'}><Steady label={watcher ? 'save' : 'create watcher'} busy="saving…" on={busy === 'save'} /></Button>
+      <Button type="submit" className="primary" busy={busy === 'save'} aria-describedby={error ? errorId : undefined}><Steady label={watcher ? 'save' : 'create watcher'} busy="saving…" on={busy === 'save'} /></Button>
       <Button busy={busy === 'test'} onClick={() => void run('test')}><Steady label="test on the last 50 events" busy="testing…" on={busy === 'test'} /></Button>
       {/* A pending save finishes before the form can close. */}
       <Button className="ghost" busy={busy === 'save'} onClick={() => onCancel()}>cancel</Button>
@@ -300,6 +304,8 @@ function Hits({ id, name, version, attempt }: { id: number; name: string; versio
       setMore(undefined)
     } catch { setMore('failed') }
   }
+  // A failed older page goes to the surface's alert; its retry reads the same page (the cursor stays) again.
+  useReadFailure(more === 'failed' && 'cannot load older hits.', () => void older())
   const title = <h4 ref={heading} tabIndex={-1} className="m-0 bg-toolbar px-gutter py-1.5 font-mono text-sm font-medium outline-none focus-visible:focus-indicator focus-visible:outline-offset-[-2px]">
     hits <span className="font-normal text-muted">newest first</span></h4>
   if (error) return <>{title}<ReadFailed text="cannot load the hits." retry={() => { heading.current?.focus({ preventScroll: true }); retry() }} /></>
@@ -314,8 +320,8 @@ function Hits({ id, name, version, attempt }: { id: number; name: string; versio
   return <>
     {title}
     <ol ref={list} className="m-0 list-none p-0">{hits.map((hit) => <HitRow key={hit.id} hit={hit} version={version} onTrace={() => remember(hit.id)} />)}</ol>
-    {next && <div className="px-gutter py-2"><Button busy={more === 'loading'} aria-label={more === 'failed' ? `retry the older hits of ${name}` : `older hits of ${name}`} onClick={() => void older()}>
-      {more === 'failed' ? 'older hits failed to load. retry' : more === 'loading' ? 'loading…' : 'older hits'}</Button></div>}
+    {next && <div className="px-gutter py-2"><Button busy={more === 'loading'} aria-label={`older hits of ${name}`} onClick={() => void older()}>
+      {more === 'loading' ? 'loading…' : 'older hits'}</Button></div>}
   </>
 }
 

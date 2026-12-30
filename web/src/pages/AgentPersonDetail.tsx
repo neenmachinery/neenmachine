@@ -381,9 +381,9 @@ export function PersonDetail({
     <StoreSeparationBar compact onOpenSavedGroup={onOpenSavedGroup} />
     {statusBanner}
 
-    {detailState.notFound ? <StateMessage role="alert"
+    {detailState.notFound ? <ReadFailed text="this person record was not found. it may have been deleted."><StateMessage
       message="this person record was not found. it may have been deleted."
-      action={<Button className={peopleActionStyle} onClick={onBack}>back to people</Button>} />
+      action={<Button className={peopleActionStyle} onClick={onBack}>back to people</Button>} /></ReadFailed>
       : detailState.error && !person ? <ReadFailed text={detailState.error} retry={onRefresh} />
       : !person ? <StateMessage message="loading person record…" />
       : <>

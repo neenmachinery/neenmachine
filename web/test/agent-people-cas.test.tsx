@@ -19,7 +19,10 @@ import {
 import { AgentMemory } from '../src/pages/AgentMemory'
 import { CommitmentForm, PersonForm, SnoozeForm } from '../src/pages/AgentPeopleForms'
 import { replaceGlobals } from './globals'
-import { OutageSurface } from '../src/pages/agentOutage'
+import { OutageSurface, SurfaceAlert } from '../src/pages/agentOutage'
+
+// A form inside its surface, as the people panel places it: refusals show in the surface's one alert.
+const onSurface = (form: ReturnType<typeof createElement>) => createElement(OutageSurface, null, createElement(SurfaceAlert), form)
 
 // Minimal DOM harness (matching agent-improvements-pagination.test.tsx) so React 19 mounts real forms
 // and views for risky write reconciliation and CAS without mock.module.
@@ -439,9 +442,9 @@ for (const family of ['people', 'commitments'] as const) {
     })
     const callbacks = { onSaved: (row: { id: string }) => { saved = row.id }, onCancel: () => {} }
     try {
-      await act(async () => dom.root.render(family === 'people'
+      await act(async () => dom.root.render(onSurface(family === 'people'
         ? createElement(PersonForm, { mode: 'create', ...callbacks })
-        : createElement(CommitmentForm, { mode: 'create', personId: 'per_alpha001', personName: 'Synth Alpha', ...callbacks })))
+        : createElement(CommitmentForm, { mode: 'create', personId: 'per_alpha001', personName: 'Synth Alpha', ...callbacks }))))
       const rows = dom.container.walk()
       const input = rows.find((el) => family === 'people' ? el.tagName === 'INPUT' && el.type === 'text' : el.tagName === 'TEXTAREA')!
       const form = rows.find((el) => el.tagName === 'FORM')!
@@ -484,9 +487,9 @@ for (const family of ['people', 'commitments'] as const) {
     })
     const callbacks = { onSaved: () => { throw new Error('deleted record cannot be saved') }, onCancel: () => {} }
     try {
-      await act(async () => dom.root.render(family === 'people'
+      await act(async () => dom.root.render(onSurface(family === 'people'
         ? createElement(PersonForm, { mode: 'create', ...callbacks })
-        : createElement(CommitmentForm, { mode: 'create', personId: 'per_alpha001', personName: 'Synth Alpha', ...callbacks })))
+        : createElement(CommitmentForm, { mode: 'create', personId: 'per_alpha001', personName: 'Synth Alpha', ...callbacks }))))
       const rows = dom.container.walk()
       const input = rows.find((el) => family === 'people' ? el.tagName === 'INPUT' && el.type === 'text' : el.tagName === 'TEXTAREA')!
       const form = rows.find((el) => el.tagName === 'FORM')!
@@ -549,13 +552,13 @@ test('PersonForm CAS conflict reloads v2, preserves draft, retries with expected
 
   try {
     await act(async () => {
-      dom.root.render(createElement(PersonForm, {
+      dom.root.render(onSurface(createElement(PersonForm, {
         mode: 'edit',
         person: v1,
         hostToday: '2026-12-21',
         onSaved: (record) => { saved = record },
         onCancel: () => {},
-      }))
+      })))
     })
     await dom.flush()
 
@@ -598,7 +601,7 @@ test('PersonForm CAS conflict reloads v2, preserves draft, retries with expected
   })
   try {
     await act(async () => {
-      domGone.root.render(createElement(PersonForm, { mode: 'edit', person: v1, hostToday: '2026-12-21', onSaved: () => {}, onCancel: () => {} }))
+      domGone.root.render(onSurface(createElement(PersonForm, { mode: 'edit', person: v1, hostToday: '2026-12-21', onSaved: () => {}, onCancel: () => {} })))
     })
     await domGone.flush()
     const nameInput = domGone.container.walk().find((el) => el.tagName === 'INPUT' && el.value === 'Synth Alpha')!
@@ -638,7 +641,7 @@ test('CommitmentForm and SnoozeForm preserve draft on 409 CAS conflict, lock on 
   })
   try {
     await act(async () => {
-      domEdit.root.render(createElement(CommitmentForm, {
+      domEdit.root.render(onSurface(createElement(CommitmentForm, {
         mode: 'edit',
         personId: v1.person_id,
         personName: v1.person_name,
@@ -646,7 +649,7 @@ test('CommitmentForm and SnoozeForm preserve draft on 409 CAS conflict, lock on 
         hostToday: '2026-12-21',
         onSaved: (record) => { saved = record },
         onCancel: () => {},
-      }))
+      })))
     })
     await domEdit.flush()
     const summaryField = domEdit.container.walk().find((el) => el.tagName === 'TEXTAREA' && el.value === 'Send outline')!
@@ -681,7 +684,7 @@ test('CommitmentForm and SnoozeForm preserve draft on 409 CAS conflict, lock on 
   })
   try {
     await act(async () => {
-      domLock.root.render(createElement(CommitmentForm, {
+      domLock.root.render(onSurface(createElement(CommitmentForm, {
         mode: 'edit',
         personId: v1.person_id,
         personName: v1.person_name,
@@ -689,7 +692,7 @@ test('CommitmentForm and SnoozeForm preserve draft on 409 CAS conflict, lock on 
         hostToday: '2026-12-21',
         onSaved: () => {},
         onCancel: () => {},
-      }))
+      })))
     })
     await domLock.flush()
     const summaryField = domLock.container.walk().find((el) => el.tagName === 'TEXTAREA' && el.value === 'Send outline')!
@@ -720,12 +723,12 @@ test('CommitmentForm and SnoozeForm preserve draft on 409 CAS conflict, lock on 
   })
   try {
     await act(async () => {
-      domSnooze.root.render(createElement(SnoozeForm, {
+      domSnooze.root.render(onSurface(createElement(SnoozeForm, {
         commitment: v1,
         hostToday: '2026-12-21',
         onSaved: () => {},
         onCancel: () => {},
-      }))
+      })))
     })
     await domSnooze.flush()
     await act(async () => { domSnooze.buttonByText('+14d').click() })
@@ -761,7 +764,7 @@ test('initial people retry focuses the loaded people region', async () => {
     throw new Error(`unexpected ${init?.method ?? 'GET'} ${url.pathname}`)
   })
   const router = createMemoryRouter(
-    [{ path: '/agent', element: createElement(OutageSurface, null, createElement(AgentMemory)) }],
+    [{ path: '/agent', element: createElement(OutageSurface, null, createElement(SurfaceAlert), createElement(AgentMemory)) }],
     { initialEntries: ['/agent?memory&view=people'] },
   )
 
@@ -811,7 +814,7 @@ test('completing a stale commitment sends its displayed version and reloads the 
   })
 
   const router = createMemoryRouter(
-    [{ path: '/agent', element: createElement(OutageSurface, null, createElement(AgentMemory)) }],
+    [{ path: '/agent', element: createElement(OutageSurface, null, createElement(SurfaceAlert), createElement(AgentMemory)) }],
     { initialEntries: ['/agent?memory&view=people'] },
   )
 

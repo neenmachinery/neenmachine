@@ -3,11 +3,11 @@
 // a transport failure: polling stops and `unavailable` is set until `retry`, which only reads again (GET). A read that
 // answers is the attempt's real state: `onRead` applies it and says whether the attempt is still pending. A write on
 // the attempt (start, paste, cancel) that failed is `unconfirmed`, and a paste the server refused is `refused`: both join
-// the same line, so the attempt has one live region and never two errors. A refusal's reason stays at its field as plain
+// the surface's one alert, so the attempt never has two. A refusal's reason stays at its field as plain
 // text that describes the input; the line only announces it. The attempt and its callback and cancel controls are the
 // caller's: an outage never ends or restarts one.
 import { type Ref, useEffect, useRef, useState } from 'react'
-import { lineText, AlertLine, useOutage } from './agentOutage'
+import { lineText, useReadFailure, useRefusal } from './agentOutage'
 
 export function usePendingStatus<T>(attempt: string | undefined, paused: boolean,
   read: (attempt: string, signal: AbortSignal) => Promise<T>, onRead: (value: T, attempt: string) => boolean) {
@@ -58,16 +58,15 @@ export function usePendingStatus<T>(attempt: string | undefined, paused: boolean
 export type PendingStatus = ReturnType<typeof usePendingStatus>
 
 // The sign-in's line: while an attempt is pending, its outage (`outage`), any unconfirmed write, and a refused paste
-// (`refused`: the announcement; the reason is at the field); once none is pending, how it ended (`ended`). A failed read
-// goes to the surface's one outage line; anything else is this attempt's own alert, plain text while the surface is
-// down. Its retry only reads again. `line` takes focus where the caller moves it.
+// (`refused`: the announcement; the reason is at the field); once none is pending, how it ended (`ended`). All of it goes
+// to the surface's one alert (the outage first, with a retry that only reads again); everything but the outage also stays
+// here as plain text. `line` takes focus where the caller moves it.
 export function PendingStatusLine({ status, outage, refused, ended, line }: {
   status: PendingStatus; outage?: string; refused?: string; ended?: string; line?: Ref<HTMLParagraphElement>
 }) {
   const { unavailable, unconfirmed, retry } = status
-  const text = [unavailable && outage, unconfirmed, status.refused && refused, ended].filter(Boolean).join(' ')
-  const report = useOutage(text ? { text, outage: unavailable, retry: unavailable || unconfirmed ? retry : undefined } : undefined, line)
-  if (!text || unavailable) return report.line
-  if (report.down) return <p ref={line} tabIndex={-1} className={lineText}>{text}</p>
-  return <AlertLine retry={unconfirmed ? retry : undefined} line={line}>{text}</AlertLine>
+  const text = [unconfirmed, status.refused && refused, ended].filter(Boolean).join(' ')
+  useReadFailure(unavailable && outage, retry)
+  useRefusal(text, unconfirmed ? retry : undefined)
+  return text ? <p ref={line} tabIndex={-1} className={lineText}>{text}</p> : null
 }

@@ -7,6 +7,8 @@ const user = (id: string) => row(id, 'user')
 const reply = (id: string) => row(id, 'assistant')
 const step = (id: string): Message => ({ ...row(id, 'tool', ''), tool: { call_id: id, name: 'bash', status: 'done' } })
 const notice = (id: string) => row(id, 'notice')
+// A row the server marked with its engine turn.
+const of = (turn: string, message: Message): Message => ({ ...message, turn })
 const reminder = (id: string) => row(id, 'user', `host event host_notice: ${JSON.stringify({ kind: 'host_notice', payload: { event_id: 'e1' } })}`)
 
 // Each case: the rows in order, the rendered order with each turn's details as `[key: steps | replies]`, then the
@@ -32,6 +34,15 @@ const table: [string, Message[], string[], Message?][] = [
     ['h1', 'n1', '[turn:h1 host=true:  | ]', 'w1', '[turn:w1 host=false:  | ]'], reply('w1')],
   ['a terminal notice, then a wake\'s step and reply', [reminder('h1'), notice('n1'), step('s1'), reply('w1')],
     ['h1', 'n1', '[turn:h1 host=true:  | ]', 'w1', '[turn:s1 host=false: s1 | w1]']],
+  // Marked rows: the server's turn is the boundary, whatever the rows look like.
+  ['two reply-only wakes are two turns', [of('t1', reply('w1')), of('t2', reply('w2'))],
+    ['w1', '[turn:w1 host=false:  | w1]', 'w2', '[turn:w2 host=false:  | w2]']],
+  ['one wake with two replies is one turn', [of('t1', reply('w1')), of('t1', reply('w2'))],
+    ['w1', 'w2', '[turn:w1 host=false:  | w1,w2]']],
+  ['a delivery failure after a committed turn leaves it as it was', [of('e1', user('u1')), of('e1', step('s1')), of('e1', reply('a1')), notice('n1')],
+    ['u1', 'a1', '[turn:u1 host=false: s1 | a1]', 'n1']],
+  ['a window that starts at a turn\'s terminal notice keeps that turn', [of('h1', notice('n1')), of('t2', reply('w1'))],
+    ['n1', '[turn:n1 host=false:  | ]', 'w1', '[turn:w1 host=false:  | w1]']],
 ]
 
 for (const [name, messages, expected, partial] of table) test(name, () => {

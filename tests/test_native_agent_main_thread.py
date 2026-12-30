@@ -66,7 +66,10 @@ def test_open_archives_history_and_old_writer_can_still_open():
             if original["archived_at"]:
                 assert migrated["archived_at"] == original["archived_at"]
             assert migrated | {"archived_at": original["archived_at"]} == original
-        assert rows("SELECT * FROM messages ORDER BY rowid") == messages
+        # Legacy rows are kept as they were; the added turn column is empty on them.
+        assert rows("SELECT * FROM messages ORDER BY rowid") == [
+            row | {"turn": None} for row in messages
+        ]
         assert (await MainThread.open()).conversation_id == main.conversation_id
         assert (
             rows(
@@ -84,7 +87,9 @@ def test_open_archives_history_and_old_writer_can_still_open():
         new_legacy = legacy_conversation("Created during rollback")
         assert (await MainThread.open()).conversation_id == main.conversation_id
         assert rolled_back.row(new_legacy)["archived_at"]
-        assert rows("SELECT * FROM messages ORDER BY rowid") == messages
+        assert rows("SELECT * FROM messages ORDER BY rowid") == [
+            row | {"turn": None} for row in messages
+        ]
         assert not rows("PRAGMA foreign_key_check")
 
     asyncio.run(check())
@@ -319,6 +324,47 @@ def test_fifo_and_atomic_projection_rollback():
             await main.transition(first.id, "failed", "changed terminal")
         assert await main.enqueue(replace(inbound("first"), text="duplicate")) == first
         assert (await main.claim_next()).id == newer.id
+
+    asyncio.run(check())
+
+
+def test_each_projected_row_is_marked_with_its_engine_turn():
+    """The web groups a turn's rows by this mark: rows alone cannot tell two
+    reply-only wakes from one wake with two replies."""
+
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+        text = await main.enqueue(inbound("question", stamp=1))
+        await main.claim_next()
+        await main.transition(text.id, "running")
+        await main.project(
+            "root",
+            None,
+            [
+                ReplayTurn("t-text", "completed", text.delivery_id, (("r", "answer"),)),
+                ReplayTurn("w1", "completed", None, (("w1-r", "wake one"),)),
+                ReplayTurn("w2", "completed", None, (("w2-r", "wake two"),)),
+                ReplayTurn(
+                    "w3", "completed", None, (("w3-a", "three a"), ("w3-b", "three b"))
+                ),
+            ],
+            "end",
+        )
+        assert [
+            (row["text"], row.get("turn"))
+            for row in rows("SELECT * FROM messages ORDER BY rowid")
+        ] == [
+            ("input question", text.id),
+            ("answer", text.id),
+            ("wake one", "w1"),
+            ("wake two", "w2"),
+            ("three a", "w3"),
+            ("three b", "w3"),
+        ]
+        # The live view carries the mark too, so a committed row groups at once.
+        published, _ = await main.publication_batch(0)
+        assert [value.get("turn") for value in published][2:4] == ["w1", "w2"]
 
     asyncio.run(check())
 

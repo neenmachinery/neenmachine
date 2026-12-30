@@ -149,6 +149,13 @@ class _Database:
                     for row in db.execute("PRAGMA table_info(conversations)")
                 ):
                     db.execute("ALTER TABLE conversations ADD COLUMN archived_at TEXT")
+                # The engine turn a main-thread row belongs to (main_thread._project_turn);
+                # older rows and host notes have none. Older releases ignore it.
+                if not any(
+                    row[1] == "turn"
+                    for row in db.execute("PRAGMA table_info(messages)")
+                ):
+                    db.execute("ALTER TABLE messages ADD COLUMN turn TEXT")
                 db.execute(
                     "CREATE VIRTUAL TABLE IF NOT EXISTS message_text USING fts5(text)"
                 )

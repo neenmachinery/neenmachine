@@ -174,17 +174,25 @@ export function useMainThread(enabled: boolean) {
   // One polite line that confirms a queue write; the row it names is gone by then.
   const [announcement, setAnnouncement] = useState('')
 
+  // Reads the snapshot again at once while a failed read waits for its next attempt; otherwise nothing.
+  const reread = useRef<() => void>(undefined)
   useEffect(() => {
     if (!enabled) return
     const stop = new AbortController()
     let cursor: number | undefined
     let fresh = true
     let delay = 1_000
-    let retry: ReturnType<typeof setTimeout>
+    let retry: ReturnType<typeof setTimeout> | undefined
     async function connect() {
+      retry = undefined
       try {
         if (fresh || cursor === undefined) {
-          const snapshot = await readMain(stop.signal)
+          let snapshot
+          try { snapshot = await readMain(stop.signal) }
+          catch (cause) {
+            if (!stop.signal.aborted) setLoadError(cursor === undefined ? 'cannot load the main thread. retrying…' : 'cannot reload the main thread. showing what was loaded; retrying…')
+            throw cause
+          }
           if (stop.signal.aborted) return
           dispatch({ snapshot })
           setLoadError('')
@@ -199,14 +207,14 @@ export function useMainThread(enabled: boolean) {
       } catch (cause) {
         if (stop.signal.aborted) return
         if (cause instanceof StreamGone) fresh = true
-        if (cursor === undefined) setLoadError('cannot load the main thread.')
         setLink('reconnecting')
         retry = setTimeout(() => void connect(), delay)
         delay = Math.min(delay * 2, 15_000)
       }
     }
+    reread.current = () => { if (retry === undefined || stop.signal.aborted) return; clearTimeout(retry); void connect() }
     void connect()
-    return () => { stop.abort(); clearTimeout(retry) }
+    return () => { stop.abort(); clearTimeout(retry); reread.current = undefined }
   }, [enabled])
 
   // Live reasoning that no row replaces (the step cap left it out, or the turn stopped before its part was written) goes
@@ -252,7 +260,7 @@ export function useMainThread(enabled: boolean) {
   }
 
   return {
-    ...state, kind: blockKind(state.status), link, loadError, delivery, announcement,
+    ...state, kind: blockKind(state.status), link, loadError, reread: () => reread.current?.(), delivery, announcement,
     queueBusy, queueError, cancel: (item: QueueItem) => queueAction(item, 'cancel'), stop: (item: QueueItem) => queueAction(item, 'stop'),
     dismissStopNotice: () => dispatch({ dismissStop: true }),
   }

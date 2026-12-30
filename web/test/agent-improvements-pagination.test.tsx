@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { AgentImprovements } from '../src/pages/AgentImprovements'
 import { replaceGlobals } from './globals'
-import { OutageSurface } from '../src/pages/agentOutage'
+import { OutageSurface, SurfaceAlert } from '../src/pages/agentOutage'
 
 // Minimal DOM harness so React 19 createRoot mounts and dispatches delegated click events on real AgentImprovements.
 class FakeNode extends EventTarget {
@@ -263,7 +263,7 @@ test('delayed load-older response from previous filter does not contaminate newl
   })
 
   const router = createMemoryRouter(
-    [{ path: '/agent', element: createElement(OutageSurface, null, createElement(AgentImprovements, { onClose: () => {} })) }],
+    [{ path: '/agent', element: createElement(OutageSurface, null, createElement(SurfaceAlert), createElement(AgentImprovements, { onClose: () => {} })) }],
     { initialEntries: ['/agent?improvements=&state=pending'] },
   )
   const root = createRoot(container as unknown as Element)
@@ -362,7 +362,7 @@ function mountImprovements(
     fetch: (input: string, init?: RequestInit) => responder(new URL(input, 'http://localhost'), init),
   })
   const router = createMemoryRouter(
-    [{ path: '/agent', element: createElement(OutageSurface, null, createElement(AgentImprovements, { onClose: () => {} })) }],
+    [{ path: '/agent', element: createElement(OutageSurface, null, createElement(SurfaceAlert), createElement(AgentImprovements, { onClose: () => {} })) }],
     { initialEntries: [initialEntry] },
   )
   const root = createRoot(container as unknown as Element)
@@ -458,15 +458,16 @@ test('same-filter refresh keeps cached rows with stale banner on failure, recove
     await act(async () => { harness.buttonByText('refresh').click() })
     await harness.flush()
     expect(proposalIds()).toEqual(['IMP-020'])
-    const staleAlert = harness.container.walk().find((el) => el.getAttribute('role') === 'alert')
-    expect(staleAlert?.textContent).toContain('showing last loaded proposals')
+    const alert = () => harness.container.walk().find((el) => el.getAttribute('role') === 'alert')?.textContent ?? ''
+    expect(alert()).toBe('cannot refresh proposals.')
+    expect(harness.container.textContent).toContain('showing last loaded proposals')
 
     // Retry succeeds -> stale alert clears.
     failRefresh = false
     await act(async () => { harness.buttonByText('retry').click() })
     await harness.flush()
     expect(page1Calls).toBe(3)
-    expect(harness.container.walk().some((el) => el.getAttribute('role') === 'alert')).toBe(false)
+    expect(alert()).toBe('')
 
     // Loading the final page removes `load older` and moves focus to the first appended row link.
     await act(async () => { harness.buttonByText('load older proposals').click() })

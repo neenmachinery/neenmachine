@@ -1,15 +1,14 @@
-// The one owner of engine-outage announcements on an agent surface (the /agent page with its panels, the dock, the
-// accounts dialog). One outage is one announcement per surface: every reader there whose read failed reports it here
-// instead of showing an alert of its own, and the first reader to report shows the surface's one alert line. The line
-// holds each failed read's sentence, any error that came up during the outage, and one retry that reads again only what
-// failed (GET). An error that is not an outage (a write or a field the server refused) stays inline text next to its
-// control: an alert of its own while the surface is up, plain text the line mentions while it is down.
-import { createContext, type ReactNode, type Ref, useContext, useId, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
-import { Button, StateMessage } from '../ui'
+// The one owner of problem announcements on an agent surface (the /agent page with its panels, the dock, the accounts
+// dialog). No other agent component renders an alert (check/agent-alerts.test.ts fails if one does): a reader whose
+// read failed calls `useReadFailure`, a write or field the server refused calls `useRefusal`, and the surface's one
+// `SurfaceAlert`, placed once by the surface, lists every current problem in one line: failed reads first, then refused
+// actions. Its one retry calls only the rereads (GET) of what failed; it never replays a write. Text next to a control
+// stays plain, tied to the control with `aria-describedby`.
+import { createContext, type ReactNode, useContext, useId, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
+import { Button } from '../ui'
 
-// `retry` reads again (GET only); `outage`: a read failed, rather than a write or field refused.
-export type Report = { text: string; outage: boolean; retry?: () => void }
-type Entry = Report & { during: boolean }
+// `retry` reads again (GET only); `read`: a read failed, rather than a write or field refused.
+type Entry = { text: string; read: boolean; retry?: () => void }
 
 class Owner {
   private entries = new Map<string, Entry>()
@@ -17,23 +16,21 @@ class Owner {
   private version = 0
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   snapshot = () => this.version
-  // The reader that shows the line: the first whose read is still failing.
-  head() { for (const [key, entry] of this.entries) if (entry.outage) return key }
-  set(key: string, report: Report | undefined) {
+  set(key: string, entry: Entry | undefined) {
     const old = this.entries.get(key)
-    if (!report) { if (!old) return; this.entries.delete(key) }
-    else if (old && old.text === report.text && old.outage === report.outage) { old.retry = report.retry; return }
-    // A non-outage error joins the line only if it came up while the surface was down.
-    else this.entries.set(key, { ...report, during: old?.text === report.text ? old.during : !!this.head() })
+    if (!entry) { if (!old) return; this.entries.delete(key) }
+    else if (old && old.text === entry.text && old.read === entry.read) { old.retry = entry.retry; return }
+    else this.entries.set(key, entry)
     this.version++
     for (const listener of this.listeners) listener()
   }
   line() {
     const entries = [...this.entries.values()]
+    const ordered = [...entries.filter((entry) => entry.read), ...entries.filter((entry) => !entry.read)]
     return {
-      text: [...entries.filter((entry) => entry.outage), ...entries.filter((entry) => !entry.outage && entry.during)].map((entry) => entry.text).join(' '),
-      retry: () => { for (const entry of entries) if (entry.outage) entry.retry?.() },
-      retries: entries.some((entry) => entry.outage && entry.retry),
+      // Two readers that failed the same way (two step details) are one sentence.
+      text: [...new Set(ordered.map((entry) => entry.text))].join(' '),
+      retries: entries.filter((entry) => entry.retry).map((entry) => entry.retry!),
     }
   }
 }
@@ -46,39 +43,51 @@ export function OutageSurface({ children }: { children: ReactNode }) {
   return <Surface value={owner.current}>{children}</Surface>
 }
 
-// Reports what this reader cannot do now (`undefined`: nothing). `line` is the surface's alert when this reader shows it,
-// else null; `down` says whether the surface has an outage, so an inline error knows whether to be an alert itself.
-export function useOutage(report: Report | undefined, focus?: Ref<HTMLParagraphElement>) {
+function useOwner() {
   const owner = useContext(Surface)
-  if (!owner) throw new Error('useOutage outside an OutageSurface')
-  const key = useId()
-  useSyncExternalStore(owner.subscribe, owner.snapshot)
-  useLayoutEffect(() => { owner.set(key, report) }, [owner, key, report?.text, report?.outage, report?.retry])
-  useLayoutEffect(() => () => owner.set(key, undefined), [owner, key])
-  const head = owner.head()
-  if (head !== key) return { line: null, down: !!head }
-  const { text, retry, retries } = owner.line()
-  return { line: <AlertLine retry={retries ? retry : undefined} line={focus}>{text}</AlertLine>, down: true }
+  if (!owner) throw new Error('an agent problem reported outside an OutageSurface')
+  return owner
 }
 
-// An inline error that is not an outage: its own alert while the surface is up, plain text while it is down.
-export function useInlineError(text: string | undefined) {
-  return useOutage(text ? { text, outage: false } : undefined).down ? undefined : 'alert' as const
+function useProblem(entry: Entry | undefined) {
+  const owner = useOwner()
+  const key = useId()
+  useLayoutEffect(() => { owner.set(key, entry) }, [owner, key, entry?.text, entry?.read, entry?.retry])
+  useLayoutEffect(() => () => owner.set(key, undefined), [owner, key])
+}
+
+// A read that failed (`text`, or nothing while it is fine); `retry` reads it again.
+export function useReadFailure(text: string | false | null | undefined, retry?: () => void) {
+  useProblem(text ? { text, read: true, retry } : undefined)
+}
+
+// A write or field the server refused; `retry`, when given, only reads again what the write left unknown.
+export function useRefusal(text: string | false | null | undefined, retry?: () => void) {
+  useProblem(text ? { text, read: false, retry } : undefined)
+}
+
+// `useRefusal` where a hook cannot go (inside a modal's own surface).
+export function Refused({ text }: { text: string | undefined }) {
+  useRefusal(text)
+  return null
+}
+
+// A panel read that failed: reported to the surface; `children` (content still shown, such as the last loaded list or a
+// way back from a record that is gone) stay. No `retry`: reading again cannot help (not found, unsupported).
+export function ReadFailed({ text, retry, children }: { text: string; retry?: () => void; children?: ReactNode }) {
+  useReadFailure(text, retry)
+  return children
 }
 
 export const lineText = 'm-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))] outline-none focus-visible:focus-indicator'
 
-export function AlertLine({ children, retry, line }: { children: string; retry?: () => void; line?: Ref<HTMLParagraphElement> }) {
-  return <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]">
-    <p ref={line} tabIndex={-1} role="alert" className={lineText}>{children}</p>
-    {retry && <Button onClick={retry}>retry</Button>}
+// The surface's one alert region: always in place, shown while there is a problem.
+export function SurfaceAlert({ className = 'px-gutter py-2' }: { className?: string }) {
+  const owner = useOwner()
+  useSyncExternalStore(owner.subscribe, owner.snapshot)
+  const { text, retries } = owner.line()
+  return <div className={`agent-alert flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px] ${className}`} hidden={!text}>
+    <p role="alert" className={lineText}>{text}</p>
+    {retries.length > 0 && <Button onClick={() => { for (const retry of retries) retry() }}>retry</Button>}
   </div>
-}
-
-// A panel read that failed, where its content goes: the surface's line when this reader shows it, else `children` (by
-// default its sentence as plain text). `compact`: a strip above content that is still shown.
-export function ReadFailed({ text, retry, compact, children }: { text: string; retry: () => void; compact?: boolean; children?: ReactNode }) {
-  const { line } = useOutage({ text, outage: true, retry })
-  if (line) return <div className={compact ? 'px-gutter py-2' : 'page-body page-state box-border max-w-reading px-gutter pt-7 pb-16'}>{line}</div>
-  return children === undefined ? <StateMessage message={text} /> : children
 }

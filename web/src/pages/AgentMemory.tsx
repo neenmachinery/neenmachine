@@ -7,7 +7,7 @@ import { Dialog, openDialog } from '../Dialog'
 import { Ago } from '../Time'
 import { Button, focusLanding, Glyph, Meter, SearchField, Segmented, StateMessage } from '../ui'
 import { useUrlParams } from '../urlParams'
-import { ReadFailed } from './agentOutage'
+import { OutageSurface, Refused, SurfaceAlert, useReadFailure, useRefusal } from './agentOutage'
 import { AgentDetails } from './AgentDetails'
 import { useRead } from './AgentHistory'
 import { AgentCompactions } from './AgentCompactions'
@@ -199,7 +199,8 @@ function ReadFailure({ error, what, retry, focus }: { error: unknown; what: stri
   const message = unsupported
     ? 'memory review is not available on this agent engine.'
     : failure(error, `cannot load ${what} right now. try again in a moment.`)
-  return unsupported ? <StateMessage role="alert" message={message} /> : <ReadFailed text={message} retry={() => { focus(); retry() }} />
+  useReadFailure(message, unsupported ? undefined : () => { focus(); retry() })
+  return unsupported ? <StateMessage message={message} /> : null
 }
 
 function Sources({ sources, emptyText = 'saved manually (no conversation source).' }: { sources: MemorySource[]; emptyText?: string }) {
@@ -440,8 +441,9 @@ function InlineDeletedRow({ item, resultRef, onUndo, onDismiss, onReadAgain }: {
   onDismiss: () => void
   onReadAgain: () => void
 }) {
+  useRefusal(item.error?.text)
   return <li className="min-w-0">
-    <div ref={resultRef} tabIndex={-1} role={item.error ? 'alert' : 'status'}
+    <div ref={resultRef} tabIndex={-1} role={item.error ? undefined : 'status'}
       className="relative z-[1] -mt-px flex min-h-target-pointer scroll-mt-[60px] max-[700px]:scroll-mt-16 flex-wrap items-center justify-between gap-x-3 gap-y-2 border border-line-strong bg-stripe px-gutter py-2 font-mono text-sm outline-none focus:focus-indicator focus:-outline-offset-2 max-[700px]:min-h-target-coarse">
       <span className={`min-w-0 flex-1 wrap-anywhere ${item.error ? (item.error.stale ? 'text-orange' : 'text-danger') : 'text-fg'}`}>
         {item.error ? item.error.text : <>deleted {endSentence(fullQuote(item.summary))}</>}
@@ -615,12 +617,15 @@ function PromptSection({ initialOpen, focusReady, home }: { initialOpen: boolean
     focusLanding(headingRef.current)
   }, [initialOpen, focusReady, promptSettled])
 
-  const refresh = <Button className={actionButtonStyle} onClick={() => { home(); setAttempt((n) => n + 1) }}>read again</Button>
+  const readAgain = () => { home(); setAttempt((n) => n + 1) }
+  const refresh = <Button className={actionButtonStyle} onClick={readAgain}>read again</Button>
+  const failed = error ? promptErrorText(cause) : undefined
+  useReadFailure(failed?.alert && failed.message, failed?.retryable ? readAgain : undefined)
   let content: ReactNode
-  if (error) {
-    const info = promptErrorText(cause)
+  if (failed) {
+    const info = failed
     content = <div className="grid gap-2.5 px-gutter py-3">
-      <p role={info.alert ? 'alert' : undefined} className="m-0 text-sm text-muted wrap-anywhere">{info.message}</p>
+      <p className="m-0 text-sm text-muted wrap-anywhere">{info.message}</p>
       {info.retryable && <div>{refresh}</div>}
     </div>
   } else if (!value) {
@@ -719,6 +724,7 @@ function ConfirmWrite({ open, title, description, label, busyLabel, onClose, onC
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<WriteError>()
+  const errorId = useId()
   const completedRef = useRef(false)
   useEffect(() => {
     if (!open) return
@@ -731,12 +737,15 @@ function ConfirmWrite({ open, title, description, label, busyLabel, onClose, onC
     description={description}
     finalFocus={(opener) => completedRef.current ? false : (opener ?? false)}
     onOpenChange={(next) => { if (!next) { setError(undefined); onClose() } }}>
-    {(cancel, complete) => <>
-      {error && <p className="form-error m-0 text-xs text-danger empty:hidden" role="alert">{error.text}</p>}
+    {(cancel, complete) => <OutageSurface>
+      {/* A modal is its own surface: its refusal is announced inside it. */}
+      <SurfaceAlert className="sr-only" />
+      <Refused text={error?.text} />
+      {error && <p id={errorId} className="form-error m-0 text-xs text-danger empty:hidden">{error.text}</p>}
       <div className="actions flex flex-wrap items-center gap-2">
         {cancel}
         {error?.reread ? <Button onClick={() => { completedRef.current = true; complete(onReadAgain) }}>read again</Button>
-          : <Button className="danger" busy={busy} failed={!!error} onClick={async () => {
+          : <Button className="danger" busy={busy} failed={!!error} aria-describedby={error ? errorId : undefined} onClick={async () => {
             if (!open || busy) return
             setBusy(true)
             setError(undefined)
@@ -751,7 +760,7 @@ function ConfirmWrite({ open, title, description, label, busyLabel, onClose, onC
             }
           }}>{busy ? busyLabel : label}</Button>}
       </div>
-    </>}
+    </OutageSurface>}
   </Dialog>
 }
 
@@ -1056,13 +1065,17 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
   const showSearch = view === 'saved' && !!overview && (total > 0 || !!trimmed)
   const showOverviewReadBanner = view !== 'people' && error && !!overview && !editor.editing?.reloadError && !editor.adding?.reloadError
   const overviewReadError = showOverviewReadBanner ? overviewErrorText(cause) : undefined
+  // A failed overview read, with no overview yet or above the last loaded one, goes to the surface's alert.
+  const overviewFailure = view !== 'people' && error && !overview ? overviewErrorText(cause) : overviewReadError
+  useReadFailure(overviewFailure?.message, overviewFailure?.retryable ? (overview ? reread : () => { home(); retry() }) : undefined)
+  // A danger status (a refused or unconfirmed write) too; the status line keeps it as plain text.
+  useRefusal(view !== 'people' && status?.tone === 'danger' && status.text)
 
   let body: ReactNode
   if (view === 'people') {
     body = <AgentPeople onOpenSavedGroup={openSavedGroup} onBusyChange={setPeopleBusy} home={home} />
   } else if (error && !overview) {
-    const info = overviewErrorText(cause)
-    body = info.retryable ? <ReadFailed text={info.message} retry={() => { home(); retry() }} /> : <StateMessage role="alert" message={info.message} />
+    body = null
   } else if (!overview) {
     body = <StateMessage message="loading memory…" />
   } else if (view === 'pipeline') {
@@ -1172,10 +1185,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
         {`${matched} of ${total} ${total === 1 ? 'entry' : 'entries'}`}
       </span>}
     </div>
-    {overviewReadError && (overviewReadError.retryable ? <ReadFailed compact text={overviewReadError.message} retry={reread}>
-      <p className="m-0 shrink-0 border-b border-line-soft bg-stripe px-gutter py-1.5 font-mono text-sm text-danger wrap-anywhere">{overviewReadError.message}</p>
-    </ReadFailed> : <p role="alert" className="m-0 shrink-0 border-b border-line-soft bg-stripe px-gutter py-1.5 font-mono text-sm text-danger wrap-anywhere">{overviewReadError.message}</p>)}
-    {view !== 'people' && status && <p ref={statusRef} tabIndex={-1} role={status.tone === 'danger' ? 'alert' : 'status'}
+    {view !== 'people' && status && <p ref={statusRef} tabIndex={-1} role={status.tone === 'danger' ? undefined : 'status'}
       className={`m-0 flex min-h-target-pointer shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line-soft bg-stripe px-gutter py-1.5 font-mono text-sm outline-none focus:focus-indicator focus:-outline-offset-2 ${
         status.tone === 'danger' ? 'text-danger' : status.tone === 'warn' ? 'text-orange' : 'text-fg'}`}>
       <span className="min-w-0 wrap-anywhere">{status.text}</span>

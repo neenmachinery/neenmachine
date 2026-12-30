@@ -3,7 +3,7 @@ import { Dialog } from '../Dialog'
 import { Button, Facts, Glyph, Icon, Meter, StatusBadge } from '../ui'
 import { type Account, type Accounts, AgentRefusal, changeAccount, type EngineDetails, holdAccounts, readEngine } from './agentApi'
 import { useAgentLogin, AgentLogin } from './AgentLogin'
-import { useInlineError, useOutage } from './agentOutage'
+import { SurfaceAlert, useReadFailure, useRefusal } from './agentOutage'
 import type { MainThread } from './useMainThread'
 
 const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
@@ -78,10 +78,10 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
   const confirmationHeading = useId()
   const accountsHeading = useRef<HTMLHeadingElement>(null)
   const login = useAgentLogin(open, checkAccounts)
-  // A failed read is the dialog's outage: with a failed sign-in status read it is one line and one retry for both.
-  const readFailure = useOutage(open && accountsError ? { text: `cannot read accounts${engine === 'ready' ? '' : ': the agent engine is unavailable'}.`,
-    outage: true, retry: checkAccounts } : undefined)
-  const faultRole = useInlineError(fault)
+  // A failed read goes to the dialog's one alert: with a failed sign-in status read it is one line and one retry for both.
+  useReadFailure(open && accountsError && `cannot read accounts${engine === 'ready' ? '' : ': the agent engine is unavailable'}.`, checkAccounts)
+  useRefusal(open && fault)
+  const faultId = useId()
   // Set before the read below runs: effects run in order.
   const accountsRead = useRef<ReturnType<typeof holdAccounts>>(undefined)
   useEffect(() => {
@@ -136,10 +136,11 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
       closeLabel="Close" closeIcon={<Icon name="close" />} busy={busy || login.busy}>
       {(close) => <>
         <div className="absolute end-[max(4px,env(safe-area-inset-right))] top-[4px]">{close}</div>
+        <SurfaceAlert className="pb-[12px]" />
         <section className="border-t border-line-soft py-[12px] [&_p]:my-[6px]">
-          <div className="flex items-baseline justify-between gap-[8px]"><h3 className="mx-0 mt-0 mb-[6px] text-(length:--text-xs)" ref={accountsHeading} tabIndex={-1}>accounts</h3>{!!accounts?.accounts.length && <Button disabled={locked || !!confirmation} busy={busy && !confirmation} onClick={() => void change('usage/refresh')}>refresh usage</Button>}</div>
-          {/* A failed read is one error and one read-only retry: no sign-in or refresh until the list is known. */}
-          {accountsError ? readFailure.line
+          <div className="flex items-baseline justify-between gap-[8px]"><h3 className="mx-0 mt-0 mb-[6px] text-(length:--text-xs)" ref={accountsHeading} tabIndex={-1}>accounts</h3>{!!accounts?.accounts.length && <Button disabled={locked || !!confirmation} busy={busy && !confirmation} aria-describedby={fault ? faultId : undefined} onClick={() => void change('usage/refresh')}>refresh usage</Button>}</div>
+          {/* A failed read is the dialog's alert with one read-only retry: no sign-in or refresh until the list is known. */}
+          {accountsError ? null
             : !accounts ? <p role="status">loading accounts…</p> : !accounts.accounts.length && <p>no accounts. sign in below.</p>}
           {locked && !!accounts?.accounts.length && <p className="text-2xs/normal text-muted">wait for the main thread to be idle to switch, remove, or refresh accounts.</p>}
           {accounts?.accounts.map((account) => {
@@ -167,13 +168,13 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
                 <p id={confirmationHeading}>{confirmation.action === 'switch' ? <>switch <strong>main agent</strong> to <strong>{account.label}</strong>? no message will be resent.</>
                   : <>remove <strong>{account.label}</strong> from this zeta installation using <strong>main agent</strong>? this does not revoke access at the provider.</>}</p>
                 <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><Button ref={safe} onClick={back} disabled={busy}>back</Button>
-                  <Button type="submit" className={confirmation.action === 'logout' ? 'danger' : 'primary'} disabled={locked} busy={busy} failed={!!fault}>
+                  <Button type="submit" className={confirmation.action === 'logout' ? 'danger' : 'primary'} disabled={locked} busy={busy} failed={!!fault} aria-describedby={fault ? faultId : undefined}>
                     {confirmation.action === 'switch' ? 'confirm switch' : 'confirm removal'}</Button></div>
-                {fault && <p role={faultRole} className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
+                {fault && <p id={faultId} className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
               </form>}
             </div>
           })}
-          {!confirmation && fault && <p role={faultRole} className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
+          {!confirmation && fault && <p id={faultId} className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
           {notice && <p role="status">{notice}</p>}
         </section>
         {(accounts || login.attempt) && <AgentLogin login={login} canPaste={accounts || login.pending ? canPaste : undefined}

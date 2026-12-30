@@ -23,8 +23,10 @@ const authorityLabel = (authority: InboxAuthority) =>
 
 function ReadFailure({ error, what, retry, focus }: { error: unknown; what: string; retry: () => void; focus: () => void }) {
   const unsupported = code(error) === 'requests_unsupported'
-  return unsupported ? <StateMessage role="alert" message={failure(error, `cannot load ${what}.`)} />
-    : <ReadFailed text={failure(error, `cannot load ${what}.`)} retry={() => { focus(); retry() }} />
+  // Unsupported: reading again cannot help, so no retry; the message stays where the content goes.
+  const text = failure(error, `cannot load ${what}.`)
+  return unsupported ? <ReadFailed text={text}><StateMessage message={text} /></ReadFailed>
+    : <ReadFailed text={text} retry={() => { focus(); retry() }} />
 }
 
 function InboxDetail({ id, focus }: { id: string; focus: () => void }) {

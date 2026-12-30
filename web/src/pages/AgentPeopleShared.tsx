@@ -1,5 +1,5 @@
 // Shared presentational rows, banners, and commitment completion helper for PeopleOverview and PersonDetail (NM-267 S4).
-import { ReadFailed, useOutage } from './agentOutage'
+import { ReadFailed, useReadFailure } from './agentOutage'
 import { useCallback, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { openDialog } from '../Dialog'
@@ -66,7 +66,7 @@ export function commitmentSavedMessage(updated: CommitmentRecord, action: 'edit'
 }
 
 export function StaleBanner({ what, detail, onRetry }: { what: string; detail: string; onRetry: () => void }) {
-  return <ReadFailed compact text={`showing last loaded ${what} — ${detail}`} retry={onRetry}>
+  return <ReadFailed text={`cannot refresh ${what}.`} retry={onRetry}>
     <p className="mx-gutter my-2 border border-orange bg-stripe px-3 py-2 font-mono text-xs text-orange wrap-anywhere">showing last loaded {what} — {detail}</p>
   </ReadFailed>
 }
@@ -112,13 +112,12 @@ export function LoadMoreRow({
   onLoadMore: () => void
 }) {
   const loading = moreState === 'loading'
-  // A failed page read is the surface's outage; the button reads it again.
-  const { line } = useOutage(moreError ? { text: moreError, outage: true, retry: onLoadMore } : undefined)
+  // A failed page read is the surface's alert; its retry, like the button, reads the same page again.
+  useReadFailure(moreError, onLoadMore)
   return <div className="flex flex-wrap items-center gap-2 px-gutter py-3">
     <Button className={peopleActionStyle} busy={loading} failed={moreState === 'failed'} onClick={onLoadMore}>
       {loading ? 'loading more…' : `load more ${label} (${loadedCount} of ${total})`}
     </Button>
-    {line ?? (moreError && <span className="font-mono text-xs text-danger wrap-anywhere">{moreError}</span>)}
   </div>
 }
 

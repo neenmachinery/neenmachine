@@ -7,7 +7,7 @@ import { Ago } from '../Time'
 import { Button, Glyph, Note, StateMessage, StatusBadge, buttonStyle, focusLanding } from '../ui'
 import { useUrlParams } from '../urlParams'
 import { useCopy } from '../useCopy'
-import { ReadFailed } from './agentOutage'
+import { ReadFailed, useRefusal } from './agentOutage'
 import { useRead } from './AgentHistory'
 import { useResidentThread } from './MainThreadOwner'
 import { usePaginatedRead } from './usePaginatedRead'
@@ -150,7 +150,7 @@ function sendRefusalText(cause: unknown): string {
 }
 
 function StaleBanner({ what, onRetry }: { what: string; onRetry: () => void }) {
-  return <ReadFailed compact text={`showing last loaded ${what} — refresh failed.`} retry={onRetry}>
+  return <ReadFailed text={`cannot refresh ${what}.`} retry={onRetry}>
     <p className="mx-gutter my-2 border border-orange bg-stripe px-3 py-2 font-mono text-xs text-orange wrap-anywhere">showing last loaded {what} — refresh failed.</p>
   </ReadFailed>
 }
@@ -196,6 +196,8 @@ function ApprovalCommandBox({ command, onOpenThread }: { command: string; onOpen
   const [sending, setSending] = useState(false)
   const [sentNotice, setSentNotice] = useState('')
   const [sendError, setSendError] = useState('')
+  const sendErrorId = useId()
+  useRefusal(sendError)
   const inFlight = useRef(false)
 
   const loading = !thread.conversationId
@@ -232,7 +234,7 @@ function ApprovalCommandBox({ command, onOpenThread }: { command: string; onOpen
       {command}
     </pre>
     <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <Button className="primary" busy={sending} disabled={blocked} failed={!!sendError} onClick={() => void submitCommand()}>
+      <Button className="primary" busy={sending} disabled={blocked} failed={!!sendError} aria-describedby={sendError ? sendErrorId : undefined} onClick={() => void submitCommand()}>
         {sending ? 'sending…' : 'send approval text'}
       </Button>
       <Button onClick={() => void copy()}>copy command</Button>
@@ -243,7 +245,7 @@ function ApprovalCommandBox({ command, onOpenThread }: { command: string; onOpen
     </p>
     {copyStatus && <p className="m-0 font-mono text-2xs text-muted wrap-anywhere" role="status" aria-live="polite">{copyStatus}</p>}
     {sentNotice && <p className="m-0 font-mono text-2xs text-positive wrap-anywhere" role="status" aria-live="polite">{sentNotice}</p>}
-    {sendError && <p className="m-0 font-mono text-2xs text-danger wrap-anywhere" role="alert">{sendError}</p>}
+    {sendError && <p id={sendErrorId} className="m-0 font-mono text-2xs text-danger wrap-anywhere">{sendError}</p>}
   </section>
 }
 
@@ -256,6 +258,8 @@ function RollbackBox({ id, revision, target, onDone }: {
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const errorId = useId()
+  useRefusal(error)
   const inFlight = useRef(false)
   const confirm = useRef<HTMLButtonElement>(null)
   const start = useRef<HTMLButtonElement>(null)
@@ -309,14 +313,14 @@ function RollbackBox({ id, revision, target, onDone }: {
       else setError('')
     }}>
       {confirming ? <>
-        <Button ref={confirm} className="danger" busy={busy} failed={!!error} aria-label={`confirm roll back of ${id} r${revision}`}
+        <Button ref={confirm} className="danger" busy={busy} failed={!!error} aria-describedby={error ? errorId : undefined} aria-label={`confirm roll back of ${id} r${revision}`}
           onClick={() => void run()}>{busy ? 'rolling back…' : 'confirm roll back'}</Button>
         <Button className="ghost" disabled={busy} aria-label={`keep ${id} r${revision}`} onClick={keep}>keep it</Button>
       </> : <Button ref={start} className="danger" aria-label={`roll back ${id} r${revision}`}
         onClick={() => { setError(''); setConfirming(true) }}>roll back r{revision}</Button>}
     </div>
     {busy && <p className="m-0 font-mono text-2xs text-muted wrap-anywhere">waiting for the engine; a sent rollback cannot be canceled.</p>}
-    {error && <p className="m-0 font-mono text-2xs text-danger wrap-anywhere" role="alert">{error}</p>}
+    {error && <p id={errorId} className="m-0 font-mono text-2xs text-danger wrap-anywhere">{error}</p>}
   </section>
 }
 
@@ -441,7 +445,7 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
   if (error && !shown) {
     return <>
       {bar}
-      {notFound ? <StateMessage role="alert" message={`proposal ${id} was not found.`} action={<Button onClick={onBack}>back to improvements</Button>} />
+      {notFound ? <ReadFailed text={`proposal ${id} was not found.`}><StateMessage message={`proposal ${id} was not found.`} action={<Button onClick={onBack}>back to improvements</Button>} /></ReadFailed>
         : <ReadFailed text={failure(cause, 'cannot load this proposal.')} retry={() => { home(); retry() }} />}
     </>
   }

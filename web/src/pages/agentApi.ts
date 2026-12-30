@@ -41,6 +41,8 @@ export type Message = {
   reasoning?: ReasoningFields | null
   // A message() attachment row: the artifact the agent texted.
   attachment?: Attachment
+  // A main-thread row's engine turn (its event, or a wake's turn); absent on older rows and host notes.
+  turn?: string | null
 }
 export type Attachment = { artifact_id: string; name: string; mime: string; size: number }
 // One step of a turn's activity: a tool call, or a reasoning block. Its id is its row id, the same live and committed.

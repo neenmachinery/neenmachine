@@ -4,7 +4,8 @@ import { ResizeHandle } from './AppShell'
 import { Dialog } from './Dialog'
 import { lazyRoute, useLazyModule } from './intentPrefetch'
 import { SkeletonBody } from './Skeleton'
-import { Button, composing, focusLanding, Glyph, holdsFocus, Icon, IconButton, iconButtonStyle, Note } from './ui'
+import { composing, focusLanding, Glyph, holdsFocus, Icon, IconButton, iconButtonStyle } from './ui'
+import { OutageSurface, SurfaceAlert, useReadFailure } from './pages/agentOutage'
 
 // The agent pages stay out of the entry chunk. Once loaded (or prefetched on the dock button's intent), the dock
 // renders them at once, so a prefetched open keeps its first-frame composer focus.
@@ -33,6 +34,7 @@ function tabbable(root: HTMLElement) {
 
 function DockMain({ fieldRef, dockControls, opener, onLeave }: { fieldRef: RefObject<HTMLTextAreaElement | null>; dockControls: ReactNode; opener: () => HTMLElement | null; onLeave: () => void }) {
   const { module: pages, failed, retry } = useLazyModule(agentMain.load)
+  useReadFailure(!pages && failed && 'cannot load the agent. check the connection, then retry.', retry)
   // A late load moves focus to the composer, as the open would have, unless the reader has moved on.
   const late = useRef(!pages)
   useLayoutEffect(() => {
@@ -48,19 +50,19 @@ function DockMain({ fieldRef, dockControls, opener, onLeave }: { fieldRef: RefOb
       <span className="me-auto font-mono text-base font-normal">main agent</span>
       {dockControls}
     </header>
-    {failed ? <Note className="mx-gutter" role="alert">cannot load the agent. check the connection, then retry.{' '}
-      <Button onClick={retry}>retry</Button></Note>
-      : <SkeletonBody shape="chat" status="loading agent…" />}
+    <SurfaceAlert />
+    {!failed && <SkeletonBody shape="chat" status="loading agent…" />}
   </section>
 }
 
 export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close: () => void; returnFocus: () => HTMLElement | null }) {
   const panelRef = useRef<HTMLElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
-  const body = (closeControl: ReactNode) => <DockMain fieldRef={composer} opener={returnFocus} onLeave={close} dockControls={<>
+  // The dock is one surface: its problems, before and after the agent views load, are its one alert.
+  const body = (closeControl: ReactNode) => <OutageSurface><DockMain fieldRef={composer} opener={returnFocus} onLeave={close} dockControls={<>
     <Link data-primitive="" className={`${iconButtonStyle} icon-button button inline-flex min-h-target-pointer min-w-target-pointer items-center justify-center pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} data-ui="icon-button" aria-label="open agent page" title="open agent page" to="/agent" onClick={close}><Glyph name="open-page" /></Link>
     {closeControl}
-  </>} />
+  </>} /></OutageSurface>
   if (panel) {
     const dismiss = () => {
       close()

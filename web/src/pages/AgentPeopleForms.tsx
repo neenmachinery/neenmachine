@@ -4,6 +4,7 @@ import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useId, u
 import { Dialog } from '../Dialog'
 import { holdFocusForWrite } from '../formWrite'
 import { Button, Checkbox, composing, focusLanding, Input, NameField, Segmented } from '../ui'
+import { OutageSurface, Refused, SurfaceAlert, useReadFailure, useRefusal } from './agentOutage'
 import {
   type CommitmentDeleteResult,
   type CommitmentDirection,
@@ -178,6 +179,12 @@ function RecordConflictBanner({
   onUseCurrent?: () => void
   onRetryReload: () => void
 }) {
+  // A failed reload goes to the surface's alert with its retry; a refused save too. The banner keeps it as plain text.
+  useReadFailure(conflict?.reloadError && `this ${noun} changed, and reloading failed: ${conflict.reloadError}`, onRetryReload)
+  useRefusal(conflict && !conflict.reloadError && conflict.phase !== 'reloading' && (
+    conflict.phase === 'locked' ? `this ${noun} is now ${lockedStatus} and can no longer be edited.`
+      : conflict.phase === 'gone' ? `this ${noun} was deleted while you were editing.`
+      : conflict.reason === 'unknown' ? 'could not confirm your update.' : `this ${noun} changed since you opened it.`))
   if (!conflict) return null
   if (conflict.phase === 'reloading') {
     return <p role="status" className="m-0 border border-orange bg-canvas px-2.5 py-2 font-mono text-xs text-orange wrap-anywhere">
@@ -187,16 +194,15 @@ function RecordConflictBanner({
     </p>
   }
   if (conflict.reloadError) {
-    return <div ref={alertRef} tabIndex={-1} role="alert"
+    return <div ref={alertRef} tabIndex={-1}
       className="flex min-w-0 flex-wrap items-center justify-between gap-2 border border-danger bg-canvas px-2.5 py-2 font-mono text-xs text-danger outline-none focus:focus-indicator">
       <span className="min-w-0 flex-1 wrap-anywhere">
         this {noun} changed, and reloading failed: {conflict.reloadError} your draft is kept below.
       </span>
-      <Button className={peopleActionStyle} disabled={busy} onClick={onRetryReload}>retry reload</Button>
     </div>
   }
   if (conflict.phase === 'locked' && version !== undefined) {
-    return <div ref={alertRef} tabIndex={-1} role="alert"
+    return <div ref={alertRef} tabIndex={-1}
       className="grid min-w-0 gap-1 border border-orange bg-canvas px-2.5 py-2 font-mono text-xs text-orange outline-none focus:focus-indicator">
       <p className="m-0 wrap-anywhere">
         this {noun} is now {lockedStatus} (v{version}) and can no longer be edited. your draft is kept below for reference.
@@ -205,7 +211,7 @@ function RecordConflictBanner({
     </div>
   }
   if (conflict.phase === 'gone') {
-    return <div ref={alertRef} tabIndex={-1} role="alert"
+    return <div ref={alertRef} tabIndex={-1}
       className="grid min-w-0 gap-1 border border-orange bg-canvas px-2.5 py-2 font-mono text-xs text-orange outline-none focus:focus-indicator">
       <p className="m-0 wrap-anywhere">
         this {noun} was deleted while you were editing. your draft is kept below — {goneActionText}.
@@ -214,7 +220,7 @@ function RecordConflictBanner({
   }
   if (version === undefined) return null
   const delta = conflict.changes.length > 0 ? `: ${conflict.changes.join('; ')}` : ''
-  return <div ref={alertRef} tabIndex={-1} role="alert"
+  return <div ref={alertRef} tabIndex={-1}
     className="grid min-w-0 gap-2 border border-orange bg-canvas px-2.5 py-2 font-mono text-xs text-orange outline-none focus:focus-indicator">
     <p className="m-0 wrap-anywhere">
       {conflict.reason === 'unknown'
@@ -300,6 +306,8 @@ export function PersonForm({
   const [basePerson, setBasePerson] = useState<PersonRecord | undefined>(person)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const errorId = useId()
+  useRefusal(error)
   const [conflict, setConflict] = useState<RecordConflict | null>(null)
   const createCheck = useCreateCheck(readPerson)
 
@@ -503,10 +511,10 @@ export function PersonForm({
       </div>}
     </Field>
 
-    {error && <p role="alert" className="m-0 font-mono text-xs text-danger wrap-anywhere">{error}</p>}
+    {error && <p id={errorId} className="m-0 font-mono text-xs text-danger wrap-anywhere">{error}</p>}
 
     <div className="flex flex-wrap items-center gap-2 pt-1">
-      <Button type="submit" className={`primary ${peopleActionStyle}`} busy={busy} disabled={submitDisabled}>
+      <Button type="submit" className={`primary ${peopleActionStyle}`} busy={busy} disabled={submitDisabled} aria-describedby={error ? errorId : undefined}>
         {submitLabel}
       </Button>
       <Button className={`ghost ${peopleActionStyle}`} disabled={busy} onClick={onCancel}>cancel</Button>
@@ -539,6 +547,8 @@ export function CommitmentForm({
   const [baseCommitment, setBaseCommitment] = useState<CommitmentRecord | undefined>(commitment)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const errorId = useId()
+  useRefusal(error)
   const [conflict, setConflict] = useState<RecordConflict | null>(null)
   const createCheck = useCreateCheck(readCommitment)
 
@@ -760,10 +770,10 @@ export function CommitmentForm({
       onCheckedChange={(checked) => updateField('cancel', checked)}
       label="cancel this commitment (stops reminders; keeps row until deleted)" />}
 
-    {error && <p role="alert" className="m-0 font-mono text-xs text-danger wrap-anywhere">{error}</p>}
+    {error && <p id={errorId} className="m-0 font-mono text-xs text-danger wrap-anywhere">{error}</p>}
 
     <div className="flex flex-wrap items-center gap-2 pt-1">
-      {!locked && <Button type="submit" className={`primary ${peopleActionStyle}`} busy={busy} disabled={submitDisabled}>
+      {!locked && <Button type="submit" className={`primary ${peopleActionStyle}`} busy={busy} disabled={submitDisabled} aria-describedby={error ? errorId : undefined}>
         {submitLabel}
       </Button>}
       <Button className={`ghost ${peopleActionStyle}`} disabled={busy} onClick={onCancel}>{locked ? 'close' : 'cancel'}</Button>
@@ -790,6 +800,8 @@ export function SnoozeForm({
   const [base, setBase] = useState<CommitmentRecord>(commitment)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const errorId = useId()
+  useRefusal(error)
   const [conflict, setConflict] = useState<RecordConflict | null>(null)
 
   const formRef = useRef<HTMLFormElement>(null)
@@ -904,10 +916,10 @@ export function SnoozeForm({
         : `moves the review reminder${targetPreview ? ` to ${targetPreview}` : ''}.`}
     </p>
 
-    {error && <p role="alert" className="m-0 font-mono text-xs text-danger wrap-anywhere">{error}</p>}
+    {error && <p id={errorId} className="m-0 font-mono text-xs text-danger wrap-anywhere">{error}</p>}
 
     <div className="flex flex-wrap items-center gap-2">
-      {!terminal && <Button type="submit" className={`primary ${peopleActionStyle}`} busy={busy} disabled={submitDisabled}>
+      {!terminal && <Button type="submit" className={`primary ${peopleActionStyle}`} busy={busy} disabled={submitDisabled} aria-describedby={error ? errorId : undefined}>
         {busy ? 'snoozing…' : stale ? 'snooze again' : 'snooze'}
       </Button>}
       <Button className={`ghost ${peopleActionStyle}`} disabled={busy} onClick={onCancel}>{terminal ? 'close' : 'cancel'}</Button>
@@ -1022,9 +1034,12 @@ export function DeleteRetentionDialog({
         zeta saved memory is a separate store and is not deleted or merged automatically.
       </p>
     </div>}>
-    {(cancel, complete) => <>
-      {staleInfo && <p className="m-0 mb-2 font-mono text-xs text-orange wrap-anywhere" role="alert">{staleInfo}</p>}
-      {error && <p className="form-error m-0 text-xs text-danger empty:hidden" role="alert">{error}</p>}
+    {(cancel, complete) => <OutageSurface>
+      {/* A modal is its own surface: its refusals are announced inside it. */}
+      <SurfaceAlert className="sr-only" />
+      <Refused text={[staleInfo, error].filter(Boolean).join(' ')} />
+      {staleInfo && <p className="m-0 mb-2 font-mono text-xs text-orange wrap-anywhere">{staleInfo}</p>}
+      {error && <p className="form-error m-0 text-xs text-danger empty:hidden">{error}</p>}
       <div className="actions flex flex-wrap items-center gap-2">
         {cancel}
         <Button className={peopleActionStyle} disabled={busy}
@@ -1070,6 +1085,6 @@ export function DeleteRetentionDialog({
           {busy ? 'deleting…' : staleInfo ? 'delete again' : 'delete'}
         </Button>}
       </div>
-    </>}
+    </OutageSurface>}
   </Dialog>
 }

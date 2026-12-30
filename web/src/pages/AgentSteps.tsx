@@ -3,7 +3,8 @@
 // names its id.
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { CodeBlock } from '../Markdown'
-import { Button, Glyph, Icon } from '../ui'
+import { Glyph, Icon } from '../ui'
+import { useReadFailure } from './agentOutage'
 import { date } from '../Time'
 import type { Message, Reasoning, ReasoningDetail, Step as StepRow, StepDetail, Tool, ToolStatus } from './agentApi'
 import { disclosureId, type Disclosures } from './useTranscriptDisclosures'
@@ -136,14 +137,9 @@ function StepFacts({ tool, detail, outputs }: { tool: Tool; detail: StepDetail; 
   </>
 }
 
-function StepBody({ tool, detail, failed, retry }: {
-  tool: Tool; detail?: StepDetail; failed: boolean; retry: () => void
-}) {
-  if (failed) return <p className={`${label} flex flex-wrap items-center gap-x-2`}>could not load this step.<Button onClick={(event) => {
-    // The button goes away when the read starts again: keep focus in the step.
-    event.currentTarget.closest('details')?.querySelector('summary')?.focus()
-    retry()
-  }}>retry</Button></p>
+function StepBody({ tool, detail, failed }: { tool: Tool; detail?: StepDetail; failed: boolean }) {
+  // The surface's alert says so and holds the retry.
+  if (failed) return <p className={label}>this step did not load.</p>
   if (!detail) return <p className={label}>loading…</p>
   const shown = parts(detail)
   const name = toolLabel(tool.name)
@@ -156,8 +152,9 @@ function StepBody({ tool, detail, failed, retry }: {
   </div>
 }
 
-// A cached read: `read` runs once per key while it is given (the row is open), and again on retry after a failure.
-function useLoaded<T>(cache: Map<string, T>, key: string, id: string, read?: Read<T>) {
+// A cached read: `read` runs once per key while it is given (the row is open), and again on retry after a failure. A
+// failure goes to the surface's alert (`what`), whose retry reads this key again.
+function useLoaded<T>(cache: Map<string, T>, key: string, id: string, what: string, read?: Read<T>) {
   const [, setLoaded] = useState(0)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -171,7 +168,9 @@ function useLoaded<T>(cache: Map<string, T>, key: string, id: string, read?: Rea
     }, () => { if (!ctrl.signal.aborted) setFailed(true) })
     return () => ctrl.abort()
   }, [key, attempt, read, cache, id])
-  return { value: cache.get(key), failed, retry: () => setAttempt((n) => n + 1) }
+  const shownFailed = failed && !!read && !cache.has(key)
+  useReadFailure(shownFailed && what, () => setAttempt((n) => n + 1))
+  return { value: cache.get(key), failed: shownFailed }
 }
 
 const cut = (text: string, max = 80) => text.length > max ? `${text.slice(0, max)}…` : text
@@ -223,7 +222,7 @@ function StepSummary({ tool, open = false, children }: { tool: Tool; open?: bool
 function Step({ tool, read, cache, disclosures }: { tool: Tool; read?: Readers; cache: DetailCache; disclosures: Disclosures }) {
   const id = disclosureId.step(tool.call_id)
   const open = disclosures.isOpen(id)
-  const loaded = useLoaded(cache.steps, `${tool.call_id}:${tool.status}`, tool.call_id, open && tool.detail ? read?.step : undefined)
+  const loaded = useLoaded(cache.steps, `${tool.call_id}:${tool.status}`, tool.call_id, 'cannot load step details.', open && tool.detail ? read?.step : undefined)
   // When a running step ends, its running detail stays on screen until the final one arrives.
   const detail = loaded.value ?? cache.steps.get(`${tool.call_id}:running`)
   if (!read || !tool.detail) return <li className="agent-step relative box-border flex min-h-target-pointer items-start gap-[6px] px-[4px] py-[11px] pointer-coarse:min-h-target-coarse pointer-coarse:py-[13px]">
@@ -231,7 +230,7 @@ function Step({ tool, read, cache, disclosures }: { tool: Tool; read?: Readers; 
   </li>
   return <li className="agent-step min-w-0"><details className="min-w-0" open={open} onToggle={(event) => disclosures.setOpen(id, event.currentTarget.open)}>
     <summary className={summaryStyle} data-disclosure={id}><StepSummary tool={tool} open={open}><Glyph name="chevron" /></StepSummary></summary>
-    {open && <div className="min-w-0 px-[4px] pt-[6px] pb-3"><StepBody tool={tool} detail={detail} failed={loaded.failed} retry={loaded.retry} /></div>}
+    {open && <div className="min-w-0 px-[4px] pt-[6px] pb-3"><StepBody tool={tool} detail={detail} failed={loaded.failed} /></div>}
   </details></li>
 }
 
@@ -243,7 +242,7 @@ const reasoningBodyStyle = 'm-0 whitespace-pre-wrap wrap-anywhere text-xs text-m
 // When a live block commits, its text stays until the read answers, so the region keeps its node and focus.
 function ReasoningBody({ reasoning, read, cache }: { reasoning: Reasoning; read?: Readers; cache: DetailCache }) {
   const needsRead = !reasoning.live && reasoning.clipped && !!read?.reasoning
-  const loaded = useLoaded(cache.reasoning, reasoning.id, reasoning.id, needsRead ? read?.reasoning : undefined)
+  const loaded = useLoaded(cache.reasoning, reasoning.id, reasoning.id, 'cannot load the reasoning.', needsRead ? read?.reasoning : undefined)
   if (reasoning.live) cache.shown.set(reasoning.id, reasoning.text.trim())
   else if (loaded.value) cache.shown.delete(reasoning.id)
   const text = reasoning.live ? reasoning.text.trim()
@@ -253,10 +252,7 @@ function ReasoningBody({ reasoning, read, cache }: { reasoning: Reasoning; read?
   const last = useRef({ text, generation: 0 })
   if (text != null && last.current.text != null && !text.startsWith(last.current.text)) last.current.generation += 1
   if (text != null) last.current.text = text
-  if (loaded.failed && text == null) return <p className={`${label} flex flex-wrap items-center gap-x-2`}>could not load the reasoning.<Button onClick={(event) => {
-    event.currentTarget.closest('details')?.querySelector('summary')?.focus()
-    loaded.retry()
-  }}>retry</Button></p>
+  if (loaded.failed && text == null) return <p className={label}>the reasoning did not load.</p>
   if (text == null) return <p className={label}>loading…</p>
   // Plain text, never Markdown: the model's text must not become links or markup.
   return <div key={last.current.generation} className={reasoningBodyStyle} tabIndex={0} role="region" aria-label="reasoning" data-disclosure={disclosureId.code(reasoning.id, 'text')}>{text}</div>
