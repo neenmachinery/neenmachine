@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   abortUpload,
   completeUpload,
@@ -11,8 +11,10 @@ import {
 
 // The tab keeps only the File, its UUID, the session id, and the committed position.
 // Files go one at a time; a lost reply is settled by reading the authoritative session.
+// A canceled entry stays (as `canceling`) until its create and abort have settled, so
+// a create that commits after Cancel is found by its UUID and aborted, never orphaned.
 
-type UploadPhase = 'waiting' | 'uploading' | 'finishing' | 'blocked' | 'failed'
+type UploadPhase = 'waiting' | 'uploading' | 'finishing' | 'blocked' | 'failed' | 'canceling'
 
 export type UploadItem = {
   key: string
@@ -25,24 +27,41 @@ export type UploadItem = {
   settling: boolean
 }
 
+// none: never sent; pending: in flight; unknown: sent, reply lost; refused: the server
+// said no (nothing admitted); admitted: `sessionId` is known.
+type CreateState = 'none' | 'pending' | 'unknown' | 'refused' | 'admitted'
+
 type Entry = Omit<UploadItem, 'settling'> & {
   file: File
   clientId: string
   sessionId: string | null
+  create: CreateState
   controller: AbortController | null
   canceled: boolean
   running: boolean
   createDeadline: number
 }
 
+export type UploadApi = {
+  createUpload: typeof createUpload
+  readUpload: typeof readUpload
+  completeUpload: typeof completeUpload
+  abortUpload: typeof abortUpload
+  sendChunk: typeof sendChunk
+}
+
+type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>
+
 const MAX_CHUNK = 8 * 1024 * 1024
 const MIN_CHUNK = 1024 * 1024
 const CREATE_RETRY_MS = 10 * 60 * 1000
+const CANCEL_RETRY_MS = 2000
 
-const wait = (ms: number, signal: AbortSignal) =>
+const realSleep: Sleep = (ms, signal) =>
   new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) { reject(new DOMException('aborted', 'AbortError')); return }
     const timer = setTimeout(resolve, ms)
-    signal.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('aborted', 'AbortError')) }, { once: true })
+    signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('aborted', 'AbortError')) }, { once: true })
   })
 
 const ERRORS: Record<string, string> = {
@@ -59,55 +78,52 @@ const ERRORS: Record<string, string> = {
 
 const message = (code: string) => ERRORS[code] ?? 'Upload failed'
 
-export function useUploadQueue(onComplete: (candidateId: string | null) => void) {
-  const entries = useRef<Entry[]>([])
-  const running = useRef(false)
-  const [items, setItems] = useState<UploadItem[]>([])
-  const complete = useRef(onComplete)
-  complete.current = onComplete
+export function createUploadQueue(
+  onComplete: (candidateId: string | null) => void,
+  { api = { createUpload, readUpload, completeUpload, abortUpload, sendChunk }, sleep = realSleep }: { api?: UploadApi; sleep?: Sleep } = {},
+) {
+  let entries: Entry[] = []
+  let snapshot: UploadItem[] = []
+  let pumping = false
+  const listeners = new Set<() => void>()
 
-  const publish = useCallback(() => {
-    setItems(entries.current.map(({ key, name, size, committed, inflight, phase, error, running }) => ({ key, name, size, committed, inflight, phase, error, settling: running })))
-  }, [])
+  const publish = () => {
+    snapshot = entries.map(({ key, name, size, committed, inflight, phase, error, running }) => ({ key, name, size, committed, inflight, phase, error, settling: running }))
+    for (const listener of listeners) listener()
+  }
+  const update = (entry: Entry, patch: Partial<Entry>) => { Object.assign(entry, patch); publish() }
+  const drop = (entry: Entry) => { entries = entries.filter((e) => e !== entry); publish() }
 
-  const update = useCallback((entry: Entry, patch: Partial<Entry>) => {
-    Object.assign(entry, patch)
-    publish()
-  }, [publish])
-
-  const drop = useCallback((entry: Entry) => {
-    entries.current = entries.current.filter((e) => e !== entry)
-    publish()
-  }, [publish])
-
-  const transfer = useCallback(async (entry: Entry) => {
-    const controller = new AbortController()
-    entry.controller = controller
-    const { signal } = controller
-    update(entry, { phase: 'uploading', error: null })
-    // Admit: retry the same UUID only inside the create window, before any chunk is sent.
+  // Admit: the same UUID is the only retry, inside the create window, before any chunk.
+  const admit = async (entry: Entry, signal: AbortSignal) => {
     while (!entry.sessionId) {
+      entry.create = 'pending'
       try {
-        const session = await createUpload(entry.clientId, entry.file)
-        update(entry, { sessionId: session.id, committed: session.offset ?? 0 })
+        const session = await api.createUpload(entry.clientId, entry.file)
+        update(entry, { sessionId: session.id, committed: session.offset ?? 0, create: 'admitted' })
       } catch (err) {
-        if (err instanceof UploadHttpError && err.code === 'upload_busy') {
+        if (err instanceof UploadHttpError) {
+          entry.create = 'refused'
+          if (err.code !== 'upload_busy') throw err
+          // Another upload (maybe another tab) holds the one slot until it ends or expires.
           update(entry, { phase: 'waiting' })
-          await wait((err.retryAfter ?? 5) * 1000, signal)
+          await sleep((err.retryAfter ?? 5) * 1000, signal)
           update(entry, { phase: 'uploading' })
           continue
         }
-        if (err instanceof UploadHttpError) throw err
+        entry.create = 'unknown'
         if (Date.now() > entry.createDeadline) throw new UploadHttpError(0, 'upload_not_found', '', null, null)
-        await wait(2000, signal)
+        await sleep(2000, signal)
       }
     }
-    const id = entry.sessionId
+  }
+
+  const send = async (entry: Entry, id: string, signal: AbortSignal) => {
     let chunk = MAX_CHUNK
     while (entry.committed < entry.size) {
       const end = Math.min(entry.size, entry.committed + chunk)
       try {
-        const session = await sendChunk(id, entry.file.slice(entry.committed, end), entry.committed, {
+        const session = await api.sendChunk(id, entry.file.slice(entry.committed, end), entry.committed, {
           signal,
           onProgress: (sent) => update(entry, { inflight: sent }),
         })
@@ -119,54 +135,99 @@ export function useUploadQueue(onComplete: (candidateId: string | null) => void)
           if (err.code === 'offset_mismatch' && err.offset !== null) { update(entry, { committed: err.offset }); continue }
           if (err.code === 'upload_busy' || err.status === 503 || err.status === 408 || err.code === 'client_disconnected') {
             if (err.status === 408) chunk = Math.max(MIN_CHUNK, chunk / 2)
-            await wait((err.retryAfter ?? 2) * 1000, signal)
+            await sleep((err.retryAfter ?? 2) * 1000, signal)
             continue
           }
           throw err
         }
         // Lost reply or network drop: read the authoritative offset, then send only what is missing.
         if ((err as Error).message === 'timeout') chunk = Math.max(MIN_CHUNK, chunk / 2)
-        await wait(2000, signal)
+        await sleep(2000, signal)
         try {
-          const session = await readUpload(id)
+          const session = await api.readUpload(id)
           update(entry, { committed: session.offset ?? entry.committed })
         } catch (readErr) {
           if (readErr instanceof UploadHttpError && readErr.status === 404) throw readErr
         }
       }
     }
+  }
+
+  const finish = async (entry: Entry, id: string, signal: AbortSignal) => {
     update(entry, { phase: 'finishing' })
     for (;;) {
       let session: UploadSession
       try {
-        session = await completeUpload(id)
+        session = await api.completeUpload(id)
       } catch (err) {
         if (err instanceof UploadHttpError && err.status !== 503 && err.code !== 'upload_busy') throw err
-        await wait(2000, signal)
+        await sleep(2000, signal)
         continue
       }
       if (session.state === 'complete') return session.candidate_id
       if (session.issue === 'space_reserve' || session.issue === 'name_conflict' || session.issue === 'integrity') {
         update(entry, { phase: 'blocked', error: message(session.issue) })
       }
-      await wait(3000, signal)
+      await sleep(3000, signal)
     }
-  }, [update])
+  }
 
-  const pump = useCallback(async () => {
-    if (running.current) return
-    running.current = true
+  const transfer = async (entry: Entry) => {
+    const controller = new AbortController()
+    entry.controller = controller
+    const { signal } = controller
+    update(entry, { phase: 'uploading', error: null })
+    await admit(entry, signal)
+    if (signal.aborted) throw new DOMException('aborted', 'AbortError')
+    const id = entry.sessionId as string
+    await send(entry, id, signal)
+    return finish(entry, id, signal)
+  }
+
+  // Cancel settles server state before the row goes: learn a lost create by its UUID,
+  // then abort the session. The row stays visible as `canceling` until then.
+  const settleCancel = async (entry: Entry) => {
+    for (;;) {
+      if (!entry.sessionId && entry.create === 'unknown') {
+        try {
+          const session = await api.createUpload(entry.clientId, entry.file)
+          update(entry, { sessionId: session.id, create: 'admitted' })
+        } catch (err) {
+          if (err instanceof UploadHttpError) { entry.create = 'refused'; break }
+          await sleep(CANCEL_RETRY_MS)
+          continue
+        }
+      }
+      if (!entry.sessionId) break
+      try {
+        await api.abortUpload(entry.sessionId)
+        break
+      } catch (err) {
+        if (err instanceof UploadHttpError && err.code === 'already_complete') { onComplete(null); break }
+        await sleep(CANCEL_RETRY_MS)
+      }
+    }
+    drop(entry)
+  }
+
+  const pump = async () => {
+    if (pumping) return
+    pumping = true
     try {
       for (;;) {
-        const next = entries.current.find((e) => !e.canceled && e.phase === 'waiting' && !e.controller)
+        const next = entries.find((e) => !e.canceled && e.phase === 'waiting' && !e.controller)
         if (!next) break
         next.running = true
         try {
           const candidateId = await transfer(next)
           drop(next)
-          complete.current(candidateId)
+          onComplete(candidateId)
         } catch (err) {
-          if (next.canceled) continue
+          if (next.canceled) {
+            next.running = false
+            await settleCancel(next)
+            continue
+          }
           const code = err instanceof UploadHttpError ? err.code : 'request_error'
           update(next, { phase: code === 'space_reserve' ? 'blocked' : 'failed', error: message(code) })
         } finally {
@@ -175,55 +236,60 @@ export function useUploadQueue(onComplete: (candidateId: string | null) => void)
         }
       }
     } finally {
-      running.current = false
+      pumping = false
     }
-  }, [drop, publish, transfer, update])
+  }
 
-  const add = useCallback((files: Iterable<File>) => {
-    for (const file of files) {
-      entries.current.push({
-        key: crypto.randomUUID(), name: file.name, size: file.size, committed: 0, inflight: 0,
-        phase: 'waiting', error: null, file, clientId: crypto.randomUUID(), sessionId: null,
-        controller: null, canceled: false, running: false, createDeadline: Date.now() + CREATE_RETRY_MS,
-      })
-    }
-    publish()
-    void pump()
-  }, [publish, pump])
-
-  const retry = useCallback((key: string) => {
-    const entry = entries.current.find((e) => e.key === key)
-    // A transfer still settling its finalize keeps retrying by itself.
-    if (!entry || entry.running) return
-    if (entry.error === ERRORS.upload_not_found) {
-      Object.assign(entry, { sessionId: null, committed: 0, clientId: crypto.randomUUID(), createDeadline: Date.now() + CREATE_RETRY_MS })
-    }
-    update(entry, { phase: 'waiting', error: null, controller: null })
-    void pump()
-  }, [pump, update])
-
-  const cancel = useCallback(async (key: string) => {
-    const entry = entries.current.find((e) => e.key === key)
-    if (!entry) return
-    entry.canceled = true
-    entry.controller?.abort()
-    drop(entry)
-    if (entry.sessionId) {
-      // Cancel the active request first, then ask the server to verify and remove the partial.
-      for (let attempt = 0; attempt < 5; attempt++) {
-        try {
-          await abortUpload(entry.sessionId)
-          break
-        } catch (err) {
-          if (err instanceof UploadHttpError && err.code === 'already_complete') { complete.current(null); break }
-          await new Promise((resolve) => setTimeout(resolve, 1000))
-        }
+  return {
+    get: () => snapshot,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    add(files: Iterable<File>) {
+      for (const file of files) {
+        entries.push({
+          key: crypto.randomUUID(), name: file.name, size: file.size, committed: 0, inflight: 0,
+          phase: 'waiting', error: null, file, clientId: crypto.randomUUID(), sessionId: null, create: 'none',
+          controller: null, canceled: false, running: false, createDeadline: Date.now() + CREATE_RETRY_MS,
+        })
       }
-    }
-    void pump()
-  }, [drop, pump])
+      publish()
+      void pump()
+    },
+    retry(key: string) {
+      const entry = entries.find((e) => e.key === key)
+      // A transfer still settling its finalize keeps retrying by itself.
+      if (!entry || entry.running || entry.canceled) return
+      if (entry.error === ERRORS.upload_not_found) {
+        Object.assign(entry, { sessionId: null, create: 'none', committed: 0, clientId: crypto.randomUUID(), createDeadline: Date.now() + CREATE_RETRY_MS })
+      }
+      update(entry, { phase: 'waiting', error: null, controller: null })
+      void pump()
+    },
+    cancel(key: string) {
+      const entry = entries.find((e) => e.key === key)
+      if (!entry || entry.canceled) return
+      // Cancel the active request first; the transfer then settles the server side.
+      update(entry, { canceled: true, phase: 'canceling', error: null, inflight: 0 })
+      entry.controller?.abort()
+      if (!entry.running) void settleCancel(entry)
+      void pump()
+    },
+    stop() {
+      for (const entry of entries) entry.controller?.abort()
+    },
+  }
+}
 
-  useEffect(() => () => { for (const entry of entries.current) entry.controller?.abort() }, [])
+export type UploadQueue = ReturnType<typeof createUploadQueue>
+
+export function useUploadQueue(onComplete: (candidateId: string | null) => void) {
+  const complete = useRef(onComplete)
+  complete.current = onComplete
+  const [queue] = useState(() => createUploadQueue((id) => complete.current(id)))
+  const items = useSyncExternalStore(queue.subscribe, queue.get)
+  useEffect(() => () => queue.stop(), [queue])
 
   // Leaving the tab drops the File; ask before losing an unfinished transfer.
   const active = items.some((item) => item.phase !== 'failed' && item.phase !== 'blocked')
@@ -234,5 +300,5 @@ export function useUploadQueue(onComplete: (candidateId: string | null) => void)
     return () => window.removeEventListener('beforeunload', guard)
   }, [active])
 
-  return { items, add, cancel, retry }
+  return { items, add: queue.add, cancel: queue.cancel, retry: queue.retry }
 }

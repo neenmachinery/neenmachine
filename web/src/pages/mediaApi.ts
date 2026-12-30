@@ -406,18 +406,51 @@ async function getJson(url: string, signal?: AbortSignal): Promise<unknown> {
 }
 
 export async function fetchLibrary(
-  { reviewAfter, libraryAfter }: { reviewAfter?: string | null; libraryAfter?: string | null } = {},
+  { reviewAfter, libraryAfter, limit }: { reviewAfter?: string | null; libraryAfter?: string | null; limit?: number } = {},
   signal?: AbortSignal,
 ): Promise<LibraryPage> {
   const params = new URLSearchParams()
   if (reviewAfter) params.set('review_after', reviewAfter)
   if (libraryAfter) params.set('library_after', libraryAfter)
+  if (limit !== undefined) params.set('limit', String(limit))
   const query = params.toString()
   const body = await getJson(`/media/api/library${query ? `?${query}` : ''}`, signal)
   if (!isObject(body) || !isObject(body.review) || !isObject(body.library)) {
     throw new Error('Unexpected library response from media service.')
   }
   return body as LibraryPage
+}
+
+export type LibrarySectionKey = 'review' | 'library'
+export const LIBRARY_PAGE = 30
+const MAX_LIBRARY_LIMIT = 100
+
+export type LibraryWindow = { size: number; items: LibraryRow[]; next_after: string | null; jellyfin_home_url: string | null }
+
+// The query for one section's window; `size` is read when each fetch starts.
+export function libraryWindowQuery(section: LibrarySectionKey, size: { current: number }) {
+  return {
+    queryKey: ['media', 'library', section] as const,
+    queryFn: ({ signal }: { signal?: AbortSignal }) => fetchLibraryWindow(section, size.current, signal),
+  }
+}
+
+// One section's loaded window, read again from its first row on every refresh: the
+// newest `size` rows by keyset, so a poll updates every loaded row without collapsing
+// the window to page one, and a cursor is only ever used inside the read that made it.
+export async function fetchLibraryWindow(section: LibrarySectionKey, size: number, signal?: AbortSignal): Promise<LibraryWindow> {
+  const items: LibraryRow[] = []
+  const seen = new Set<string>()
+  let after: string | null = null
+  let home: string | null = null
+  for (;;) {
+    const limit = Math.min(MAX_LIBRARY_LIMIT, size - items.length)
+    const page = await fetchLibrary(section === 'review' ? { reviewAfter: after, limit } : { libraryAfter: after, limit }, signal)
+    home = page.jellyfin_home_url
+    for (const row of page[section].items) if (!seen.has(row.id)) { seen.add(row.id); items.push(row) }
+    after = page[section].next_after
+    if (!after || items.length >= size) return { size, items, next_after: after, jellyfin_home_url: home }
+  }
 }
 
 const ISSUE_LABELS: Record<string, string> = {
