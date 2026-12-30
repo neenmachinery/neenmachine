@@ -18,7 +18,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from nm_core.agent import ACCOUNT_PROVIDERS, zeta_environment
+from nm_core.agent import (
+    ACCOUNT_PROVIDERS,
+    github_credential_present,
+    zeta_environment,
+)
 from nm_core.config import data_dir
 from nm_core.db import DatabaseBusy
 from nm_core.storage_encryption import provisioned_personal_capture_state
@@ -98,6 +102,17 @@ def _personal_capture_status() -> dict[str, object]:
     if state in ("disabled", "absent"):
         return {"automatic": False, "state": "disabled"}
     return {"automatic": None, "state": "unknown"}
+
+
+def _code_flow_status(engine_ready: bool) -> dict[str, str]:
+    """The approved code proposal gate (`code_flow.gate_open`), part by part.
+    The token's presence only: never its value or identity."""
+    token = github_credential_present(data_dir())
+    return {
+        "engine": "ready" if engine_ready else "unavailable",
+        "github_token": "present" if token else "missing",
+        "state": "ready" if engine_ready and token else "unavailable",
+    }
 
 
 def _runner_status(block):
@@ -471,6 +486,9 @@ class MainThreadService:
             "zeta_revision": self.revision,
             "channels": {"imessage": self.imessage.status()},
             "personal_capture": await asyncio.to_thread(_personal_capture_status),
+            "code_flow": await asyncio.to_thread(
+                _code_flow_status, self.runner.code_flow_ready
+            ),
             "resident": {
                 "controllers": int(connected) + int(second),
                 "controller_limit": 2,

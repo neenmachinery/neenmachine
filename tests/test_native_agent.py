@@ -352,7 +352,23 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         "ZETA_HOME": "/scratch/data/agent/zeta",
         "ZETA_ACCOUNT_HOME": "/scratch/data/agent/accounts",
         "HOME": "/scratch/data/agent/home",
-        "PATH": f"/opt/homebrew/bin:{Path.home() / '.bun' / 'bin'}:/usr/bin:/bin",
+        "PATH": (
+            "/scratch/data/agent/github/bin:/opt/homebrew/bin:"
+            f"{Path.home() / '.bun' / 'bin'}:/usr/bin:/bin"
+        ),
+        # Hosted git and gh: no system config, only the token helper, and gh's
+        # own config; never a token value (NM-300).
+        "GH_CONFIG_DIR": "/scratch/data/agent/github/gh",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/scratch/data/agent/github/gitconfig",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_COUNT": "3",
+        "GIT_CONFIG_KEY_0": "credential.helper",
+        "GIT_CONFIG_VALUE_0": "",
+        "GIT_CONFIG_KEY_1": "credential.helper",
+        "GIT_CONFIG_VALUE_1": "!/scratch/data/agent/github/bin/git-credential-nm",
+        "GIT_CONFIG_KEY_2": "credential.useHttpPath",
+        "GIT_CONFIG_VALUE_2": "true",
     }
 
     def render(provider):

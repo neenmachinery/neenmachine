@@ -32,7 +32,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from nm_core.agent import github_credential_present
+from nm_core.agent import CODE_REPO, github_credential_present
 from nm_core.config import data_dir
 from nm_core.db import DatabaseBusy, connect, transaction
 from nm_core.github import GitHub, GitHubError
@@ -43,7 +43,6 @@ from .improvements import ImprovementError
 
 _LOG = logging.getLogger("nm_core.agent.code_flow")
 
-CODE_REPO = "neenmachinery/neenmachine"
 _REPO_OWNER = CODE_REPO.split("/")[0]
 BASE_REF = "origin/main"
 WORKER_AGENT = "nm-code-worker"

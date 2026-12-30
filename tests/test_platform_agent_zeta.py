@@ -469,9 +469,10 @@ def test_agent_login_uses_pinned_executable_and_private_environment(
     assert not (data / "agent/accounts").exists()
     manifest.write_bytes(b'{"writer_epoch":26}\n')
     assert agent_zeta.login(tmp_path, data, provider, account) == 7
-    env = {
+    # The exact hosted environment is pinned in test_native_agent.
+    env = agent_zeta.zeta_environment(data)
+    assert {k: env[k] for k in ("HOME", "ZETA_HOME", "ZETA_ACCOUNT_HOME")} == {
         "HOME": str(data / "agent/home"),
-        "PATH": f"/opt/homebrew/bin:{Path.home() / '.bun' / 'bin'}:/usr/bin:/bin",
         "ZETA_HOME": str(data / "agent/zeta"),
         "ZETA_ACCOUNT_HOME": str(data / "agent/accounts"),
     }
@@ -503,9 +504,10 @@ def test_agent_relay_enroll_reads_token_in_zeta_at_the_gateway_origin(
     monkeypatch.setattr(agent_zeta.subprocess, "run", run)
     gateway = "https://machine.example.ts.net"
     assert agent_zeta.relay_enroll(tmp_path, data, "nm-agent", gateway) == 0
-    env = {
+    # The exact hosted environment is pinned in test_native_agent.
+    env = agent_zeta.zeta_environment(data)
+    assert {k: env[k] for k in ("HOME", "ZETA_HOME", "ZETA_ACCOUNT_HOME")} == {
         "HOME": str(data / "agent/home"),
-        "PATH": f"/opt/homebrew/bin:{Path.home() / '.bun' / 'bin'}:/usr/bin:/bin",
         "ZETA_HOME": str(data / "agent/zeta"),
         "ZETA_ACCOUNT_HOME": str(data / "agent/accounts"),
     }
