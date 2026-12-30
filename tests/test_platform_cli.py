@@ -543,9 +543,6 @@ def test_only_the_deploy_checkout_changes_live_state(
         cli.agent_zeta, "mcp_secret", lambda _data, name, _value: live.append(name)
     )
     monkeypatch.setattr(
-        cli.agent_zeta, "github_token", lambda _data, _value: live.append("github")
-    )
-    monkeypatch.setattr(
         cli.documents_key,
         "run_command",
         lambda action, _data: live.append(("documents-key", action)) or 0,
