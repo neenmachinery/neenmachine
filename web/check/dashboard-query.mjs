@@ -38,7 +38,7 @@ try {
     try {
       for (const width of [390, 1440]) for (const colorScheme of ['light', 'dark']) {
         await check(browser, { viewport: { width, height: 844 }, colorScheme })
-        console.log(`PASS ${engine.name()} ${width} ${colorScheme}: shared cache, delayed success, errors/offline, focus/visibility, navigation abort`)
+        console.log(`PASS ${engine.name()} ${width} ${colorScheme}: shared cache, delayed success, errors/offline, focus/visibility, navigation abort, service deep link`)
       }
     } finally {
       await browser.close()
@@ -78,14 +78,14 @@ async function check(browser, options) {
     return page
   }
   const row = (page, version) => page.locator('.row-title').getByText(`${version} service`, { exact: true })
-  const refresh = (page) => page.getByRole('button', { name: 'refresh', exact: true })
-  const retry = (page) => page.getByRole('button', { name: 'retry', exact: true })
+  const refresh = (page) => page.getByRole('button', { name: 'Refresh', exact: true })
+  const retry = (page) => page.getByRole('button', { name: 'Retry', exact: true })
   const alert = (page) => page.getByRole('alert').filter({ hasText: 'showing the last check' })
   const refreshPending = async (page) => {
     held = undefined
     holdNext = true
     await Promise.all([once(requests, 'held', { signal: AbortSignal.timeout(5000) }), refresh(page).click()])
-    await page.getByRole('button', { name: 'checking…', exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Checking…', exact: true }).waitFor()
   }
   const go = async (page, name) => {
     const menu = page.getByRole('button', { name: 'open menu' })
@@ -96,20 +96,16 @@ async function check(browser, options) {
   try {
     const a = await open()
     assert.equal(hits, 1, 'home and the shell must share the initial request')
-    const shellRevision = (version) => a.locator('.sidebar .revision').getByText(version, { exact: true })
-    if (options.viewport.width === 1440) await shellRevision('first').waitFor()
+    assert.equal(await a.locator('.sidebar').getByText('deployed').count(), 0, 'the shell shows no revision')
+    assert.equal(await row(a, 'first').locator('xpath=ancestor::a').getAttribute('href'), '/pages', 'a row opens its service')
     const b = await open()
     assert.equal(hits, 2, 'each tab starts with its own cache')
-    await row(a, 'first').click()
-    await a.waitForURL('**/?id=first+service')
 
     revision = 'second'
     await a.clock.setFixedTime(now + 14_999)
     await a.evaluate(() => window.dispatchEvent(new Event('focus')))
     await refresh(a).waitFor()
-    assert.equal(hits, 2, 'URL selection and focus before 15 s must not fetch')
-    await a.getByRole('button', { name: 'close preview' }).click()
-
+    assert.equal(hits, 2, 'focus before 15 s must not fetch')
 
     await a.clock.setFixedTime(now + 15_001)
     await a.evaluate(() => window.dispatchEvent(new Event('focus')))
@@ -126,7 +122,9 @@ async function check(browser, options) {
     assert.ok(await row(a, 'second').isVisible(), 'a delayed refresh keeps stale rows visible')
     json(held, snapshot())
     await row(a, 'third').waitFor()
-    if (options.viewport.width === 1440) await shellRevision('third').waitFor()
+    await a.locator('main details > summary').click()
+    await a.locator('main details').getByText('third', { exact: true }).waitFor()
+    await a.locator('main details > summary').click()
     await refresh(a).waitFor()
     assert.equal(await alert(a).count(), 0, 'the successful refresh must not report an error')
 
@@ -159,6 +157,25 @@ async function check(browser, options) {
     await row(a, 'fourth').waitFor()
     await refresh(a).waitFor()
     assert.equal(await alert(a).count(), 0, 'cancellation must not surface as a cache error')
+
+    // `/?id=<service>` opens details and lands on that service; plain `/` and an unknown id keep details closed.
+    const details = (page) => page.locator('main details').evaluate((node) => node.open)
+    const landed = (page, name) => page.waitForFunction((name) => {
+      const section = document.activeElement
+      const box = section?.getBoundingClientRect()
+      return section?.matches('main details[open] section') && section.querySelector('h3')?.textContent === name &&
+        box.top >= 0 && box.top < innerHeight
+    }, name)
+    assert.equal(await details(a), false, 'plain / keeps details closed')
+    await a.goto(`${base}/?id=${encodeURIComponent('fourth service')}`)
+    await landed(a, 'fourth service')
+    await row(a, 'fourth').click()
+    await a.getByRole('heading', { name: 'pages' }).waitFor()
+    await a.goBack()
+    await landed(a, 'fourth service')
+    await a.goto(`${base}/?id=missing`)
+    await row(a, 'fourth').waitFor()
+    assert.equal(await details(a), false, 'an unknown id behaves like /')
   } finally {
     held?.destroy()
     await context.close()

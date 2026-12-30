@@ -22,8 +22,13 @@ def refresh_catalog() -> None:
     states = asyncio.run_coroutine_threadsafe(gateway.refresh(), gateway.loop).result(
         REFRESH_TIMEOUT
     )
+    # Definition names only: an expanded name holds an account slug.
     failed = sorted(
-        f"{name}={code}" for name, code in states.items() if code != "ready"
+        {
+            f"{name.split('_', 1)[0]}={code}"
+            for name, code in states.items()
+            if code != "ready"
+        }
     )
     if failed:
         raise SafeError(f"catalog kept last good tools for {', '.join(failed)}")

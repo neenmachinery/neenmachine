@@ -35,14 +35,24 @@ def describe(servers: dict) -> str:
     return f"servers {ready} ready, {len(servers) - ready} not ready"
 
 
+def _count(state: dict, key: str) -> int:
+    return state[key] if type(state.get(key)) is int else 0
+
+
 def checks(servers: dict) -> list[tuple[str, bool, str]]:
-    """(server, good, text) per server: definition valid and last catalog state."""
+    """(server, good, text) per server definition: valid, last catalog state, and
+    the credential source (`broker`, `env`, or `none`) with its account count."""
     result = []
     for name, state in sorted(servers.items()):
         code = str(state.get("state"))[:40]
-        tools = state.get("tools") if type(state.get("tools")) is int else 0
         if code == "invalid":
             result.append((name, False, "invalid server.toml"))
-        else:
-            result.append((name, code == "ready", f"catalog {code}, {tools} tools"))
+            continue
+        source = state.get("credential")
+        source = source if source in ("broker", "env", "none") else "unknown"
+        if source == "broker":
+            accounts = _count(state, "accounts")
+            source += f" ({accounts} account{'' if accounts == 1 else 's'})"
+        text = f"catalog {code}, {_count(state, 'tools')} tools, credential {source}"
+        result.append((name, code == "ready", text))
     return result
