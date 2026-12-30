@@ -170,6 +170,7 @@ INGEST_KINDS = {
     "relay": ("message_received",),
     "webhook": ("webhook_received",),
     "documents": ("document_failed", "expiry_due", "tax_packet_due"),
+    "mcp": ("key_refused", "credential_failed"),
 }
 
 

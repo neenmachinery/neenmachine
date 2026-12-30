@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import jobs, servers
 from .gateway import Gateway
-from .store import ALL, Store, StoreError
+from .store import ALL, KeyRefused, Store, StoreError
 
 manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 API = f"{manifest.route}/api"
@@ -104,11 +104,16 @@ async def _payload[T: Payload](request: Request, model: type[T]) -> T:
 
 
 async def _client(store: Store, request: Request) -> dict:
-    """The caller's live client and grants; 401 for a missing or bad key."""
+    """The caller's live client and grants; 401 for a missing or bad key. A revoked
+    key, or one no client has, also posts one activity signal."""
     key = _key(request)
     if key is None:
         raise StoreError(401, "unauthorized")
-    return await asyncio.to_thread(store.authenticate, key, *_caller(request))
+    try:
+        return await asyncio.to_thread(store.authenticate, key, *_caller(request))
+    except KeyRefused as exc:
+        request.app.state.gateway.signals.key_refused(exc.client_id)
+        raise
 
 
 def _admin(request: Request) -> None:
