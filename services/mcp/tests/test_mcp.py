@@ -787,3 +787,60 @@ async def test_upstream_401_forgets_the_broker_token_and_retries_once(
         result = await rpc(client, headers, "tools/call", {"name": "lin__get_thing"})
         assert error(result) == "credential_unavailable"
         assert len(client.broker.requests) == before + 1
+
+
+async def test_a_definition_grant_holds_for_every_expanded_account(
+    env, fake, broker_path
+):
+    two = [conn("c1", "Alpha"), conn("c2", "Beta")]
+    tokens = {"c1": ["LIN-ONE"], "c2": ["LIN-TWO"]}
+    fake.accepted |= {"Bearer LIN-ONE", "Bearer LIN-TWO"}
+    async with brokered(fake, broker_path, two, tokens) as client:
+        await client.app.state.gateway.refresh()
+        created, headers = await enroll(client)
+        grants = f"{API}/admin/clients/{created['id']}/grants"
+        narrow = {"grants": {"*": "write", "lin": "read"}}
+        await request(client, "PUT", grants, headers=ADMIN, json=narrow)
+        for server in ("lin_alpha", "lin_beta"):
+            call = {"name": f"{server}__make_thing"}
+            result = await rpc(client, headers, "tools/call", call)
+            assert error(result) == "not_granted", server
+            call = {"name": f"{server}__get_thing"}
+            assert RESULT in json.dumps(await rpc(client, headers, "tools/call", call))
+        # A definition grant alone covers its accounts; an exact one wins over it.
+        only = {"grants": {"lin": "write", "lin_beta": "read"}}
+        await request(client, "PUT", grants, headers=ADMIN, json=only)
+        listed = names(await rpc(client, headers, "tools/list"))
+        assert "lin_alpha__make_thing" in listed
+        assert "lin_beta__make_thing" not in listed and "lin_beta__get_thing" in listed
+        assert not any(n.startswith("fake__") for n in listed)
+
+
+async def test_a_broker_that_starts_late_is_picked_up_without_a_refresh(
+    env, fake, broker_path, monkeypatch
+):
+    from nm_svc_mcp import credentials
+    from nm_svc_mcp import gateway as core
+
+    monkeypatch.setattr(core, "RETRY_FIRST", 0.01)
+    real, reads = credentials.connections, []
+
+    def connections():
+        reads.append(len(reads))
+        return None if len(reads) <= 2 else real()
+
+    monkeypatch.setattr(credentials, "connections", connections)
+    fake.accepted.add("Bearer LIN-ONE")
+    one = [conn("c1", "Alpha")]
+    async with brokered(fake, broker_path, one, {"c1": ["LIN-ONE"]}) as client:
+        gateway = client.app.state.gateway
+
+        async def expanded():
+            while gateway.servers["lin"].account is None or gateway.retrying:
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(expanded(), 10)
+        assert len(reads) == 3 and gateway.broker_read
+        _, headers = await enroll(client)
+        result = await rpc(client, headers, "tools/call", {"name": "lin__get_thing"})
+        assert RESULT in json.dumps(result)

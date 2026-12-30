@@ -139,6 +139,18 @@ def _slug(label: str) -> str:
     )
 
 
+def _slugs(accounts: list[tuple[str, str]]) -> list[str]:
+    """One slug per `(id, label)`: the label slug, or, when it is empty or shared,
+    its first 7 characters plus a 4-hex tag of the connection id."""
+    slugs = [_slug(label)[:SLUG] for _, label in accounts]
+    return [
+        slug
+        if slug and slugs.count(slug) == 1
+        else f"{slug[: SLUG - 4]}{hashlib.sha256(ident.encode()).hexdigest()[:4]}"
+        for (ident, _), slug in zip(accounts, slugs, strict=True)
+    ]
+
+
 def expand(
     definitions: dict[str, Server],
     connections: list[dict] | None,
@@ -174,11 +186,7 @@ def expand(
         if not accounts:
             result[name] = server
             continue
-        slugs = [_slug(label)[:SLUG] for _, label in accounts]
-        for (ident, label), slug in zip(accounts, slugs, strict=True):
-            if not slug or slugs.count(slug) > 1:
-                tag = hashlib.sha256(ident.encode()).hexdigest()[:4]
-                slug = f"{slug[: SLUG - 4]}{tag}"
+        for (ident, label), slug in zip(accounts, _slugs(accounts), strict=True):
             server_name = f"{name}_{slug}"
             if server_name in result:  # two 4-hex tags met; never shadow a server
                 continue
