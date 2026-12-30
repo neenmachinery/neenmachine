@@ -84,8 +84,8 @@ async function connectGoogle() {
 }
 
 // Each callback error code the server sends: what happened, then the one step that fixes it.
-const keyNotice = 'the token store key cannot be read. unlock the login keychain, then run bin/nm up accounts from deploy.'
-const originNotice = 'NM_PAGES_ORIGIN is not set, so there is no redirect address. set it in the deploy .env, then run bin/nm up accounts.'
+const keyNotice = (provider: string) => `${provider} did not connect: the token store key cannot be read. unlock the login keychain, then run bin/nm up accounts from deploy.`
+const originNotice = (provider: string) => `${provider} did not connect: NM_PAGES_ORIGIN is not set, so there is no redirect address. set it in the deploy .env, then run bin/nm up accounts.`
 const googleNotice: Record<string, string> = {
   state: 'the Google sign-in link was used or came from another browser. press connect google again.',
   expired: 'the Google sign-in link expired. press connect google again.',
@@ -95,8 +95,8 @@ const googleNotice: Record<string, string> = {
   identity: 'Google did not say which account signed in. press connect google again.',
   no_refresh_token: 'Google gave no lasting access. remove neenmachine in Google Account > Security > Your connections to third-party apps, then press connect google.',
   no_client: 'no Google client is stored. from the deploy checkout run bin/nm accounts-import google-client.',
-  no_origin: originNotice,
-  key_unavailable: keyNotice,
+  no_origin: originNotice('Google'),
+  key_unavailable: keyNotice('Google'),
   unavailable: 'Google could not be reached. wait a minute, then press connect google again.',
 }
 const slackNotice: Record<string, string> = {
@@ -108,8 +108,8 @@ const slackNotice: Record<string, string> = {
   invalid_code: 'Slack did not accept the sign-in. press connect again.',
   no_app: 'the Slack app is not ready yet. press connect once its row says app ready.',
   disconnected: 'the Slack workspace was disconnected during sign-in. from the deploy checkout run bin/nm accounts-import slack-config again.',
-  no_origin: originNotice,
-  key_unavailable: keyNotice,
+  no_origin: originNotice('Slack'),
+  key_unavailable: keyNotice('Slack'),
 }
 const providers = { google_: { notices: googleNotice, other: 'Google did not connect. press connect google to try again.' },
   slack_: { notices: slackNotice, other: 'Slack did not connect. press connect to try again.' } }
@@ -199,10 +199,10 @@ function WebhookState({ hooks, lastDelivery, subdued }: { hooks: Webhooks; lastD
     ? hooks.public ? `public${teams ? ` + ${plural(teams, 'private team')}` : ' teams'}` : plural(teams, 'private team')
     : `${plural(hooks.orgs?.length ?? 0, 'org')}, ${plural(hooks.repos?.length ?? 0, 'repo')}`
   const polled = hooks.poll?.length ?? 0
-  // The hook count stays on one line with its separator, so it never reads as part of what it covers.
+  // What the hooks cover, then their health on a line of its own, so no count reads as part of the other.
   return <div>
-    <div>{covered}{' '}
-      <span className={`whitespace-nowrap ${hooks.failing && !subdued ? 'text-danger' : 'text-muted'}`}>· {plural(hooks.ok, 'hook')} ok{hooks.failing ? `, ${hooks.failing} failing` : ''}</span></div>
+    <div>{covered}</div>
+    <div className={`whitespace-nowrap ${hooks.failing && !subdued ? 'text-danger' : 'text-muted'}`}>hooks: {hooks.ok} ok{hooks.failing ? `, ${hooks.failing} failing` : ''}</div>
     <div className="text-2xs text-muted">last delivery {lastDelivery ? <Ago iso={lastDelivery} /> : 'none yet'}
       {polled > 0 && `, ${polled} polled`}{sso > 0 && `, ${sso} need sso`}</div>
   </div>
