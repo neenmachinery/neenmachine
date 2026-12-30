@@ -68,6 +68,7 @@ V1_TABLES: frozenset[str] = frozenset(
         "imports",
         "delivery_outbox",
         "web_uploads",
+        "upload_tombstones",
         "media_links",
     }
 )
@@ -76,6 +77,22 @@ _ACTIVE_STATES_SQL = (
     "('observing', 'matching', 'review', 'queued', "
     "'staging', 'publishing', 'blocked_space')"
 )
+
+UPLOAD_TOMBSTONES_DDL = """
+CREATE TABLE IF NOT EXISTS upload_tombstones (
+  volume_dev INTEGER NOT NULL CHECK (volume_dev >= 0),
+  ino INTEGER NOT NULL CHECK (ino >= 0),
+  size INTEGER NOT NULL CHECK (size >= 0),
+  mtime_ns INTEGER NOT NULL,
+  parent_ino INTEGER NOT NULL CHECK (parent_ino >= 0),
+  slot TEXT NOT NULL CHECK (length(slot) > 0 AND instr(slot, '/') = 0),
+  seen_relpath TEXT
+    CHECK (seen_relpath IS NULL OR (length(seen_relpath) > 0 AND substr(seen_relpath, 1, 1) != '/')),
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (volume_dev, ino, size, mtime_ns)
+)
+"""
+"""Aborted upload partials (also created by the offline restore when missing)."""
 
 V1_STATEMENTS: tuple[str, ...] = (
     """
@@ -249,7 +266,7 @@ CREATE TABLE IF NOT EXISTS web_uploads (
     CHECK (length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
   client_id TEXT NOT NULL UNIQUE CHECK (length(client_id) = 36),
   phase TEXT NOT NULL
-    CHECK (phase IN ('creating', 'receiving', 'finalizing', 'complete', 'aborting')),
+    CHECK (phase IN ('creating', 'receiving', 'finalizing', 'complete')),
   name TEXT CHECK (name IS NULL OR (length(name) > 0 AND instr(name, '/') = 0)),
   size INTEGER CHECK (size IS NULL OR size > 0),
   committed INTEGER CHECK (committed IS NULL OR committed >= 0),
@@ -272,6 +289,10 @@ CREATE TABLE IF NOT EXISTS web_uploads (
     """
 CREATE INDEX IF NOT EXISTS web_uploads_phase_idx ON web_uploads(phase, expires_at)
 """,
+    # NM-309: an aborted upload's partial by its exact state. A file that matches is
+    # never a drop, wherever it is. Ended only by a positive event (our verified
+    # unlink, or the inode seen holding a different file), never by absence.
+    UPLOAD_TOMBSTONES_DDL,
     # NM-309: import-scoped Jellyfin native item link cache (no secrets, no URLs).
     """
 CREATE TABLE IF NOT EXISTS media_links (

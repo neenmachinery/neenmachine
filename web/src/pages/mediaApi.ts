@@ -393,6 +393,8 @@ type LibrarySection = { items: LibraryRow[]; next_after: string | null }
 export type LibraryPage = {
   review: LibrarySection
   library: LibrarySection
+  // Aborted upload partials seen in incoming/: never imported.
+  incomplete?: { name: string }[]
   jellyfin_home_url: string | null
 }
 
@@ -425,7 +427,13 @@ export type LibrarySectionKey = 'review' | 'library'
 export const LIBRARY_PAGE = 30
 const MAX_LIBRARY_LIMIT = 100
 
-export type LibraryWindow = { size: number; items: LibraryRow[]; next_after: string | null; jellyfin_home_url: string | null }
+export type LibraryWindow = {
+  size: number
+  items: LibraryRow[]
+  next_after: string | null
+  jellyfin_home_url: string | null
+  incomplete: string[]
+}
 
 // The query for one section's window; `size` is read when each fetch starts.
 export function libraryWindowQuery(section: LibrarySectionKey, size: { current: number }) {
@@ -443,13 +451,15 @@ export async function fetchLibraryWindow(section: LibrarySectionKey, size: numbe
   const seen = new Set<string>()
   let after: string | null = null
   let home: string | null = null
+  let incomplete: string[] = []
   for (;;) {
     const limit = Math.min(MAX_LIBRARY_LIMIT, size - items.length)
     const page = await fetchLibrary(section === 'review' ? { reviewAfter: after, limit } : { libraryAfter: after, limit }, signal)
     home = page.jellyfin_home_url
+    incomplete = (page.incomplete ?? []).map((row) => row.name)
     for (const row of page[section].items) if (!seen.has(row.id)) { seen.add(row.id); items.push(row) }
     after = page[section].next_after
-    if (!after || items.length >= size) return { size, items, next_after: after, jellyfin_home_url: home }
+    if (!after || items.length >= size) return { size, items, next_after: after, jellyfin_home_url: home, incomplete }
   }
 }
 

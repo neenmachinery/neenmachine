@@ -41,6 +41,7 @@ from .uploads import (
     UploadAuthority,
     UploadError,
     UploadView,
+    incomplete_names,
     validate_client_id,
     validate_upload_id,
     validate_upload_name,
@@ -318,9 +319,9 @@ def build_upload_router(
                 limit=limit,
                 database=database,
             )
-            return review, lib
+            return review, lib, incomplete_names(database=database)
 
-        (r_rows, r_next), (l_rows, l_next) = await to_thread(_read)
+        (r_rows, r_next), (l_rows, l_next), incomplete = await to_thread(_read)
         home = (
             cfg.jellyfin_web_url if cfg.jellyfin_web_url_state == "configured" else None
         )
@@ -334,6 +335,8 @@ def build_upload_router(
                     "items": [library_row(d, i, cfg) for d, i in l_rows],
                     "next_after": _encode_cursor(l_next),
                 },
+                # Aborted upload partials seen in incoming/: never imported.
+                "incomplete": [{"name": n} for n in incomplete],
                 "jellyfin_home_url": home,
             }
         )

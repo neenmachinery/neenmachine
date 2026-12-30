@@ -270,12 +270,13 @@ export function Component() {
   )
 
   const known = sections.review.some((r) => r.id === selected) || sections.library.some((r) => r.id === selected)
-  const empty = loaded && !anyUploads && sections.review.length === 0 && sections.library.length === 0
+  const empty = loaded && !anyUploads && sections.review.length === 0 && sections.library.length === 0 && !review.query.data?.incomplete.length
 
   const renderSection = (key: SectionKey, title: string, section: ReturnType<typeof useLibrarySection>) => {
     const rows = section.rows
+    const incomplete = key === 'review' ? (section.query.data?.incomplete ?? []) : []
     return (
-      rows.length > 0 && (
+      (rows.length > 0 || incomplete.length > 0) && (
         <section aria-labelledby={`media-${key}`} className="mt-5">
           <h2 id={`media-${key}`} className="m-0 mb-1 px-3 font-mono text-xs font-normal text-muted">
             {title}
@@ -290,6 +291,11 @@ export function Component() {
                 draftStore={draftStore}
                 onMutated={refresh}
               />
+            ))}
+            {incomplete.map((name) => (
+              <li key={`incomplete:${name}`} className="border-b border-line-soft px-3 py-2.5 font-mono text-xs text-muted wrap-anywhere">
+                Incomplete upload · {name}
+              </li>
             ))}
           </ul>
           {section.moreFailed ? (

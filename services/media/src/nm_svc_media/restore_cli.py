@@ -9,9 +9,10 @@ from the same directory, on a private copy). A backup can predate an upload whos
 bytes already sit in `incoming/`: after restore the journal has no row for it, so C1
 would take it as a fresh drop. This step compares both journals with the actual tree:
 
-- a file in `incoming/` whose identity any unresolved upload intent (either DB) owns
-  is taken out of intake to `.staging/.web-uploads/restore-held/` (same volume,
-  exclusive rename, bytes kept);
+- a file in `incoming/` whose identity any unresolved upload intent (either DB) owns,
+  or whose exact state an aborted-upload tombstone (either DB) records, is taken out
+  of intake to `.staging/.web-uploads/restore-held/` (same volume, exclusive rename,
+  bytes kept);
 - when the current DB is unreadable, every `incoming/` file the snapshot does not
   own is unresolved: exit 2 (keep media stopped) unless `--quarantine-unresolved`
   moves them out of intake too (bytes kept; copy back the ones that were drops);
@@ -19,11 +20,13 @@ would take it as a fresh drop. This step compares both journals with the actual 
   or a verified media schema from before the upload journal); an empty or unrelated
   SQLite file is unreadable evidence, not an empty journal;
 - the working copy must pass integrity, media schema, and foreign key checks before
-  anything moves; `--apply` then removes every upload row and derived link from it
-  and checks integrity and foreign keys again. Private partials stay inert, never swept.
+  anything moves; `--apply` then removes every upload row and derived link from it,
+  keeps its tombstones and adds the current DB's, and checks integrity and foreign
+  keys again. Private partials stay inert, never swept.
 
 Prints counts only (no paths, names, or identifiers). Exit 0 done/clean, 1 dry run
-with actions pending, 2 unresolved intake (keep media stopped), 3 error.
+with actions pending, 2 unresolved intake (keep media stopped), 3 error (an apply can
+stop after moving some files: keep media stopped and rerun with the same copies).
 """
 
 from __future__ import annotations
@@ -43,16 +46,32 @@ from typing import TextIO
 from .config import MediaConfig, load_config
 from .fs import PosixMediaFilesystem
 from .mount import MountGuard, VerifiedMount
+from .storage import UPLOAD_TOMBSTONES_DDL
 from .uploads import PRIVATE_DIR
 
 HELD_DIR = "restore-held"
 _O_DIR = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
 
 
+_TOMBSTONE_COLUMNS = (
+    "volume_dev",
+    "ino",
+    "size",
+    "mtime_ns",
+    "parent_ino",
+    "slot",
+    "created_at",
+)
+Tombstone = tuple[int, int, int, int, int, str, str]
+"""One `upload_tombstones` row; the first four fields are the partial's exact state."""
+
+
 @dataclass(slots=True)
 class Inventory:
     current_readable: bool
     pending_identities: set[tuple[int, int]] = field(default_factory=set)
+    tombstones: set[Tombstone] = field(default_factory=set)
+    current_tombstones: set[Tombstone] = field(default_factory=set)
     held_in_intake: list[str] = field(default_factory=list)
     unresolved: list[str] = field(default_factory=list)
     working_upload_rows: int = 0
@@ -104,7 +123,18 @@ def _read_journal(db: sqlite3.Connection) -> set[tuple[int, int]]:
     return {(int(a), int(b)) for a, b in rows}
 
 
-def _read_current(current: Path | None) -> set[tuple[int, int]] | None:
+def _read_tombstones(db: sqlite3.Connection) -> set[Tombstone]:
+    if media_schema(db) != "current" or not _has_table(db, "upload_tombstones"):
+        return set()
+    rows = db.execute(
+        f"SELECT {', '.join(_TOMBSTONE_COLUMNS)} FROM upload_tombstones"
+    ).fetchall()
+    return {tuple(r) for r in rows}  # type: ignore[misc]
+
+
+def _read_current(
+    current: Path | None,
+) -> tuple[set[tuple[int, int]], set[Tombstone]] | None:
     """Read the preserved current DB on a private copy (WAL included); None if unreadable."""
     if current is None or not current.is_file():
         return None
@@ -121,7 +151,7 @@ def _read_current(current: Path | None) -> set[tuple[int, int]] | None:
                 # An empty or unrelated SQLite file is not evidence of "no holds".
                 if media_schema(db) is None:
                     return None
-                return _read_journal(db)
+                return _read_journal(db), _read_tombstones(db)
             finally:
                 db.close()
         except OSError, sqlite3.Error:
@@ -148,16 +178,25 @@ def _incoming(mount: VerifiedMount) -> list[tuple[str, os.stat_result]]:
 def take_inventory(
     mount: VerifiedMount, working: sqlite3.Connection, current: Path | None
 ) -> Inventory:
-    current_ids = _read_current(current)
-    inv = Inventory(current_readable=current_ids is not None)
+    read = _read_current(current)
+    current_ids, current_tombs = read if read is not None else (None, set())
+    inv = Inventory(current_readable=read is not None)
     inv.pending_identities = _read_journal(working) | (current_ids or set())
+    inv.current_tombstones = current_tombs
+    inv.tombstones = _read_tombstones(working) | current_tombs
+    exact = {t[:4] for t in inv.tombstones}
     if _has_table(working, "web_uploads"):
         inv.working_upload_rows = working.execute(
             "SELECT count(*) FROM web_uploads"
         ).fetchone()[0]
     owned = _snapshot_owned(working)
     for name, st in _incoming(mount):
-        if (st.st_dev, st.st_ino) in inv.pending_identities:
+        if (st.st_dev, st.st_ino) in inv.pending_identities or (
+            st.st_dev,
+            st.st_ino,
+            st.st_size,
+            st.st_mtime_ns,
+        ) in exact:
             inv.held_in_intake.append(name)
         elif (
             current_ids is None
@@ -255,6 +294,7 @@ def run_cli(
             )
             print(f"unresolved intake entries: {len(inv.unresolved)}", file=out)
             print(f"upload rows to strip: {inv.working_upload_rows}", file=out)
+            print(f"aborted upload partials kept: {len(inv.tombstones)}", file=out)
             if inv.unresolved and not args.quarantine_unresolved:
                 print(
                     "keep media stopped: intake cannot be classified safely", file=out
@@ -271,6 +311,14 @@ def run_cli(
             for table in ("web_uploads", "media_links"):
                 if _has_table(working, table):
                     working.execute(f"DELETE FROM {table}")
+            # Tombstones survive: an aborted partial is never a drop after restore.
+            if inv.current_tombstones:
+                working.execute(UPLOAD_TOMBSTONES_DDL)
+                working.executemany(
+                    f"INSERT OR IGNORE INTO upload_tombstones"
+                    f" ({', '.join(_TOMBSTONE_COLUMNS)}) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    sorted(inv.current_tombstones),
+                )
         if working.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             print("error: working copy integrity check failed", file=out)
             return 3
