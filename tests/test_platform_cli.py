@@ -3,6 +3,7 @@ import json
 import os
 import plistlib
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -415,6 +416,154 @@ def test_web_swap_preserves_old_dist_on_interrupt(monkeypatch, tmp_path):
     assert index.is_file() and index.read_text() == "old", (
         "an interrupted swap must preserve the previous web build"
     )
+
+
+def test_build_web_stamp_skip_and_invalidation(monkeypatch, tmp_path, capsys):
+    repo = tmp_path.resolve()
+    web = repo / "web"
+    web.mkdir()
+    (repo / ".gitignore").write_text("/web/dist/\n/web/.dist-stamp\n")
+    src = web / "index.html"
+    src.write_text("v1")
+
+    real_run = subprocess.run
+
+    def git(*args):
+        return real_run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    git("init", "-q")
+    git("add", ".gitignore", "web/index.html")
+    git("commit", "-q", "-m", "init")
+
+    monkeypatch.setattr(cli, "REPO", repo)
+    monkeypatch.setattr(cli, "tool", lambda name: f"/fake/{name}")
+    builds = 0
+    fail_build = False
+
+    def execute(args, **kwargs):
+        nonlocal builds
+        if args[0] != "/fake/bun":
+            return real_run(args, **kwargs)
+        if "--outDir" in args:
+            if fail_build:
+                raise CalledProcessError(1, args)
+            builds += 1
+            staged = Path(args[args.index("--outDir") + 1])
+            staged.mkdir()
+            (staged / "index.html").write_text(f"{src.read_text()}#{builds}")
+        return CompletedProcess(args, 0)
+
+    monkeypatch.setattr(cli.subprocess, "run", execute)
+    dist = web / "dist"
+    stamp = web / ".dist-stamp"
+
+    # Initial build writes dist and stamp.
+    cli._build_web()
+    assert builds == 1
+    assert (dist / "index.html").read_text() == "v1#1"
+    tree_v1 = git("rev-parse", "HEAD:web").stdout.strip()
+    assert stamp.read_text().strip() == tree_v1
+    assert capsys.readouterr().out == ""
+
+    # Unchanged clean tree skips build and prints notice.
+    cli._build_web()
+    assert builds == 1
+    assert capsys.readouterr().out.strip() == "web build: unchanged, skipped"
+
+    # Commit outside web/ keeps the same HEAD:web tree and still skips.
+    (repo / "README.md").write_text("unrelated\n")
+    git("add", "README.md")
+    git("commit", "-q", "-m", "outside web")
+    cli._build_web()
+    assert builds == 1
+    assert capsys.readouterr().out.strip() == "web build: unchanged, skipped"
+
+    # Missing dist rebuilds even when stamp still matches.
+    shutil.rmtree(dist)
+    cli._build_web()
+    assert builds == 2
+    assert (dist / "index.html").read_text() == "v1#2"
+    assert stamp.read_text().strip() == tree_v1
+    assert capsys.readouterr().out == ""
+
+    # Dirty tracked file under web/ rebuilds and clears the stamp so reverting rebuilds.
+    src.write_text("dirty")
+    cli._build_web()
+    assert builds == 3
+    assert (dist / "index.html").read_text() == "dirty#3"
+    assert not stamp.exists()
+
+    # Reverting back to v1 must rebuild rather than serving the dirty dist.
+    git("checkout", "--", "web/index.html")
+    cli._build_web()
+    assert builds == 4
+    assert (dist / "index.html").read_text() == "v1#4"
+    assert stamp.read_text().strip() == tree_v1
+
+    # Untracked file under web/ counts as dirty and rebuilds.
+    untracked = web / "extra.ts"
+    untracked.write_text("export {}\n")
+    cli._build_web()
+    assert builds == 5
+    assert not stamp.exists()
+    untracked.unlink()
+    cli._build_web()
+    assert builds == 6
+    assert stamp.read_text().strip() == tree_v1
+
+    # Committed change under web/ changes the tree id and rebuilds.
+    src.write_text("v2")
+    git("add", "web/index.html")
+    git("commit", "-q", "-m", "update web")
+    tree_v2 = git("rev-parse", "HEAD:web").stdout.strip()
+    assert tree_v2 != tree_v1
+    cli._build_web()
+    assert builds == 7
+    assert (dist / "index.html").read_text() == "v2#7"
+    assert stamp.read_text().strip() == tree_v2
+
+    # Unchanged on v2 skips again.
+    capsys.readouterr()
+    cli._build_web()
+    assert builds == 7
+    assert capsys.readouterr().out.strip() == "web build: unchanged, skipped"
+
+    # Failed build leaves dist and stamp at v2.
+    src.write_text("v3")
+    git("add", "web/index.html")
+    git("commit", "-q", "-m", "v3")
+    fail_build = True
+    with pytest.raises(CalledProcessError):
+        cli._build_web()
+    assert (dist / "index.html").read_text() == "v2#7"
+    assert stamp.read_text().strip() == tree_v2
+
+    # Non-git checkout always builds even with a stamp present.
+    fail_build = False
+    plain = (tmp_path / "plain").resolve()
+    (plain / "web" / "dist").mkdir(parents=True)
+    (plain / "web" / "dist" / "index.html").write_text("stale")
+    (plain / "web" / ".dist-stamp").write_text(tree_v2 + "\n")
+    monkeypatch.setattr(cli, "REPO", plain)
+    cli._build_web()
+    assert builds == 8
+    assert not (plain / "web" / ".dist-stamp").exists()
 
 
 def test_changed_job_waits_for_bootout_before_bootstrap(monkeypatch, tmp_path):

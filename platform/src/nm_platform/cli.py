@@ -587,9 +587,73 @@ def _logs(name: str, follow: bool, manifests: dict[str, Manifest], home: Path) -
     subprocess.run(["/usr/bin/tail", "-n", "100", *flags, *paths], check=True)
 
 
+def _web_tree_id(repo: Path) -> str | None:
+    if not (repo / ".git").exists():
+        return None
+    git = shutil.which("git")
+    if not git:
+        return None
+    try:
+        status = subprocess.run(
+            [
+                git,
+                "-C",
+                str(repo),
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+                "--",
+                "web",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if status.returncode != 0 or status.stdout.strip():
+            return None
+        tree = subprocess.run(
+            [
+                git,
+                "-C",
+                str(repo),
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "HEAD:web",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if tree.returncode != 0:
+        return None
+    return tree.stdout.strip() or None
+
+
+def _read_stamp(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    try:
+        return path.read_text(encoding="utf-8").strip() or None
+    except OSError, UnicodeDecodeError:
+        return None
+
+
 def _build_web() -> None:
     web = local_path(REPO / "web", REPO)
     dist = local_path(web / "dist", web)
+    stamp = local_path(web / ".dist-stamp", web)
+    tree = _web_tree_id(REPO)
+    if (
+        tree is not None
+        and dist.is_dir()
+        and (dist / "index.html").is_file()
+        and _read_stamp(stamp) == tree
+    ):
+        print("web build: unchanged, skipped")
+        return
     bun = tool("bun")
     subprocess.run([bun, "install", "--frozen-lockfile"], cwd=web, check=True)
     # Caddy reads dist directly, so never let the build overwrite the live files.
@@ -608,6 +672,10 @@ def _build_web() -> None:
         finally:
             if not dist.exists() and previous.exists():
                 previous.rename(dist)
+    if tree is not None and _web_tree_id(REPO) == tree:
+        replace(stamp, f"{tree}\n".encode())
+    else:
+        stamp.unlink(missing_ok=True)
 
 
 def _up(
