@@ -7,7 +7,8 @@ route's cap, the route's head check (required headers present and bounded), read
 the body (deadline), the route's `verify(headers, body)`, then the route's
 `handle(headers, body)`. Only `handle` decodes the body, so nothing parses an
 unverified payload. A route whose secret is not configured answers 401 to
-everything (its head check or verify returns "unauthorized").
+everything (its head check or verify returns "unauthorized"); `unconfigured`
+makes such a route for a path whose handling a later release adds.
 
 Every outcome is a short constant response from OUTCOMES, counted by reason and
 never logged one by one (internet noise); a response never echoes input.
@@ -29,22 +30,16 @@ BODY_SECONDS = 1
 LINGER_SECONDS = 1
 LINGER_BYTES = 64 * 1024
 CONCURRENCY = 8
+MAX_UNCONFIGURED_BODY = 1024 * 1024  # the body is never read
 COUNT_CAP = 2**31 - 1
 
 _LOG = logging.getLogger("nm_core.webhook_listener")
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _PRINTABLE = re.compile(r"[\x20-\x7e\t]*")
-# A repeat of one of these headers makes the request malformed (smuggling, or two
-# signatures with one id); a repeat of any other header keeps the first value.
-_SINGLE = frozenset(
-    {
-        "content-length",
-        "transfer-encoding",
-        "webhook-id",
-        "webhook-timestamp",
-        "webhook-signature",
-    }
-)
+# A repeat of one of these headers, or of a route's own `single_headers` (two
+# signatures with one id), makes the request malformed (smuggling); a repeat of
+# any other header keeps the first value.
+_SINGLE = frozenset({"content-length", "transfer-encoding"})
 _PHRASES = {
     200: "OK",
     400: "Bad Request",
@@ -68,6 +63,7 @@ OUTCOMES = {
     "length_required": (411, "length required"),
     "too_large": (413, "too large"),
     "db_error": (500, "error"),
+    "error": (500, "error"),  # a route returned a key not in this table
     "secret_unset": (503, "unavailable"),
     "busy": (503, "unavailable"),
     "timeout": (None, None),  # the client was too slow: close without a reply
@@ -80,13 +76,31 @@ Headers = Mapping[str, str]  # lower-cased names, first value of each
 class Route:
     """One public path. `check_head` (optional) runs before the body is read,
     `verify` on the raw body before any decode; each returns True or an OUTCOMES
-    key. `handle` gets the verified request and returns an OUTCOMES key."""
+    key. `handle` gets the verified request and returns an OUTCOMES key; any
+    other key is answered as "error". A repeat of a header in `single_headers`
+    (lower-case names) is a bad request."""
 
     path: str
     max_body: int
     verify: Callable[[Headers, bytes], bool | str]
     handle: Callable[[Headers, bytes], Awaitable[str]]
     check_head: Callable[[Headers], bool | str] | None = None
+    single_headers: frozenset[str] = frozenset()
+
+
+async def _never(_headers: Headers, _body: bytes) -> str:
+    return "error"  # unreachable: verify refuses first
+
+
+def unconfigured(path: str) -> Route:
+    """A route that answers 401 to every well-formed POST, before its body."""
+    return Route(
+        path,
+        MAX_UNCONFIGURED_BODY,
+        lambda _headers, _body: "unauthorized",
+        _never,
+        check_head=lambda _headers: "unauthorized",
+    )
 
 
 class Listener:
@@ -131,6 +145,8 @@ class Listener:
                 else:
                     async with self._slots:
                         outcome = await self._request(reader)
+                if outcome not in OUTCOMES:
+                    outcome = "error"
                 self._counts[outcome] += 1
                 status, text = OUTCOMES[outcome]
                 if status is not None:
@@ -155,10 +171,12 @@ class Listener:
         request = _parse_head(head)
         if request is None:
             return "bad_request"
-        method, path, headers = request
+        method, path, headers, repeated = request
         route = self._routes.get(path)
         if route is None:
             return "not_found"
+        if repeated & route.single_headers:
+            return "bad_request"
         if method != "POST":
             return "method"
         if "transfer-encoding" in headers:
@@ -187,7 +205,8 @@ class Listener:
 
 
 def _parse_head(head: bytes):
-    """Method, path (query dropped), and lower-cased headers; None when malformed."""
+    """Method, path (query dropped), lower-cased headers, and the names that
+    repeat; None when malformed."""
     try:
         text = head.decode("ascii")
     except UnicodeDecodeError:
@@ -200,6 +219,7 @@ def _parse_head(head: bytes):
     if version not in ("HTTP/1.1", "HTTP/1.0") or not target.startswith("/"):
         return None
     headers = {}
+    repeated = set()
     for line in lines[1:]:
         name, sep, value = line.partition(":")
         if not sep or not _TOKEN.fullmatch(name) or not _PRINTABLE.fullmatch(value):
@@ -208,9 +228,10 @@ def _parse_head(head: bytes):
         if name in headers:
             if name in _SINGLE:
                 return None
+            repeated.add(name)
             continue
         headers[name] = value.strip()
-    return method, target.split("?", 1)[0], headers
+    return method, target.split("?", 1)[0], headers, repeated
 
 
 def _response(status: int, text: str) -> bytes:

@@ -260,18 +260,6 @@ def test_scratch_uploads_stay_out_of_activity(tmp_path, monkeypatch):
 
 
 _TASK_AT = "2026-12-01T06:30:00.000000Z"
-_OLD_CURSOR = {"revision": "old", "services": {}, "runs": {}, "disk_low": False}
-_UPLOAD = Event(
-    "neenmachine",
-    "artifact_uploaded",
-    "uploaded notes",
-    "/artifacts/test",
-    "artifacts",
-    None,
-    _TASK_AT,
-    "artifact_uploaded:test",
-    {},
-)
 
 
 def _task_row(seq, kind="ticket_created", title="created NM-12: ship tracker"):
@@ -293,18 +281,6 @@ def _task_row(seq, kind="ticket_created", title="created NM-12: ship tracker"):
 @pytest.fixture
 def task_feed(tmp_path, monkeypatch):
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("NM_ACTIVITY_DISK_LOW_PERCENT", "0")
-    monkeypatch.setattr(
-        neenmachine,
-        "_dashboard",
-        lambda path: (
-            {"revision": "new", "services": []}
-            if path == "/api/services"
-            else {"doctor": None, "backup": {"newest_at": None}}
-        ),
-    )
-    monkeypatch.setattr(neenmachine, "_poll_artifacts", lambda: [_UPLOAD])
-    monkeypatch.setattr(neenmachine, "_prune_artifacts", lambda: None)
     monkeypatch.setattr(neenmachine, "_poll_pages", lambda after: ([], after))
     monkeypatch.setattr(neenmachine, "_poll_boards", lambda after: ([], after))
     store.initialize()
@@ -356,6 +332,23 @@ def _paged(rows):
     return reply
 
 
+def _poll_feeds(tasks=0, pages=0, boards=0):
+    """One pass over the sequence feeds as the fast loop runs them: each reads from
+    its own cursor, and a failing feed keeps its cursor and does not stop the others."""
+    events, after, errors = [], {}, []
+    for name, start in (("tasks", tasks), ("pages", pages), ("boards", boards)):
+        poll, _ = neenmachine.FEEDS[name]
+        try:
+            found, cursor = poll(str(start))
+        except neenmachine.FeedUnavailable as exc:
+            errors.append(str(exc))
+            after[name] = start
+        else:
+            events += found
+            after[name] = int(cursor)
+    return events, after, errors
+
+
 def test_task_events_migrate_cursor_map_and_deduplicate_on_retry(task_feed):
     rows = [
         _task_row(2),
@@ -364,17 +357,10 @@ def test_task_events_migrate_cursor_map_and_deduplicate_on_retry(task_feed):
         _task_row(10, "project_deleted", "deleted project OLD"),
     ]
     requested = task_feed(_paged(rows))
-    old_cursor = json.dumps(_OLD_CURSOR)
-    events, cursor = neenmachine.poll(old_cursor)
+    events, after, errors = _poll_feeds()
     assert requested == [0]
-    assert json.loads(cursor) == {
-        **_OLD_CURSOR,
-        "revision": "new",
-        "tasks_after": 10,
-        "pages_after": 0,
-        "boards_after": 0,
-    }
-    assert events[2:] == [
+    assert (after, errors) == ({"tasks": 10, "pages": 0, "boards": 0}, [])
+    assert events == [
         Event(
             "neenmachine",
             row["kind"],
@@ -384,15 +370,20 @@ def test_task_events_migrate_cursor_map_and_deduplicate_on_retry(task_feed):
             "Ada",
             _TASK_AT,
             f"task_event:{row['id']}",
-            {},
+            {
+                "ticket": row["ticket_key"],
+                "project": row["project_key"],
+                "from_status": None,
+                "to_status": None,
+            },
         )
         for row in rows
     ]
     with closing(connect("activity")) as db, db:
         store.upsert_events(db, events)
-        retried, _ = neenmachine.poll(old_cursor)
+        retried, _, _ = _poll_feeds()
         store.upsert_events(db, retried)
-    assert neenmachine.poll(cursor) == ([_UPLOAD], cursor)
+    assert _poll_feeds(**after) == ([], after, [])
     assert requested == [0, 0, 10]
 
     with closing(TestClient(app)) as client:  # Do not start scheduled pollers.
@@ -410,14 +401,14 @@ def test_task_events_migrate_cursor_map_and_deduplicate_on_retry(task_feed):
 def test_task_burst_drains_one_page_per_poll_with_sparse_ids(task_feed):
     ids = list(range(2, 809, 2))
     requested = task_feed(_paged([_task_row(seq) for seq in ids]))
-    cursor = None
+    after = {}
     for start in range(0, len(ids), 200):
-        events, cursor = neenmachine.poll(cursor)
+        events, after, _ = _poll_feeds(**after)
         expected = ids[start : start + 200]
         assert [
             event.external_id for event in events if event.kind == "ticket_created"
         ] == [f"task_event:{seq}" for seq in expected]
-        assert json.loads(cursor)["tasks_after"] == expected[-1]
+        assert after["tasks"] == expected[-1]
     assert requested == [0, 400, 800]
 
 
@@ -432,7 +423,7 @@ def test_task_burst_drains_one_page_per_poll_with_sparse_ids(task_feed):
         "repeated id",
     ],
 )
-def test_invalid_task_page_keeps_cursor_and_other_sources(task_feed, caplog, failure):
+def test_invalid_task_page_keeps_cursor_and_other_sources(task_feed, failure):
     def reply(after):
         if failure == "outage":
             raise ConnectionRefusedError
@@ -451,18 +442,10 @@ def test_invalid_task_page_keeps_cursor_and_other_sources(task_feed, caplog, fai
         return page
 
     requested = task_feed(reply)
-    events, cursor = neenmachine.poll(json.dumps({**_OLD_CURSOR, "tasks_after": 17}))
+    events, after, errors = _poll_feeds(tasks=17)
     assert requested == [17]
-    assert json.loads(cursor) == {
-        **_OLD_CURSOR,
-        "revision": "new",
-        "tasks_after": 17,
-        "pages_after": 0,
-        "boards_after": 0,
-    }
-    assert [event.kind for event in events] == ["deploy", "artifact_uploaded"]
-    assert events[1] == _UPLOAD
-    assert caplog.messages == ["skipping tasks activity: could not read tasks events"]
+    assert (events, after) == ([], {"tasks": 17, "pages": 0, "boards": 0})
+    assert errors == ["skipping tasks activity: could not read tasks events"]
 
 
 _PAGE_ID = "1" * 32
@@ -573,18 +556,6 @@ def _board_row(
 @pytest.fixture
 def producer_feeds(tmp_path, monkeypatch):
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("NM_ACTIVITY_DISK_LOW_PERCENT", "0")
-    monkeypatch.setattr(
-        neenmachine,
-        "_dashboard",
-        lambda path: (
-            {"revision": "new", "services": []}
-            if path == "/api/services"
-            else {"doctor": None, "backup": {"newest_at": None}}
-        ),
-    )
-    monkeypatch.setattr(neenmachine, "_poll_artifacts", lambda: [_UPLOAD])
-    monkeypatch.setattr(neenmachine, "_prune_artifacts", lambda: None)
     store.initialize()
     tasks_manifest = neenmachine.load_manifest(neenmachine._TASKS_MANIFEST)
     artifacts_manifest = neenmachine.load_manifest(neenmachine._ARTIFACTS_MANIFEST)
@@ -714,17 +685,10 @@ def test_page_and_board_events_migrate_cursor_map_filter_and_deduplicate(
     requested = producer_feeds(
         tasks=_paged(task_rows), pages=_paged(page_rows), boards=_paged(board_rows)
     )
-    old_cursor = json.dumps(_OLD_CURSOR)
-    events, cursor = neenmachine.poll(old_cursor)
+    events, after, errors = _poll_feeds()
 
     assert requested == {"tasks": [0], "pages": [0], "boards": [0]}
-    assert json.loads(cursor) == {
-        **_OLD_CURSOR,
-        "revision": "new",
-        "tasks_after": 4,
-        "pages_after": 11,
-        "boards_after": 15,
-    }
+    assert (after, errors) == ({"tasks": 4, "pages": 11, "boards": 15}, [])
 
     by_id = {event.external_id: event for event in events}
     assert set(by_id) >= {
@@ -852,9 +816,9 @@ def test_page_and_board_events_migrate_cursor_map_filter_and_deduplicate(
     # Replay from old cursor deduplicates cleanly; next poll advances silently.
     with closing(connect("activity")) as db, db:
         store.upsert_events(db, events)
-        replayed, _ = neenmachine.poll(old_cursor)
+        replayed, _, _ = _poll_feeds()
         store.upsert_events(db, replayed)
-    assert neenmachine.poll(cursor) == ([_UPLOAD], cursor)
+    assert _poll_feeds(**after) == ([], after, [])
     assert requested == {"tasks": [0, 0, 4], "pages": [0, 0, 11], "boards": [0, 0, 15]}
 
     with closing(TestClient(app)) as client:
@@ -892,14 +856,14 @@ def test_page_and_board_feeds_drain_multiple_pages_in_one_poll(producer_feeds):
         pages=_paged([_page_row(seq) for seq in page_ids]),
         boards=_paged([_board_row(seq) for seq in board_ids]),
     )
-    events, cursor = neenmachine.poll(None)
+    events, after, _ = _poll_feeds()
     assert requested == {
         "tasks": [0],
         "pages": [0, 400, 800],
         "boards": [0, 1000, 2000],
     }
-    assert json.loads(cursor)["pages_after"] == page_ids[-1]
-    assert json.loads(cursor)["boards_after"] == board_ids[-1]
+    assert after["pages"] == page_ids[-1]
+    assert after["boards"] == board_ids[-1]
     assert [e.external_id for e in events if e.kind == "page_published"] == [
         f"page_event:{seq}" for seq in page_ids
     ]
@@ -910,7 +874,7 @@ def test_page_and_board_feeds_drain_multiple_pages_in_one_poll(producer_feeds):
 
 @pytest.mark.parametrize("failing", ["pages", "boards"])
 def test_later_page_failure_preserves_cursor_atomicity_and_isolates_other_producers(
-    producer_feeds, caplog, failing
+    producer_feeds, failing
 ):
     page_rows = [_page_row(seq) for seq in range(1, 251)]
     board_rows = [_board_row(seq) for seq in range(1, 251)]
@@ -933,46 +897,22 @@ def test_later_page_failure_preserves_cursor_atomicity_and_isolates_other_produc
         if failing == "boards"
         else _paged(board_rows),
     )
-    start_cursor = json.dumps(
-        {**_OLD_CURSOR, "tasks_after": 0, "pages_after": 0, "boards_after": 0}
-    )
-    events, cursor = neenmachine.poll(start_cursor)
-    parsed = json.loads(cursor)
+    events, after, errors = _poll_feeds()
 
     if failing == "pages":
         assert requested == {"tasks": [0], "pages": [0, 200], "boards": [0, 200]}
-        assert (
-            parsed["tasks_after"],
-            parsed["pages_after"],
-            parsed["boards_after"],
-        ) == (
-            5,
-            0,
-            250,
-        )
+        assert after == {"tasks": 5, "pages": 0, "boards": 250}
         assert not any(e.kind in neenmachine.PAGE_KINDS for e in events)
         assert sum(e.kind == "board_created" for e in events) == 250
         assert sum(e.kind == "ticket_created" for e in events) == 1
-        assert caplog.messages == [
-            "skipping pages activity: could not read pages events"
-        ]
+        assert errors == ["skipping pages activity: could not read pages events"]
     else:
         assert requested == {"tasks": [0], "pages": [0, 200], "boards": [0, 200]}
-        assert (
-            parsed["tasks_after"],
-            parsed["pages_after"],
-            parsed["boards_after"],
-        ) == (
-            5,
-            250,
-            0,
-        )
+        assert after == {"tasks": 5, "pages": 250, "boards": 0}
         assert not any(e.kind in neenmachine.BOARD_KINDS for e in events)
         assert sum(e.kind == "page_published" for e in events) == 250
         assert sum(e.kind == "ticket_created" for e in events) == 1
-        assert caplog.messages == [
-            "skipping board activity: could not read board events"
-        ]
+        assert errors == ["skipping board activity: could not read board events"]
 
     # Once the failing producer recovers, the next poll replays from cursor 0 and dedupes.
     with closing(connect("activity")) as db, db:
@@ -992,7 +932,7 @@ def test_later_page_failure_preserves_cursor_atomicity_and_isolates_other_produc
     producer_feeds(
         tasks=_paged(task_rows), pages=_paged(page_rows), boards=_paged(board_rows)
     )
-    recovered, next_cursor = neenmachine.poll(cursor)
+    recovered, next_after, _ = _poll_feeds(**after)
     with closing(connect("activity")) as db, db:
         store.upsert_events(db, recovered)
         kind = "page_published" if failing == "pages" else "board_created"
@@ -1001,11 +941,11 @@ def test_later_page_failure_preserves_cursor_atomicity_and_isolates_other_produc
             (kind,),
         ).fetchone()[0]
     assert count == 250
-    assert json.loads(next_cursor)[f"{failing}_after"] == 250
+    assert next_after[failing] == 250
 
 
 def test_worst_valid_unicode_page_note_commits_and_overlong_metadata_rejects(
-    producer_feeds, monkeypatch, caplog
+    producer_feeds, monkeypatch
 ):
     worst_title = "🙂" * 200
     worst_body = "🙂" * 4000
@@ -1023,8 +963,8 @@ def test_worst_valid_unicode_page_note_commits_and_overlong_metadata_rejects(
     assert len(canonical) == 16_880
 
     producer_feeds(pages=_paged([row]))
-    events, cursor = neenmachine.poll(None)
-    assert json.loads(cursor)["pages_after"] == 1
+    events, after, _ = _poll_feeds()
+    assert after["pages"] == 1
     noted = [e for e in events if e.kind == "page_noted"]
     assert len(noted) == 1
     assert noted[0].extra == {
@@ -1036,10 +976,10 @@ def test_worst_valid_unicode_page_note_commits_and_overlong_metadata_rejects(
     # Defensive canonical UTF-8 byte bound enforcement rejects over-limit metadata.
     monkeypatch.setattr(neenmachine, "MAX_ACTIVITY_METADATA_BYTES", 16_879)
     producer_feeds(pages=_paged([row]))
-    events2, cursor2 = neenmachine.poll(None)
-    assert json.loads(cursor2)["pages_after"] == 0
+    events2, after2, errors2 = _poll_feeds()
+    assert after2["pages"] == 0
     assert not any(e.kind == "page_noted" for e in events2)
-    assert caplog.messages == ["skipping pages activity: could not read pages events"]
+    assert errors2 == ["skipping pages activity: could not read pages events"]
 
 
 @pytest.mark.parametrize("producer", ["pages", "boards"])
@@ -1073,7 +1013,7 @@ def test_worst_valid_unicode_page_note_commits_and_overlong_metadata_rejects(
     ],
 )
 def test_malformed_producer_feeds_fail_closed_and_preserve_cursor(
-    producer_feeds, caplog, producer, failure
+    producer_feeds, producer, failure
 ):
     def make_row(seq):
         return (
@@ -1150,39 +1090,17 @@ def test_malformed_producer_feeds_fail_closed_and_preserve_cursor(
         pages=reply if producer == "pages" else other_page,
         boards=reply if producer == "boards" else other_board,
     )
-    start = {**_OLD_CURSOR, "tasks_after": 10, "pages_after": 20, "boards_after": 30}
-    events, cursor = neenmachine.poll(json.dumps(start))
-    parsed = json.loads(cursor)
+    events, after, errors = _poll_feeds(tasks=10, pages=20, boards=30)
 
     if producer == "pages":
-        assert (
-            parsed["tasks_after"],
-            parsed["pages_after"],
-            parsed["boards_after"],
-        ) == (
-            11,
-            20,
-            31,
-        )
+        assert after == {"tasks": 11, "pages": 20, "boards": 31}
         assert not any(e.kind in neenmachine.PAGE_KINDS for e in events)
         assert any(e.external_id == "board_event:31" for e in events)
         assert any(e.external_id == "task_event:11" for e in events)
-        assert caplog.messages == [
-            "skipping pages activity: could not read pages events"
-        ]
+        assert errors == ["skipping pages activity: could not read pages events"]
     else:
-        assert (
-            parsed["tasks_after"],
-            parsed["pages_after"],
-            parsed["boards_after"],
-        ) == (
-            11,
-            21,
-            30,
-        )
+        assert after == {"tasks": 11, "pages": 21, "boards": 30}
         assert not any(e.kind in neenmachine.BOARD_KINDS for e in events)
         assert any(e.external_id == "page_event:21" for e in events)
         assert any(e.external_id == "task_event:11" for e in events)
-        assert caplog.messages == [
-            "skipping board activity: could not read board events"
-        ]
+        assert errors == ["skipping board activity: could not read board events"]

@@ -249,7 +249,7 @@ def test_user_events_pages_and_stops_at_cursor(fake_gh):
             response([event(8), event(7), event(6)], _NEXT),
         ]
     )
-    assert user_events("7") == ([recent, event(8)], "9")
+    assert user_events("7") == ([recent, event(8)], "9", "example-user")
     assert [call.path for call in calls] == [
         "user",
         "users/example-user/events",

@@ -96,7 +96,22 @@ def test_poll_maps_viewer_activity_and_replays_stable_ids(responses):
         "actor": "Alex Example",
         "occurred_at": "2026-12-01T10:51:23.000000Z",
         "external_id": "comment:494631e0-4b3f-4bdb-beac-d67262f24397",
-        "extra": {},
+        "extra": {
+            "identifier": "ENG-12",
+            "comment_id": "494631e0-4b3f-4bdb-beac-d67262f24397",
+        },
+    }
+    assert events[2].extra == {
+        "identifier": "ENG-12",
+        "team": "ENG",
+        "state": "In Progress",
+        "state_type": "started",
+        "issue_id": "db9277bb-ef78-4911-be66-41784f0bd1d3",
+    }
+    assert events[0].extra == {
+        "identifier": "ENG-12",
+        "team": "ENG",
+        "assignee": "Sam Example",
     }
     assert len({event.external_id for event in events}) == len(events)
     assert calls[2][1]["window"] == {"gte": "2026-11-30T11:02:00Z"}
