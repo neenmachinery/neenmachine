@@ -52,12 +52,19 @@ export type DocumentAction = 'reprocess' | 'trash' | 'restore' | 'confirm'
 // Every write the pane sends: the lifecycle actions, a draft save, and a permanent purge.
 export type ProblemAction = DocumentAction | 'save' | 'purge'
 
-// A failed write, shown by the control that triggered it. `retry` names what its Retry repeats: the action on the
-// current version (after a version conflict reloaded it), or only the read when that reload failed. While the read
-// is owed, the version on screen is known stale and no write is sent.
-export type ActionProblem = { action: ProblemAction; message: string; retry: 'action' | 'read' | null }
+// A failed write, shown by the control that triggered it. `retry: 'read'` means a version conflict's reload failed:
+// its Retry repeats only that read, and while it is owed the version on screen is known stale and no write is sent.
+// A recovery Retry never writes; only the action's own named control does.
+export type ActionProblem = { action: ProblemAction; message: string; retry: 'read' | null }
 
-const isDraftWrite = (action: ProblemAction) => action === 'save' || action === 'confirm'
+// The visible name of each lifecycle control, so a recovered conflict can point at the one control that writes.
+const ACTION_LABELS: Record<Exclude<DocumentAction, 'confirm'>, string> = {
+  reprocess: 'Reprocess',
+  trash: 'Move to trash',
+  restore: 'Restore',
+}
+
+const isDraftWrite = (action: ProblemAction): action is 'save' | 'confirm' => action === 'save' || action === 'confirm'
 
 // Whether a lifecycle action still applies to this version of the document.
 function actionApplies(action: DocumentAction, detail: DocumentDetail): boolean {
@@ -245,7 +252,7 @@ export function useDocumentDraft({
   // The one owner of version-conflict recovery for every write. It reads the document again and never resends the
   // write. A failed read leaves the version on screen known stale: the problem's Retry repeats only this read, and no
   // write is sent until a read succeeds. A successful read shows the draft comparison in Edit (save, confirm), or says
-  // what changed by the control, offering the action again only when it still applies.
+  // what changed by the control, naming the action's own control only when it still applies.
   const readAfterConflict = useCallback(
     async (action: ProblemAction) => {
       const requestDocId = docId
@@ -283,13 +290,9 @@ export function useDocumentDraft({
             ? ' Delete permanently again to remove this version.'
             : ' It is no longer in Trash.'
           : applies
-            ? ' Retry on this version.'
+            ? ` Press ${ACTION_LABELS[action]} again to apply it to this version.`
             : ''
-      setActionProblem({
-        action,
-        message: `Changed to v${latest.version} on the server.${next}`,
-        retry: applies && action !== 'purge' ? 'action' : null,
-      })
+      setActionProblem({ action, message: `Changed to v${latest.version} on the server.${next}`, retry: null })
     },
     [detailQuery, docId, draftStore, onChanged, onConflict],
   )
@@ -492,15 +495,10 @@ export function useDocumentDraft({
     )
   }, [detail, draftStore, idle, onRestored, runAction])
 
-  // The problem's Retry: the read alone, or the same action on the current version. Never automatic.
+  // The problem's Retry: only the owed read. It never writes.
   const retryProblem = useCallback(() => {
     if (actionProblem?.retry === 'read') void readAfterConflict(actionProblem.action)
-    else if (actionProblem?.retry === 'action') {
-      if (actionProblem.action === 'reprocess') void reprocess()
-      else if (actionProblem.action === 'trash') void trash()
-      else if (actionProblem.action === 'restore') void restore()
-    }
-  }, [actionProblem, readAfterConflict, reprocess, restore, trash])
+  }, [actionProblem, readAfterConflict])
 
   // Clears a shown problem of this action, but never a read that is still owed.
   const dismissProblem = useCallback((action: ProblemAction) => {

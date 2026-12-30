@@ -782,7 +782,7 @@ async function runCoreInteractions(browser, engine, base) {
   await page.getByRole('link', { name: /Corrupt Scan/ }).click()
   await page.getByRole('heading', { level: 2, name: 'Corrupt Scan' }).waitFor()
   // Restore meets a newer version and its reload fails: the problem shows by Restore with Details closed, its Retry
-  // repeats only the read, and a second Retry restores on the current version. Nothing is resent by itself.
+  // repeats only the read. After the read succeeds no recovery Retry remains: only the regular Restore writes again.
   const scan = vault.docs.get(docId(3))
   scan.version += 1
   vault.failDetailGetOnce = true
@@ -791,11 +791,12 @@ async function runCoreInteractions(browser, engine, base) {
   await page.getByRole('alert').getByText('Changed on the server and could not be reloaded.').waitFor()
   assert.equal(restoreWrites(), 1, 'a conflicted restore is not resent')
   await page.getByRole('button', { name: 'Retry restore' }).click()
-  await page.getByRole('alert').getByText(`Changed to v${scan.version} on the server. Retry on this version.`).waitFor()
+  await page.getByRole('alert').getByText(`Changed to v${scan.version} on the server.`).waitFor()
   assert.equal(restoreWrites(), 1, 'retrying the read sends no write')
-  await page.getByRole('button', { name: 'Retry restore' }).click()
+  assert.equal(await page.getByRole('button', { name: /^Retry/ }).count(), 0, 'no recovery Retry remains after a successful read')
+  await page.getByRole('button', { name: 'Restore', exact: true }).click()
   await page.getByText('Trash is empty.').waitFor()
-  assert.equal(restoreWrites(), 2, 'Retry restores once on the current version')
+  assert.equal(restoreWrites(), 2, 'only the regular Restore restores on the current version')
 
   // Verify no persistent browser storage was written and all responses were no-store
   const storageKeys = await page.evaluate(() => [Object.keys(localStorage), Object.keys(sessionStorage)])

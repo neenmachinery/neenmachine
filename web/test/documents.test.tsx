@@ -851,9 +851,15 @@ test('useDocumentDraft maps only code version_conflict to conflict state and pre
     expect(draftApi!.detail?.version).toBe(3)
     expect(draftApi!.actionProblem).toEqual({
       action: 'reprocess',
-      message: 'Changed to v3 on the server. Retry on this version.',
-      retry: 'action',
+      message: 'Changed to v3 on the server. Press Reprocess again to apply it to this version.',
+      retry: null,
     })
+    // The recovered problem offers no Retry: another retryProblem sends nothing.
+    await act(async () => {
+      draftApi!.retryProblem()
+    })
+    await harness.flush()
+    expect(requests.filter((r) => r.startsWith('POST')).length).toBe(writesBefore)
   } finally {
     await harness.cleanup()
   }
