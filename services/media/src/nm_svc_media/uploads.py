@@ -4,7 +4,12 @@
 creating ── exclusive create + sync parent + record identity ──→ receiving
 receiving ── pwrite + fsync + CAS offset commit ───────────────→ receiving
 receiving (offset = size) ── commit intent ──→ finalizing ──→ complete + observing candidate
+cancel / expiry ── fstat open stage ──→ tombstone (dev, ino, size, mtime) replaces the row
+tombstone ── fstatat same state → unlinkat → open file has no name left ──→ ended
 ```
+
+A tombstoned partial is never a drop wherever it moves; only a positive event ends the
+tombstone (our verified unlink, or a scan seeing that inode with another size or mtime).
 
 Ownership: `UploadAuthority` is the one owner of every journal decision. Each intent
 (`create`, `chunk`, `seal`, `handoff`, `cancel`) and the reconcile pass take their locks
@@ -36,8 +41,8 @@ from typing import Literal
 from . import storage
 from .config import MediaConfig
 from .discovery import (
-    HeldIdentities,
     Holds,
+    IncomingScanResult,
     ObservedFile,
     classify_filename,
     scan_incoming,
@@ -58,9 +63,9 @@ MAX_NAME_BYTES = 255
 IDLE_EXPIRY = timedelta(hours=24)
 COMPLETE_KEEP = timedelta(hours=1)
 
-_ADMITTED_PHASES = ("creating", "receiving", "finalizing", "aborting")
 _O_DIR = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
 _O_STAGE = os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+_O_PEEK = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
 
 UPLOAD_OWNER = threading.Lock()
 """Process-wide upload owner: the single admitted session, its body, and its files."""
@@ -159,7 +164,7 @@ def _row(r: sqlite3.Row) -> UploadRow:
 
 
 def view_of(row: UploadRow) -> UploadView:
-    state = "receiving" if row.phase in ("creating", "aborting") else row.phase
+    state = "receiving" if row.phase == "creating" else row.phase
     return UploadView(
         id=row.id,
         state=state,
@@ -252,14 +257,45 @@ def read_upload(upload_id: str, *, database: Path | None) -> UploadRow | None:
         return _load(db, upload_id)
 
 
-def held_identities(*, database: Path | None) -> HeldIdentities:
-    """Identities of files owned by unresolved upload intents (raises on unreadable DB)."""
+def read_holds(*, database: Path | None) -> Holds:
+    """Files owned by unresolved upload intents and the exact states of aborted
+    partials, read in one transaction (raises on an unreadable DB)."""
     with storage._tx(database) as db:
         rows = db.execute(
             "SELECT volume_dev, stage_ino FROM web_uploads "
             "WHERE phase != 'complete' AND stage_ino IS NOT NULL"
         ).fetchall()
-    return frozenset((r["volume_dev"], r["stage_ino"]) for r in rows)
+        tombs = db.execute(
+            "SELECT volume_dev, ino, size, mtime_ns FROM upload_tombstones"
+        ).fetchall()
+    return Holds(
+        identities=frozenset((r["volume_dev"], r["stage_ino"]) for r in rows),
+        tombstones=frozenset(tuple(t) for t in tombs),
+    )
+
+
+def incomplete_names(*, database: Path | None) -> list[str]:
+    """Leaf names of aborted partials last seen in `incoming/` (display only)."""
+    with storage._tx(database) as db:
+        rows = db.execute(
+            "SELECT seen_relpath FROM upload_tombstones WHERE seen_relpath IS NOT NULL"
+            " ORDER BY seen_relpath"
+        ).fetchall()
+    return [r["seen_relpath"].rsplit("/", 1)[-1] for r in rows]
+
+
+@dataclass(frozen=True, slots=True)
+class _Tombstone:
+    volume_dev: int
+    ino: int
+    size: int
+    mtime_ns: int
+    parent_ino: int
+    slot: str
+
+    @property
+    def identity(self) -> tuple[int, int, int, int]:
+        return (self.volume_dev, self.ino, self.size, self.mtime_ns)
 
 
 def _update(
@@ -414,12 +450,16 @@ _TAKES_RECONCILE: dict[str, bool] = {
 
 
 class _Contended(UploadError):
-    """A lock the intent needs is held by another step: busy, never a queue."""
+    """A lock the intent needs is held by another step: nothing was read or changed.
+
+    Distinct from the post-owner `409 upload_busy`, which is decided on the journal
+    and proves the asked-for UUID is not admitted; this proves nothing about it.
+    """
 
     def __init__(self) -> None:
         super().__init__(
-            409,
-            "upload_busy",
+            503,
+            "upload_owner_busy",
             "Another upload step is running. Try again.",
             retry_after=1,
         )
@@ -434,9 +474,10 @@ class UploadAuthority:
     is closed. `reconcile_pass` (caller holds reconcile) runs recovery and expiry under
     the owner with the same per-row handlers, and `holds()` reads the hold view.
 
-    Absence of a stage file is success only when replaying a cleanup that was verified
-    before it was journaled (`aborting`), or for a `creating` intent that never recorded
-    a file. Any other absence or mismatch keeps the row, its hold, and the evidence.
+    Cancel and expiry never retire a hold by absence: the hold becomes a tombstone of
+    the partial's exact state (`_retire`), which only a positive event ends. A
+    `creating` intent that never recorded a file has nothing to keep. Any other
+    absence or mismatch keeps the row, its hold, and the evidence.
     """
 
     def __init__(
@@ -499,14 +540,16 @@ class UploadAuthority:
     def holds(self) -> Holds | None:
         """The hold view read fresh now; None when a journal cannot be read.
 
-        It holds the files of unresolved upload intents and of unresolved removals.
+        It holds the files of unresolved upload intents, the exact states of aborted
+        partials, and the files of unresolved removals.
 
         Callers hold the reconcile lock: holds that cover `incoming/` change only under it.
         """
         try:
+            holds = read_holds(database=self._db)
             return Holds(
-                identities=held_identities(database=self._db)
-                | removal_identities(database=self._db)
+                identities=holds.identities | removal_identities(database=self._db),
+                tombstones=holds.tombstones,
             )
         except sqlite3.Error:
             logger.warning("media: upload_journal_unreadable")
@@ -523,13 +566,47 @@ class UploadAuthority:
             try:
                 try:
                     rows = self._load_all()
+                    tombs = self._load_tombstones()
                 except sqlite3.Error:
                     logger.warning("media: upload_journal_unreadable")
                     return None
-                self._recover_rows(rows)
+                self._recover_rows(rows, tombs)
             finally:
                 self.owner.release()
         return self.holds()
+
+    def observe_intake(self, scan: IncomingScanResult) -> None:
+        """Reconcile lock held, after a scan with the current hold view.
+
+        A tombstoned inode now holding a different file (size or mtime changed) ends
+        that tombstone: the positive event. Where each partial sits now is recorded
+        for display only; nothing is dropped because a partial was not seen.
+        """
+        try:
+            with storage._tx(self._db) as db:
+                if (
+                    db.execute("SELECT 1 FROM upload_tombstones LIMIT 1").fetchone()
+                    is None
+                ):
+                    return
+            with storage._tx(self._db, write=True) as db:
+                for f in scan.reused:
+                    db.execute(
+                        "DELETE FROM upload_tombstones WHERE volume_dev = ? AND ino = ?",
+                        (f.source_dev, f.source_ino),
+                    )
+                db.execute(
+                    "UPDATE upload_tombstones SET seen_relpath = NULL"
+                    " WHERE seen_relpath IS NOT NULL"
+                )
+                for f in scan.tombstoned:
+                    db.execute(
+                        "UPDATE upload_tombstones SET seen_relpath = ? WHERE"
+                        " volume_dev = ? AND ino = ? AND size = ? AND mtime_ns = ?",
+                        (f.relpath, f.source_dev, f.source_ino, f.size, f.mtime_ns),
+                    )
+        except sqlite3.Error:
+            logger.warning("media: upload_tombstones_unwritable")
 
     # Lifetime -------------------------------------------------------------------------
 
@@ -862,8 +939,13 @@ class UploadAuthority:
         moved on. The group is never narrowed to the video alone.
         """
         own = (row.volume_dev, row.stage_ino)
-        held = held_identities(database=self._db) - {own}
-        scan = scan_incoming(mount, held=held)
+        current = read_holds(database=self._db)
+        scan = scan_incoming(
+            mount,
+            holds=Holds(
+                identities=current.identities - {own}, tombstones=current.tombstones
+            ),
+        )
         group = next(
             (
                 g
@@ -943,50 +1025,112 @@ class UploadAuthority:
                         409, "already_complete", "This upload already finished."
                     )
                 raise _integrity() if settled.error == "integrity" else _busy()
-            self._cleanup(place, row)
+            self._retire(place, row)
         finally:
             place.close()
 
-    def _cleanup(self, place: _Place, row: UploadRow) -> None:
-        """Verify our own slot, journal the verified cleanup, unlink, sync, delete the row.
+    def _retire(self, place: _Place, row: UploadRow) -> None:
+        """Cancel and expiry: the row's hold becomes a tombstone of the partial's exact
+        state, then the partial is unlinked only if its name still has that state.
 
-        `aborting` records the verified inode, not that the unlink happened. An absent
-        slot on an `aborting` row retires the hold only when intake is read now and the
-        inode is in none of it; found there keeps the row as integrity evidence, and an
-        intake that cannot be read keeps it for the next pass. Any other absence or
-        mismatch keeps the row, the hold, and whatever bytes exist.
+        The state comes from fstat on the opened stage before any unlink; the row
+        delete and the tombstone insert are one transaction, so the partial is never
+        unexcluded. A name that is missing or points elsewhere at the unlink changes
+        nothing more: the tombstone still excludes the partial wherever it went.
         """
         st = _lstat(place.private_fd, row.slot)
         if st is None:
-            replay = row.phase == "aborting"
-            never_recorded = row.phase == "creating" and row.stage_ino is None
-            if not (replay or never_recorded):
-                self._record_issue(row, "integrity")
-                raise _integrity()
-            if replay:
-                found = _inode_in_intake(place.mount, (row.volume_dev, row.stage_ino))
-                if found is None:
-                    raise _unavailable()
-                if found:
-                    self._record_issue(row, "integrity")
-                    raise _integrity()
-        elif not _is_own_slot(st, row):
+            if row.phase == "creating" and row.stage_ino is None:
+                _delete_row(self._db, row.id)  # never recorded a file
+                logger.info("media: upload_aborted")
+                return
             self._record_issue(row, "integrity")
             raise _integrity()
-        else:
-            if row.phase != "aborting":
-                _update(
-                    self._db,
-                    row.id,
-                    row.phase,
-                    phase="aborting",
-                    stage_ino=st.st_ino,
-                    updated_at=_iso(self._now()),
+        if not _is_own_slot(st, row):
+            self._record_issue(row, "integrity")
+            raise _integrity()
+        try:
+            fd = os.open(row.slot, _O_PEEK, dir_fd=place.private_fd)
+        except FileNotFoundError:
+            self._record_issue(row, "integrity")
+            raise _integrity() from None
+        except OSError:
+            raise _unavailable() from None
+        try:
+            fst = os.fstat(fd)
+            if not _is_own_slot(fst, row) or fst.st_ino != st.st_ino:
+                self._record_issue(row, "integrity")
+                raise _integrity()
+            tomb = _Tombstone(
+                volume_dev=fst.st_dev,
+                ino=fst.st_ino,
+                size=fst.st_size,
+                mtime_ns=fst.st_mtime_ns,
+                parent_ino=row.parent_ino,
+                slot=row.slot,
+            )
+            with storage._tx(self._db, write=True) as db:
+                cur = db.execute(
+                    "DELETE FROM web_uploads WHERE id = ? AND phase = ?",
+                    (row.id, row.phase),
                 )
-            os.unlink(row.slot, dir_fd=place.private_fd)
-        _strict_sync(place.private_fd)
-        _delete_row(self._db, row.id)
-        logger.info("media: upload_aborted")
+                if cur.rowcount != 1:
+                    raise _busy()
+                db.execute(
+                    "INSERT OR IGNORE INTO upload_tombstones (volume_dev, ino, size,"
+                    " mtime_ns, parent_ino, slot, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (*tomb.identity, tomb.parent_ino, tomb.slot, _iso(self._now())),
+                )
+            logger.info("media: upload_aborted")
+            self._unlink_tombstoned(place.private_fd, tomb, fd)
+        finally:
+            os.close(fd)
+
+    def _unlink_tombstoned(self, private_fd: int, tomb: _Tombstone, fd: int) -> None:
+        """Unlink the slot by name only when its fstatat state is the tombstone's, and
+        end the tombstone only when the open file then has no name left anywhere."""
+        try:
+            cur = _lstat(private_fd, tomb.slot)
+            if (
+                cur is None
+                or not stat.S_ISREG(cur.st_mode)
+                or (cur.st_dev, cur.st_ino, cur.st_size, cur.st_mtime_ns)
+                != tomb.identity
+            ):
+                return
+            os.unlink(tomb.slot, dir_fd=private_fd)
+            _strict_sync(private_fd)
+            if os.fstat(fd).st_nlink != 0:
+                return  # another name still reaches the partial
+        except OSError as exc:
+            logger.warning(
+                "media: upload_unlink_kept error_type=%s", type(exc).__name__
+            )
+            return
+        try:
+            with storage._tx(self._db, write=True) as db:
+                db.execute(
+                    "DELETE FROM upload_tombstones WHERE volume_dev = ? AND ino = ?"
+                    " AND size = ? AND mtime_ns = ?",
+                    tomb.identity,
+                )
+        except sqlite3.Error:
+            logger.warning("media: upload_tombstones_unwritable")
+
+    def _replay_tombstone(self, place: _Place, tomb: _Tombstone) -> None:
+        """Retry the unlink of a tombstoned partial still at its slot name."""
+        if os.fstat(place.private_fd).st_ino != tomb.parent_ino:
+            return
+        try:
+            fd = os.open(tomb.slot, _O_PEEK, dir_fd=place.private_fd)
+        except OSError:
+            return  # gone or elsewhere: the tombstone keeps excluding it
+        try:
+            st = os.fstat(fd)
+            if (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) == tomb.identity:
+                self._unlink_tombstoned(place.private_fd, tomb, fd)
+        finally:
+            os.close(fd)
 
     # recovery ----------------------------------------------------------------------------
 
@@ -994,7 +1138,15 @@ class UploadAuthority:
         with storage._tx(self._db) as db:
             return [_row(r) for r in db.execute("SELECT * FROM web_uploads").fetchall()]
 
-    def _recover_rows(self, rows: list[UploadRow]) -> None:
+    def _load_tombstones(self) -> list[_Tombstone]:
+        with storage._tx(self._db) as db:
+            rows = db.execute(
+                "SELECT volume_dev, ino, size, mtime_ns, parent_ino, slot"
+                " FROM upload_tombstones"
+            ).fetchall()
+        return [_Tombstone(*r) for r in rows]
+
+    def _recover_rows(self, rows: list[UploadRow], tombs: list[_Tombstone]) -> None:
         now = self._now()
         expired_complete = [
             r.id
@@ -1008,7 +1160,7 @@ class UploadAuthority:
                     [(i,) for i in expired_complete],
                 )
         pending = [r for r in rows if r.phase != "complete"]
-        if not pending:
+        if not pending and not tombs:
             return
         try:
             place = _open_place(self._cfg(), self._guards, create=True)
@@ -1024,22 +1176,28 @@ class UploadAuthority:
                         row.phase,
                         type(exc).__name__,
                     )
+            for tomb in tombs:
+                try:
+                    self._replay_tombstone(place, tomb)
+                except OSError as exc:
+                    logger.warning(
+                        "media: upload_tombstone_replay_skipped error_type=%s",
+                        type(exc).__name__,
+                    )
         finally:
             place.close()
 
     def _recover_row(self, place: _Place, row: UploadRow, now: datetime) -> None:
         _check_place(place, row)
         expired = _parse_iso(row.expires_at) <= now
-        if row.phase == "aborting":
-            self._cleanup(place, row)
-        elif row.phase == "creating":
+        if row.phase == "creating":
             if expired:
-                self._cleanup(place, row)
+                self._retire(place, row)
             else:
                 self._create_slot(place, row)
         elif row.phase == "receiving":
             if expired:
-                self._cleanup(place, row)
+                self._retire(place, row)
                 return
             assert row.committed is not None
             try:
@@ -1057,58 +1215,9 @@ class UploadAuthority:
                 and row.error in ("name_conflict", "space_reserve")
                 and _lstat(place.private_fd, row.slot) is not None
             ):
-                self._cleanup(place, row)
+                self._retire(place, row)
                 return
             self._settle_handoff(row, place.mount)
-
-
-def _inode_in_intake(
-    mount: VerifiedMount, identity: tuple[int, int | None]
-) -> bool | None:
-    """Whether the inode is a direct entry of `incoming/`, of `review/`, or of a
-    directory directly under `review/` (every place a scan can admit it from).
-
-    None when any part cannot be listed or examined: no proof either way.
-    """
-
-    def entries(dir_fd: int) -> list[tuple[str, os.stat_result]] | None:
-        try:
-            names = os.listdir(dir_fd)
-        except OSError:
-            return None
-        out = []
-        for name in names:
-            try:
-                out.append((name, os.lstat(name, dir_fd=dir_fd)))
-            except OSError:
-                return None  # changed while read (even a move): not classified
-        return out
-
-    def holds(listing: list[tuple[str, os.stat_result]]) -> bool:
-        return any((st.st_dev, st.st_ino) == identity for _, st in listing)
-
-    incoming = entries(mount.child_fds["incoming"])
-    review = entries(mount.child_fds["review"])
-    if incoming is None or review is None:
-        return None
-    if holds(incoming) or holds(review):
-        return True
-    for name, st in review:
-        if not stat.S_ISDIR(st.st_mode) or st.st_dev != mount.root_dev:
-            continue
-        try:
-            fd = os.open(name, _O_DIR, dir_fd=mount.child_fds["review"])
-        except OSError:
-            return None
-        try:
-            inner = entries(fd)
-        finally:
-            os.close(fd)
-        if inner is None:
-            return None
-        if holds(inner):
-            return True
-    return False
 
 
 def _is_unrecorded_slot(st: os.stat_result, row: UploadRow) -> bool:

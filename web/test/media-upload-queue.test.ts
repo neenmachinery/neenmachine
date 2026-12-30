@@ -130,10 +130,80 @@ test('cancel during admission: a definitive refusal drops the row with no abort'
   queue.cancel(queue.get()[0].key)
   first.reply.reject(new UploadHttpError(503, 'media_unavailable', '', null, null))
   const recover = await next('create', 1)
-  // Answered before admitting anything for this UUID: nothing to abort.
+  // `upload_busy` is decided on the journal under the owner: this UUID is not
+  // admitted, so there is nothing to abort.
   recover.reply.reject(new UploadHttpError(409, 'upload_busy', '', null, 5))
   await until(queue, () => queue.get().length === 0)
   expect(calls.map((c) => c.op)).toEqual(['create', 'create'])
+})
+
+test('cancel during admission: owner contention keeps the doubt; the same UUID then settles it', async () => {
+  const { api, calls, next } = fakeApi()
+  const queue = createUploadQueue(() => {}, { api, sleep: noSleep })
+  queue.add([file()])
+  const first = await next('create', 0)
+  queue.cancel(queue.get()[0].key)
+  first.reply.reject(new UploadHttpError(503, 'media_unavailable', '', null, null))
+  const recover = await next('create', 1)
+  // The owner was busy: nothing about this UUID was read. Still unknown.
+  recover.reply.reject(new UploadHttpError(503, 'upload_owner_busy', '', null, 1))
+  const again = await next('create', 2)
+  expect(again.args[0]).toBe(first.args[0])
+  expect(queue.get().map((i) => i.phase)).toEqual(['canceling'])
+  again.reply.resolve(session('s1'))
+  const abort = await next('abort', 3)
+  expect(abort.args).toEqual(['s1'])
+  abort.reply.resolve(undefined)
+  await until(queue, () => queue.get().length === 0)
+  expect(calls.map((c) => c.op)).toEqual(['create', 'create', 'create', 'abort'])
+})
+
+test('admission: owner contention after a lost reply keeps the doubt for a later cancel', async () => {
+  const { api, calls, next } = fakeApi()
+  let release!: () => void
+  const held = new Promise<void>((resolve) => { release = resolve })
+  // The contention wait is the one sleep that blocks, until the cancel aborts it.
+  const sleep = (ms: number, signal?: AbortSignal) =>
+    ms === 1000
+      ? new Promise<void>((resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+          void held.then(resolve)
+        })
+      : noSleep(ms, signal)
+  const queue = createUploadQueue(() => {}, { api, sleep })
+  queue.add([file()])
+  const first = await next('create', 0)
+  first.reply.reject(new TypeError('network')) // may have committed
+  const second = await next('create', 1)
+  second.reply.reject(new UploadHttpError(503, 'upload_owner_busy', '', null, 1))
+  await until(queue, () => queue.get()[0]?.phase === 'waiting')
+  queue.cancel(queue.get()[0].key)
+  const recover = await next('create', 2)
+  expect(recover.args[0]).toBe(first.args[0])
+  recover.reply.resolve(session('s1'))
+  const abort = await next('abort', 3)
+  abort.reply.resolve(undefined)
+  await until(queue, () => queue.get().length === 0)
+  expect(calls.map((c) => c.op)).toEqual(['create', 'create', 'create', 'abort'])
+  release()
+})
+
+test('admission: owner contention on a first send leaves nothing to settle on cancel', async () => {
+  const { api, calls, next } = fakeApi()
+  const sleep = (ms: number, signal?: AbortSignal) =>
+    new Promise<void>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+      void ms
+    })
+  const queue = createUploadQueue(() => {}, { api, sleep })
+  queue.add([file()])
+  const first = await next('create', 0)
+  // Refused before the owner was taken: this request admitted nothing.
+  first.reply.reject(new UploadHttpError(503, 'upload_owner_busy', '', null, 1))
+  await until(queue, () => queue.get()[0]?.phase === 'waiting')
+  queue.cancel(queue.get()[0].key)
+  await until(queue, () => queue.get().length === 0)
+  expect(calls.map((c) => c.op)).toEqual(['create'])
 })
 
 test('a lost create reply during a transfer resends the same UUID, never a new one', async () => {

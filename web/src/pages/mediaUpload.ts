@@ -78,15 +78,18 @@ const ERRORS: Record<string, string> = {
 
 const message = (code: string) => ERRORS[code] ?? 'Upload failed'
 
-// What a failed create (first send or recovery by the same UUID) proves. `busy`: the
-// one slot is held, nothing admitted. `refused`: answered before anything was admitted
-// (validation, conflict), or kept as integrity evidence no abort can remove. `unknown`:
-// the intent may have committed (lost reply, timeout, any 5xx, or a gateway error after
-// forwarding), so the UUID is kept and settled before the row goes.
-type CreateOutcome = 'busy' | 'refused' | 'unknown'
+// What a failed create (first send or recovery by the same UUID) proves. `busy`: read
+// under the owner, the one slot is held and this UUID is not admitted. `contended`: the
+// owner was busy, so this request read and changed nothing; an earlier doubt stays.
+// `refused`: answered before anything was admitted (validation, conflict), or kept as
+// integrity evidence no abort can remove. `unknown`: the intent may have committed
+// (lost reply, timeout, any other 5xx, or a gateway error after forwarding), so the
+// UUID is kept and settled before the row goes.
+type CreateOutcome = 'busy' | 'contended' | 'refused' | 'unknown'
 const createOutcome = (err: unknown): CreateOutcome => {
   if (!(err instanceof UploadHttpError)) return 'unknown'
   if (err.code === 'upload_busy') return 'busy'
+  if (err.code === 'upload_owner_busy') return 'contended'
   if (err.status === 0 || err.status === 408 || err.status === 429 || err.status >= 500) return 'unknown'
   return 'refused'
 }
@@ -110,15 +113,18 @@ export function createUploadQueue(
   // Admit: the same UUID is the only retry, inside the create window, before any chunk.
   const admit = async (entry: Entry, signal: AbortSignal) => {
     while (!entry.sessionId) {
+      const prior = entry.create
       entry.create = 'pending'
       try {
         const session = await api.createUpload(entry.clientId, entry.file)
         update(entry, { sessionId: session.id, committed: session.offset ?? 0, create: 'admitted' })
       } catch (err) {
         const outcome = createOutcome(err)
-        if (outcome === 'busy') {
-          entry.create = 'refused'
-          // Another upload (maybe another tab) holds the one slot until it ends or expires.
+        if (outcome === 'busy' || outcome === 'contended') {
+          // busy: proven not admitted. contended: this send changed nothing, so an
+          // earlier unknown stays unknown and a later cancel still settles it.
+          entry.create = outcome === 'contended' && prior === 'unknown' ? 'unknown' : 'refused'
+          // Another upload or step (maybe another tab) holds the slot or the owner.
           update(entry, { phase: 'waiting' })
           await sleep(((err as UploadHttpError).retryAfter ?? 5) * 1000, signal)
           update(entry, { phase: 'uploading' })
@@ -213,7 +219,8 @@ export function createUploadQueue(
           update(entry, { sessionId: session.id, create: 'admitted' })
         } catch (err) {
           const outcome = createOutcome(err)
-          if (outcome !== 'unknown') { entry.create = 'refused'; break }
+          // Contention inspected nothing: the doubt stays and the same UUID is retried.
+          if (outcome !== 'unknown' && outcome !== 'contended') { entry.create = 'refused'; break }
           if (Date.now() > until) break
           await sleep(CANCEL_RETRY_MS)
           continue

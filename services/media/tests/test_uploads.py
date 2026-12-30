@@ -305,7 +305,9 @@ def test_patch_refusals_for_busy_mount_and_reserve_read_nothing(env, locks):
         assert locks[1].acquire(blocking=False)
         try:
             r = _patch(c, uid, 0, b"abcd")
-            assert r.status_code == 409 and r.headers["retry-after"] == "1"
+            # Owner contention inspected nothing: a distinct retryable code.
+            assert r.status_code == 503 and r.headers["retry-after"] == "1"
+            assert r.json()["code"] == "upload_owner_busy"
         finally:
             locks[1].release()
         env.free[0] = RESERVE
@@ -674,14 +676,14 @@ def test_registration_refuses_a_target_changed_after_the_check(
     real_scan = uploads.scan_incoming
     target = env.incoming / "Clip (2020).mkv"
 
-    def scan_after_change(mount, *, held):
+    def scan_after_change(mount, *, holds):
         monkeypatch.setattr(uploads, "scan_incoming", real_scan)
         if change == "rename":
             target.rename(env.incoming / "Other (2021).mkv")
         else:
             with open(target, "ab") as f:
                 f.write(b"!")
-        return real_scan(mount, held=held)
+        return real_scan(mount, holds=holds)
 
     monkeypatch.setattr(uploads, "scan_incoming", scan_after_change)
     _reconcile(env, locks)
@@ -829,7 +831,7 @@ def test_one_active_body_and_reads_stay_responsive(env, locks):
                 == 200
             )
             second = _asgi(app, "PATCH", path, _chunk_headers(0, 8), [b"abcdefgh"])
-            assert await asyncio.wait_for(second, HANG_GUARD) == 409
+            assert await asyncio.wait_for(second, HANG_GUARD) == 503
             gate.set()
             assert await asyncio.wait_for(asyncio.shield(first), HANG_GUARD) == 200
         finally:

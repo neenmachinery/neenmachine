@@ -9,9 +9,10 @@ from the same directory, on a private copy). A backup can predate an upload whos
 bytes already sit in `incoming/`: after restore the journal has no row for it, so C1
 would take it as a fresh drop. This step compares both journals with the actual tree:
 
-- a file in `incoming/` whose identity any unresolved upload intent (either DB) owns
-  is taken out of intake to `.staging/.web-uploads/restore-held/` (same volume,
-  exclusive rename, bytes kept);
+- a file in `incoming/` whose identity any unresolved upload intent (either DB) owns,
+  or whose exact state an aborted-upload tombstone (either DB) records, is taken out
+  of intake to `.staging/.web-uploads/restore-held/` (same volume, exclusive rename,
+  bytes kept);
 - when the current DB is unreadable, every `incoming/` file the snapshot does not
   own is unresolved: exit 2 (keep media stopped) unless `--quarantine-unresolved`
   moves them out of intake too (bytes kept; copy back the ones that were drops);
@@ -19,8 +20,9 @@ would take it as a fresh drop. This step compares both journals with the actual 
   or a verified media schema from before the upload journal); an empty or unrelated
   SQLite file is unreadable evidence, not an empty journal;
 - the working copy must pass integrity, media schema, and foreign key checks before
-  anything moves; `--apply` then removes every upload row and derived link from it
-  and checks integrity and foreign keys again. Private partials stay inert, never swept.
+  anything moves; `--apply` then removes every upload row and derived link from it,
+  keeps its tombstones and adds the current DB's, and checks integrity and foreign
+  keys again. Private partials stay inert, never swept.
 - removal intents are replay authority for deletes: a snapshot intent would act on
   bytes the backup no longer describes. `--apply` strips every removal intent from
   the working copy and marks the library dirty (one Jellyfin rescan). Capture slots
@@ -46,7 +48,8 @@ would take it as a fresh drop. This step compares both journals with the actual 
   mismatches are counted.
 
 Prints counts only (no paths, names, or identifiers). Exit 0 done/clean, 1 dry run
-with actions pending, 2 unresolved intake (keep media stopped), 3 error.
+with actions pending, 2 unresolved intake (keep media stopped), 3 error (an apply can
+stop after moving some files: keep media stopped and rerun with the same copies).
 """
 
 from __future__ import annotations
@@ -69,10 +72,23 @@ from .fs import PosixMediaFilesystem
 from .mount import MountGuard, VerifiedMount
 from .removals import PRIVATE_DIR as REMOVAL_DIR
 from .removals import mark_library_dirty
+from .storage import UPLOAD_TOMBSTONES_DDL
 from .uploads import PRIVATE_DIR
 
 HELD_DIR = "restore-held"
 _O_DIR = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
+
+_TOMBSTONE_COLUMNS = (
+    "volume_dev",
+    "ino",
+    "size",
+    "mtime_ns",
+    "parent_ino",
+    "slot",
+    "created_at",
+)
+Tombstone = tuple[int, int, int, int, int, str, str]
+"""One `upload_tombstones` row; the first four fields are the partial's exact state."""
 
 
 # (device, inode, size, mtime_ns): the identity a C2 member was recorded with.
@@ -85,7 +101,7 @@ Entry = tuple[str, Identity]
 class Intake:
     """Listed `incoming/` entries by class. Anything not listed stays untouched."""
 
-    held: list[Entry] = field(default_factory=list)  # an upload handoff's inode
+    held: list[Entry] = field(default_factory=list)  # an upload handoff or partial
     group_inputs: list[Entry] = field(default_factory=list)  # a proven C2 member
     unresolved: list[Entry] = field(default_factory=list)
 
@@ -94,6 +110,8 @@ class Intake:
 class Inventory:
     current_readable: bool
     intake: Intake = field(default_factory=Intake)
+    tombstones: set[Tombstone] = field(default_factory=set)
+    current_tombstones: set[Tombstone] = field(default_factory=set)
     working_upload_rows: int = 0
     working_removal_rows: int = 0
     removal_slots: int = 0
@@ -157,6 +175,15 @@ def _read_journal(db: sqlite3.Connection) -> set[tuple[int, int]]:
     return {(int(a), int(b)) for a, b in rows}
 
 
+def _read_tombstones(db: sqlite3.Connection) -> set[Tombstone]:
+    if media_schema(db) != "current" or not _has_table(db, "upload_tombstones"):
+        return set()
+    rows = db.execute(
+        f"SELECT {', '.join(_TOMBSTONE_COLUMNS)} FROM upload_tombstones"
+    ).fetchall()
+    return {tuple(r) for r in rows}  # type: ignore[misc]
+
+
 _UNSETTLED = "('queued', 'staging', 'publishing', 'blocked_space')"
 # An intake path as a DB recorded it (one name under `incoming/`) and the identity
 # recorded there. The name is only a lookup key: what it resolves to on this volume
@@ -179,6 +206,7 @@ class _Evidence:
     """What the preserved current DB knows that the snapshot may not."""
 
     journal: set[tuple[int, int]]
+    tombstones: set[Tombstone]
     unsettled: _Unsettled
 
 
@@ -230,7 +258,9 @@ def _read_current(current: Path | None) -> _Evidence | None:
                 # An empty or unrelated SQLite file is not evidence of "no holds".
                 if media_schema(db) is None:
                     return None
-                return _Evidence(_read_journal(db), _unsettled(db))
+                return _Evidence(
+                    _read_journal(db), _read_tombstones(db), _unsettled(db)
+                )
             finally:
                 db.close()
         except OSError, sqlite3.Error:
@@ -269,6 +299,7 @@ def classify_intake(
     *,
     unsettled: _Unsettled,
     pending: set[tuple[int, int]],
+    aborted: set[Identity],
     snapshot_groups: list[list[Recorded]] | None,
 ) -> Intake:
     """Classify every listed `incoming/` entry by inode, never by name.
@@ -277,9 +308,10 @@ def classify_intake(
     entry it resolves to (its occupant) is matched to the listing by device and inode.
     In order: an entry occupying a recorded path whose recorded identity differs is
     unresolved (this wins over every match below); one occupying a recorded path
-    with that identity is a proven member; an upload handoff's inode is held; an
-    exact member identity at no recorded path is a proven renamed member; a member's
-    inode with a changed size or mtime is unresolved. With no current DB
+    with that identity is a proven member; an upload handoff's inode or an aborted
+    partial's exact state is held; an exact member identity at no recorded path is
+    a proven renamed member; a member's inode with a changed size or mtime is
+    unresolved. With no current DB
     (`snapshot_groups` given) every other entry is unresolved unless it occupies a
     path of a snapshot group whose members all occupy their recorded paths with
     their recorded identities. Everything else is unrelated and stays.
@@ -318,7 +350,7 @@ def classify_intake(
             out.unresolved.append(entry)
         elif name in at_path:
             out.group_inputs.append(entry)
-        elif ident[:2] in pending:
+        elif ident[:2] in pending or ident in aborted:
             out.held.append(entry)
         elif ident in unsettled.members:
             out.group_inputs.append(entry)
@@ -385,9 +417,12 @@ def take_inventory(
     unsettled = _unsettled(working)
     inv.unsettled_imports = unsettled.groups
     pending = _read_journal(working)
+    inv.tombstones = _read_tombstones(working)
     if evidence is not None:
         inv.current_unsettled_imports = evidence.unsettled.groups
         pending |= evidence.journal
+        inv.current_tombstones = evidence.tombstones
+        inv.tombstones |= evidence.tombstones
         unsettled = _Unsettled(
             unsettled.groups,
             unsettled.members | evidence.unsettled.members,
@@ -398,6 +433,7 @@ def take_inventory(
         mount.child_fds["incoming"],
         unsettled=unsettled,
         pending=pending,
+        aborted={t[:4] for t in inv.tombstones},
         snapshot_groups=_snapshot_groups(working) if evidence is None else None,
     )
     return inv
@@ -503,6 +539,7 @@ def run_cli(
             print(f"unresolved intake entries: {len(inv.intake.unresolved)}", file=out)
             print(f"upload rows to strip: {inv.working_upload_rows}", file=out)
             print(f"removal intents to strip: {inv.working_removal_rows}", file=out)
+            print(f"aborted upload partials kept: {len(inv.tombstones)}", file=out)
             print(f"removal slots kept: {inv.removal_slots}", file=out)
             print(f"unfinished imports in backup: {inv.unsettled_imports}", file=out)
             print(
@@ -558,6 +595,14 @@ def run_cli(
                     working.execute(f"DELETE FROM {table}")
             if _has_table(working, "library_dirty"):
                 mark_library_dirty(working, now)
+            # Tombstones survive: an aborted partial is never a drop after restore.
+            if inv.current_tombstones:
+                working.execute(UPLOAD_TOMBSTONES_DDL)
+                working.executemany(
+                    f"INSERT OR IGNORE INTO upload_tombstones"
+                    f" ({', '.join(_TOMBSTONE_COLUMNS)}) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    sorted(inv.current_tombstones),
+                )
         if working.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             print("error: working copy integrity check failed", file=out)
             return 3

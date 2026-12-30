@@ -521,6 +521,26 @@ def killed(*a, **k):
 setattr(TARGET, NAME_, killed)
 """
 
+# The abort intent is durable once the partial is journaled as aborted (a tombstone, or
+# the earlier `aborting` row).
+_ABORT_KILL = """
+real_tx = storage._tx
+@contextlib.contextmanager
+def tx(database=None, *, write=False):
+    with real_tx(database, write=write) as db:
+        yield db
+    if write:
+        with real_tx(database) as db:
+            try:
+                tomb = db.execute("SELECT 1 FROM upload_tombstones").fetchone()
+            except Exception:
+                tomb = None
+            row = db.execute("SELECT 1 FROM web_uploads WHERE phase = 'aborting'").fetchone()
+        if tomb is not None or row is not None:
+            os._exit(9)
+storage._tx = tx
+"""
+
 _KILLS = {
     "create_intent": (_COMPLETE_FLOW, _DB_KILL, "lambda r: r['phase'] == 'creating'"),
     "slot_recorded": (
@@ -544,7 +564,7 @@ _KILLS = {
         _FS_KILL,
         ("PosixMediaFilesystem", "rename_exclusive", "lambda *a: True"),
     ),
-    "abort_intent": (_ABORT_FLOW, _DB_KILL, "lambda r: r['phase'] == 'aborting'"),
+    "abort_intent": (_ABORT_FLOW, _ABORT_KILL, None),
     "unlinked": (
         _ABORT_FLOW,
         _FS_KILL,
@@ -591,9 +611,10 @@ def test_process_kill_and_restart_at_each_durable_step(tmp_path: Path, step: str
         (row,) = _rows(env) or [None]
         if flow is _ABORT_FLOW:
             rig.reconcile()
-            if _row(env, row["id"]) is not None:
+            if row is not None and _row(env, row["id"]) is not None:
                 assert rig.delete(row["id"]).status_code == 204
-            _aborted(rig, row["id"])
+            assert _rows(env) == []
+            _aborted(rig, row["id"] if row is not None else "0" * 32)
             return
         # Until settled the bytes are held: never discovered as an ordinary drop.
         _past_stable_window(rig)
@@ -628,55 +649,190 @@ def test_stage_moved_into_incoming_never_becomes_a_drop(rig: Rig, how: str):
     assert (rig.env.incoming / "Moved (2020).mkv").read_bytes() == b"abcd"
 
 
-# --- rows: abort replay after a kill retires only on proof the inode is gone ---------
+# --- rows: an aborted partial is a durable tombstone, never retired by absence --------
 
 
-def _fail_intake_listing(real):
-    def listdir(path=None):
-        if isinstance(path, int):
-            raise OSError(errno.EIO, "unreadable")
-        return real(path) if path is not None else real()
+def _tombstones(env: Env) -> list[sqlite3.Row]:
+    with storage._tx(env.db) as db:
+        try:
+            return db.execute("SELECT * FROM upload_tombstones").fetchall()
+        except sqlite3.OperationalError:
+            return []  # no tombstone table: nothing is kept
 
-    return listdir
+
+def _admitted_inos(env: Env) -> set[int]:
+    return {c["source_ino"] for c in _cands(env)}
 
 
-@pytest.mark.parametrize(
-    "case", ["moved_into_incoming", "intake_unreadable", "unlinked"]
-)
-def test_abort_replay_after_kill_retires_only_when_the_inode_is_gone(
-    tmp_path: Path, case: str
+def _killed_partial(env: Env) -> Path:
+    """Kill right after the abort intent commits; return the surviving partial."""
+    _run_killed(env, *_KILLS["abort_intent"])
+    (part,) = env.private.glob("*.part")
+    assert part.read_bytes() == b"abc"
+    return part
+
+
+def _mover(watched: int, src: Path, dst: Path):
+    """Another writer (Finder) renames `src` to `dst` just as `watched` is listed."""
+
+    def make(real):
+        def listdir(path=None):
+            if path is None:
+                return real()
+            if (
+                isinstance(path, int)
+                and os.fstat(path).st_ino == watched
+                and src.exists()
+            ):
+                os.rename(src, dst)
+            return real(path)
+
+        return listdir
+
+    return make
+
+
+def test_partial_moved_between_listings_after_abort_intent_is_never_a_drop(
+    tmp_path: Path,
 ):
+    """(a) kill at the abort intent; the partial moves review/ -> incoming/ while a
+    pass lists the tree. No pass ever admits that identity."""
     env = make_env(tmp_path)
-    step = "unlinked" if case == "unlinked" else "abort_intent"
-    _run_killed(env, *_KILLS[step])
-    (row,) = _rows(env)
-    uid = row["id"]
-    assert row["phase"] == "aborting"
+    part = _killed_partial(env)
+    ino = part.stat().st_ino
+    review = env.incoming.parent / "review"
+    reviewed = review / "Moved (2020).mkv"
+    target = env.incoming / reviewed.name
+    os.rename(part, reviewed)
     rig = Rig(env)
     try:
-        if case == "unlinked":
+        with _patched(os, "listdir", _mover(review.stat().st_ino, reviewed, target)):
             rig.reconcile()
-            _aborted(rig, uid)
-            rig.reconcile()  # idempotent: nothing left to retire
-            _aborted(rig, uid)
-            return
-        if case == "moved_into_incoming":
-            target = env.incoming / "Moved (2020).mkv"
-            os.rename(_slot(env, uid), target)
+        if reviewed.exists():  # the writer finishes the move after the pass
+            os.rename(reviewed, target)
+        assert ino not in _admitted_inos(env), "aborted partial admitted as a drop"
+        t0 = _past_stable_window(rig)
+        rig.reconcile(t0 + timedelta(seconds=600))
+        assert ino not in _admitted_inos(env), "aborted partial admitted as a drop"
+        assert target.read_bytes() == b"abc"
+        lib = rig.c.get(f"{API}/library").json()
+        assert lib["incomplete"] == [{"name": target.name}]
+    finally:
+        rig.close()
+
+
+def _fail_review_listing(review_ino: int):
+    def make(real):
+        def listdir(path=None):
+            if isinstance(path, int) and os.fstat(path).st_ino == review_ino:
+                raise OSError(errno.EIO, "unreadable")
+            return real(path) if path is not None else real()
+
+        return listdir
+
+    return make
+
+
+def test_cancel_with_unreadable_review_still_excludes_a_moved_partial(rig: Rig):
+    """(b) review/ cannot be enumerated and the partial leaves its slot name at the
+    unlink: cancel answers 204 and the partial is still never admitted."""
+    uid = rig.create(size=6).json()["id"]
+    assert rig.patch(uid, 0, b"abc").status_code == 200
+    slot = _slot(rig.env, uid)
+    ino = slot.stat().st_ino
+    target = rig.env.incoming / "Moved (2020).mkv"
+    review_ino = (rig.env.incoming.parent / "review").stat().st_ino
+
+    def moving_unlink(real):
+        def unlink(name, *a, **k):
+            if str(name).endswith(".part") and slot.exists():
+                os.rename(slot, target)
+            return real(name, *a, **k)
+
+        return unlink
+
+    with (
+        _patched(os, "listdir", _fail_review_listing(review_ino)),
+        _patched(os, "unlink", moving_unlink),
+    ):
+        r = rig.delete(uid)
+    assert r.status_code == 204, r.text
+    assert _row(rig.env, uid) is None
+    t0 = _past_stable_window(rig)
+    rig.reconcile(t0 + timedelta(seconds=600))
+    assert ino not in _admitted_inos(rig.env), "aborted partial admitted as a drop"
+    assert target.read_bytes() == b"abc"
+    assert rig.delete(uid).status_code == 204  # idempotent
+
+
+def test_reused_inode_with_new_size_and_mtime_is_admitted(tmp_path: Path):
+    """(c) the same inode with a different size and mtime is a different file."""
+    env = make_env(tmp_path)
+    part = _killed_partial(env)
+    ino = part.stat().st_ino
+    target = env.incoming / "Moved (2020).mkv"
+    os.rename(part, target)
+    rig = Rig(env)
+    try:
+        rig.reconcile()
+        assert ino not in _admitted_inos(env)
+        st = target.stat()
+        with open(target, "ab") as f:
+            f.write(b"def")
+        os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+        assert target.stat().st_ino == ino
+        _past_stable_window(rig)
+        assert ino in _admitted_inos(env), "a changed file was excluded as the partial"
+        assert _tombstones(env) == []
+    finally:
+        rig.close()
+
+
+@pytest.mark.parametrize("how", ["cancel", "replay"])
+def test_verified_unlink_retires_the_tombstone_and_replay_is_idempotent(
+    tmp_path: Path, how: str
+):
+    """(d) our own verified unlink is the positive event that ends a tombstone."""
+    env = make_env(tmp_path)
+    if how == "replay":
+        _killed_partial(env)
+    rig = Rig(env)
+    try:
+        if how == "cancel":
+            uid = rig.create(size=6).json()["id"]
+            assert rig.patch(uid, 0, b"abc").status_code == 200
+            assert rig.delete(uid).status_code == 204
+            assert rig.delete(uid).status_code == 204
+        for _ in range(2):
             rig.reconcile()
-            assert _row(env, uid) is not None, "hold dropped with the inode in intake"
+            assert _rows(env) == []
+            assert os.listdir(env.private) == []
+            assert _tombstones(env) == []
             assert _cands(env) == []
-            _past_stable_window(rig)
-            assert _row(env, uid) is not None and _cands(env) == []
-            assert target.read_bytes() == b"abc"
-            assert rig.delete(uid).status_code == 409
-            assert target.read_bytes() == b"abc" and _row(env, uid) is not None
-            return
-        # The slot is gone and intake cannot be listed: no proof, keep the hold.
-        os.unlink(_slot(env, uid))
-        with _patched(os, "listdir", _fail_intake_listing):
+    finally:
+        rig.close()
+
+
+def test_tombstone_is_not_dropped_by_absence(tmp_path: Path):
+    """The slot is gone and intake cannot be listed: the tombstone stays."""
+    env = make_env(tmp_path)
+    part = _killed_partial(env)
+    os.unlink(part)
+    rig = Rig(env)
+    try:
+
+        def unreadable(real):
+            def listdir(path=None):
+                if isinstance(path, int):
+                    raise OSError(errno.EIO, "unreadable")
+                return real(path) if path is not None else real()
+
+            return listdir
+
+        with _patched(os, "listdir", unreadable):
             rig.reconcile()
-        assert _row(env, uid) is not None, "hold dropped on an unreadable intake"
+        rig.reconcile()
+        assert len(_tombstones(env)) == 1, "tombstone dropped by absence"
     finally:
         rig.close()
 

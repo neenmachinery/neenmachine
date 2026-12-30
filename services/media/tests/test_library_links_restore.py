@@ -412,6 +412,30 @@ def test_restore_strips_journal_rows_present_in_backup(env, tmp_path):
         assert db.execute("SELECT count(*) FROM web_uploads").fetchone()[0] == 0
 
 
+def test_restore_inventories_tombstones_like_holds_and_keeps_them(env, tmp_path):
+    snapshot = tmp_path / "snapshot.db"
+    shutil.copy2(env.db, snapshot)  # backup taken before the abort
+    partial = env.incoming / "Partial (2020).mkv"
+    partial.write_bytes(b"abc")
+    st = partial.stat()
+    with sqlite3.connect(env.db) as db:
+        db.execute(
+            "INSERT INTO upload_tombstones (volume_dev, ino, size, mtime_ns,"
+            " parent_ino, slot, created_at) VALUES (?, ?, ?, ?, 1, 'x.part', 't')",
+            (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns),
+        )
+    code, out = _restore(env, "--working", str(snapshot), "--current", str(env.db))
+    assert code == 1 and "pending upload handoffs in intake: 1" in out
+    code, _ = _restore(
+        env, "--working", str(snapshot), "--current", str(env.db), "--apply"
+    )
+    assert code == 0
+    assert (env.private / HELD_DIR / partial.name).read_bytes() == b"abc"
+    with sqlite3.connect(snapshot) as db:
+        kept = db.execute("SELECT volume_dev, ino FROM upload_tombstones").fetchall()
+    assert kept == [(st.st_dev, st.st_ino)]
+
+
 def _unrelated_db(path: Path) -> Path:
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)")

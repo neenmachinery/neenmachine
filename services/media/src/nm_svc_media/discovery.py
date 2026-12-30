@@ -71,6 +71,10 @@ class IncomingScanResult:
 
     groups: tuple[DiscoveredGroup, ...]
     ignored_count: int
+    tombstoned: tuple[ObservedFile, ...] = ()
+    """Files left out because they are an aborted upload's exact partial."""
+    reused: tuple[ObservedFile, ...] = ()
+    """Files on a tombstoned inode whose size or mtime differ: a different file."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,36 +266,60 @@ def group_incoming_files(files: Sequence[ObservedFile]) -> tuple[DiscoveredGroup
 HeldIdentities = frozenset[tuple[int, int]]
 """`(st_dev, st_ino)` of files that an unresolved durable intent owns (browser upload handoffs)."""
 
+TombstoneIdentities = frozenset[tuple[int, int, int, int]]
+"""`(st_dev, st_ino, st_size, st_mtime_ns)` of aborted upload partials (exact file states)."""
+
 
 class _HasIdentity(Protocol):
     @property
     def source_dev(self) -> int: ...
     @property
     def source_ino(self) -> int: ...
+    @property
+    def size(self) -> int: ...
+    @property
+    def mtime_ns(self) -> int: ...
 
 
 @dataclass(frozen=True, slots=True)
 class Holds:
     """The durable hold view, read fresh inside a mutation gate.
 
-    `identities` are files owned by unresolved upload intents. Every mutation entry
-    (C1 scans, both C2 passes, the manual queue) reads one view under the reconcile
-    lock and leaves held scope alone; an unreadable journal yields no view at all, and
-    the caller then mutates nothing.
+    `identities` are files owned by unresolved upload intents. `tombstones` are the
+    exact states of aborted upload partials: a file is that partial only while its
+    inode, size, and mtime all match, wherever it sits. Every mutation entry (C1 scans,
+    both C2 passes, the manual queue) reads one view under the reconcile lock and
+    leaves held scope alone; an unreadable journal yields no view at all, and the
+    caller then mutates nothing.
     """
 
     identities: HeldIdentities = frozenset()
+    tombstones: TombstoneIdentities = frozenset()
+
+    def excludes(self, f: _HasIdentity) -> bool:
+        return (f.source_dev, f.source_ino) in self.identities or (
+            f.source_dev,
+            f.source_ino,
+            f.size,
+            f.mtime_ns,
+        ) in self.tombstones
 
     def covers(self, files: Iterable[_HasIdentity]) -> bool:
-        return any((f.source_dev, f.source_ino) in self.identities for f in files)
+        return any(self.excludes(f) for f in files)
+
+    def reuses(self, f: _HasIdentity) -> bool:
+        """A tombstoned inode now holding a different file (size or mtime changed)."""
+        return not self.excludes(f) and any(
+            (t[0], t[1]) == (f.source_dev, f.source_ino) for t in self.tombstones
+        )
 
 
-def scan_incoming(mount: VerifiedMount, *, held: HeldIdentities) -> IncomingScanResult:
+def scan_incoming(mount: VerifiedMount, *, holds: Holds) -> IncomingScanResult:
     """Read-only direct scan and grouping of `incoming/` via verified `dir_fd`.
 
-    Every C1 scan site passes the same `held` identities: files owned by an unresolved
-    intent are dropped *before* grouping, wherever they sit in `incoming/`, so a held
-    file can never join, split, or block an unrelated group by name.
+    Every C1 scan site passes the same hold view: held files and aborted partials are
+    dropped *before* grouping, wherever they sit in `incoming/`, so they can never
+    join, split, or block an unrelated group by name.
     """
     incoming_fd = mount.child_fds["incoming"]
     files, ignored = _scan_direct_regular_files(
@@ -299,10 +327,16 @@ def scan_incoming(mount: VerifiedMount, *, held: HeldIdentities) -> IncomingScan
         relpath_prefix="incoming",
         expected_dev=mount.root_dev,
     )
-    visible = [f for f in files if (f.source_dev, f.source_ino) not in held]
+    visible = [f for f in files if not holds.excludes(f)]
     return IncomingScanResult(
         groups=group_incoming_files(visible),
         ignored_count=ignored + (len(files) - len(visible)),
+        tombstoned=tuple(
+            f
+            for f in files
+            if (f.source_dev, f.source_ino, f.size, f.mtime_ns) in holds.tombstones
+        ),
+        reused=tuple(f for f in visible if holds.reuses(f)),
     )
 
 

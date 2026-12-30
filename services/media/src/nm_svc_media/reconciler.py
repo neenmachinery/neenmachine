@@ -25,7 +25,6 @@ from .config import CapacityState, MediaConfig, evaluate_capacity, load_config
 from .discovery import (
     DiscoveredGroup,
     HashChunkHook,
-    HeldIdentities,
     Holds,
     ObservedFile,
     hash_observed_file,
@@ -281,10 +280,10 @@ def _validate_current_incoming_group(
     mount: VerifiedMount,
     expected: DiscoveredGroup,
     *,
-    held: HeldIdentities,
+    holds: Holds,
 ) -> GroupValidationResult:
     """Rescan `incoming/`, resolve `expected` by primary path, and compare exact group state."""
-    current_scan = scan_incoming(mount, held=held)
+    current_scan = scan_incoming(mount, holds=holds)
     current_group = next(
         (
             group
@@ -416,7 +415,7 @@ def _hash_and_validate_group(
     mount: VerifiedMount,
     group: DiscoveredGroup,
     *,
-    held: HeldIdentities,
+    holds: Holds,
     on_hash_chunk: HashChunkHook | None,
 ) -> tuple[list[tuple[ObservedFile, str]] | None, GroupValidationResult]:
     """Stream SHA-256 for every member, then validate against a fresh `incoming/` rescan."""
@@ -430,9 +429,9 @@ def _hash_and_validate_group(
             on_chunk=on_hash_chunk,
         )
         if not hres.ok or hres.sha256 is None:
-            return None, _validate_current_incoming_group(mount, group, held=held)
+            return None, _validate_current_incoming_group(mount, group, holds=holds)
         hashed.append((member, hres.sha256))
-    validation = _validate_current_incoming_group(mount, group, held=held)
+    validation = _validate_current_incoming_group(mount, group, holds=holds)
     if validation.status != "unchanged":
         return None, validation
     return hashed, validation
@@ -445,7 +444,7 @@ def _plan_stable_candidate(
     cand: CandidateRecord,
     group: DiscoveredGroup,
     *,
-    held: HeldIdentities,
+    holds: Holds,
     now_dt: datetime,
     now_iso: str,
     database: Path | None,
@@ -458,7 +457,7 @@ def _plan_stable_candidate(
     hashed, hash_validation = _hash_and_validate_group(
         mount,
         group,
-        held=held,
+        holds=holds,
         on_hash_chunk=on_hash_chunk,
     )
     if hashed is None:
@@ -480,7 +479,7 @@ def _plan_stable_candidate(
         proposed_title: str | None = None,
         proposed_year: int | None = None,
     ) -> tuple[int, int, int, int]:
-        validation = _validate_current_incoming_group(mount, group, held=held)
+        validation = _validate_current_incoming_group(mount, group, holds=holds)
         if validation.status != "unchanged":
             return _restart_or_conflict_on_group_change(
                 cand,
@@ -576,7 +575,7 @@ def _plan_stable_candidate(
 
     dest_by_source = {t.source_basename: t.dest_basename for t in target_plan.members}
     import_files = _to_import_plan_inputs(hashed, dest_by_source)
-    validation = _validate_current_incoming_group(mount, group, held=held)
+    validation = _validate_current_incoming_group(mount, group, holds=holds)
     if validation.status != "unchanged":
         return _restart_or_conflict_on_group_change(
             cand,
@@ -808,7 +807,7 @@ def _plan_ready_candidates(
     jf: JellyfinClient,
     ready_to_plan: list[tuple[CandidateRecord, DiscoveredGroup]],
     *,
-    held: HeldIdentities,
+    holds: Holds,
     now_dt: datetime,
     now_iso: str,
     database: Path | None,
@@ -827,7 +826,7 @@ def _plan_ready_candidates(
             jf,
             cand,
             group,
-            held=held,
+            holds=holds,
             now_dt=now_dt,
             now_iso=now_iso,
             database=database,
@@ -1009,7 +1008,6 @@ def reconcile_once(
                         capacity_state=capacity.state,
                     )
                 )
-            held = holds.identities
 
             # Phase 1: verify importer-owned `review/<id>/` directories.
             review_verified, review_conflicts = _reconcile_review_dirs(
@@ -1018,7 +1016,8 @@ def reconcile_once(
 
             # Phase 2: direct scan of `incoming/` and active candidate reconciliation.
             # Candidates with a held member are not revalidated, released, or planned.
-            incoming_scan = scan_incoming(mount, held=held)
+            incoming_scan = scan_incoming(mount, holds=holds)
+            authority.observe_intake(incoming_scan)
             obs_by_relpath, group_by_relpath = _index_incoming_groups(
                 incoming_scan.groups
             )
@@ -1077,7 +1076,7 @@ def reconcile_once(
                 mount,
                 jf,
                 ready_to_plan,
-                held=held,
+                holds=holds,
                 now_dt=now_dt,
                 now_iso=now_iso,
                 database=database,
