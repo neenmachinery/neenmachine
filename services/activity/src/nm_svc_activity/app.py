@@ -186,6 +186,7 @@ class IngestEvent(BaseModel):
         Annotated[str, StringConstraints(max_length=2048, pattern=r"^https?://\S+$")]
         | None
     ) = None
+    scope: Text | None = None
     occurred_at: Annotated[str, StringConstraints(min_length=1, max_length=40)]
     external_id: Text
     extra: dict[Annotated[str, StringConstraints(min_length=1, max_length=64)], Scalar]
@@ -210,7 +211,7 @@ def ingest(body: IngestEvent, response: Response):
         body.kind,
         body.title,
         body.url,
-        None,
+        body.scope,
         None,
         occurred_at,
         body.external_id,

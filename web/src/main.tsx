@@ -27,6 +27,7 @@ const pages: Page[] = [
   { path: '/board', name: 'board', lazy: () => import('./pages/boards'), data: () => import('./pages/boardApi').then((module) => module.loadBoards) },
   { path: '/documents', name: 'documents', lazy: () => import('./pages/documents') },
   { path: '/health', name: 'machine health', lazy: () => import('./pages/machineHealth') },
+  { path: '/mcp', name: 'mcp', lazy: () => import('./pages/mcp') },
   { path: '/media', name: 'media', lazy: () => import('./pages/media') },
   { path: '/pages', name: 'pages', lazy: () => import('./pages/pages'), data: () => import('./pages/pagesLibrary').then((module) => module.loadLibrary) },
   { path: '/relay', name: 'relay', shape: 'chat', lazy: () => import('./pages/relay') },

@@ -135,6 +135,7 @@ the `mcp` service (`/mcp`, loopback port `8110`) is one shared MCP server for ev
   nm-mcp key --stdout | bin/nm agent-mcp-secret HUB_KEY   # refuses a terminal
   ```
 - audit: one `calls` row per call (client, server, tool, class, outcome, duration, request and result byte counts), never arguments or results; pruned after 90 days (`prune-audit` schedule); in the normal SQLite backup. limits protect the host only: request body 1 MiB (413), result 4 MiB, per-server call timeout (default 60 s).
+- activity signals: the gateway posts content-free activity events with `source=mcp` (fire-and-forget off the request path; a failed post is logged by type only and never changes a call): `key_refused` (a revoked key, `scope` its client id, or a key no client has, no scope) and `credential_failed` (`credential_unavailable` from the seam or an upstream 401 that stays after the one retry, on a call or a catalog build; `scope` the server definition). each is one event per client (or `unknown`) or definition per UTC hour, with no key, key hash, login, address, account label, token, or arguments; watchers can filter them by `source`, `kind`, and `scope`. activity ingest takes an optional `scope` for this.
 - `bin/nm status` shows the ready server count; `bin/nm doctor` shows `mcp server <name>` (definition valid, catalog state, tool count) and the declared env names, never values.
 - rollback: additive, no floor. run `bin/nm down mcp` before rolling back below it; `mcp.db` stays for a roll-forward.
 

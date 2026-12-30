@@ -38,13 +38,15 @@ async function disconnect(id: string) {
   if (!response.ok && response.status !== 404) throw new Error(isWriteRefusal(response.status) ? 'refused' : 'failed')
 }
 
-// Under 700px each row stacks into labelled lines, so the page never scrolls sideways. The label is visual only:
-// the sr-only column header already names the cell.
-const cell = 'border-b border-line-soft px-3 py-2 text-left align-top first:ps-0 last:pe-0 max-[700px]:flex max-[700px]:gap-3 max-[700px]:border-0 max-[700px]:p-0 max-[700px]:py-0.5 max-[700px]:before:w-[6.5rem] max-[700px]:before:flex-none max-[700px]:before:text-muted max-[700px]:before:content-[attr(data-label)_/_""]'
-// Short values stay on one line; only the account and the scope list may wrap.
+// The table has fixed column widths, so opening a scope list moves nothing. When its container is narrower than the
+// columns need (72rem), each row becomes a grid of labelled cells instead, so the page never scrolls sideways. The
+// label is visual only: the sr-only column header already names the cell.
+const cell = 'border-b border-line-soft px-3 py-3 text-left align-top first:ps-0 last:pe-0 @max-[72rem]:flex @max-[72rem]:min-w-0 @max-[72rem]:items-baseline @max-[72rem]:gap-3 @max-[72rem]:border-0 @max-[72rem]:p-0 @max-[72rem]:py-0.5 @max-[72rem]:before:w-[6.5rem] @max-[72rem]:before:flex-none @max-[72rem]:before:text-muted @max-[72rem]:before:content-[attr(data-label)_/_""]'
+// Values break only between words; a single word breaks only when it is longer than its whole column.
+const wide = `${cell} wrap-break-word`
 const short = `${cell} whitespace-nowrap`
-const wide = `${cell} wrap-anywhere`
 const columns = ['provider', 'account', 'status', 'scopes', 'expires', 'last used', 'webhooks', 'actions']
+const widths = ['w-[5.5rem]', '', 'w-[8.5rem]', 'w-[7.5rem]', 'w-[9.5rem]', 'w-[10rem]', 'w-[11rem]', 'w-[8.5rem]']
 
 function Expires({ iso }: { iso: string | null }) {
   if (!iso) return <span className="text-muted">never</span>
@@ -53,8 +55,10 @@ function Expires({ iso }: { iso: string | null }) {
 
 function Scopes({ scopes }: { scopes: string[] }) {
   if (!scopes.length) return <span className="text-muted">all the key allows</span>
-  return <details className="min-w-0 [&_summary]:cursor-pointer [&_summary]:whitespace-nowrap">
-    <summary>{scopes.length} {scopes.length === 1 ? 'scope' : 'scopes'}</summary>
+  // An own marker, so both engines show the same "+ 21 scopes"; the toggle is only as wide as its text.
+  return <details className="group min-w-0">
+    <summary className="flex w-fit cursor-pointer list-none items-center whitespace-nowrap before:w-[2ch] before:flex-none before:content-['+'] group-open:before:content-['−'] max-[700px]:min-h-target-coarse pointer-coarse:min-h-target-coarse [&::-webkit-details-marker]:hidden">
+      {scopes.length} {scopes.length === 1 ? 'scope' : 'scopes'}</summary>
     <ul className="m-0 mt-1 list-none p-0 text-2xs text-muted">{scopes.map((scope) => <li key={scope}>{scope}</li>)}</ul>
   </details>
 }
@@ -78,17 +82,19 @@ function Row({ connection, subdued, busy, onDisconnect }: {
 }) {
   const user = connection.identity.user
   const [provider, account, status, scopes, expires, used, webhooks, actions] = columns
-  return <tr className="max-[700px]:block max-[700px]:border-b max-[700px]:border-line-soft max-[700px]:py-2">
-    <td className={short} data-label={provider}>{connection.provider}</td>
+  // A connection whose key has expired is not usable, whatever the stored status says.
+  const expired = connection.status === 'connected' && connection.expires_at !== null && Date.parse(connection.expires_at) <= Date.now()
+  return <tr className="@max-[72rem]:grid @max-[72rem]:grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))] @max-[72rem]:gap-x-6 @max-[72rem]:border-b @max-[72rem]:border-line-soft @max-[72rem]:py-2">
+    <td className={wide} data-label={provider}>{connection.provider}</td>
     <td className={wide} data-label={account}><div className="min-w-0"><div>{connection.account}</div>{user && <div className="text-2xs text-muted">as {user}</div>}</div></td>
-    <td className={short} data-label={status}><StatusBadge subdued={subdued} tone={statusTone[connection.status] ?? 'neutral'}>{connection.status.replaceAll('_', ' ')}</StatusBadge></td>
+    <td className={`${cell} [&>span]:wrap-normal`} data-label={status}><StatusBadge subdued={subdued} tone={expired ? 'bad' : statusTone[connection.status] ?? 'neutral'}>{expired ? 'expired' : connection.status.replaceAll('_', ' ')}</StatusBadge></td>
     <td className={wide} data-label={scopes}><Scopes scopes={connection.scopes} /></td>
-    <td className={short} data-label={expires}><Expires iso={connection.expires_at} /></td>
-    <td className={short} data-label={used}><div>{connection.last_used_at ? <Ago iso={connection.last_used_at} /> : <span className="text-muted">not yet</span>}
+    <td className={wide} data-label={expires}><Expires iso={connection.expires_at} /></td>
+    <td className={wide} data-label={used}><div className="min-w-0">{connection.last_used_at ? <Ago iso={connection.last_used_at} /> : <span className="text-muted">not yet</span>}
       {connection.clients.length > 0 && <div className="text-2xs text-muted">{connection.clients.map((item) => item.client).join(', ')}</div>}</div></td>
-    <td className={short} data-label={webhooks}><WebhookState hooks={connection.webhooks} /></td>
+    <td className={wide} data-label={webhooks}><WebhookState hooks={connection.webhooks} /></td>
     <td className={short} data-label={actions}>
-      <Button className="ghost -my-2 max-[700px]:my-0" busy={busy} onClick={onDisconnect}
+      <Button className="ghost -my-2.5 @max-[72rem]:my-0" busy={busy} onClick={onDisconnect}
         aria-label={`disconnect ${connection.provider} ${connection.account}`}>{busy ? 'disconnecting…' : 'disconnect'}</Button>
     </td>
   </tr>
@@ -96,7 +102,7 @@ function Row({ connection, subdued, busy, onDisconnect }: {
 
 export function Component() {
   const client = useQueryClient()
-  const accounts = useQuery({ queryKey: ['accounts'], queryFn: ({ signal }) => readAccounts(signal), refetchInterval: 30_000 })
+  const accounts = useQuery({ queryKey: ['accounts'], queryFn: ({ signal }) => readAccounts(signal), refetchInterval: 30_000, retry: 1 })
   const [confirm, setConfirm] = useState<Connection>()
   const [done, setDone] = useState<string>()
   const heading = useRef<HTMLDivElement>(null)
@@ -127,16 +133,18 @@ export function Component() {
         {keyState !== 'ok' && <Note tone="danger" role="alert" label="key unavailable">the token store key cannot be read. the login keychain is possibly locked. every caller fails closed. unlock the login keychain, then run <code>bin/nm up accounts</code> from deploy.</Note>}
         {remove.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">disconnect failed. reload and try again.</p>}
         {done && <p role="status" className="my-2 mx-0 font-mono text-2xs text-muted">{done}</p>}
-        {connections.length > 0 ? <div className="mt-4">
-          <table className="w-full border-collapse font-mono text-sm tabular-nums max-[700px]:block [&_time]:text-[length:inherit]">
-            <thead className="text-2xs text-muted max-[700px]:sr-only">
+        {connections.length > 0 ? <div className="@container mt-4">
+          <table className="w-full table-fixed border-collapse font-mono text-sm tabular-nums @max-[72rem]:block [&_time]:text-[length:inherit]">
+            <colgroup>{widths.map((width, index) => <col key={columns[index]} className={width} />)}</colgroup>
+            <thead className="text-2xs text-muted @max-[72rem]:sr-only">
               <tr>{columns.map((label) =>
                 <th key={label} scope="col" className="whitespace-nowrap border-b border-line-soft px-3 py-2 text-left font-normal first:ps-0 last:pe-0">{label}</th>)}</tr>
             </thead>
-            <tbody className="max-[700px]:block">{connections.map((connection) => <Row key={connection.id} connection={connection} subdued={keyState !== 'ok'}
+            <tbody className="@max-[72rem]:block">{connections.map((connection) => <Row key={connection.id} connection={connection} subdued={keyState !== 'ok'}
               busy={remove.isPending && remove.variables?.id === connection.id}
               onDisconnect={(event) => openDialog(event, () => setConfirm(connection))} />)}</tbody>
           </table>
+          <p className="mx-0 mt-2 mb-0 font-mono text-2xs text-muted">every provider updates by polling.</p>
         </div> : <p className={`${line} text-muted`}>no connected accounts yet.</p>}
         {missing.length > 0 && <section className="mt-8">
           <h2 className="mx-0 mt-0 mb-2 font-mono text-sm font-semibold">not connected</h2>
@@ -146,7 +154,7 @@ export function Component() {
         </section>}
       </>}
     </div>
-    <Dialog open={!!confirm} onOpenChange={(open) => { if (!open) setConfirm(undefined) }} title="disconnect account?" intent="danger" initialFocus="cancel"
+    <Dialog open={!!confirm} onOpenChange={(open) => { if (!open) setConfirm(undefined) }} title={`disconnect ${confirm?.provider ?? ''} ${confirm?.account ?? ''}?`} intent="danger" initialFocus="cancel"
       finalFocus={(opener) => (opener?.isConnected ? opener : heading.current) ?? false}
       description={<>this deletes <strong>{confirm?.provider} {confirm?.account}</strong> and its stored key; callers stop getting a token at once.
         the key itself stays valid: revoke it in {revoke ?? 'the provider settings'}.</>}>

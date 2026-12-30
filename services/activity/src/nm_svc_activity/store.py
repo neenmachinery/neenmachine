@@ -137,7 +137,7 @@ def _row(e: Event, received_at: str) -> tuple:
         e.kind,
         _clean(e.title),
         _clean(e.url),
-        e.scope,
+        _clean(e.scope),
         e.actor,
         utc_timestamp(datetime.fromisoformat(e.occurred_at)),
         redact_secrets(e.external_id),
