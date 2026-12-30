@@ -9,7 +9,7 @@ request from `credentials.token`; nothing from the gateway's own client is sent.
 import asyncio
 import itertools
 import json
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 
 from httpx2 import AsyncClient, HTTPError, TimeoutException
 
@@ -35,6 +35,10 @@ class _Expired(Exception):
     pass
 
 
+class _Unauthorized(Exception):
+    pass
+
+
 def _scrub(text, secret):
     text = str(text)[:DETAIL]
     return text.replace(secret, "[redacted]") if secret else text
@@ -50,7 +54,7 @@ class Upstream:
         self.lock = asyncio.Lock()
         self.ids = itertools.count(1)
 
-    def _headers(self) -> tuple[dict[str, str], str | None]:
+    async def _headers(self) -> tuple[dict[str, str], str | None]:
         headers = {
             "Accept": "application/json, text/event-stream",
             "Content-Type": "application/json",
@@ -62,15 +66,25 @@ class Upstream:
         credential = self.server.credential
         if credential is not None:
             try:
-                secret, _ = credentials.token(self.server)
+                secret = await asyncio.to_thread(credentials.token, self.server)
             except credentials.CredentialUnavailable:
                 raise UpstreamError("credential_unavailable") from None
             headers[credential.header] = credential.template.replace("{token}", secret)
         return headers, secret
 
     async def _post(self, frame: dict) -> tuple[dict | None, str | None]:
+        """Send one frame; after a 401 on a broker token, forget it and retry once."""
+        try:
+            return await self._send(frame)
+        except _Unauthorized:
+            if await asyncio.to_thread(credentials.forget, self.server):
+                with suppress(_Unauthorized):
+                    return await self._send(frame)
+        raise UpstreamError("credential_unavailable", "upstream answered HTTP 401")
+
+    async def _send(self, frame: dict) -> tuple[dict | None, str | None]:
         """Send one frame; return the reply message with its id, and the session id."""
-        headers, secret = self._headers()
+        headers, secret = await self._headers()
         expect = frame.get("id")
         try:
             async with self.http.stream(
@@ -79,6 +93,8 @@ class Upstream:
                 status = response.status_code
                 if status == 404 and self.session:
                     raise _Expired
+                if status == 401 and secret:
+                    raise _Unauthorized
                 if status in (401, 403):
                     raise UpstreamError(
                         "credential_unavailable" if secret else "upstream_error",

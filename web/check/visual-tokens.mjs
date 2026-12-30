@@ -438,7 +438,7 @@ async function checkOrganize(page, phone) {
 
 async function checkShellNav(page, phone) {
   await page.goto(base)
-  await page.getByText('ux-shell-service', { exact: true }).waitFor()
+  await page.locator('main.home .rows').getByText('ux-shell-service', { exact: true }).waitFor()
   const menu = page.getByRole('dialog', { name: 'main' })
   if (phone) {
     await btn(page, 'open menu').tap()
@@ -793,7 +793,7 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
         // The board bootstrap loads canvas fonts; measure the app shell after the lazy sheets resolve.
         recordFonts = true
         await page.goto(base)
-        await page.getByText('ux-shell-service', { exact: true }).waitFor()
+        await page.locator('main.home .rows').getByText('ux-shell-service', { exact: true }).waitFor()
         await page.evaluate(({ html, primary }) => {
           const fixture = document.createElement('section')
           fixture.id = 'visual'; fixture.innerHTML = html
