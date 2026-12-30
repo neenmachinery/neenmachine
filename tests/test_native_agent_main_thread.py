@@ -346,6 +346,11 @@ def test_each_projected_row_is_marked_with_its_engine_turn():
             ],
             "end",
         )
+        # The live view carries the mark, so a committed row groups at once.
+        published, _ = await main.publication_batch(0)
+        assert [value.get("turn") for value in published][2:4] == ["w1", "w2"]
+
+        # Each stored row keeps its turn.
         assert [
             (row["text"], row["turn"])
             for row in rows(
@@ -360,9 +365,6 @@ def test_each_projected_row_is_marked_with_its_engine_turn():
             ("three a", "w3"),
             ("three b", "w3"),
         ]
-        # The live view carries the mark too, so a committed row groups at once.
-        published, _ = await main.publication_batch(0)
-        assert [value.get("turn") for value in published][2:4] == ["w1", "w2"]
 
     asyncio.run(check())
 
