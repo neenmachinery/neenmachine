@@ -1,7 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { holdFocusForWrite } from '../../formWrite'
-import { notice } from '../../notice'
 import {
   DocumentsApiError,
   getDocument,
@@ -47,13 +46,6 @@ export type DocumentDraftStore = {
 }
 
 type LocalDraftEntry = StoredDocumentDraft & { docId: string }
-
-const CONFIRM_FIELD_LABELS: Record<ConfirmableField, string> = {
-  category: 'category',
-  issue_date: 'issue date',
-  expiry_date: 'expiry date',
-  tax_year: 'tax year',
-}
 
 /**
  * In-memory per-document draft store scoped to the documents view lifecycle.
@@ -287,7 +279,6 @@ export function useDocumentDraft({
             conflict: null,
           })
           setFormError(null)
-          notice.success('Latest server version already matches your draft.')
         } else {
           setFormError('Make a change or confirm a field before saving.')
         }
@@ -311,12 +302,8 @@ export function useDocumentDraft({
           })
         }
         onChanged()
-        notice.success(`Saved document (v${updated.version}).`)
       } catch (error) {
-        if (isNotReadyError(error)) {
-          onVaultNotReady(error)
-          return
-        }
+        if (isNotReadyError(error)) onVaultNotReady(error)
         if (isVersionConflictError(error)) {
           await reloadAfterConflict(targetDetail, currentDraft, activeEntry.baseDetail)
           return
@@ -379,16 +366,8 @@ export function useDocumentDraft({
           }
         }
         onChanged()
-        notice.success(
-          fields.length === 1
-            ? `Confirmed ${CONFIRM_FIELD_LABELS[fields[0]]}.`
-            : `Confirmed ${fields.length} fields.`,
-        )
       } catch (error) {
-        if (isNotReadyError(error)) {
-          onVaultNotReady(error)
-          return
-        }
+        if (isNotReadyError(error)) onVaultNotReady(error)
         if (isVersionConflictError(error)) {
           await reloadAfterConflict(targetDetail, currentDraft, activeEntry.baseDetail)
           return
@@ -414,12 +393,8 @@ export function useDocumentDraft({
       await reprocessDocument(detail.id, detail.version)
       await detailQuery.refetch()
       onChanged()
-      notice.success('Queued local reprocessing. Confirmed fields will be preserved.')
     } catch (error) {
-      if (isNotReadyError(error)) {
-        onVaultNotReady(error)
-        return
-      }
+      if (isNotReadyError(error)) onVaultNotReady(error)
       if (isVersionConflictError(error)) {
         await reloadAfterConflict(detail, activeEntry.draft, activeEntry.baseDetail)
         return
@@ -444,10 +419,7 @@ export function useDocumentDraft({
       draftStore.clear(requestDocId)
       onTrashed(summary)
     } catch (error) {
-      if (isNotReadyError(error)) {
-        onVaultNotReady(error)
-        return
-      }
+      if (isNotReadyError(error)) onVaultNotReady(error)
       if (isVersionConflictError(error)) {
         await reloadAfterConflict(detail, activeEntry.draft, activeEntry.baseDetail)
         return
@@ -472,10 +444,7 @@ export function useDocumentDraft({
       draftStore.clear(requestDocId)
       onRestored(summary)
     } catch (error) {
-      if (isNotReadyError(error)) {
-        onVaultNotReady(error)
-        return
-      }
+      if (isNotReadyError(error)) onVaultNotReady(error)
       if (isVersionConflictError(error)) {
         await reloadAfterConflict(detail, activeEntry.draft, activeEntry.baseDetail)
         return
@@ -506,10 +475,7 @@ export function useDocumentDraft({
         draftStore.clear(requestDocId)
         complete(() => onPurged(receipt))
       } catch (error) {
-        if (isNotReadyError(error)) {
-          onVaultNotReady(error)
-          return
-        }
+        if (isNotReadyError(error)) onVaultNotReady(error)
         if (isVersionConflictError(error)) {
           const latest = await reloadAfterConflict(detail, activeEntry.draft, activeEntry.baseDetail)
           if (mountedRef.current && activeDocIdRef.current === requestDocId) {
