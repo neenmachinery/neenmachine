@@ -174,14 +174,14 @@ def member_areas(
     settled = settled_area(state, location, file.capture_phase)
     if settled is not None:
         return frozenset({settled})
+    area = _LOCATION_AREAS.get(location) if isinstance(location, str) else None
     if file.capture_phase == "captured":
-        if location in ("review", "movies"):
-            return frozenset({".staging", _LOCATION_AREAS[location]})  # type: ignore[index]
-        return frozenset({".staging"})
+        left = {area} if area in ("review", "Movies") else set()
+        return frozenset({".staging", *left})
     if file.capture_phase == "source":
         if file.source_relpath is None:
-            if location in ("incoming", "review"):
-                return frozenset({_LOCATION_AREAS[location]})  # type: ignore[index]
+            if area in ("incoming", "review"):
+                return frozenset({area})
         else:
             recorded_relpath(file.source_relpath, SOURCE_AREAS)
             entry = _source_entry(file, file.candidate_id)
