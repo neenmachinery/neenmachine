@@ -24,17 +24,17 @@ jobs:
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@v6
         with:
-          fetch-depth: 0
+          fetch-depth: 2
       - id: filter
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "web=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          changed=$(git diff --name-only "$BASE_SHA" HEAD -- \
+          # HEAD is the PR merge ref; its first parent is the base it was merged onto.
+          changed=$(git diff --name-only HEAD^1 HEAD -- \
             'web/' \
             '.github/workflows/' \
             '.gitignore' \
