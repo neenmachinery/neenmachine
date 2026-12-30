@@ -225,7 +225,7 @@ const archiveSubtitle = `the_long_archive_${digest.slice(0, 96)}.en.srt`
 const nextRetry = new Date(Date.now() + 30 * 60_000).toISOString()
 const mediaRowProblems = [
   'Jellyfin library refresh: Published folder could not be verified · next retry in',
-  'Timeline post: Timeline rejected the request · next retry in',
+  'Timeline post: Timeline rejected the post payload · next retry in',
 ]
 const mediaLibrary = {
   review: { items: [mediaRow(mediaCandidateId, `Synthetic Harbor Cut ${digest.slice(0, 40)}`, null, 'review', 'year_missing', null)], next_after: null },
