@@ -139,11 +139,12 @@ class Activity:
         """The newest `limit` events by `occurred_at` (the dry run's sample)."""
         return await self._get(f"limit={limit}")
 
-    async def wait(self, cursor: int) -> bool:
-        """Long-poll `GET /events/wait` for any event above `cursor`: True once one
-        may be there (or the wait timed out), False when activity reports a
-        restored stream (`reset_required`). Asyncio sockets, so a stop cancels it at
-        once (a thread would hold shutdown for the whole wait)."""
+    async def wait(self, cursor: int) -> int | None:
+        """Long-poll `GET /events/wait` for any event above `cursor`: None once one
+        may be there (or the wait timed out); the stream's head (the reply's cursor)
+        when activity reports a restored stream (`reset_required`). Asyncio sockets,
+        so a stop cancels it at once (a thread would hold shutdown for the whole
+        wait)."""
         path = (
             f"{self._manifest.route}/api/events/wait"
             f"?after={cursor}&timeout={WAIT_SECONDS}&limit=1"
@@ -156,7 +157,12 @@ class Activity:
             raise ActivityUnavailable(type(exc).__name__) from None
         if status != 200 or not isinstance(body, dict):
             raise ActivityUnavailable(f"HTTP {status}")
-        return body.get("reset_required") is not True
+        if body.get("reset_required") is not True:
+            return None
+        try:
+            return int(body["cursor"])
+        except KeyError, TypeError, ValueError:
+            raise ActivityUnavailable("reset without a head cursor") from None
 
     async def after(self, cursor: int, limit: int) -> list[dict]:
         """Events with ids above `cursor`, ascending."""
@@ -362,10 +368,11 @@ class Runner:
         if waiter.exception() is not None:
             _LOG.warning("activity wait failed: %s", type(waiter.exception()).__name__)
             return False
-        if not waiter.result():
+        head = waiter.result()
+        if head is not None:
             # A restored activity.db: events stored from now on get ids at or
-            # below the old cursor. Every event up to the head was read before.
-            head = await self._activity.newest()
+            # below the old cursor. Every event up to the head the reply names was
+            # read before; anything stored after that reply is above it.
             await asyncio.to_thread(watchers.commit, [], head)
             _LOG.warning("activity stream restored: cursor moved to its head")
         return True

@@ -952,9 +952,14 @@ class RestoredActivity(FakeActivity):
     async def wait(self, cursor):
         self.waits.append(cursor)
         if cursor > self.next_id - 1:
-            return False
+            return self.next_id - 1  # the reply's cursor: the head
         await asyncio.sleep(0.01)
-        return True
+        return None
+
+    async def newest(self):
+        # The rebase uses the head the wait reply names: a separate read here
+        # could see an event stored after the reply and skip it.
+        raise AssertionError("the rebase must not read the head separately")
 
 
 def test_a_restored_stream_rebases_the_cursor_to_its_head(store, monkeypatch):

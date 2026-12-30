@@ -202,7 +202,12 @@ def test_a_feed_fails_only_after_three_failed_reads_in_a_row(
         raise neenmachine.FeedUnavailable("skipping tasks activity: slow")
 
     monkeypatch.setattr(neenmachine, "_poll_tasks", tasks)
-    runner._run_feed(runner.feed_source("tasks"), neenmachine.poll_tasks, stop)
+    guard = threading.Timer(10, stop.set)  # a missed stop must not hang the suite
+    guard.start()
+    try:
+        runner._run_feed(runner.feed_source("tasks"), neenmachine.poll_tasks, stop)
+    finally:
+        guard.cancel()
     # Reads 1-3 fail; only the third marks the row; read 5 succeeds.
     assert seen == ["never", "never", "never", "failed", "failed"]
     assert _feed_row("tasks")[1] == "ok"

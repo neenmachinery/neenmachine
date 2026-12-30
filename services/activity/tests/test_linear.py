@@ -226,6 +226,50 @@ def test_poll_returns_partial_results_at_page_limit(responses, monkeypatch):
     assert cursor == _NOW
 
 
+def test_resumed_poll_skips_the_issues_already_handled_on_its_page(
+    responses, monkeypatch
+):
+    """The request budget runs out inside a page (at the second issue's history): the
+    next poll reads the same page again but starts at that issue, never the first."""
+    data, calls = responses
+    issues = data["issues"]["data"]["issues"]["nodes"]
+    rest = {}
+    for issue in issues[:2]:
+        history = issue["history"]["nodes"]
+        rest[issue["id"]] = history[1:]
+        issue["history"] = {
+            "nodes": history[:1],
+            "pageInfo": {"hasNextPage": True, "endCursor": "opaque-history"},
+        }
+    data["history"] = lambda variables: {
+        "data": {
+            "issue": {
+                "history": {
+                    "nodes": rest[variables["issue"]],
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                }
+            }
+        }
+    }
+    # Two requests per phase: the issues page and the first issue's history page.
+    monkeypatch.setattr(linear, "_REQUEST_LIMIT", 2)
+    _, cursor = linear.poll(None)
+    first = len(calls)
+    resumed, _ = linear.poll(cursor)
+    histories = [
+        variables["issue"] for operation, variables in calls if operation == "history"
+    ]
+    assert histories == [issues[0]["id"], issues[1]["id"]], (
+        "the first issue's history is read once, the second's after the resume"
+    )
+    assert calls[first][0] == "issues"
+    resumed = [event.title for event in resumed if event.kind != "comment"]
+    assert not [title for title in resumed if "ENG-12" in title], (
+        "the resumed poll does not handle the first issue again"
+    )
+    assert [title for title in resumed if "ENG-13" in title]
+
+
 def test_state_changes_on_former_assignment_use_history_pages(responses):
     data, calls = responses
     issue = data["issues"]["data"]["issues"]["nodes"][0]
