@@ -282,12 +282,11 @@
       }).catch(() => { /* Leave the original code readable. */ })
     }
     if (diagrams.length) {
+      const failAll = message => { for (const block of diagrams) showDiagramError(block, message) }
       load('./mermaid-11.17.2/mermaid.min.js').then(async () => {
         await document.fonts.ready
-        setupDiagrams(window.mermaid)
-      }, () => {
-        for (const block of diagrams) showDiagramError(block, 'could not load Mermaid')
-      })
+        setupDiagrams(window.mermaid, failAll)
+      }, () => failAll('could not load Mermaid'))
     }
   }
   // Do not delay the bridge's load-time resume by fetching an optional library.
@@ -308,7 +307,7 @@
     block.pre.hidden = false
   }
 
-  function setupDiagrams(mermaid) {
+  function setupDiagrams(mermaid, failAll) {
     const scheme = matchMedia('(prefers-color-scheme: dark)')
     let revision = 0
     let running = false
@@ -354,8 +353,10 @@
         running = false
       }
     }
-    scheme.addEventListener('change', render)
-    render()
+    // A setup error (not one diagram's) fails every diagram visibly.
+    const draw = () => render().catch(error => failAll(error?.message || String(error)))
+    scheme.addEventListener('change', draw)
+    draw()
   }
 
   function diagramTheme() {
