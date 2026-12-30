@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 from nm_core.config import data_dir, log_dir
 from nm_core.db import DatabaseBusy
 from nm_core.errors import SafeError
+from nm_core.keychain import UnsupportedPlatformKeyAdapter
 from nm_svc_documents import (
     ALLOWED_MIMES,
     MAX_DOCUMENT_BYTES,
@@ -34,7 +35,6 @@ from nm_svc_documents import (
     InMemoryKeyAdapter,
     IntakeParams,
     InvalidIntakeError,
-    UnsupportedPlatformKeyAdapter,
     VaultError,
 )
 from starlette.datastructures import Headers

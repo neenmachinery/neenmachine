@@ -864,10 +864,10 @@ def test_doctor_reports_documents_vault_states_without_secrets(
     tmp_path,
     capsys,
 ):
+    from nm_core.keychain import UnsupportedPlatformKeyAdapter
     from nm_svc_documents import (
         DocumentStore,
         InMemoryKeyAdapter,
-        UnsupportedPlatformKeyAdapter,
         encode_recovery_key,
         generate_master_key,
     )
