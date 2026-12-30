@@ -310,7 +310,7 @@ def test_events_api_close_gets_the_webhook_id_from_the_pr_close_time(requests):
         "created_at": "2026-12-01T03:00:01Z",
         "payload": {"action": "closed", "number": 7, "pull_request": {"number": 7}},
     }
-    sent, pulls = requests
+    _, pulls = requests
     with closing(connect("activity")) as db:
         pulls[7] = _PULL  # cached while open: no close time yet
         github._Pulls(db)(_REPO, 7, False)
