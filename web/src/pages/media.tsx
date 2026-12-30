@@ -6,12 +6,9 @@ import { setUrlParams, useUrlParams } from '../urlParams'
 import {
   LIBRARY_PAGE,
   libraryWindowQuery,
-  fetchMediaStatus,
   isSafeExternalHttpUrl,
   issueLabel,
   type LibraryRow,
-  mediaErrorMessage,
-  rootReasonLabel,
 } from './mediaApi'
 import { type CandidateDraft, MediaItemPane } from './mediaItem'
 import { type UploadItem, useUploadQueue } from './mediaUpload'
@@ -48,7 +45,7 @@ function UploadRow({ item, onCancel, onRetry }: { item: UploadItem; onCancel: ()
           {!canceling && (
             <span className="flex shrink-0 items-center gap-2">
               {(item.phase === 'failed' || item.phase === 'blocked') && !item.settling && <Button className="max-[700px]:min-h-target-coarse" onClick={onRetry}>Retry</Button>}
-              <Button className="ghost max-[700px]:min-h-target-coarse" onClick={onCancel}>Cancel</Button>
+              {!item.canceled && <Button className="ghost max-[700px]:min-h-target-coarse" onClick={onCancel}>Cancel</Button>}
             </span>
           )}
         </span>
@@ -72,6 +69,17 @@ function rowState(row: LibraryRow): string {
   if (row.state === 'imported') return 'Imported'
   if (row.state === 'importing') return issueLabel(row.issue) ?? 'Importing'
   return issueLabel(row.issue) ?? 'Needs review'
+}
+
+// A held or aborted upload file in intake: never imported. PR1 has no verified remove,
+// so the row says what to do by hand.
+function IncompleteRow({ row }: { row: LibraryRow }) {
+  return (
+    <li className="flex flex-col gap-0.5 border-b border-line-soft px-3 py-2.5 font-mono">
+      <span className="min-w-0 text-sm text-fg wrap-anywhere">Incomplete upload · {row.title}</span>
+      <span className="text-xs text-orange">Move it out of the media folder and add the original again.</span>
+    </li>
+  )
 }
 
 function MediaRow({
@@ -138,14 +146,6 @@ function MediaRow({
 
 function DetailsDialog({ homeUrl }: { homeUrl: string | null }) {
   const [open, setOpen] = useState(false)
-  const status = useQuery({
-    queryKey: ['media', 'status'],
-    queryFn: ({ signal }) => fetchMediaStatus(signal),
-    enabled: open,
-    gcTime: 0,
-    retry: false,
-  })
-  const s = status.data
   return (
     <>
       <Button className="ghost max-[700px]:min-h-target-coarse" onClick={(event) => openDialog(event, () => setOpen(true))}>
@@ -154,29 +154,21 @@ function DetailsDialog({ homeUrl }: { homeUrl: string | null }) {
       <Dialog open={open} onOpenChange={setOpen} title="Media details" closeLabel="Close">
         {() => (
           <div className="flex flex-col gap-3 font-mono text-sm">
-            {status.isLoading && <p className="m-0 text-muted" role="status">Loading…</p>}
-            {status.isError && (
-              <p className="m-0 text-danger" role="alert">
-                {mediaErrorMessage(status.error)} <Button onClick={() => void status.refetch()}>Retry</Button>
-              </p>
-            )}
-            {s && (
-              <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
-                <dt className="text-muted">Media folder</dt>
-                <dd className="m-0 wrap-anywhere">{s.root.readiness === 'ready' ? 'Ready' : rootReasonLabel(s.root.reason)}</dd>
-                <dt className="text-muted">Jellyfin</dt>
-                <dd className="m-0 wrap-anywhere">{s.jellyfin.state === 'reachable' ? 'Connected' : 'Not connected'}</dd>
-              </dl>
-            )}
             {homeUrl && isSafeExternalHttpUrl(homeUrl) && (
               <a className="text-fg" href={homeUrl} target="_blank" rel="noopener noreferrer">
                 Open Jellyfin <Glyph name="open-page" />
               </a>
             )}
-            <p className="m-0 text-muted">
-              To add from Finder, copy videos with their subtitle files into the <code>incoming</code> folder of the
-              media drive. Each one imports after it stops changing.
-            </p>
+            <div className="flex flex-col gap-1">
+              <p className="m-0 text-muted">To add from Finder:</p>
+              <ol className="m-0 flex list-decimal flex-col gap-1 pl-5">
+                <li>Open the media drive in Finder.</li>
+                <li>
+                  Copy each video with its subtitle files into the <code>incoming</code> folder.
+                </li>
+                <li>Each one imports after it stops changing.</li>
+              </ol>
+            </div>
           </div>
         )}
       </Dialog>
@@ -270,18 +262,21 @@ export function Component() {
   )
 
   const known = sections.review.some((r) => r.id === selected) || sections.library.some((r) => r.id === selected)
-  const empty = loaded && !anyUploads && sections.review.length === 0 && sections.library.length === 0 && !review.query.data?.incomplete.length
+  const empty = loaded && !anyUploads && sections.review.length === 0 && sections.library.length === 0
 
-  const renderSection = (key: SectionKey, title: string, section: ReturnType<typeof useLibrarySection>, incomplete: string[] = []) => {
+  const renderSection = (key: SectionKey, title: string, section: ReturnType<typeof useLibrarySection>) => {
     const rows = section.rows
     return (
-      (rows.length > 0 || incomplete.length > 0) && (
+      rows.length > 0 && (
         <section aria-labelledby={`media-${key}`} className="mt-5">
           <h2 id={`media-${key}`} className="m-0 mb-1 px-3 font-mono text-xs font-normal text-muted">
             {title}
           </h2>
           <ul className="m-0 list-none border-t border-line-soft p-0">
-            {rows.map((row) => (
+            {rows.map((row) =>
+              row.state === 'incomplete' ? (
+                <IncompleteRow key={row.id} row={row} />
+              ) : (
               <MediaRow
                 key={row.id}
                 row={row}
@@ -290,12 +285,8 @@ export function Component() {
                 draftStore={draftStore}
                 onMutated={refresh}
               />
-            ))}
-            {incomplete.map((name) => (
-              <li key={`incomplete:${name}`} className="border-b border-line-soft px-3 py-2.5 font-mono text-xs text-muted wrap-anywhere">
-                Incomplete upload · {name}
-              </li>
-            ))}
+              ),
+            )}
           </ul>
           {section.moreFailed ? (
             <p className="m-0 mt-2 px-3 font-mono text-xs text-danger" role="alert">
@@ -371,7 +362,7 @@ export function Component() {
 
       {empty && <p className="mt-8 px-3 font-mono text-sm text-muted">No media yet. Add a video, or drop one here.</p>}
 
-      {renderSection('review', 'Needs review', review, review.query.data?.incomplete)}
+      {renderSection('review', 'Needs review', review)}
       {renderSection('library', 'Library', library)}
     </main>
   )

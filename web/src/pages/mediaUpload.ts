@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   abortUpload,
+  abortUploadByClient,
   completeUpload,
   createUpload,
   readUpload,
@@ -11,8 +12,10 @@ import {
 
 // The tab keeps only the File, its UUID, the session id, and the committed position.
 // Files go one at a time; a lost reply is settled by reading the authoritative session.
-// A canceled entry stays (as `canceling`) until its create and abort have settled, so
-// a create that commits after Cancel is found by its UUID and aborted, never orphaned.
+// A canceled entry stays (as `canceling`) until its abort is confirmed: by session id
+// when known, else by its UUID (the server finds what the UUID admitted without
+// admitting it), so a create that commits after Cancel is aborted, never orphaned. A
+// cancel not confirmed in its window stays visible with Retry; it is never dropped.
 
 type UploadPhase = 'waiting' | 'uploading' | 'finishing' | 'blocked' | 'failed' | 'canceling'
 
@@ -25,13 +28,14 @@ export type UploadItem = {
   phase: UploadPhase
   error: string | null
   settling: boolean
+  canceled: boolean
 }
 
 // none: never sent; pending: in flight; unknown: sent, reply lost; refused: the server
 // said no (nothing admitted); admitted: `sessionId` is known.
 type CreateState = 'none' | 'pending' | 'unknown' | 'refused' | 'admitted'
 
-type Entry = Omit<UploadItem, 'settling'> & {
+type Entry = Omit<UploadItem, 'settling' | 'canceled'> & {
   file: File
   clientId: string
   sessionId: string | null
@@ -47,6 +51,7 @@ export type UploadApi = {
   readUpload: typeof readUpload
   completeUpload: typeof completeUpload
   abortUpload: typeof abortUpload
+  abortUploadByClient: typeof abortUploadByClient
   sendChunk: typeof sendChunk
 }
 
@@ -56,6 +61,7 @@ const MAX_CHUNK = 8 * 1024 * 1024
 const MIN_CHUNK = 1024 * 1024
 const CREATE_RETRY_MS = 10 * 60 * 1000
 const CANCEL_RETRY_MS = 2000
+const CANCEL_UNCONFIRMED = 'Cancel not confirmed'
 
 const realSleep: Sleep = (ms, signal) =>
   new Promise<void>((resolve, reject) => {
@@ -96,7 +102,11 @@ const createOutcome = (err: unknown): CreateOutcome => {
 
 export function createUploadQueue(
   onComplete: (candidateId: string | null) => void,
-  { api = { createUpload, readUpload, completeUpload, abortUpload, sendChunk }, sleep = realSleep }: { api?: UploadApi; sleep?: Sleep } = {},
+  {
+    api = { createUpload, readUpload, completeUpload, abortUpload, abortUploadByClient, sendChunk },
+    sleep = realSleep,
+    now = Date.now,
+  }: { api?: UploadApi; sleep?: Sleep; now?: () => number } = {},
 ) {
   let entries: Entry[] = []
   let snapshot: UploadItem[] = []
@@ -104,7 +114,7 @@ export function createUploadQueue(
   const listeners = new Set<() => void>()
 
   const publish = () => {
-    snapshot = entries.map(({ key, name, size, committed, inflight, phase, error, running }) => ({ key, name, size, committed, inflight, phase, error, settling: running }))
+    snapshot = entries.map(({ key, name, size, committed, inflight, phase, error, running, canceled }) => ({ key, name, size, committed, inflight, phase, error, settling: running, canceled }))
     for (const listener of listeners) listener()
   }
   const update = (entry: Entry, patch: Partial<Entry>) => { Object.assign(entry, patch); publish() }
@@ -134,7 +144,7 @@ export function createUploadQueue(
         if (outcome === 'refused') throw err
         // Unknown: the same UUID settles it. Out of room is shown, then retried on demand.
         if (err instanceof UploadHttpError && err.code === 'space_reserve') throw err
-        if (Date.now() > entry.createDeadline) throw new UploadHttpError(0, 'upload_not_found', '', null, null)
+        if (now() > entry.createDeadline) throw new UploadHttpError(0, 'upload_not_found', '', null, null)
         await sleep(2000, signal)
       }
     }
@@ -206,36 +216,34 @@ export function createUploadQueue(
     return finish(entry, id, signal)
   }
 
-  // Cancel settles server state before the row goes: learn a lost create by its UUID,
-  // then abort the session. The row stays visible as `canceling` until then.
-  // An outcome that stays unknown for the whole create window is left to the server's
-  // idle expiry.
+  // Cancel settles server state before the row goes. A known session is aborted by its
+  // id; a create that may have committed (or may still commit) is aborted by its UUID,
+  // which needs no admission. The row stays visible as `canceling` until a confirmed
+  // answer; past the window it stays as "Cancel not confirmed" with Retry.
   const settleCancel = async (entry: Entry) => {
-    const until = Date.now() + CREATE_RETRY_MS
-    for (;;) {
-      if (!entry.sessionId && entry.create === 'unknown') {
+    entry.running = true
+    update(entry, { phase: 'canceling', error: null })
+    const until = now() + CREATE_RETRY_MS
+    try {
+      for (;;) {
         try {
-          const session = await api.createUpload(entry.clientId, entry.file)
-          update(entry, { sessionId: session.id, create: 'admitted' })
+          if (entry.sessionId) await api.abortUpload(entry.sessionId)
+          else if (entry.create !== 'none' && entry.create !== 'refused') await api.abortUploadByClient(entry.clientId)
+          break
         } catch (err) {
-          const outcome = createOutcome(err)
-          // Contention inspected nothing: the doubt stays and the same UUID is retried.
-          if (outcome !== 'unknown' && outcome !== 'contended') { entry.create = 'refused'; break }
-          if (Date.now() > until) break
+          if (err instanceof UploadHttpError && err.code === 'already_complete') { onComplete(null); break }
+          // The server keeps a changed partial as evidence; cancel cannot remove it.
+          if (err instanceof UploadHttpError && err.code === 'upload_integrity') break
+          if (now() > until) {
+            update(entry, { phase: 'failed', error: CANCEL_UNCONFIRMED })
+            return
+          }
           await sleep(CANCEL_RETRY_MS)
-          continue
         }
       }
-      if (!entry.sessionId) break
-      try {
-        await api.abortUpload(entry.sessionId)
-        break
-      } catch (err) {
-        if (err instanceof UploadHttpError && err.code === 'already_complete') { onComplete(null); break }
-        // The server keeps a changed partial as evidence; cancel cannot remove it.
-        if (err instanceof UploadHttpError && err.code === 'upload_integrity') break
-        await sleep(CANCEL_RETRY_MS)
-      }
+    } finally {
+      entry.running = false
+      publish()
     }
     drop(entry)
   }
@@ -281,7 +289,7 @@ export function createUploadQueue(
         entries.push({
           key: crypto.randomUUID(), name: file.name, size: file.size, committed: 0, inflight: 0,
           phase: 'waiting', error: null, file, clientId: crypto.randomUUID(), sessionId: null, create: 'none',
-          controller: null, canceled: false, running: false, createDeadline: Date.now() + CREATE_RETRY_MS,
+          controller: null, canceled: false, running: false, createDeadline: now() + CREATE_RETRY_MS,
         })
       }
       publish()
@@ -289,10 +297,16 @@ export function createUploadQueue(
     },
     retry(key: string) {
       const entry = entries.find((e) => e.key === key)
-      // A transfer still settling its finalize keeps retrying by itself.
-      if (!entry || entry.running || entry.canceled) return
+      // A transfer or cancel still settling keeps retrying by itself.
+      if (!entry || entry.running) return
+      if (entry.canceled) {
+        if (entry.error === CANCEL_UNCONFIRMED) void settleCancel(entry)
+        return
+      }
       if (entry.error === ERRORS.upload_not_found) {
-        Object.assign(entry, { sessionId: null, create: 'none', committed: 0, clientId: crypto.randomUUID(), createDeadline: Date.now() + CREATE_RETRY_MS })
+        // The same UUID is the only retry of an admission: a server row it may have made
+        // is found again, never orphaned by a new UUID. The session is in doubt.
+        Object.assign(entry, { sessionId: null, create: 'unknown', committed: 0, createDeadline: now() + CREATE_RETRY_MS })
       }
       update(entry, { phase: 'waiting', error: null, controller: null })
       void pump()

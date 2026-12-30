@@ -31,12 +31,6 @@ type OutboxKind = 'jellyfin_refresh' | 'timeline_post'
 type OutboxState = 'pending' | 'delivered'
 type DeliverySummaryState = 'none' | 'pending' | 'delivered'
 
-// Only the diagnostics the Details dialog shows; /status carries more for doctor and scripts.
-type MediaStatus = {
-  root: { readiness: 'ready' | 'blocked'; reason: string | null }
-  jellyfin: { state: string }
-}
-
 type CandidateFileSummary = {
   kind: CandidateFileKind
   name: string
@@ -145,19 +139,6 @@ async function parseErrorBody(response: Response): Promise<{ code: string; detai
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
-}
-
-export async function fetchMediaStatus(signal?: AbortSignal): Promise<MediaStatus> {
-  const response = await fetch('/media/api/status', { signal, cache: 'no-store' })
-  if (!response.ok) {
-    const { code, detail } = await parseErrorBody(response)
-    throw new MediaApiError(response.status, code, detail)
-  }
-  const body = (await response.json()) as unknown
-  if (!isObject(body) || !isObject(body.root) || !isObject(body.jellyfin)) {
-    throw new Error('Unexpected status response from media service.')
-  }
-  return body as MediaStatus
 }
 
 export async function fetchCandidateDetail(id: string, signal?: AbortSignal): Promise<CandidateDetail> {
@@ -270,22 +251,6 @@ export function reviewReasonLabel(reason: ReviewReason | null): string | null {
   return REVIEW_REASON_LABELS[reason] ?? reason.replaceAll('_', ' ')
 }
 
-const ROOT_REASON_LABELS: Record<string, string> = {
-  volume_uuid_missing: 'Expected media volume UUID is not configured.',
-  volume_uuid_mismatch: 'Mounted volume UUID does not match the configured media volume.',
-  root_unmounted: 'Configured media volume is not currently mounted.',
-  root_missing: 'Media root directory does not exist on the mounted volume.',
-  root_is_boot_volume: 'Configured media root resolved to the boot volume and was refused.',
-  layout_missing: 'Required incoming/review/staging/Movies directories are not initialized.',
-  symlink_rejected: 'A symlink was detected in the media root layout.',
-  device_mismatch: 'A media subdirectory is on a different device than the media root.',
-}
-
-export function rootReasonLabel(reason: string | null): string {
-  if (!reason) return 'Media volume check failed.'
-  return ROOT_REASON_LABELS[reason] ?? `Media volume check reported ${reason.replaceAll('_', ' ')}.`
-}
-
 export function outboxKindLabel(kind: OutboxKind): string {
   return kind === 'jellyfin_refresh' ? 'Jellyfin library refresh' : 'Timeline post'
 }
@@ -373,7 +338,7 @@ export function parseDraftYear(raw: string): { valid: true; year: number } | { v
   return { valid: true, year }
 }
 
-type LibraryRowState = 'importing' | 'imported' | 'review'
+type LibraryRowState = 'importing' | 'imported' | 'review' | 'incomplete'
 type LinkState = 'pending' | 'ready' | 'unavailable'
 
 export type LibraryRow = {
@@ -393,8 +358,6 @@ type LibrarySection = { items: LibraryRow[]; next_after: string | null }
 export type LibraryPage = {
   review: LibrarySection
   library: LibrarySection
-  // Aborted upload partials seen in incoming/: never imported.
-  incomplete?: { name: string }[]
   jellyfin_home_url: string | null
 }
 
@@ -432,7 +395,6 @@ export type LibraryWindow = {
   items: LibraryRow[]
   next_after: string | null
   jellyfin_home_url: string | null
-  incomplete: string[]
 }
 
 // The query for one section's window; `size` is read when each fetch starts.
@@ -451,15 +413,13 @@ export async function fetchLibraryWindow(section: LibrarySectionKey, size: numbe
   const seen = new Set<string>()
   let after: string | null = null
   let home: string | null = null
-  let incomplete: string[] = []
   for (;;) {
     const limit = Math.min(MAX_LIBRARY_LIMIT, size - items.length)
     const page = await fetchLibrary(section === 'review' ? { reviewAfter: after, limit } : { libraryAfter: after, limit }, signal)
     home = page.jellyfin_home_url
-    incomplete = (page.incomplete ?? []).map((row) => row.name)
     for (const row of page[section].items) if (!seen.has(row.id)) { seen.add(row.id); items.push(row) }
     after = page[section].next_after
-    if (!after || items.length >= size) return { size, items, next_after: after, jellyfin_home_url: home, incomplete }
+    if (!after || items.length >= size) return { size, items, next_after: after, jellyfin_home_url: home }
   }
 }
 
@@ -546,6 +506,12 @@ export function completeUpload(id: string): Promise<UploadSession> {
 export async function abortUpload(id: string): Promise<void> {
   const response = await fetch(`/media/api/uploads/${encodeURIComponent(id)}`, { method: 'DELETE', cache: 'no-store' })
   if (!response.ok && response.status !== 404) throw await uploadError(response)
+}
+
+// Abort whatever this client UUID admitted; the server finds it without admitting it.
+export async function abortUploadByClient(clientId: string): Promise<void> {
+  const response = await fetch(`/media/api/uploads/by-client/${encodeURIComponent(clientId)}`, { method: 'DELETE', cache: 'no-store' })
+  if (!response.ok) throw await uploadError(response)
 }
 
 // One counted chunk: File.slice + Upload-Offset/Upload-Length; the browser owns HTTP framing.

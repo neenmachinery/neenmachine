@@ -83,21 +83,19 @@ test('cancel during admission keeps the row until the committed create is aborte
   expect(calls.map((c) => c.op)).toEqual(['create', 'abort'])
 })
 
-test('a lost create reply is recovered by the same UUID, then aborted', async () => {
+test('a lost create reply is aborted by the same UUID, never by admitting it', async () => {
   const { api, calls, next } = fakeApi()
   const queue = createUploadQueue(() => {}, { api, sleep: noSleep })
   queue.add([file()])
   const first = await next('create', 0)
   queue.cancel(queue.get()[0].key)
   first.reply.reject(new TypeError('network')) // the server may have admitted it
-  const again = await next('create', 1)
-  expect(again.args[0]).toBe(first.args[0])
-  again.reply.resolve(session('s1'))
-  const abort = await next('abort', 2)
-  expect(abort.args).toEqual(['s1'])
+  const abort = await next('abortClient', 1)
+  expect(abort.args).toEqual([first.args[0]])
+  expect(queue.get().map((i) => i.phase)).toEqual(['canceling'])
   abort.reply.resolve(undefined)
   await until(queue, () => queue.get().length === 0)
-  expect(calls).toHaveLength(3)
+  expect(calls.map((c) => c.op)).toEqual(['create', 'abortClient'])
 })
 
 test('cancel during admission: a 503 after the intent committed is settled by the same UUID', async () => {
@@ -108,19 +106,16 @@ test('cancel during admission: a 503 after the intent committed is settled by th
   queue.cancel(queue.get()[0].key)
   // The origin (or a gateway after forwarding) answers 503: the intent may be durable.
   first.reply.reject(new UploadHttpError(503, 'media_unavailable', '', null, null))
-  const recover = await next('create', 1)
-  expect(recover.args[0]).toBe(first.args[0])
+  const abort = await next('abortClient', 1)
+  expect(abort.args).toEqual([first.args[0]])
+  // The abort itself gets a 503 too: not confirmed, the same UUID again.
+  abort.reply.reject(new UploadHttpError(503, 'media_unavailable', '', null, null))
+  const again = await next('abortClient', 2)
+  expect(again.args).toEqual([first.args[0]])
   expect(queue.get().map((i) => i.phase)).toEqual(['canceling'])
-  // The recovery itself gets a 503 too: still unknown, try the same UUID again.
-  recover.reply.reject(new UploadHttpError(503, 'media_unavailable', '', null, null))
-  const again = await next('create', 2)
-  expect(again.args[0]).toBe(first.args[0])
-  again.reply.resolve(session('s1'))
-  const abort = await next('abort', 3)
-  expect(abort.args).toEqual(['s1'])
-  abort.reply.resolve(undefined)
+  again.reply.resolve(undefined)
   await until(queue, () => queue.get().length === 0)
-  expect(calls.map((c) => c.op)).toEqual(['create', 'create', 'create', 'abort'])
+  expect(calls.map((c) => c.op)).toEqual(['create', 'abortClient', 'abortClient'])
 })
 
 test('cancel during admission: a definitive refusal drops the row with no abort', async () => {
@@ -129,34 +124,29 @@ test('cancel during admission: a definitive refusal drops the row with no abort'
   queue.add([file()])
   const first = await next('create', 0)
   queue.cancel(queue.get()[0].key)
-  first.reply.reject(new UploadHttpError(503, 'media_unavailable', '', null, null))
-  const recover = await next('create', 1)
   // `upload_busy` is decided on the journal under the owner: this UUID is not
   // admitted, so there is nothing to abort.
-  recover.reply.reject(new UploadHttpError(409, 'upload_busy', '', null, 5))
+  first.reply.reject(new UploadHttpError(409, 'upload_busy', '', null, 5))
   await until(queue, () => queue.get().length === 0)
-  expect(calls.map((c) => c.op)).toEqual(['create', 'create'])
+  expect(calls.map((c) => c.op)).toEqual(['create'])
 })
 
-test('cancel during admission: owner contention keeps the doubt; the same UUID then settles it', async () => {
+test('cancel during admission: owner contention on the abort keeps the doubt; the same UUID then settles it', async () => {
   const { api, calls, next } = fakeApi()
   const queue = createUploadQueue(() => {}, { api, sleep: noSleep })
   queue.add([file()])
   const first = await next('create', 0)
   queue.cancel(queue.get()[0].key)
   first.reply.reject(new UploadHttpError(503, 'media_unavailable', '', null, null))
-  const recover = await next('create', 1)
-  // The owner was busy: nothing about this UUID was read. Still unknown.
-  recover.reply.reject(new UploadHttpError(503, 'upload_owner_busy', '', null, 1))
-  const again = await next('create', 2)
-  expect(again.args[0]).toBe(first.args[0])
+  const abort = await next('abortClient', 1)
+  // The owner was busy: nothing about this UUID was read. Still in doubt.
+  abort.reply.reject(new UploadHttpError(503, 'upload_owner_busy', '', null, 1))
+  const again = await next('abortClient', 2)
+  expect(again.args).toEqual([first.args[0]])
   expect(queue.get().map((i) => i.phase)).toEqual(['canceling'])
-  again.reply.resolve(session('s1'))
-  const abort = await next('abort', 3)
-  expect(abort.args).toEqual(['s1'])
-  abort.reply.resolve(undefined)
+  again.reply.resolve(undefined)
   await until(queue, () => queue.get().length === 0)
-  expect(calls.map((c) => c.op)).toEqual(['create', 'create', 'create', 'abort'])
+  expect(calls.map((c) => c.op)).toEqual(['create', 'abortClient', 'abortClient'])
 })
 
 test('admission: owner contention after a lost reply keeps the doubt for a later cancel', async () => {
@@ -179,13 +169,11 @@ test('admission: owner contention after a lost reply keeps the doubt for a later
   second.reply.reject(new UploadHttpError(503, 'upload_owner_busy', '', null, 1))
   await until(queue, () => queue.get()[0]?.phase === 'waiting')
   queue.cancel(queue.get()[0].key)
-  const recover = await next('create', 2)
-  expect(recover.args[0]).toBe(first.args[0])
-  recover.reply.resolve(session('s1'))
-  const abort = await next('abort', 3)
+  const abort = await next('abortClient', 2)
+  expect(abort.args).toEqual([first.args[0]])
   abort.reply.resolve(undefined)
   await until(queue, () => queue.get().length === 0)
-  expect(calls.map((c) => c.op)).toEqual(['create', 'create', 'create', 'abort'])
+  expect(calls.map((c) => c.op)).toEqual(['create', 'create', 'abortClient'])
   release()
 })
 
