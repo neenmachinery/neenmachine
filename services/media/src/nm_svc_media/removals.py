@@ -716,6 +716,14 @@ class Removals:
                         dir_ino = os.lstat(slot, dir_fd=private_fd).st_ino
                     except OSError:
                         raise _unavailable() from None
+                    # Hashing took time: a member edited meanwhile is a plain 409, not
+                    # a held conflict.
+                    if not all(
+                        _same_file(self._fs.lstat_entry(parent_fd, m.name), m)
+                        for m in members
+                    ):
+                        _drop_empty_slot(private_fd, slot)
+                        raise _changed()
                 intent = Intent(
                     candidate_id=candidate_id,
                     slot=slot,

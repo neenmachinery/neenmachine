@@ -359,3 +359,112 @@ os._exit(3)
     # The restarted pass replays the intent before C1 or C2 sees the files.
     _reconcile(env, lock, 200)
     _all_gone(env, lock, 300)
+
+
+# --- a held incoming path never stops intake --------------------------------------
+
+OTHER = "Other.Film.1999.mkv"
+
+
+def _replace(env: Env, name: str, data: bytes) -> None:
+    """A new file at `name` (new inode), as an editor's save makes it."""
+    tmp = env.root / "replace.tmp"
+    tmp.write_bytes(data)
+    os.replace(tmp, env.incoming / name)
+
+
+def _candidates(env: Env) -> list[tuple]:
+    return [
+        tuple(r)
+        for r in _rows(
+            env,
+            "SELECT c.id, c.state, c.version, f.current_relpath, f.source_ino"
+            " FROM candidates c JOIN candidate_files f ON f.candidate_id = c.id"
+            " ORDER BY c.id, f.current_relpath",
+        )
+    ]
+
+
+def _held_pass_keeps_intake(env: Env, lock, cid: str, at: float, caplog) -> None:
+    """The held candidate and its conflict intent stay as they are; the new file at
+    its path is left alone, and an unrelated drop is still registered."""
+    held = _candidates(env)
+    intent = [tuple(r) for r in _rows(env, "SELECT * FROM media_removals")]
+    _drop(env, OTHER, b"o" * 4096)
+    _reconcile(env, lock, at)
+    _reconcile(env, lock, at + 61, execute=False)
+    assert [tuple(r) for r in _rows(env, "SELECT * FROM media_removals")] == intent
+    assert [c for c in _candidates(env) if c[0] == cid] == held
+    others = [c for c in _candidates(env) if c[0] != cid]
+    assert [(c[1], c[3]) for c in others] == [
+        ("staging", f"incoming/{OTHER}")
+    ]  # planned (review)
+    assert (env.incoming / SUB).read_bytes() == b"new subtitle"
+    assert "observe_skipped" not in caplog.text  # held by rule, not by the fallback
+
+
+def test_a_new_file_at_a_held_path_does_not_stop_intake(
+    client, env, lock, monkeypatch, caplog
+):
+    cid = _waiting(env, lock, "observing", client)
+    claim = removals.Removals._claim
+
+    def claim_then_edit(self, *a, **k):
+        claim(self, *a, **k)
+        _replace(env, SUB, b"new subtitle")  # saved while the removal runs
+
+    monkeypatch.setattr(removals.Removals, "_claim", claim_then_edit)
+    r = _delete(client, cid, _only(env)["version"])
+    assert (r.status_code, r.json()["code"]) == (409, "media_changed")
+    ((phase, conflict),) = _rows(env, "SELECT phase, conflict FROM media_removals")
+    assert (phase, conflict) == ("claimed", 1)
+    _held_pass_keeps_intake(env, lock, cid, 200, caplog)
+
+
+def test_kill_after_the_claim_then_a_member_replaced(client, env, lock, caplog):
+    cid = _waiting(env, lock, "observing", client)
+    script = f"""
+import os, sys, threading
+sys.path.insert(0, {str(TESTS)!r})
+from pathlib import Path
+from media_upload_env import make_env
+from nm_svc_media import removals
+from nm_svc_media.fs import PosixMediaFilesystem
+env = make_env(Path({str(env.tmp)!r}), init=False)
+{KILL_BEFORE_MOVE[0]}
+r = removals.Removals(config_loader=lambda: env.cfg, mount_guard_factory=env.guard,
+                      database=env.db, reconcile=threading.Lock())
+r.remove({cid!r}, {_only(env)["version"]})
+os._exit(3)
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, timeout=60, check=False
+    )
+    assert proc.returncode == 9, proc.stderr.decode()[-2000:]
+    _replace(env, SUB, b"new subtitle")
+    # The restarted pass replays the intent, finds the change, and keeps it held.
+    _reconcile(env, lock, 200)
+    ((phase, conflict),) = _rows(env, "SELECT phase, conflict FROM media_removals")
+    assert (phase, conflict) == ("claimed", 1)
+    _held_pass_keeps_intake(env, lock, cid, 300, caplog)
+
+
+def test_a_member_edited_while_another_hashes_leaves_no_intent(
+    client, env, lock, monkeypatch
+):
+    cid = _waiting(env, lock, "observing", client)
+    hashed: list[str] = []
+    real = removals.hash_observed_file
+
+    def hash_then_edit(parent_fd, obs, **k):
+        result = real(parent_fd, obs, **k)
+        hashed.append(obs.basename)
+        if len(hashed) == 2:  # the first member was checked; it changes now
+            _replace(env, hashed[0], b"edited")
+        return result
+
+    monkeypatch.setattr(removals, "hash_observed_file", hash_then_edit)
+    r = _delete(client, cid, _only(env)["version"])
+    assert (r.status_code, r.json()["code"]) == (409, "media_changed")
+    assert _rows(env, "SELECT * FROM media_removals") == [] and _slots(env) == []
+    assert _only(env)["id"] == cid
