@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from urllib.parse import quote
 
+from nm_core import accounts
 from nm_core.db import connect, transaction
 from nm_core.github import (
     CompletedRun,
@@ -48,12 +49,32 @@ def _subject(number: int, title: object, fallback: str) -> str:
     return f"#{number} {text}" if text else fallback
 
 
-class _Pulls:
-    """PR title, merge sha, and author cached in sqlite by repo and number.
+# A fetched `closed_at` names the close an Events API item reports when it is this
+# close to the item's `created_at`; a later close (closed, reopened, closed again)
+# has a later `closed_at`, and an item that far off keeps its own time.
+_CLOSE_SECONDS = 60
 
-    The Events API payload trims these, so each PR costs one GET, at most
+
+def _near(value: object, at: str) -> bool:
+    try:
+        stamp = datetime.fromisoformat(value) if isinstance(value, str) else None
+        return (
+            stamp is not None
+            and abs((stamp - datetime.fromisoformat(at)).total_seconds())
+            <= _CLOSE_SECONDS
+        )
+    except ValueError, TypeError:
+        return False
+
+
+class _Pulls:
+    """PR title, merge sha, author, and close time cached in sqlite by repo and
+    number; issue close times read uncached.
+
+    The Events API payload trims these, so each item costs one GET, at most
     _TITLE_FETCHES per poll. A merged PR cached before its merge is read again
-    once, since the merge sha exists only after the merge.
+    once, since the merge sha exists only after the merge; a closed PR whose cached
+    close time is not this close's is read again.
     """
 
     def __init__(self, db: sqlite3.Connection):
@@ -62,27 +83,15 @@ class _Pulls:
         self._fetches = 0
         self._failed: set[tuple[str, int]] = set()
 
-    def __call__(self, repo: str, number: int, merged: bool) -> dict:
-        key = (repo.lower(), number)
-        row = self._db.execute(
-            "SELECT title, merge_sha, author FROM pr_titles WHERE repo = ? AND number = ?",
-            key,
-        ).fetchone()
-        cached = (
-            {"title": row[0], "merge_commit_sha": row[1], "user": {"login": row[2]}}
-            if row is not None
-            else {}
-        )
-        if row is not None and (row[1] is not None or not merged):
-            return cached
-        if key in self._failed or self._fetches >= _TITLE_FETCHES:
-            return cached
-        pull = None
+    def _read(self, repo: str, *segments: str) -> object:
+        if self._fetches >= _TITLE_FETCHES:
+            return None
         try:
             if self._github is None:
                 self._github = GitHub(_CLIENT)
-            pull = self._github.repo_json(repo, "pulls", str(number))
+            item = self._github.repo_json(repo, *segments)
             self._fetches += 1
+            return item
         except GitHubError as exc:
             # These rejections happen before any request is sent.
             self._fetches += exc.kind not in (
@@ -90,23 +99,59 @@ class _Pulls:
                 "not_connected",
                 "credential",
             )
-        title = pull.get("title") if isinstance(pull, dict) else None
-        if not isinstance(title, str):
-            self._failed.add(key)
-            return cached
-        merge_sha = pull.get("merge_commit_sha") if pull.get("merged") is True else None
-        author = _login(pull.get("user"))
-        with transaction(self._db, write=True):
-            self._db.execute(
-                "INSERT OR REPLACE INTO pr_titles (repo, number, title, merge_sha, author)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (*key, title, _text(merge_sha), author),
-            )
-        return {
-            "title": title,
-            "merge_commit_sha": merge_sha,
-            "user": {"login": author},
-        }
+            return None
+
+    def __call__(
+        self, repo: str, number: int, merged: bool, closed_near: str | None = None
+    ) -> dict:
+        """The PR fields the Events API trims. With `closed_near` (a close item's
+        time) the result has `closed_at` only when that is this close's time."""
+        key = (repo.lower(), number)
+        row = self._db.execute(
+            "SELECT title, merge_sha, author, closed_at FROM pr_titles"
+            " WHERE repo = ? AND number = ?",
+            key,
+        ).fetchone()
+        cached = (
+            {"title": row[0], "merge_commit_sha": row[1], "user": {"login": row[2]}}
+            if row is not None
+            else {}
+        )
+        closed_at = row[3] if row is not None else None
+        fresh = row is not None and (row[1] is not None or not merged)
+        fresh &= closed_near is None or _near(closed_at, closed_near)
+        if not fresh and key not in self._failed:
+            pull = self._read(repo, "pulls", str(number))
+            title = pull.get("title") if isinstance(pull, dict) else None
+            if not isinstance(title, str):
+                self._failed.add(key)
+            else:
+                merge_sha = (
+                    pull.get("merge_commit_sha") if pull.get("merged") is True else None
+                )
+                author = _login(pull.get("user"))
+                closed_at = _text(pull.get("closed_at"))
+                with transaction(self._db, write=True):
+                    self._db.execute(
+                        "INSERT OR REPLACE INTO pr_titles"
+                        " (repo, number, title, merge_sha, author, closed_at)"
+                        " VALUES (?, ?, ?, ?, ?, ?)",
+                        (*key, title, _text(merge_sha), author, closed_at),
+                    )
+                cached = {
+                    "title": title,
+                    "merge_commit_sha": merge_sha,
+                    "user": {"login": author},
+                }
+        if closed_near is not None and _near(closed_at, closed_near):
+            cached["closed_at"] = closed_at
+        return cached
+
+    def issue_closed_at(self, repo: str, number: int, near: str) -> str | None:
+        """An issue's `closed_at` when it is the close at `near`, else None."""
+        issue = self._read(repo, "issues", str(number))
+        closed_at = issue.get("closed_at") if isinstance(issue, dict) else None
+        return closed_at if _near(closed_at, near) else None
 
 
 _TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
@@ -335,6 +380,35 @@ def _release(payload: dict, repo: str, occurred_at: str) -> _Row | None:
     )
 
 
+def _workflow_run(payload: dict, repo: str, occurred_at: str) -> _Row | None:
+    if payload.get("action") != "completed":
+        return None
+    run = payload["workflow_run"]
+    pulls = run.get("pull_requests") or []
+    first = pulls[0] if pulls and isinstance(pulls[0], dict) else {}
+    completed = CompletedRun(
+        id=run["id"],
+        attempt=run["run_attempt"],
+        name=run["name"],
+        head_sha=run["head_sha"],
+        branch=_text(run.get("head_branch")),
+        event=run["event"],
+        conclusion=_text(run.get("conclusion")),
+        pr=first.get("number") if _positive_int(first.get("number")) else None,
+        updated_at=run["updated_at"],
+    )
+    if not (
+        _positive_int(completed.id)
+        and _positive_int(completed.attempt)
+        and all(
+            isinstance(value, str) and value
+            for value in (completed.name, completed.head_sha, completed.event)
+        )
+    ):
+        return None
+    return _ci_row(repo, completed)
+
+
 # Webhook event name (X-GitHub-Event) -> its row, or None for an action not kept.
 _DESCRIBE = {
     "pull_request": _pull_request,
@@ -345,6 +419,7 @@ _DESCRIBE = {
     "push": _push,
     "create": _create,
     "release": _release,
+    "workflow_run": _workflow_run,
 }
 
 
@@ -389,23 +464,45 @@ def _from_events_api(row: dict, pulls: _Pulls) -> tuple[str, dict, str] | None:
     repo, payload = row["repo"]["name"], dict(row["payload"])
     payload |= {"repository": {"full_name": repo}, "sender": row["actor"]}
     action = payload.get("action")
+    created_at = row["created_at"]
+    # Close ids carry the close time. A webhook has `closed_at`; the trimmed Events
+    # API item does not, so the poll reads it from the item (PR GET, cached, or
+    # issue GET) and uses it when it is this close's: both paths then give one id.
+    # Without it (fetch cap, read error) the item's own time is used and a close
+    # seen by both paths may be stored twice.
     if name == "pull_request":
         pull = dict(payload.get("pull_request") or {})
         if action == "merged":
             payload["action"], pull["merged"] = "closed", True
         number = payload.get("number", pull.get("number"))
         merged = pull.get("merged") is True
+        closing = payload["action"] == "closed" and not merged
         # The Events API payload trims the title, author, and merge sha; read them.
         missing = "title" not in pull or "user" not in pull
         missing |= merged and "merge_commit_sha" not in pull
+        missing |= closing and "closed_at" not in pull
         if missing and _positive_int(number) and _REPO.fullmatch(repo):
-            pull = pulls(repo, number, merged) | pull
+            near = created_at if closing and "closed_at" not in pull else None
+            pull = pulls(repo, number, merged, near) | pull
         payload["pull_request"] = pull
+    elif name == "issues" and action == "closed":
+        issue = dict(payload.get("issue") or {})
+        number = issue.get("number")
+        closed_at = (
+            pulls.issue_closed_at(repo, number, created_at)
+            if "closed_at" not in issue
+            and _positive_int(number)
+            and _REPO.fullmatch(repo)
+            else None
+        )
+        if closed_at:
+            issue["closed_at"] = closed_at
+        payload["issue"] = issue
     elif name == "pull_request_review" and action == "created":
         payload["action"] = "submitted"
     elif name == "push":
         payload.setdefault("after", payload.get("head"))
-    return name, payload, utc_timestamp(datetime.fromisoformat(row["created_at"]))
+    return name, payload, utc_timestamp(datetime.fromisoformat(created_at))
 
 
 def _map_event(row: dict, pulls: _Pulls, login: str | None) -> Event | None:
@@ -474,6 +571,27 @@ def _diff_ci(
     return events, state
 
 
+def _ci_row(repo: str, run: CompletedRun) -> _Row:
+    """One finished run attempt; the webhook and the runs list give the same row."""
+    return (
+        "ci_completed",
+        f"ci:{repo.lower()}:{run.id}:{run.attempt}",
+        f"{run.name} {run.conclusion or 'finished'} on {run.branch or '?'}",
+        f"https://github.com/{repo}/actions/runs/{run.id}/attempts/{run.attempt}",
+        {
+            "repo": repo,
+            "workflow": run.name,
+            "run_id": run.id,
+            "attempt": run.attempt,
+            "head_sha": run.head_sha,
+            "branch": run.branch,
+            "event": run.event,
+            "conclusion": run.conclusion,
+            "pr": run.pr,
+        },
+    )
+
+
 def _completed(repo: str, runs: list[CompletedRun], since: str) -> list[Event]:
     """One `ci_completed` row per run attempt that finished at or after `since`.
 
@@ -487,36 +605,16 @@ def _completed(repo: str, runs: list[CompletedRun], since: str) -> list[Event]:
             continue
         if finished < since:
             continue
-        branch = run.branch or "?"
+        kind, external_id, title, url, extra = _ci_row(repo, run)
+        title += f" in {repo.split('/')[1]}"
         events.append(
-            Event(
-                "github",
-                "ci_completed",
-                f"{run.name} {run.conclusion or 'finished'} on {branch}"
-                f" in {repo.split('/')[1]}",
-                f"https://github.com/{repo}/actions/runs/{run.id}/attempts/{run.attempt}",
-                repo,
-                None,
-                finished,
-                f"ci:{repo.lower()}:{run.id}:{run.attempt}",
-                {
-                    "repo": repo,
-                    "workflow": run.name,
-                    "run_id": run.id,
-                    "attempt": run.attempt,
-                    "head_sha": run.head_sha,
-                    "branch": run.branch,
-                    "event": run.event,
-                    "conclusion": run.conclusion,
-                    "pr": run.pr,
-                },
-            )
+            Event("github", kind, title, url, repo, None, finished, external_id, extra)
         )
     return events
 
 
 def _poll_ci(
-    github: GitHub, previous: dict, since: dict
+    github: GitHub, repos: list[str], previous: dict, since: dict
 ) -> tuple[list[Event], dict, dict]:
     """CI rows for every repo with a push in the last two weeks; a failed read keeps
     old state, and a quiet repo keeps its state until it is active again.
@@ -524,11 +622,6 @@ def _poll_ci(
     Main-branch color edges, and every completed run of every branch. A repo seen
     for the first time starts its `ci_completed` window now, so old runs stay quiet.
     """
-    try:
-        repos = github.active_repos()
-    except GitHubError:
-        _LOG.warning("skipping CI activity: could not list active repos")
-        return [], previous, since
     now = utc_timestamp(datetime.now(UTC))
     events, state, windows = [], dict(previous), dict(since)
     for repo in repos:
@@ -550,12 +643,13 @@ def _poll_ci(
     return events, state, windows
 
 
-def _cursor(value: str | None) -> tuple[str | None, dict, dict]:
-    """(events cursor, CI state, run windows); older code stored less."""
+def _cursor(value: str | None) -> tuple[dict, dict, dict]:
+    """(per-repo events cursors, CI state, run windows); older code stored a user
+    events cursor, which no read uses any more."""
     if value is None or not value.startswith("{"):
-        return value, {}, {}
+        return {}, {}, {}
     body = json.loads(value)
-    return body["events"], body["ci"], body.get("runs", {})
+    return body.get("repos", {}), body["ci"], body.get("runs", {})
 
 
 def _stored_ids(db: sqlite3.Connection, rows: list[dict]) -> set[str]:
@@ -576,24 +670,69 @@ def _stored_ids(db: sqlite3.Connection, rows: list[dict]) -> set[str]:
     return {row[0] for row in found}
 
 
+def _hooked() -> tuple[str | None, set[str], set[str]]:
+    """(the account's login, orgs with our org hook, repos with our repo hook), all
+    lower-case, from the accounts metadata. An unreadable broker knows no hook, so
+    the backstop then reads every active repo."""
+    try:
+        payload = accounts.connections(_CLIENT)
+    except accounts.AccountsError:
+        return None, set(), set()
+    for item in payload.get("connections") or []:
+        if not isinstance(item, dict) or item.get("provider") != "github":
+            continue
+        if item.get("status") != "connected":
+            continue
+        identity = item.get("identity") if isinstance(item.get("identity"), dict) else {}
+        hooks = item.get("webhooks") if isinstance(item.get("webhooks"), dict) else {}
+        return (
+            _text(identity.get("login")),
+            _lower_names(hooks.get("orgs")),
+            _lower_names(hooks.get("repos")),
+        )
+    return None, set(), set()
+
+
+def _lower_names(values: object) -> set[str]:
+    if not isinstance(values, list):
+        return set()
+    return {value.lower() for value in values if isinstance(value, str)}
+
+
 def poll(cursor: str | None) -> tuple[list[Event], str | None]:
-    events_cursor, ci, runs = _cursor(cursor)
+    """The backstop: Events API items of active repos that have no hook (hooked
+    repos arrive by webhook, and accounts redelivers failed deliveries), and CI
+    rows of every active repo."""
+    repo_cursors, ci, runs = _cursor(cursor)
     github = GitHub(_CLIENT)
     try:
-        rows, next_cursor, login = github.user_events(events_cursor)
+        repos = github.active_repos()
     except GitHubError as exc:
         if exc.kind == "not_connected":
             raise NotConfigured from None
         raise
+    login, orgs, hooked = _hooked()
+    cursors: dict[str, str | None] = {}
+    events: list[Event] = []
     with closing(connect("activity")) as db:
-        pulls, stored = _Pulls(db), _stored_ids(db, rows)
-        events = [
-            e
-            for row in rows
-            if row.get("id") not in stored
-            and (e := _map_event(row, pulls, login)) is not None
-        ]
-    ci_events, ci, runs = _poll_ci(github, ci, runs)
+        pulls = _Pulls(db)
+        for repo in repos:
+            if repo.split("/")[0] in orgs or repo in hooked:
+                continue
+            try:
+                rows, cursors[repo] = github.repo_events(repo, repo_cursors.get(repo))
+            except GitHubError:
+                cursors[repo] = repo_cursors.get(repo)
+                _LOG.warning("skipping events for one repo: could not read them")
+                continue
+            stored = _stored_ids(db, rows)
+            events += [
+                e
+                for row in rows
+                if row.get("id") not in stored
+                and (e := _map_event(row, pulls, login)) is not None
+            ]
+    ci_events, ci, runs = _poll_ci(github, repos, ci, runs)
     return events + ci_events, json.dumps(
-        {"events": next_cursor, "ci": ci, "runs": runs}, separators=(",", ":")
+        {"repos": cursors, "ci": ci, "runs": runs}, separators=(",", ":")
     )

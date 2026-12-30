@@ -84,7 +84,7 @@ def initialize() -> None:
             """)
             # Additive: older code writes title only and leaves these null.
             columns = {row[1] for row in db.execute("PRAGMA table_info(pr_titles)")}
-            for column in ("merge_sha", "author"):
+            for column in ("merge_sha", "author", "closed_at"):
                 if column not in columns:
                     db.execute(f"ALTER TABLE pr_titles ADD COLUMN {column} TEXT")
             db.executemany(
