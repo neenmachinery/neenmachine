@@ -13,6 +13,16 @@ const doublePress = 500
 const base = process.argv[2]
 assert.ok(base, 'usage: bun run test:interactions http://127.0.0.1:<port>')
 
+const shardSpec = process.env.SWEEP_SHARD
+const shardMatch = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shardSpec ?? '1/1')
+assert.ok(shardMatch, 'SWEEP_SHARD must be k/n with 1 <= k <= n')
+const [, shardNumber, shardTotal] = shardMatch.map(Number)
+assert.ok(Number.isSafeInteger(shardTotal) && shardNumber <= shardTotal, 'SWEEP_SHARD must be k/n with 1 <= k <= n')
+const shard = {
+  includes: (index) => index % shardTotal === shardNumber - 1,
+  suffix: shardSpec === undefined ? '' : ` (shard ${shardSpec})`,
+}
+
 // The run's own time: a fixed date ages into the long absolute format and changes the layout under test.
 const now = new Date().toISOString()
 const emptyPage = { items: [], total: 0, limit: 50, offset: 0 }
@@ -1759,27 +1769,63 @@ async function replayBoardRecovery(browser, browserName) {
   }
 }
 
+async function replayFailedApi(browser, browserName) {
+  const failureContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', serviceWorkers: 'block' })
+  const failurePage = await failureContext.newPage()
+  await installFixture(failurePage, {
+    responses: { '/api/services': { checked_at: now, error: 'fixture failure', revision: 'ux-shell-revision', storage: { data: null, artifacts: null, shared: null }, services: [] } },
+  })
+  await failurePage.goto(new URL('/', base).href)
+  await failurePage.getByRole('alert').waitFor()
+  assert.match(await failurePage.getByRole('alert').innerText(), /fixture failure/, `${browserName}: failed API state was not visible`)
+  await failurePage.emulateMedia({ reducedMotion: 'reduce' })
+  const palette = modal(failurePage, 'go to a page or search')
+  const search = button(failurePage, 'go to a page or search')
+  await search.click()
+  assert.equal(await palette.evaluate((node) => getComputedStyle(node).transitionDuration), '0s')
+  await failurePage.keyboard.press('Escape')
+  await focused(search)
+  await inspect(failurePage, `${browserName} desktop light failed API`, 40, browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
+  await failureContext.close()
+}
+
+const boardOnly = process.env.SWEEP_BOARD_ONLY === '1'
+const widthOnly = process.env.SWEEP_WIDTH_ONLY === '1'
+let replayCases = 0
+let failedApiCases = 0
 for (const [browserName, browserType] of browsers) {
   const browser = await browserType.launch()
   try {
-    if (process.env.SWEEP_BOARD_ONLY === '1') {
-      await replayBoardRecovery(browser, browserName)
-      continue
+    if (!boardOnly) {
+      await assertRouteWidths(browser, browserName, base, shard)
+      if (widthOnly) continue
     }
-    await assertRouteWidths(browser, browserName, base)
-    if (process.env.SWEEP_WIDTH_ONLY === '1') continue
 
-    for (const pointer of ['fine', 'coarse']) await assertMobileTopBar(browser, browserName, pointer)
-    await replayBoardRecovery(browser, browserName)
-    await replaySlowPublication(browser)
-    await replayHistoryRestore(browser, browserName)
-    await replayEmptySearchRetry(browser)
-    await replayPopupTab(browser, browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
-    await replayPaletteOverPopup(browser)
-    await replaySameValue(browser)
-    await replayArtifactFollowups(browser, browserName)
-    for (const matrix of matrices.slice(0, 2)) await replayDismissPress(browser, browserName, matrix)
+    // Index each group separately so the width gate, replays and matrix spread independently.
+    const boardRecovery = () => replayBoardRecovery(browser, browserName)
+    const replays = [
+      () => assertMobileTopBar(browser, browserName, 'fine'),
+      () => assertMobileTopBar(browser, browserName, 'coarse'),
+      boardRecovery,
+      () => replaySlowPublication(browser),
+      () => replayHistoryRestore(browser, browserName),
+      () => replayEmptySearchRetry(browser),
+      () => replayPopupTab(browser, browserName === 'webkit' ? 'Alt+Tab' : 'Tab'),
+      () => replayPaletteOverPopup(browser),
+      () => replaySameValue(browser),
+      () => replayArtifactFollowups(browser, browserName),
+      ...matrices.slice(0, 2).map(matrix => () => replayDismissPress(browser, browserName, matrix)),
+    ]
+    for (const [index, replay] of replays.entries()) {
+      if (!shard.includes(index) || (boardOnly && replay !== boardRecovery)) continue
+      await replay()
+      replayCases++
+    }
+    if (boardOnly) continue
+
+    let matrixIndex = 0
     for (const matrix of matrices) for (const colorScheme of themes) for (const fixture of fixtures) {
+      if (!shard.includes(matrixIndex++)) continue
       const context = await browser.newContext({ viewport: matrix.viewport, colorScheme, hasTouch: matrix.coarse, isMobile: matrix.coarse, serviceWorkers: 'block' })
       if (matrix.platform) await context.addInitScript((platform) => Object.defineProperty(navigator, 'platform', { value: platform }), matrix.platform)
       const page = await context.newPage()
@@ -1803,37 +1849,33 @@ for (const [browserName, browserType] of browsers) {
       await context.close()
     }
 
-    const failureContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', serviceWorkers: 'block' })
-    const failurePage = await failureContext.newPage()
-    await installFixture(failurePage, {
-      responses: { '/api/services': { checked_at: now, error: 'fixture failure', revision: 'ux-shell-revision', storage: { data: null, artifacts: null, shared: null }, services: [] } },
-    })
-    await failurePage.goto(new URL('/', base).href)
-    await failurePage.getByRole('alert').waitFor()
-    assert.match(await failurePage.getByRole('alert').innerText(), /fixture failure/, `${browserName}: failed API state was not visible`)
-    await failurePage.emulateMedia({ reducedMotion: 'reduce' })
-    const palette = modal(failurePage, 'go to a page or search')
-    const search = button(failurePage, 'go to a page or search')
-    await search.click()
-    assert.equal(await palette.evaluate((node) => getComputedStyle(node).transitionDuration), '0s')
-    await failurePage.keyboard.press('Escape')
-    await focused(search)
-    await inspect(failurePage, `${browserName} desktop light failed API`, 40, browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
-    await failureContext.close()
+    if (shard.includes(replays.length)) {
+      await replayFailedApi(browser, browserName)
+      failedApiCases++
+    }
   } finally {
     await browser.close()
   }
 }
 
-if (process.env.SWEEP_BOARD_ONLY === '1') {
-  console.log(`PASS board recovery replay (${browsers.map(([name]) => name).join(', ')})`)
-} else if (process.env.SWEEP_WIDTH_ONLY !== '1') {
-const smallestWidth = Math.min(...inventory.map(({ width }) => width))
-const smallestHeight = Math.min(...inventory.map(({ height }) => height))
-const tightestBrand = brands.reduce((least, brand) => brand.slack < least.slack ? brand : least)
-console.log(`PASS interaction sweep: ${matrixCases} route/browser/viewport/theme cases, ${stateCount} loaded/conditional states, ${inventory.length} primitive instances`)
-console.log(`targets: ${smallestWidth.toFixed(2)}px minimum width, ${smallestHeight.toFixed(2)}px minimum height`)
-console.log(`expanded desktop brand: ${tightestBrand.slack.toFixed(2)}px slack before the next control, ${tightestBrand.text}px neenmachine label (${tightestBrand.label})`)
-console.log(`minimum sidebar: ${minimumSidebar.length} cases at ${minimumSidebar[0].width}px, ${Math.round(minimumSidebar.reduce((sum, { ms }) => sum + ms, 0))}ms added`)
-console.log(`scroll containment: ${containment.length}/${matrixCases} routes kept the document at the viewport height`)
+if (boardOnly) {
+  const counts = shardSpec === undefined ? '' : `: ${replayCases} cases`
+  console.log(`PASS board recovery replay (${browsers.map(([name]) => name).join(', ')})${shard.suffix}${counts}`)
+} else if (!widthOnly) {
+  const counts = shardSpec === undefined ? '' : `, ${replayCases} replays, ${failedApiCases} failed API cases`
+  console.log(`PASS interaction sweep${shard.suffix}: ${matrixCases} route/browser/viewport/theme cases, ${stateCount} loaded/conditional states, ${inventory.length} primitive instances${counts}`)
+  // Assertions run in each case. These metrics describe only the cases run here, which can be empty on a shard.
+  if (inventory.length) {
+    const smallestWidth = Math.min(...inventory.map(({ width }) => width))
+    const smallestHeight = Math.min(...inventory.map(({ height }) => height))
+    console.log(`targets${shard.suffix}: ${smallestWidth.toFixed(2)}px minimum width, ${smallestHeight.toFixed(2)}px minimum height`)
+  }
+  if (brands.length) {
+    const tightestBrand = brands.reduce((least, brand) => brand.slack < least.slack ? brand : least)
+    console.log(`expanded desktop brand${shard.suffix}: ${tightestBrand.slack.toFixed(2)}px slack before the next control, ${tightestBrand.text}px neenmachine label (${tightestBrand.label})`)
+  }
+  if (minimumSidebar.length) {
+    console.log(`minimum sidebar${shard.suffix}: ${minimumSidebar.length} cases at ${minimumSidebar[0].width}px, ${Math.round(minimumSidebar.reduce((sum, { ms }) => sum + ms, 0))}ms added`)
+  }
+  console.log(`scroll containment${shard.suffix}: ${containment.length}/${matrixCases} routes kept the document at the viewport height`)
 }
