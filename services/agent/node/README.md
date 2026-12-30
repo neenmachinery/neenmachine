@@ -13,7 +13,7 @@ stay in `~/.nm-node/node.json` (mode 0600).
 ```text
 preflight -> install -> init --roots <dirs> -> login -> enroll -> setup --sender <hosted-addr> -> start -> status
                                                                    senders --sender <hosted-addr>   (new hosted address, same root)
-stop (bootout + disable)   upgrade (new zeta.rev)   uninstall [--purge]
+stop (bootout + disable)   update <sha> (new kit + upgrade)   uninstall [--purge]
 ```
 
 `senders` needs the node job stopped first (`stop`). Its `resume` can start an
@@ -51,7 +51,10 @@ exits at start (65-70): run `stop` and report.
 
 ## upgrade
 
-`git -C ~/.nm-node/machine fetch && git -C ~/.nm-node/machine checkout --detach origin/main`,
-then `node.py upgrade`: it builds the new release beside the old one, stops the
-job, backs up and advances the home epoch when needed, switches `current`,
-renders the rules again, starts, and rolls back when `status` does not pass.
+`/usr/bin/python3 $K update <deployed-sha>` (a full 40-hex sha). it fetches
+`origin` in `~/.nm-node/machine`, refuses a checkout with tracked changes,
+checks out that commit, and runs `upgrade` from the new `node.py`: it builds
+the zeta release when `zeta.rev` changed, stops the job, backs up and advances
+the home epoch when needed, switches `current`, renders the rules again from the
+new `node_rules.md` with the stored roots, starts, and rolls back when `status`
+does not pass. check lines: `update checkout=<sha9>`, then `upgrade ok zeta=<sha9>`.
