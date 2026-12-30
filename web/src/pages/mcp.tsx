@@ -1,4 +1,4 @@
-import { type CSSProperties, type RefObject, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { type CSSProperties, Fragment, type RefObject, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { UnknownWrite } from '../api'
 import { Dialog, openDialog } from '../Dialog'
 import { useUnknownResult } from '../formWrite'
@@ -60,8 +60,10 @@ function serverState(server: Server): { tone: 'good' | 'warn' | 'bad' | 'neutral
   if (!server.valid) return { tone: 'bad', label: 'invalid definition', error: 'invalid' }
   if (server.state === 'ready') return { tone: 'good', label: 'ready' }
   if (server.state === 'pending') return { tone: 'neutral', label: 'pending' }
-  if (server.state === 'credential_unavailable') return { tone: 'warn', label: 'needs credential', hint: server.credential === 'broker'
-    ? 'connect its account in /accounts, then refresh catalog' : 'set its credential in the deploy .env, then refresh catalog' }
+  // With an account the connection exists and the broker refused its token; without one there is nothing connected yet.
+  if (server.state === 'credential_unavailable') return { tone: 'warn', label: 'needs credential', hint: server.account
+    ? `the accounts broker gave no token for ${server.account}: check it in /accounts, then refresh catalog`
+    : server.credential === 'broker' ? 'connect its account in /accounts, then refresh catalog' : 'set its credential in the deploy .env, then refresh catalog' }
   return { tone: 'bad', label: 'failing', error: server.state }
 }
 
@@ -71,7 +73,9 @@ function Servers({ mcp, down }: { mcp: Mcp; down: boolean }) {
   const servers = Object.entries(data ?? {})
   const ready = servers.filter(([, s]) => s.valid && s.state === 'ready').length
   const { refresh } = mcp
-  return <Section title="servers" meta={data && `${ready} of ${count(servers.length, 'server')} ready · rebuilt every 6 h`}
+  // Two unbroken parts: a narrow header breaks at the separator, never inside "rebuilt every 6 h".
+  return <Section title="servers" meta={data && <><span className="whitespace-nowrap">{ready} of {count(servers.length, 'server')} ready</span>{' '}
+    <span className="whitespace-nowrap">· rebuilt every 6 h</span></>}
     action={<Button className={data ? undefined : 'invisible'} busy={refresh.isPending} onClick={event => { event.currentTarget.focus({ preventScroll: true }); refresh.mutate() }}>
       {refresh.isPending ? 'refreshing…' : 'refresh catalog'}</Button>}>
     {!down && refresh.error && <p role="alert" className="my-2 mx-0 px-4 font-mono text-2xs text-danger">refresh failed: {said(refresh.error)} try again.</p>}
@@ -80,8 +84,10 @@ function Servers({ mcp, down }: { mcp: Mcp; down: boolean }) {
       : !servers.length ? <p className="m-0 px-4 py-3 font-mono text-xs text-muted">no upstream servers are defined. add one under <code>services/mcp/servers/</code>.</p>
       : <ul className="m-0 list-none p-0 font-mono">{servers.map(([name, server]) => {
         const state = serverState(server)
+        // A server expanded per account names its definition (what grants use) and its account.
+        const origin = [server.definition && server.definition !== name && server.definition, server.account && `account ${server.account}`].filter(Boolean).join(' · ')
         return <li key={name} className={rowStyle}>
-          <span className="min-w-[8ch] text-md">{name}</span>
+          <span className="min-w-[8ch] text-md">{name}{origin && <span className="text-2xs text-muted"> {origin}</span>}</span>
           <StatusBadge tone={state.tone}>{state.label}</StatusBadge>
           <span className="text-xs tabular-nums text-muted">{count(server.tools, 'tool')}{state.tone !== 'good' && server.tools > 0 ? ' (last good)' : ''}</span>
           {server.built_at && <span className="text-2xs text-muted">built <Ago iso={server.built_at} /></span>}
@@ -96,7 +102,12 @@ function Servers({ mcp, down }: { mcp: Mcp; down: boolean }) {
 const codeFailure = (error: unknown) => error instanceof Refusal && error.status < 500
   ? `no code was issued: ${error.message}` : `cannot issue a code: ${said(error)} try again.`
 
-function ClientRow({ client, mcp, onAction, opener }: { client: Client; mcp: Mcp; onAction: (action: Action) => void; opener: RefObject<HTMLElement | null> }) {
+// A client revoked elsewhere: its code request gets client_not_found and its row leaves with the refreshed list.
+const gone = (error: unknown) => error instanceof Refusal && error.code === 'client_not_found'
+
+function ClientRow({ client, mcp, names, onAction, onGone, opener }: {
+  client: Client; mcp: Mcp; names?: string[]; onAction: (action: Action) => void; onGone: (client: Client) => void; opener: RefObject<HTMLElement | null>
+}) {
   const mine = mcp.code.variables?.id === client.id
   const issuing = mcp.code.isPending && mine
   const heading = clientHeading(client.id)
@@ -111,27 +122,51 @@ function ClientRow({ client, mcp, onAction, opener }: { client: Client; mcp: Mcp
       <span>last used {client.last_used_at ? <Ago iso={client.last_used_at} /> : 'never'}</span>
     </p>
     <p className="m-0 font-mono text-xs"><span className="text-muted">access </span>
-      {grantSummary(client.grants)}{!isDefault(client.grants) && <span className="text-muted"> (narrowed)</span>}</p>
+      {grantSummary(client.grants, names)}{!isDefault(client.grants, names) && <span className="text-muted"> (narrowed)</span>}</p>
     <div className="-ml-[10px] flex flex-wrap items-center gap-1">
       <Button className="ghost" busy={issuing} aria-describedby={heading} onClick={event => {
         event.currentTarget.focus({ preventScroll: true })
         opener.current = event.currentTarget
-        mcp.code.mutate(client)
+        mcp.code.mutate(client, { onError: error => { if (gone(error)) onGone(client) } })
       }}>{issuing ? 'issuing…' : client.enrolled ? 'new code (re-enroll)' : 'new code'}</Button>
       <Button className="ghost" aria-haspopup="dialog" aria-describedby={heading} onClick={event => openDialog(event, () => onAction({ kind: 'grants', client }))}>edit access…</Button>
       <Button className="ghost danger" aria-haspopup="dialog" aria-describedby={heading} onClick={event => openDialog(event, () => onAction({ kind: 'revoke', client }))}>revoke…</Button>
     </div>
-    {mine && mcp.code.error && <p role="alert" className="m-0 font-mono text-2xs text-danger">{codeFailure(mcp.code.error)}</p>}
+    {mine && mcp.code.error && !gone(mcp.code.error) && <p role="alert" className="m-0 font-mono text-2xs text-danger">{codeFailure(mcp.code.error)}</p>}
   </li>
 }
 
 function Clients({ mcp, down, onAction, opener }: { mcp: Mcp; down: boolean; onAction: (action: Action) => void; opener: RefObject<HTMLElement | null> }) {
   const clients = mcp.clients.data
+  const names = mcp.servers.data && definitions(mcp.servers.data)
+  // Why a client's row left after its code request, shown where the row was: before `next`, else last.
+  // It goes with the next code request or dialog.
+  const [missing, setMissing] = useState<{ text: string; next?: string }>()
+  const issuing = mcp.code.isPending
+  useEffect(() => { if (issuing) setMissing(undefined) }, [issuing])
+  // Like a revoke: focus goes to the next client's heading (else the previous one, else the list heading) before the row goes.
+  const onGone = (client: Client) => {
+    const list = clients ?? []
+    const at = list.findIndex(item => item.id === client.id)
+    const next = at < 0 ? undefined : list[at + 1]?.id
+    const focus = at < 0 ? undefined : (list[at + 1] ?? list[at - 1])?.id
+    setMissing({ text: `no code was issued: ${client.name} is gone. the list is refreshed.`, next })
+    const heading = (focus && document.getElementById(clientHeading(focus))) || sectionHeading('clients')
+    if (heading) land(heading)
+  }
+  const act = (action: Action) => { setMissing(undefined); onAction(action) }
+  const gap = missing && <li><p role="alert" className="m-0 px-4 py-2 font-mono text-2xs text-danger">{missing.text}</p></li>
   return <Section title="clients" meta={clients && `${count(clients.length, 'client')} · a new client gets all servers, read+write`}>
     {!!mcp.clients.error && !(down && clients) && <LoadError what="clients" query={mcp.clients} section="clients" stale={!!clients} />}
     {!clients ? !mcp.clients.error && loading('clients')
-      : !clients.length ? <p className="m-0 px-4 py-3 font-mono text-xs text-muted">no clients yet. use add client to make a one-time enrollment code for a machine.</p>
-      : <ul className="m-0 list-none p-0">{clients.map(client => <ClientRow key={client.id} client={client} mcp={mcp} onAction={onAction} opener={opener} />)}</ul>}
+      : <ul className="m-0 list-none p-0">
+        {clients.map(client => <Fragment key={client.id}>
+          {missing?.next === client.id && gap}
+          <ClientRow client={client} mcp={mcp} names={names} onAction={act} onGone={onGone} opener={opener} />
+        </Fragment>)}
+        {missing && !clients.some(client => client.id === missing.next) && gap}
+        {!clients.length && <li className="px-4 py-3 font-mono text-xs text-muted">no clients yet. use add client to make a one-time enrollment code for a machine.</li>}
+      </ul>}
   </Section>
 }
 
@@ -239,7 +274,7 @@ const levelOptions = [
 
 // `names`: the server definitions. `dropped`: names in the saved grant the gateway no longer takes; saving removes them.
 function GrantEditor({ client, names, dropped, shared, grants, onChange }: {
-  client: Client; names: string[]; dropped: string[]; shared: string[]; grants: Grants; onChange: (grants: Grants) => void
+  client: Client; names: string[]; dropped: string[]; shared: [string, string[]][]; grants: Grants; onChange: (grants: Grants) => void
 }) {
   const base = (grants[ALL] as Access | undefined) ?? 'none'
   const inherit = base === 'none' ? 'no access' : `same as all servers (${base === 'write' ? 'read+write' : 'read only'})`
@@ -254,7 +289,7 @@ function GrantEditor({ client, names, dropped, shared, grants, onChange }: {
     }} />
     <fieldset style={labels} className="m-0 grid gap-1 border-0 p-0 [&_.choice-caret]:ml-auto [&_.choice-trigger]:w-full [&_.choice-trigger]:justify-start [&_.choice-trigger-label]:w-(--label) [&_.choice-trigger-label]:shrink-0 [&_.choice-trigger-label]:text-left">
       <legend className="mb-1 p-0 font-medium">per server</legend>
-      {!!shared.length && <p className="m-0 mb-1 font-mono text-2xs text-muted">{shared.join(', ')}: one setting covers every connected account.</p>}
+      {shared.map(([name, accounts]) => <p key={name} className="m-0 mb-1 font-mono text-2xs text-muted">{name}: one setting covers every connected account{accounts.length ? ` (${accounts.join(', ')})` : ''}.</p>)}
       {names.map(name => <Select key={name} label={name} value={grants[name] ?? 'inherit'} fit options={[
         { value: 'inherit', label: inherit }, { value: 'write', label: 'read+write' }, { value: 'read', label: 'read only' },
       ]} onValueChange={value => {
@@ -264,7 +299,7 @@ function GrantEditor({ client, names, dropped, shared, grants, onChange }: {
         onChange(next)
       }} />)}
     </fieldset>
-    {!!dropped.length && <p className="m-0 font-mono text-2xs text-orange">saving removes {dropped.join(', ')}: access is set per server definition now.</p>}
+    {!!dropped.length && <p className="m-0 font-mono text-2xs text-orange">saving removes {dropped.join(', ')}: no server has {dropped.length === 1 ? 'that name' : 'those names'} now.</p>}
     <p className="m-0 font-mono text-2xs text-muted">{client.name}: {grantSummary(grants)}</p>
   </div>
 }
@@ -277,7 +312,11 @@ function ActionDialog({ mcp, action, close, onCreated, onRevoked }: { mcp: Mcp; 
   const servers = mcp.servers.data
   const names = servers ? definitions(servers) : Object.keys(action.kind === 'grants' ? action.client.grants : {}).filter(name => name !== ALL).sort()
   const [{ kept: initial, dropped }] = useState(() => grantable(action.kind === 'grants' ? action.client.grants : {}, names))
-  const shared = names.filter(name => Object.values(servers ?? {}).filter(server => server.definition === name).length > 1)
+  // Definitions with several connected accounts, each with its account labels.
+  const shared = names.flatMap((name): [string, string[]][] => {
+    const members = Object.values(servers ?? {}).filter(server => server.definition === name)
+    return members.length > 1 ? [[name, members.flatMap(server => server.account ? [server.account] : [])]] : []
+  })
   const [grants, setGrants] = useState<Grants>(initial)
   const created = useRef(false)
   const removed = useRef(false)

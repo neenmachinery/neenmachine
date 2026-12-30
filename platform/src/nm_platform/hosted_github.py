@@ -124,6 +124,12 @@ def provision(data, python):
         identity = github_identity(data)
     except accounts.Unavailable:
         identity = None
+    if identity is None:
+        print(
+            "github author not set: no github connection in accounts;"
+            " rerun bin/nm up agent after import",
+            file=sys.stderr,
+        )
     _replace_file(directory / GITHUB_GITCONFIG, gitconfig(identity).encode())
 
 

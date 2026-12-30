@@ -13,6 +13,11 @@ cron = "*/15 * * * *"
 target = "nm_svc_accounts.slack_app:reconcile_all"
 
 [[schedule]]
+name = "github-hooks"
+cron = "*/15 * * * *"
+target = "nm_svc_accounts.app:reconcile_github"
+
+[[schedule]]
 name = "google-reconcile"
 cron = "*/15 * * * *"
 target = "nm_svc_accounts.google:reconcile_all"

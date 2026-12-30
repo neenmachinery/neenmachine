@@ -21,10 +21,15 @@ type Connection = {
   expires_at: string | null
   last_used_at: string | null
   clients: { client: string; last_used_at: string }[]
+  webhooks: Webhooks | null
   // Google only: the Calendar push channels accounts keeps for the account.
   push?: { state: 'ok' | 'failed' | 'pending'; error: string | null; calendars: number; poll_only?: string[]; renew_at: string | null }
   // Google only, status missing_scopes: the scopes the consent left out.
   missing_scopes?: string[]
+}
+type Webhooks = {
+  state: string; orgs: string[]; repos: string[]; poll: string[]; sso_required?: string[]
+  ok: number; failing: number; last_delivery_at: string | null
 }
 type Setup = { provider: string; command: string; revoke: string }
 type Google = { client: boolean; redirect_uri: string | null }
@@ -86,14 +91,14 @@ async function disconnect(id: string): Promise<string | undefined> {
 }
 
 // The table has fixed column widths, so opening a scope list moves nothing. When its container is narrower than the
-// columns need (60rem), each row becomes a grid of labelled cells instead, so the page never scrolls sideways. The
+// columns need (72rem), each row becomes a grid of labelled cells instead, so the page never scrolls sideways. The
 // label is visual only: the sr-only column header already names the cell.
-const cell = 'border-b border-line-soft px-3 py-3 text-left align-top first:ps-0 last:pe-0 @max-[60rem]:flex @max-[60rem]:min-w-0 @max-[60rem]:items-baseline @max-[60rem]:gap-3 @max-[60rem]:border-0 @max-[60rem]:p-0 @max-[60rem]:py-0.5 @max-[60rem]:before:w-[6.5rem] @max-[60rem]:before:flex-none @max-[60rem]:before:text-muted @max-[60rem]:before:content-[attr(data-label)_/_""]'
+const cell = 'border-b border-line-soft px-3 py-3 text-left align-top first:ps-0 last:pe-0 @max-[72rem]:flex @max-[72rem]:min-w-0 @max-[72rem]:items-baseline @max-[72rem]:gap-3 @max-[72rem]:border-0 @max-[72rem]:p-0 @max-[72rem]:py-0.5 @max-[72rem]:before:w-[6.5rem] @max-[72rem]:before:flex-none @max-[72rem]:before:text-muted @max-[72rem]:before:content-[attr(data-label)_/_""]'
 // Values break only between words; a single word breaks only when it is longer than its whole column.
 const wide = `${cell} wrap-break-word`
 const short = `${cell} whitespace-nowrap`
-const columns = ['provider', 'account', 'status', 'scopes', 'expires', 'last used', 'actions']
-const widths = ['w-[5.5rem]', '', 'w-[8.5rem]', 'w-[7.5rem]', 'w-[9.5rem]', 'w-[10rem]', 'w-[8.5rem]']
+const columns = ['provider', 'account', 'status', 'scopes', 'expires', 'last used', 'webhooks', 'actions']
+const widths = ['w-[5.5rem]', '', 'w-[8.5rem]', 'w-[7.5rem]', 'w-[9.5rem]', 'w-[10rem]', 'w-[11rem]', 'w-[8.5rem]']
 
 function Expires({ iso }: { iso: string | null }) {
   if (!iso) return <span className="text-muted">never</span>
@@ -112,8 +117,22 @@ function Scopes({ scopes }: { scopes: string[] }) {
 
 function Events({ connection }: { connection: Connection }) {
   const state = connection.identity.events ?? 'pending'
-  return <div className="mt-1 text-2xs"><span className={state === 'failing' ? 'text-danger' : state === 'on' ? '' : 'text-muted'}>events {state}</span>
+  return <div><span className={state === 'failing' ? 'text-danger' : state === 'on' ? '' : 'text-muted'}>events {state}</span>
     {connection.identity.error && <div className="text-2xs text-muted">{connection.identity.error.replaceAll('_', ' ')}</div>}</div>
+}
+
+// GitHub hooks from the last reconcile: what has a hook, its health, and what the poll still covers.
+function WebhookState({ hooks }: { hooks: Webhooks | null }) {
+  if (!hooks) return <span className="text-muted">polling</span>
+  if (hooks.state === 'no_public_url') return <span className="text-muted">polling (no public url)</span>
+  if (hooks.state === 'unauthorized' || hooks.state === 'error') return <span className="text-danger">reconcile failed</span>
+  const sso = hooks.sso_required?.length ?? 0
+  return <div>
+    <div>{hooks.orgs.length} orgs, {hooks.repos.length} repos{' '}
+      <span className={hooks.failing ? 'text-danger' : 'text-muted'}>{hooks.ok} ok{hooks.failing ? `, ${hooks.failing} failing` : ''}</span></div>
+    <div className="text-2xs text-muted">last delivery {hooks.last_delivery_at ? <Ago iso={hooks.last_delivery_at} /> : 'none yet'}
+      {hooks.poll.length > 0 && `, ${hooks.poll.length} polled`}{sso > 0 && `, ${sso} need sso`}</div>
+  </div>
 }
 
 // Google only: the Calendar push channels, under the status badge. Every other provider updates by polling.
@@ -135,7 +154,6 @@ function Status({ connection, subdued, expired }: { connection: Connection; subd
     <StatusBadge subdued={subdued} tone={expired ? 'bad' : statusTone[connection.status] ?? 'neutral'}>{expired ? 'expired' : statusLabel(connection)}</StatusBadge>
     {connection.missing_scopes?.length ? <div className="text-2xs text-muted">not granted: {connection.missing_scopes.map(scopeName).join(', ')}. press connect google again and allow every box.</div> : null}
     {connection.push && <Push push={connection.push} />}
-    {connection.provider === 'slack' && <Events connection={connection} />}
   </div>
 }
 
@@ -144,10 +162,10 @@ function Row({ connection, subdued, busy, connecting, onConnect, onDisconnect }:
   onDisconnect: (event: MouseEvent<HTMLButtonElement>) => void
 }) {
   const user = connection.identity.user
-  const [provider, account, status, scopes, expires, used, actions] = columns
+  const [provider, account, status, scopes, expires, used, webhooks, actions] = columns
   // A connection whose key has expired is not usable, whatever the stored status says.
   const expired = connection.status === 'connected' && connection.expires_at !== null && Date.parse(connection.expires_at) <= Date.now()
-  return <tr className="@max-[60rem]:grid @max-[60rem]:grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))] @max-[60rem]:gap-x-6 @max-[60rem]:border-b @max-[60rem]:border-line-soft @max-[60rem]:py-2">
+  return <tr className="@max-[72rem]:grid @max-[72rem]:grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))] @max-[72rem]:gap-x-6 @max-[72rem]:border-b @max-[72rem]:border-line-soft @max-[72rem]:py-2">
     <td className={wide} data-label={provider}>{connection.provider}</td>
     <td className={wide} data-label={account}><div className="min-w-0"><div>{connection.identity.team_name ?? connection.account}</div>{user && <div className="text-2xs text-muted">as {user}</div>}</div></td>
     <td className={cell} data-label={status}><Status connection={connection} subdued={subdued} expired={expired} /></td>
@@ -155,11 +173,14 @@ function Row({ connection, subdued, busy, connecting, onConnect, onDisconnect }:
     <td className={wide} data-label={expires}><Expires iso={connection.expires_at} /></td>
     <td className={wide} data-label={used}><div className="min-w-0">{connection.last_used_at ? <Ago iso={connection.last_used_at} /> : <span className="text-muted">not yet</span>}
       {connection.clients.length > 0 && <div className="text-2xs text-muted">{connection.clients.map((item) => item.client).join(', ')}</div>}</div></td>
+    <td className={wide} data-label={webhooks}>{connection.provider === 'github' ? <WebhookState hooks={connection.webhooks} />
+      : connection.provider === 'slack' ? <Events connection={connection} />
+      : <span className="text-muted">{connection.push ? 'calendar push' : 'polling'}</span>}</td>
     <td className={short} data-label={actions}><div className="flex flex-wrap gap-x-1.5">
-      {canConnect(connection) && <Button className="ghost -my-2.5 @max-[60rem]:my-0" busy={connecting} onClick={onConnect}
+      {canConnect(connection) && <Button className="ghost -my-2.5 @max-[72rem]:my-0" busy={connecting} onClick={onConnect}
         aria-label={`${connection.status === 'connected' ? 'reconnect' : 'connect'} slack ${connection.identity.team_name ?? connection.account}`}>
         {connecting ? 'opening slack…' : connection.status === 'connected' ? 'reconnect' : 'connect'}</Button>}
-      <Button className="ghost -my-2.5 @max-[60rem]:my-0" busy={busy} onClick={onDisconnect}
+      <Button className="ghost -my-2.5 @max-[72rem]:my-0" busy={busy} onClick={onDisconnect}
         aria-label={`disconnect ${connection.provider} ${connection.account}`}>{busy ? 'disconnecting…' : 'disconnect'}</Button>
     </div></td>
   </tr>
@@ -210,13 +231,13 @@ export function Component() {
         {notice && <p role={notice.ok ? 'status' : 'alert'} className={`my-2 mx-0 font-mono text-2xs ${notice.ok ? 'text-muted' : 'text-deleted'}`}>{notice.text}</p>}
         {googleConnect.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">could not start google sign-in. reload and try again.</p>}
         {connections.length > 0 ? <div className="@container mt-4">
-          <table className="w-full table-fixed border-collapse font-mono text-sm tabular-nums @max-[60rem]:block [&_time]:text-[length:inherit]">
+          <table className="w-full table-fixed border-collapse font-mono text-sm tabular-nums @max-[72rem]:block [&_time]:text-[length:inherit]">
             <colgroup>{widths.map((width, index) => <col key={columns[index]} className={width} />)}</colgroup>
-            <thead className="text-2xs text-muted @max-[60rem]:sr-only">
+            <thead className="text-2xs text-muted @max-[72rem]:sr-only">
               <tr>{columns.map((label) =>
                 <th key={label} scope="col" className="whitespace-nowrap border-b border-line-soft px-3 py-2 text-left font-normal first:ps-0 last:pe-0">{label}</th>)}</tr>
             </thead>
-            <tbody className="@max-[60rem]:block">{connections.map((connection) => <Row key={connection.id} connection={connection} subdued={keyState !== 'ok'}
+            <tbody className="@max-[72rem]:block">{connections.map((connection) => <Row key={connection.id} connection={connection} subdued={keyState !== 'ok'}
               busy={remove.isPending && remove.variables?.id === connection.id}
               connecting={(slackConnect.isPending || slackConnect.isSuccess) && slackConnect.variables?.id === connection.id}
               onConnect={() => slackConnect.mutate(connection)}

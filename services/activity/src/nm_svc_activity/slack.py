@@ -309,9 +309,17 @@ class SlackRoute:
         self._read_at = 0.0
         self._stale = False
         self._refreshing: asyncio.Task | None = None
+        self.last_verified_at: str | None = None  # shown by /activity/api/webhooks
 
     def __repr__(self):
         return "SlackRoute(<redacted>)"
+
+    @property
+    def secret(self) -> str:
+        """`unavailable` before the first read, `unset` with no app, else `set`."""
+        if self._workspaces is None:
+            return "unavailable"
+        return "set" if self._workspaces else "unset"
 
     def route(self) -> Route:
         return Route(
@@ -388,6 +396,7 @@ class SlackRoute:
         ws = self._match(headers, body)
         if ws is None:  # unreachable: verify passed on the same bytes
             return "unauthorized"
+        self.last_verified_at = utc_timestamp(datetime.now(UTC))
         try:
             payload = json.loads(body)
         except ValueError, RecursionError:

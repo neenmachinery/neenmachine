@@ -3,8 +3,12 @@
 Endpoints:
 - `POST /v1/token {client, provider, purpose, account?}` -> `{access_token, expires_at,
   scopes, account}`; `409 ambiguous_account` when several connections match.
-- `GET /v1/webhook-secrets/{provider}` (activity) -> `{secrets: [...]}`; Slack: one
-  row per workspace app `{connection, account, app_id, current, previous?}`.
+- `GET /v1/webhook-secrets/{provider}` (activity) -> `{secrets: [...]}`: by default
+  each connection's `{connection, current, previous?}` (`previous` only for 24 h after
+  a rotation); Slack: one row per workspace app `{connection, account, app_id,
+  current, previous?}`; Google: one row per Calendar channel.
+- `POST /v1/reconcile/github` (activity) -> `{}`; the GitHub hooks are reconciled
+  soon on a background thread (a new GitHub repo).
 - `GET /v1/connections` -> `{key, connections}`; metadata only.
 - `POST /v1/import {provider, kind, value}` (accounts-cli) -> `{connection, account,
   scopes, status}`; never echoes the value.
@@ -37,7 +41,7 @@ from nm_core.accounts import CLIENT_HEADER
 from nm_core.google_api import GoogleUnavailable
 from nm_core.sealed import KeyUnavailable, SealedOpenError, load_or_create_key
 
-from . import github, google, linear, policy, slack_app, store
+from . import github, github_hooks, google, linear, policy, slack_app, store
 from .errors import ImportRefused
 
 _LOG = logging.getLogger("nm_core.accounts.broker")
@@ -60,7 +64,7 @@ REFRESHED = {
     slack_app.PROVIDER: slack_app.access_token,
     google.PROVIDER: google.access_token,
 }
-# Providers whose webhooks need secrets (activity): key -> rows.
+# Providers whose webhook secrets have their own rows (activity): key -> rows.
 WEBHOOK_SECRETS = {
     slack_app.PROVIDER: slack_app.webhook_secrets,
     google.PROVIDER: google.channel_secrets,
@@ -185,10 +189,16 @@ class _Handler(BaseHTTPRequestHandler):
                 "connections": google.with_push(store.list_connections()),
             }
         if method == "POST" and path == "/v1/reconcile/google":
-            return self._reconcile(client, self._body())
+            return self._reconcile_google(client, self._body())
         prefix = "/v1/webhook-secrets/"
         if method == "GET" and path.startswith(prefix):
             return self._webhook_secrets(client, unquote(path.removeprefix(prefix)))
+        if method == "POST" and path == "/v1/reconcile/github":
+            self._body()
+            if client not in policy.RECONCILE:
+                raise _Refusal(403, "forbidden")
+            github_hooks.request(self.server.vault)
+            return 200, {}
         raise _Refusal(404, "not_found")
 
     def _audit(self, **fields) -> None:
@@ -263,21 +273,21 @@ class _Handler(BaseHTTPRequestHandler):
         except _Refusal as refusal:
             self._audit(**audit, outcome=refusal.code)
             raise
-        # Slack: one row per workspace app; Google: one row per Calendar channel,
-        # its token as `current`. Other providers' hooks arrive with their slices.
-        rows = []
-        reader = WEBHOOK_SECRETS.get(provider)
-        if reader is not None:
-            try:
-                rows = reader(self.server.vault.key)
-            except SealedOpenError:
-                _LOG.warning("broker could not open a sealed secret")
-                self._audit(**audit, outcome="unavailable")
-                raise _Refusal(503, "unavailable") from None
+        # Slack and Google have their own rows; every other provider gives each
+        # connection's webhook secret (GitHub hooks).
+        reader = WEBHOOK_SECRETS.get(
+            provider, lambda key: store.webhook_secrets(key, provider)
+        )
+        try:
+            rows = reader(self.server.vault.key)
+        except SealedOpenError:
+            _LOG.warning("broker could not open a sealed secret")
+            self._audit(**audit, outcome="unavailable")
+            raise _Refusal(503, "unavailable") from None
         self._audit(**audit, outcome="granted")
         return 200, {"secrets": rows}
 
-    def _reconcile(self, client: str, body: dict) -> tuple[int, dict]:
+    def _reconcile_google(self, client: str, body: dict) -> tuple[int, dict]:
         if client not in policy.RECONCILE:
             raise _Refusal(403, "forbidden")
         if set(body) != {"account"}:
@@ -343,6 +353,8 @@ class _Handler(BaseHTTPRequestHandler):
             connection_id=saved["id"],
             outcome="imported",
         )
+        if provider == "github":
+            github_hooks.request(self.server.vault)
         return 200, {
             "connection": saved["id"],
             "account": saved["account"],
