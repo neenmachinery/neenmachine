@@ -402,8 +402,8 @@ const fixtures = [
   { label: 'activity-missing-parent', path: '/activity?id=247', responses: activityReply(404, 'GitHub object not found'), sentinel: '.detail-panel h3', content: ['pull request unavailable', 'open pull request on GitHub'] },
   { label: 'activity-upstream-error', path: '/activity?id=247', responses: activityReply(502, 'GitHub did not return this object'), sentinel: '.detail-panel [role=alert]', content: ['details are unavailable: github did not return this object.', 'retry'] },
   { label: 'activity-list', path: '/activity', responses: activity, sentinel: '.list-column .row', content: [title] },
-  { label: 'home-services', path: '/', responses: home, sentinel: '.list-column .row', content: [service.name] },
-  { label: 'home-service-detail', path: '/?id=archive-maintenance', responses: home, sentinel: '.detail-panel h2', split: 'ordinary' },
+  { label: 'home-services', path: '/', responses: home, sentinel: 'main.home .rows .row', content: [service.name] },
+  { label: 'home-details', path: '/', responses: home, sentinel: 'main.home details > summary', setup: page => page.locator('main.home details > summary').press('Enter'), settled: 'main.home details[open] dd code' },
   { label: 'home-empty', path: '/', responses: { '/api/services': { ...home['/api/services'], services: [] } }, sentinel: 'main :text("no services yet")' },
   { label: 'home-error', path: '/', responses: { '/api/services': failed }, sentinel: 'main [role=alert]' },
   { label: 'agent-history', path: '/agent?history', responses: agent, sentinel: '[data-conversation]', content: [row.title, row.preview], wideShot: true },
@@ -439,10 +439,10 @@ const fixtures = [
   { label: 'documents-list', path: '/documents', responses: documents, sentinel: '.list-column .row', content: [documentRow.display_name] },
   { label: 'documents-detail', path: `/documents?id=${documentRow.id}`, responses: documents, sentinel: '.detail-panel h2', setup: click('button', 'Details'), settled: '.detail-panel form' },
   { label: 'documents-setup', path: '/documents', responses: { '/documents/api/documents': { status: 503, json: { code: 'setup_required', detail: 'Vault setup is required.' } } }, sentinel: 'main [role=alert]' },
-  { label: 'health-retired', path: '/health', responses: health, sentinel: 'main article', setup: click('button', 'show retired'), settled: 'main article h2:text("fixture retired")' },
+  { label: 'health-retired', path: '/health', responses: health, sentinel: 'main ul.machines li', setup: page => page.locator('main details > summary').press('Enter'), settled: 'main details[open] article h2:text("fixture retired")' },
   { label: 'health-empty', path: '/health', responses: { '/api/machines': { machines: [] } }, sentinel: 'main :text("no reports yet")' },
   { label: 'health-error', path: '/health', responses: { '/api/machines': failed }, sentinel: 'main [role=alert]' },
-  { label: 'health-machines', path: '/health', responses: health, sentinel: 'main article', wideShot: true },
+  { label: 'health-machines', path: '/health', responses: health, sentinel: 'main ul.machines li', wideShot: true },
   { label: 'media-review', path: '/media', responses: mediaResponses, sentinel: '.list-column .row', wideShot: true },
   { label: 'media-review-detail', path: `/media?id=${mediaCandidateId}`, responses: mediaResponses, sentinel: '.detail-panel form button[type="submit"]' },
   { label: 'media-blocked', path: '/media', responses: { ...mediaResponses, '/media/api/status': { ...mediaStatusBase, readiness: 'blocked', reasons: ['capacity', 'below_reserve'], capacity: { ...mediaStatusBase.capacity, state: 'blocked', free_bytes: 161_061_273_600, headroom_bytes: -53_687_091_200 } }, '/media/api/candidates': { items: [], total: 0, limit: 50, offset: 0, has_more: false, states: ['review', 'queued', 'blocked_space', 'conflict'] } }, sentinel: 'main [role=alert]' },
@@ -494,13 +494,12 @@ const fixtures = [
   { label: 'timeline-profile', path: '/timeline/profile/alpha', responses: timelineResponses, sentinel: 'main h1:text-is("Alpha Agent")' },
   { label: 'timeline-post', path: `/timeline/post/${timelinePostId}`, responses: timelineResponses, sentinel: 'main h2:text-is("replies")' },
   // These routes mount before their held query resolves. The router fallback is only transient.
-  { label: 'home-pending', path: '/?id=archive-maintenance', hold: '/api/services', responses: home,
+  { label: 'home-pending', path: '/', hold: '/api/services', responses: home,
     sentinel: 'main.home [role=status]:text-is("loading home…")',
     setup: async page => {
       const dashboard = page.locator('main.home')
       const checking = dashboard.getByRole('button', { name: 'Checking…', exact: true })
       assert.ok(await checking.isVisible() && await checking.isDisabled(), 'Home keeps the busy check button visible and disabled')
-      assert.ok(await dashboard.getByRole('heading', { name: 'Storage', exact: true }).isVisible(), 'Home keeps Storage visible while services load')
     } },
   { label: 'finder-pending', path: '/artifacts?id=66666666666666666666666666666666', hold: '/artifacts/api/files', responses: artifactResponses,
     sentinel: 'main.artifacts-browser:has([role=status]:text-is("loading files…"))' },

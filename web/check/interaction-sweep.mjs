@@ -53,7 +53,7 @@ const fixtures = [
     },
   },
   {
-    label: 'home', path: '/', sentinel: (page) => page.getByText('ux-shell-service', { exact: true }),
+    label: 'home', path: '/', sentinel: (page) => page.locator('main.home .rows').getByText('ux-shell-service', { exact: true }),
     responses: {
       '/api/services': {
         checked_at: now, error: null, revision: 'ux-shell-revision',
@@ -112,7 +112,7 @@ const fixtures = [
     },
   },
   {
-    label: 'health', path: '/health', sentinel: (page) => page.getByRole('article', { name: 'fixture desktop' }),
+    label: 'health', path: '/health', sentinel: (page) => page.getByRole('list', { name: 'machines' }).getByText('fixture desktop', { exact: true }),
     responses: { '/api/machines': { machines: healthFixture() } },
   },
   {
@@ -252,7 +252,8 @@ async function inspect(page, label, minimum, tabKey) {
     const modal = document.querySelector('.dialog[data-open]')
     const visible = (node) => {
       const style = getComputedStyle(node)
-      return (!modal || modal.contains(node)) && style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0
+      // checkVisibility also hides the content of a closed <details> (content-visibility), which keeps its boxes.
+      return (!modal || modal.contains(node)) && style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0 && node.checkVisibility()
     }
     const failures = []
     const measured = []
