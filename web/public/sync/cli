@@ -87,6 +87,12 @@ EXCLUDED = [
     ".ds_store",
     "*.sock",
     "*.lock",
+    "pytest-of-*",
+]
+# Directory-only exclusions, matched case-insensitively against directory names
+# so regular files such as *-tmp.png or *-tmp.json are still uploaded.
+EXCLUDED_DIRS = [
+    "*-tmp.*",
 ]
 SECRET_NAMES = [
     *[
@@ -591,7 +597,9 @@ def walk(root, parts=()):
                 yield here, info, "excluded"
             elif entry.is_dir(follow_symlinks=False):
                 # Beside its secret-named files, a profile keeps sessions and history.
-                if browser_profile(root.joinpath(*here)):
+                if matches(entry.name, EXCLUDED_DIRS):
+                    yield here, info, "excluded"
+                elif browser_profile(root.joinpath(*here)):
                     yield here, info, "browser_profile"
                 elif folder_name_ok(entry.name):
                     yield here, info, "dir"
