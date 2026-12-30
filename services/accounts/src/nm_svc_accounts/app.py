@@ -220,19 +220,25 @@ async def google_callback(
     return redirect
 
 
-@app.delete(f"{manifest.route}/api/connections/{{connection_id}}", status_code=204)
+@app.delete(f"{manifest.route}/api/connections/{{connection_id}}")
 async def disconnect(connection_id: str):
+    """Delete a connection; `notice` is what the operator must still do, or None."""
     if not _CONNECTION_ID.fullmatch(connection_id):
         raise HTTPException(404, "connection not found")
     found = await to_thread(store.get_connection, connection_id)
-    if found is not None and found.provider == slack_app.PROVIDER:
-        await to_thread(slack_app.disconnect, vault.key, connection_id)
-    elif found is not None and found.provider == google.PROVIDER:
-        await to_thread(google.disconnect, vault.key, connection_id)
-    if not await to_thread(store.delete_connection, connection_id):
+    if found is None:
         raise HTTPException(404, "connection not found")
+    notice = None
+    if found.provider == slack_app.PROVIDER:
+        # Deletes the row under the workspace's reconcile lock.
+        notice = await to_thread(slack_app.disconnect, vault.key, connection_id)
+    else:
+        if found.provider == google.PROVIDER:
+            await to_thread(google.disconnect, vault.key, connection_id)
+        if not await to_thread(store.delete_connection, connection_id):
+            raise HTTPException(404, "connection not found")
     _LOG.info("accounts connection removed")
-    return Response(status_code=204)
+    return {"notice": notice}
 
 
 @app.get(f"{manifest.route}/healthz")

@@ -126,10 +126,8 @@ def test_import_seals_and_the_token_never_leaves_the_broker(service, caplog):
         assert rows[1]["fingerprint"] == hashlib.sha256(CANARY.encode()).hexdigest()[:8]
         assert rows[1]["peer_pid"] is not None
 
-        assert (
-            client.delete(f"/accounts/api/connections/{connection['id']}").status_code
-            == 204
-        )
+        gone = client.delete(f"/accounts/api/connections/{connection['id']}")
+        assert (gone.status_code, gone.json()) == (200, {"notice": None})
         accounts._cache.clear()
         with pytest.raises(accounts.NotConnected):
             accounts.token("activity", "linear", "read")

@@ -46,9 +46,12 @@ class StandInSlack:
     def __init__(self):
         self.calls: list[tuple[str, dict, str | None]] = []
         self.rotations = 0
+        self.refused: set[str] = set()  # methods that answer an error
 
     def __call__(self, method, params, *, token=None):
         self.calls.append((method, params, token))
+        if method in self.refused:
+            raise slack_app.SlackError("internal_error")
         if method == "tooling.tokens.rotate":
             self.rotations += 1
             return {
@@ -235,7 +238,8 @@ def test_oauth_state_is_one_use_and_no_token_leaks(slack, caplog):
     assert api.calls[-1][1]["refresh_token"] == USER_REFRESH
 
     # Disconnect revokes the user token and deletes the app.
-    assert client.delete(f"/accounts/api/connections/{row['id']}").status_code == 204
+    gone = client.delete(f"/accounts/api/connections/{row['id']}")
+    assert (gone.status_code, gone.json()) == (200, {"notice": None})
     assert api.methods()[-2:] == ["auth.revoke", "apps.manifest.delete"]
 
     texts = [done.text, str(done.headers), started.text, caplog.text]
@@ -261,3 +265,15 @@ def test_import_refuses_argv_and_wrong_shapes_without_echo(slack, capsys, caplog
         )
     assert api.calls == []
     assert "Cfg9Canary" not in caplog.text
+
+
+def test_a_disconnect_whose_app_delete_fails_tells_the_operator(slack):
+    api, client, monkeypatch = slack
+    monkeypatch.setattr(slack_app, "probe", lambda _secret: True)
+    assert _import(CONFIG)[0] == 0
+    [row] = client.get("/accounts/api/connections").json()["connections"]
+    api.refused.add("apps.manifest.delete")
+    gone = client.delete(f"/accounts/api/connections/{row['id']}")
+    assert gone.json()["notice"] == slack_app.APP_LEFT
+    assert "api.slack.com/apps" in slack_app.APP_LEFT
+    assert client.get("/accounts/api/connections").json()["connections"] == []

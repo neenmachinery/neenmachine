@@ -309,7 +309,6 @@ class SlackRoute:
         self._read_at = 0.0
         self._stale = False
         self._refreshing: asyncio.Task | None = None
-        self.last_verified_at: str | None = None
 
     def __repr__(self):
         return "SlackRoute(<redacted>)"
@@ -356,6 +355,8 @@ class SlackRoute:
         if self._workspaces is None:
             return "secret_unset"  # 503: accounts not read yet; Slack retries
         if not self._workspaces:
+            self._stale = True  # a first app may have just been made: read again soon
+            self._schedule_refresh()
             return "unauthorized"
         signature = headers.get("x-slack-signature", "")
         stamp = headers.get("x-slack-request-timestamp", "")
@@ -387,7 +388,6 @@ class SlackRoute:
         ws = self._match(headers, body)
         if ws is None:  # unreachable: verify passed on the same bytes
             return "unauthorized"
-        self.last_verified_at = utc_timestamp(datetime.now(UTC))
         try:
             payload = json.loads(body)
         except ValueError, RecursionError:
@@ -429,7 +429,8 @@ ROUTE = SlackRoute()
 HISTORY_CALLS = 40  # per workspace and poll: Tier 3 is about 50 a minute
 LIST_PAGES = 20
 USERS_SECONDS = 3600.0
-_users_read: dict[str, float] = {}
+USERS_RETRY_SECONDS = 300.0
+_users_due: dict[str, float] = {}  # team -> monotonic time the names are read again
 
 
 class _RateLimited(Exception):
@@ -515,20 +516,30 @@ def _workspaces() -> list[tuple[str, Workspace]]:
     return found
 
 
-def _poll_workspace(
-    token: str, ws: Workspace, seen: dict[str, str], now: str
-) -> list[Event]:
-    """New messages of every conversation the user is in, oldest cursors first,
-    within the call budget; `seen` (channel -> last ts) is updated in place."""
-    if time.monotonic() - _users_read.get(ws.team, -USERS_SECONDS) >= USERS_SECONDS:
+def _refresh_users(token: str, team: str) -> None:
+    """Remember display names at most once per `USERS_SECONDS`; a rate limit
+    keeps the names read so far and tries again after `USERS_RETRY_SECONDS`."""
+    now = time.monotonic()
+    if now < _users_due.get(team, 0.0):
+        return
+    try:
         for user in _pages(token, "users.list", {"limit": 200}, "members"):
             profile = user.get("profile") or {}
             name = (
                 profile.get("display_name") or user.get("real_name") or user.get("name")
             )
             if isinstance(user.get("id"), str) and isinstance(name, str) and name:
-                _remember_user(ws.team, user["id"], name)
-        _users_read[ws.team] = time.monotonic()
+                _remember_user(team, user["id"], name)
+    except _RateLimited:
+        _users_due[team] = now + USERS_RETRY_SECONDS
+        _LOG.info("Slack user list rate limited; names are read again later")
+        return
+    _users_due[team] = now + USERS_SECONDS
+
+
+def _list_conversations(token: str, ws: Workspace) -> dict[str, str]:
+    """Every conversation the user is in: channel id -> kind."""
+    _refresh_users(token, ws.team)
     conversations = {}
     for conversation in _pages(
         token,
@@ -543,13 +554,26 @@ def _poll_workspace(
         name = conversation.get("name") or _user(ws.team, conversation.get("user"))
         _remember_channel(ws.team, channel, name, kind)
         conversations[channel] = kind
+    return conversations
+
+
+def _read_history(
+    token: str, ws: Workspace, conversations: dict[str, str], state: dict, now: str
+) -> list[Event]:
+    """New messages within the call budget, the conversations checked longest ago
+    first, so each one is read within a few polls however many there are. `state`
+    ({"seen": channel -> last ts, "checked": channel -> poll stamp}) is updated in
+    place; a conversation the budget cuts off keeps its last ts: no gap."""
+    seen, checked = state["seen"], state["checked"]
+    for channel in list(checked):
+        if channel not in conversations:
+            del checked[channel]
     events, calls = [], 0
     try:
-        for channel in sorted(
-            conversations, key=lambda c: (c in seen, seen.get(c, ""))
-        ):
+        for channel in sorted(conversations, key=lambda c: (checked.get(c, ""), c)):
             if channel not in seen:
                 seen[channel] = now  # first sight: from now on (the events API covers)
+                checked[channel] = now
                 continue
             if calls >= HISTORY_CALLS:
                 break
@@ -571,7 +595,8 @@ def _poll_workspace(
                 if not page.get("has_more") or not cursor:
                     done = True
                     break
-            if done:  # a channel cut off by the budget keeps its cursor: no gap
+            checked[channel] = now
+            if done:
                 seen[channel] = newest
     except _RateLimited:
         _LOG.info(
@@ -581,16 +606,22 @@ def _poll_workspace(
 
 
 def poll(cursor: str | None) -> tuple[list[Event], str]:
-    """Every connected workspace; the cursor is {team: {channel: last ts}}. A
-    failing workspace keeps its cursor and does not stop the others."""
+    """Every connected workspace; the cursor is {team: {"seen": {channel: last
+    ts}, "checked": {channel: poll stamp}}}. A failing workspace keeps its cursor
+    and does not stop the others."""
     state = json.loads(cursor) if cursor else {}
     now = f"{time.time():.6f}"
     events, failure, polled = [], None, 0
     for account, ws in _workspaces():
-        seen = dict(state.get(ws.team) or {})
+        saved = state.get(ws.team) or {}
+        team = {
+            "seen": dict(saved.get("seen") or {}),
+            "checked": dict(saved.get("checked") or {}),
+        }
         try:
             token = accounts.token(_CLIENT, SOURCE, account=account).access_token
-            events += _poll_workspace(token, ws, seen, now)
+            conversations = _list_conversations(token, ws)
+            events += _read_history(token, ws, conversations, team, now)
         except accounts.NotConnected:
             continue
         except PermissionError:
@@ -610,7 +641,7 @@ def poll(cursor: str | None) -> tuple[list[Event], str]:
             failure = RuntimeError("Slack poll failed")
         else:
             polled += 1
-            state[ws.team] = seen
+            state[ws.team] = team
             continue
         _LOG.warning("Slack poll failed for one workspace")
     if failure is not None and not polled:

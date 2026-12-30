@@ -368,9 +368,8 @@ def test_channels_renew_with_overlap_follow_the_calendar_list_and_stop(stand_in)
         # Disconnect stops every channel and revokes the grant.
         live = set(_channels(root))
         fake.calls.clear()
-        assert (
-            client.delete(f"/accounts/api/connections/{saved['id']}").status_code == 204
-        )
+        gone = client.delete(f"/accounts/api/connections/{saved['id']}")
+        assert (gone.status_code, gone.json()) == (200, {"notice": None})
         stopped = {
             body["id"]
             for _, path, body in fake.calls

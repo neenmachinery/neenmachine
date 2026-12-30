@@ -54,6 +54,11 @@ STATE_TTL = timedelta(minutes=10)
 REFRESH_BEFORE = timedelta(minutes=5)
 CONFIG_BEFORE = timedelta(minutes=10)
 PREVIOUS_KEEP = timedelta(hours=24)
+DISCONNECT_WAIT = 15.0  # seconds a disconnect waits for a running reconcile
+# Safe to show and store: the error when the configuration token is gone, and
+# what a disconnect leaves for the operator when Slack did not delete the app.
+CONFIG_MISSING = "config_token_missing: run bin/nm accounts-import slack-config"
+APP_LEFT = "the Slack app may still exist: delete it at api.slack.com/apps"
 PROBE_TRIES = 15
 PROBE_SECONDS = 2.0
 UPDATE_TRIES = 4
@@ -193,7 +198,7 @@ def _config_token(key: bytes, connection_id: str) -> str:
         ):
             return held[CONFIG_ACCESS][0]
         if CONFIG_REFRESH not in held:
-            raise SlackError("config_token_missing")
+            raise SlackError(CONFIG_MISSING)
         got = call("tooling.tokens.rotate", {"refresh_token": held[CONFIG_REFRESH][0]})
         token, refresh = _text(got.get("token")), _text(got.get("refresh_token"))
         store.update_connection(
@@ -403,7 +408,7 @@ def reconcile(key: bytes, connection_id: str) -> None:
     except store.NotConnected:
         pass  # disconnected meanwhile
     except SlackError as failed:
-        _fail(connection_id, failed.code, events=failed.code != "config_token_missing")
+        _fail(connection_id, failed.code, events=failed.code != CONFIG_MISSING)
     except SealedOpenError:
         _LOG.warning("accounts slack: a sealed secret cannot be opened")
     finally:
@@ -642,30 +647,51 @@ def access_token(key: bytes, connection: store.Connection) -> tuple[str, str | N
         return access, expires_at
 
 
-def disconnect(key: bytes | None, connection_id: str) -> None:
-    """Revoke the user token and delete the app (best effort; the rows go anyway)."""
+def disconnect(key: bytes | None, connection_id: str) -> str | None:
+    """Revoke the user token, delete the app, then the connection, all under the
+    workspace's reconcile lock so no reconcile makes the app again meanwhile. Slack
+    calls are best effort; the connection goes anyway. The answer is what the
+    operator must still do (an app left on Slack), or None."""
+    lock = _lock(f"reconcile:{connection_id}")
+    locked = lock.acquire(timeout=DISCONNECT_WAIT)
+    try:
+        left = _disconnect(key, connection_id) or not locked
+        store.delete_connection(connection_id)
+    finally:
+        if locked:
+            lock.release()
+    return APP_LEFT if left else None
+
+
+def _disconnect(key: bytes | None, connection_id: str) -> bool:
+    """The Slack side of a disconnect; True when the app may be left on Slack."""
+    found = store.get_connection(connection_id)
+    if found is None:
+        return False
+    app_id = found.identity.get("app_id")
     if key is None:
-        return
+        return bool(app_id)
     try:
         held = store.read_secrets(key, connection_id)
-        found = _connection(connection_id)
-    except store.NotConnected, SealedOpenError:
-        return
+    except SealedOpenError:
+        return bool(app_id)
     if ACCESS in held:
         try:
             call("auth.revoke", {}, token=held[ACCESS][0])
         except SlackError as failed:
             _LOG.warning("accounts slack revoke failed: %s", failed.code)
-    app_id = found.identity.get("app_id")
-    if app_id:
-        try:
-            token = _config_token(key, connection_id)
-            call("apps.manifest.delete", {"app_id": app_id}, token=token)
-        except (SlackError, store.NotConnected) as failed:
-            _LOG.warning(
-                "accounts slack app delete failed: %s",
-                getattr(failed, "code", "not_connected"),
-            )
+    if not app_id:
+        return False
+    try:
+        token = _config_token(key, connection_id)
+        call("apps.manifest.delete", {"app_id": app_id}, token=token)
+    except (SlackError, store.NotConnected, SealedOpenError) as failed:
+        _LOG.warning(
+            "accounts slack app delete failed: %s",
+            getattr(failed, "code", type(failed).__name__),
+        )
+        return True
+    return False
 
 
 def webhook_secrets(key: bytes) -> list[dict]:

@@ -77,9 +77,12 @@ const callbackNotice = (params: URLSearchParams) => {
   return undefined
 }
 
-async function disconnect(id: string) {
+// What the operator must still do after a disconnect (a Slack app Slack did not delete), or nothing.
+async function disconnect(id: string): Promise<string | undefined> {
   const response = await fetch(`/accounts/api/connections/${encodeURIComponent(id)}`, { method: 'DELETE' })
-  if (!response.ok && response.status !== 404) throw new Error(isWriteRefusal(response.status) ? 'refused' : 'failed')
+  if (response.status === 404) return undefined
+  const body = await readJson<{ notice: string | null }>(response, (body) => body?.notice === null || typeof body?.notice === 'string')
+  return body.notice ?? undefined
 }
 
 // The table has fixed column widths, so opening a scope list moves nothing. When its container is narrower than the
@@ -173,7 +176,7 @@ export function Component() {
   const remove = useMutation({
     mutationFn: (connection: Connection) => disconnect(connection.id),
     onMutate: () => setDone(undefined),
-    onSuccess: (_, connection) => setDone(`disconnected ${connection.provider} ${connection.account}.`),
+    onSuccess: (notice, connection) => setDone(`disconnected ${connection.provider} ${connection.account}.${notice ? ` ${notice}.` : ''}`),
     onSettled: () => client.invalidateQueries({ queryKey: ['accounts'] }),
   })
   const slackConnect = useMutation({ mutationFn: (connection: Connection) => connectSlack(connection.id) })

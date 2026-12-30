@@ -182,3 +182,47 @@ def test_edits_and_deletes_have_their_own_ids_and_the_poll_dedupes(
     ):
         store.upsert_events(db, [polled])
     assert len(_rows()) == 1
+
+
+def _fake_slack(monkeypatch, channels, *, users_limited=False):
+    """Slack with `channels` (no new messages); the history calls by channel."""
+    read: list[str] = []
+
+    def api(token, method, params):
+        if method == "users.list":
+            if users_limited:
+                raise slack._RateLimited
+            return {"ok": True, "members": []}
+        if method == "users.conversations":
+            return {"ok": True, "channels": [{"id": c, "name": c} for c in channels]}
+        assert method == "conversations.history"
+        read.append(params["channel"])
+        return {"ok": True, "messages": [], "has_more": False}
+
+    class Grant:
+        access_token = "xoxe-test"
+
+    monkeypatch.setattr(slack, "_api", api)
+    monkeypatch.setattr(slack, "_workspaces", lambda: [("alpha", A)])
+    monkeypatch.setattr(slack.accounts, "token", lambda *a, **k: Grant())
+    monkeypatch.setattr(slack, "_users_due", {})
+    return read
+
+
+def test_the_backstop_poll_reaches_every_conversation(monkeypatch):
+    # More conversations than one poll's history budget: each poll reads the ones
+    # checked longest ago, so every conversation is read within a few polls.
+    channels = [f"C{n:03d}" for n in range(60)]
+    read = _fake_slack(monkeypatch, channels)
+    cursor = None
+    for _ in range(4):
+        _, cursor = slack.poll(cursor)
+    never = sorted(set(channels) - set(read))
+    assert never == [], f"conversations never read: {never}"
+
+
+def test_a_rate_limited_user_list_does_not_fail_the_poll(monkeypatch):
+    read = _fake_slack(monkeypatch, ["C001"], users_limited=True)
+    _, cursor = slack.poll(None)
+    slack.poll(cursor)
+    assert read == ["C001"]
