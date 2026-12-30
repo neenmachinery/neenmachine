@@ -217,9 +217,12 @@ def _poll_artifacts() -> list[Event]:
         with closing(
             http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=5)
         ) as conn:
-            files = f"{manifest.route}/api/files?limit={limit}"
+            # The poll stops on a short page or a known item; it doesn't need a total.
+            files = f"{manifest.route}/api/files?limit={limit}&include_total=0"
             # Synced scratch files would flood the feed and push real uploads past the bound.
-            conn.request("GET", f"{manifest.route}/api/files?folder=&limit=1")
+            conn.request(
+                "GET", f"{manifest.route}/api/files?folder=&limit=1&include_total=0"
+            )
             response = conn.getresponse()
             if response.status != 200:
                 raise ValueError("artifacts is unavailable")

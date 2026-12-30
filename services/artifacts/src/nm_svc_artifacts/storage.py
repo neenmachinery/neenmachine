@@ -1103,7 +1103,13 @@ class Storage:
         ]
 
     def _search_files(
-        self, q: str, limit: int, offset: int, exclude: str | None, publishable: bool
+        self,
+        q: str,
+        limit: int,
+        offset: int,
+        exclude: str | None,
+        publishable: bool,
+        include_total: bool,
     ):
         """Search every folder on the name index alone: files_name holds only active rows."""
         source, pattern = _name_matches("files", q)
@@ -1121,16 +1127,19 @@ class Storage:
             )
             params.append(exclude)
         matches = f"SELECT rowid FROM {source} WHERE " + " AND ".join(clauses)
-        total = self.db.execute(f"SELECT count(*) FROM ({matches})", params).fetchone()[
-            0
-        ]
+        total = None
+        if include_total:
+            total = self.db.execute(
+                f"SELECT count(*) FROM ({matches})", params
+            ).fetchone()[0]
+            offset = min(offset, total)
         rows = [
             dict(row)
             for row in self.db.execute(
                 f"""SELECT {_FILE_COLUMNS} FROM files WHERE rowid IN (
                         {matches} ORDER BY rowid DESC LIMIT ? OFFSET ?)
                     ORDER BY rowid DESC""",
-                (*params, limit, min(offset, total)),
+                (*params, limit, offset),
             )
         ]
         return rows, total
@@ -1144,6 +1153,7 @@ class Storage:
         scoped: bool,
         exclude: str | None,
         publishable: bool,
+        include_total: bool,
     ):
         """Every file, or one folder's files with its search and publishable filters; _search_files searches everywhere."""
         clauses, params = ["deleted_at IS NULL"], []
@@ -1165,16 +1175,20 @@ class Storage:
                 f"rowid IN (SELECT rowid FROM files_name WHERE {_PUBLISHABLE})"
             )
         where = "WHERE " + " AND ".join(clauses)
-        total = self.db.execute(
-            f"SELECT count(*) FROM files {where}", params
-        ).fetchone()[0]
-        # Keep unscoped pages in rowid order without sorting the whole active set.
+        total = None
+        if include_total:
+            total = self.db.execute(
+                f"SELECT count(*) FROM files {where}", params
+            ).fetchone()[0]
+            offset = min(offset, total)
+        # Walk unscoped pages backwards in rowid order and stop at LIMIT. The
+        # uncorrelated exclude subquery builds one membership set per query.
         source = "files" if scoped else "files NOT INDEXED"
         rows = [
             dict(row)
             for row in self.db.execute(
                 f"SELECT {_FILE_COLUMNS} FROM {source} {where} ORDER BY rowid DESC LIMIT ? OFFSET ?",
-                (*params, limit, min(offset, total)),
+                (*params, limit, offset),
             )
         ]
         return rows, total
@@ -1188,21 +1202,27 @@ class Storage:
         everywhere: bool,
         exclude: str | None,
         publishable: bool,
+        include_total: bool = True,
     ):
         folder_id = folder or None
         path = self._folder_path(folder_id)
         if exclude is not None:
             self.get_folder(exclude)
         if "\0" in q:
-            return [], 0, [], path
+            return [], 0 if include_total else None, [], path
         folders = self._list_folders(q, folder_id, everywhere, exclude, publishable)
         # An omitted folder keeps the flat feed used by activity and older clients.
         scoped = folder is not None and not everywhere
+        # SQLite binds OFFSET as a signed 64-bit integer. Larger offsets are
+        # past the end even when we don't run the count.
+        offset = min(offset, (1 << 63) - 1)
         if not scoped and (q or publishable):
-            rows, total = self._search_files(q, limit, offset, exclude, publishable)
+            rows, total = self._search_files(
+                q, limit, offset, exclude, publishable, include_total
+            )
         else:
             rows, total = self._list_files(
-                q, limit, offset, folder_id, scoped, exclude, publishable
+                q, limit, offset, folder_id, scoped, exclude, publishable, include_total
             )
         if everywhere:
             paths = self._folder_paths(
