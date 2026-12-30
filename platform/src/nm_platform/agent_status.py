@@ -96,10 +96,10 @@ def code_flow_state(status):
     if block["state"] == "ready":
         return "ready"
     engine = block.get("engine")
-    token = block.get("github_token")
+    github = block.get("github")
     engine = engine if engine in ("ready", "unavailable") else "unknown"
-    token = token if token in ("present", "missing") else "unknown"
-    return f"unavailable (engine {engine}, github token {token})"
+    github = github if github in ("connected", "missing", "unavailable") else "unknown"
+    return f"unavailable (engine {engine}, github {github})"
 
 
 def describe(status):

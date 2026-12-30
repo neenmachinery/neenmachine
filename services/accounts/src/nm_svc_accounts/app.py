@@ -29,6 +29,11 @@ _CONNECTION_ID = re.compile(r"con_[0-9a-f]{16}")
 # What the page shows for a provider with no connection: the one step that connects it.
 SETUP = [
     {
+        "provider": "github",
+        "command": "bin/nm accounts-import github",
+        "revoke": "GitHub > Settings > Developer settings > Personal access tokens",
+    },
+    {
         "provider": "linear",
         "command": "bin/nm accounts-import linear",
         "revoke": "Linear > Settings > Account > Security & access",

@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from nm_core.manifest import load_manifest
 from nm_core.redaction import redact_secrets
 from nm_core.scheduler import scheduled
-from nm_core.web import REPO_ROOT, install_guard
+from nm_core.web import install_guard
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from . import detail, image, runner, store, webhooks
@@ -241,7 +241,7 @@ def event_detail(id: str):
             {"event": None, "detail": None, "error": "Activity event not found"},
         )
     else:
-        status, payload = detail.resolve(event, REPO_ROOT)
+        status, payload = detail.resolve(event)
     return JSONResponse(
         payload, status_code=status, headers={"Cache-Control": "no-store"}
     )
@@ -253,7 +253,7 @@ def event_image(id: str, url: str = Query(max_length=4096)):
         event = _stored_event(id)
         if event is None:
             raise image.ImageError(404, "Activity event not found")
-        content_type, length, chunks = image.fetch(event, url, REPO_ROOT)
+        content_type, length, chunks = image.fetch(event, url)
     except image.ImageError as exc:
         return JSONResponse(
             {"error": exc.message},

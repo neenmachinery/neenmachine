@@ -416,6 +416,7 @@ def test_drill_code_change_from_correction_to_merge_and_revert(monkeypatch, tmp_
     """The code target end to end. GitHub is read only; the operator merges,
     and a merged change is undone by a revert PR the operator merges too."""
     monkeypatch.setattr(code_flow, "repository_root", lambda: cf.REPO)
+    cf.use_github_state(monkeypatch)
     monkeypatch.setattr(code_flow, "fetch_base", lambda repo: cf.MAIN)
     t = Target("code", "agent-status", None, cf.BRIEF, None, None, None)
 

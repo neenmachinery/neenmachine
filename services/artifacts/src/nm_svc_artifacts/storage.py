@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import count
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Event
 from unicodedata import category
 from uuid import uuid4
 
@@ -722,7 +723,7 @@ def _unlink_best_effort(path: Path):
         _LOG.exception("Cannot remove %s", path)
 
 
-_UPLOAD_NAME = re.compile(r"\.upload-[a-z0-9_]{8}")
+_UPLOAD_NAME = re.compile(r"\.upload-(?:[0-9a-f]{32}-)?[a-z0-9_]{8}")
 _SHARD_NAME = re.compile(r"[0-9a-f]{2}")
 _HASH_NAME = re.compile(r"[0-9a-fA-F]{64}")
 
@@ -756,6 +757,7 @@ def _scan_shard(
     prefix: str,
     physical: set[str],
     aliases: set[str],
+    stop: Event,
 ) -> None:
     """Admit one shard directory entry and classify its blob candidates."""
     canonical_shard = shard.name == prefix
@@ -766,6 +768,9 @@ def _scan_shard(
         return
     try:
         entries = os.scandir(shard.path)
+    except FileNotFoundError:
+        # A failed install can remove a newly created shard during the scan.
+        return
     except PermissionError:
         if real_shard:
             raise
@@ -773,24 +778,33 @@ def _scan_shard(
     target = physical if real_shard else aliases
     with entries:
         for blob in entries:
+            if stop.is_set():
+                return
             _classify_blob(root, prefix, blob, canonical_shard, target, aliases)
 
 
-def _scan_blobs(root: Path) -> tuple[set[str], set[str], list[Path]]:
+_BlobScan = tuple[set[str], set[str], list[Path]]
+
+
+def _scan_blobs(root: Path, upload_prefix: str, stop: Event) -> _BlobScan:
     """List deletable blobs, other readable hashes, and abandoned upload paths."""
     physical: set[str] = set()
     aliases: set[str] = set()
     uploads: list[Path] = []
     with os.scandir(root) as shards:
         for shard in shards:
-            if _UPLOAD_NAME.fullmatch(shard.name) and shard.is_file(
-                follow_symlinks=False
+            if stop.is_set():
+                break
+            if (
+                _UPLOAD_NAME.fullmatch(shard.name)
+                and not shard.name.startswith(upload_prefix)
+                and shard.is_file(follow_symlinks=False)
             ):
                 uploads.append(Path(shard.path))
                 continue
             prefix = shard.name.lower()
             if _SHARD_NAME.fullmatch(prefix):
-                _scan_shard(root, shard, prefix, physical, aliases)
+                _scan_shard(root, shard, prefix, physical, aliases, stop)
     return physical, aliases, uploads
 
 
@@ -801,6 +815,10 @@ class Storage:
         self.root = root
         self._readers = Counter()
         self._retired = set()
+        self._recovery_rollbacks: set[str] | None = set()
+        # Recovery can select only stages from a previous lifetime, even if the
+        # clock changes or readdir sees a stage mid-upload.
+        self._upload_prefix = f".upload-{uuid4().hex}-"
         _make_root(root)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA synchronous=FULL")
@@ -867,39 +885,75 @@ class Storage:
     def blob_path(self, sha: str) -> Path:
         return self.root / sha[:2] / sha
 
-    def recover(self):
+    def scan_recovery(self, stop: Event) -> _BlobScan:
+        """Filesystem only; run off the storage thread."""
+        return _scan_blobs(self.root, self._upload_prefix, stop)
+
+    def recover(self, scan: _BlobScan | None, stop: Event):
+        rolled_back = self._recovery_rollbacks or set()
+        self._recovery_rollbacks = None
+        if scan is None or stop.is_set():
+            return
+        # Read after the walk. Publication installs bytes and commits their references
+        # in one storage-worker call, so this pass cannot observe the gap between them.
         referenced = {
             row[0]
             for row in self.db.execute("SELECT DISTINCT sha256 FROM blob_references")
         }
-        physical, aliases, uploads = _scan_blobs(self.root)
-        missing = referenced - physical - aliases
+        physical, aliases, uploads = scan
+        # A scan hit can be transient if a repair was rolled back before this job.
+        candidates = (referenced - physical - aliases) | (
+            rolled_back & physical & referenced
+        )
+        missing = self._missing_blob_paths(candidates, stop)
         if missing:
-            for row in self.db.execute("SELECT id, sha256 FROM files"):
-                sha = row["sha256"]
-                if sha in missing:
-                    _LOG.error("Missing blob %s for artifact %s", sha, row["id"])
-            for row in self.db.execute(
-                "SELECT sha256, min(snapshot_id) AS snapshot_id FROM page_assets GROUP BY sha256"
-            ):
-                if row["sha256"] in missing:
-                    _LOG.error(
-                        "Missing blob %s for page snapshot %s",
-                        row["sha256"],
-                        row["snapshot_id"],
-                    )
+            self._report_missing_blobs(missing, stop)
 
         for upload in uploads:
+            if stop.is_set():
+                return
             _unlink_best_effort(upload)
         for sha in physical - referenced:
+            if stop.is_set():
+                return
             self._retire_unreferenced(sha)
+
+    def _missing_blob_paths(self, candidates: set[str], stop: Event) -> set[str]:
+        # A publication may have committed after we visited its shard. Only stat
+        # apparent misses and scan hits invalidated by a rollback.
+        missing = set()
+        for sha in candidates:
+            if stop.is_set():
+                break
+            if not self.blob_path(sha).is_file():
+                missing.add(sha)
+        return missing
+
+    def _report_missing_blobs(self, missing: set[str], stop: Event):
+        for row in self.db.execute("SELECT id, sha256 FROM files"):
+            if stop.is_set():
+                return
+            sha = row["sha256"]
+            if sha in missing:
+                _LOG.error("Missing blob %s for artifact %s", sha, row["id"])
+        for row in self.db.execute(
+            "SELECT sha256, min(snapshot_id) AS snapshot_id FROM page_assets GROUP BY sha256"
+        ):
+            if stop.is_set():
+                return
+            if row["sha256"] in missing:
+                _LOG.error(
+                    "Missing blob %s for page snapshot %s",
+                    row["sha256"],
+                    row["snapshot_id"],
+                )
 
     @contextmanager
     def stage(self):
         temp = None
         try:
             with NamedTemporaryFile(
-                dir=self.root, prefix=".upload-", delete=False
+                dir=self.root, prefix=self._upload_prefix, delete=False
             ) as file:
                 temp = Path(file.name)
                 yield file
@@ -954,6 +1008,8 @@ class Storage:
                     _sync_dir(self.root)
             except OSError:
                 path.unlink(missing_ok=True)
+                if self._recovery_rollbacks is not None:
+                    self._recovery_rollbacks.add(sha)
                 if new_shard:
                     path.parent.rmdir()
                 raise
