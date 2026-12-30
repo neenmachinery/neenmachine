@@ -1,5 +1,6 @@
-"""Confirmed permanent removal of library (imported) groups, placed review groups, and
-waiting imports (no member moved yet).
+"""Confirmed permanent removal of library (imported) groups, placed review groups,
+waiting imports (no member moved yet), and finished browser uploads C1 has not
+registered yet (their one file loose in `incoming/`).
 
 ```text
 confirm + CAS ──→ claimed ──[exclusive move into the private slot + sync + full verify]
@@ -14,7 +15,9 @@ confirm + CAS ──→ claimed ──[exclusive move into the private slot + sy
 A directory group (`Movies/<leaf>/`, `review/<id>/`) moves as one exclusive directory
 rename. A waiting incoming group is loose files in `incoming/`: the claim makes an empty
 slot directory first, and capture moves each member into it with an exclusive rename,
-so from `captured` on every kind is the same verified slot.
+so from `captured` on every kind is the same verified slot. A finished upload is one
+such loose group keyed by its upload id (no candidate exists): its final commit cancels
+the upload receipt instead of deleting a candidate.
 
 Authority: a `media_removals` row is the hold. From claim to final commit it keeps
 the candidate and its member identities out of C1 (incoming scans and review
@@ -71,6 +74,8 @@ PRIVATE_DIR = ".web-removals"
 # `publishing`; the row becomes removable again once it settles).
 WAITING_STATES = frozenset({"observing", "matching", "queued", "blocked_space"})
 GATE_WAIT_SECONDS = 2.0
+UPLOAD_VERSION = 1
+"""A finished upload's receipt never changes: its library row has this one version."""
 _O_DIR = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
 
 MountGuardFactory = Callable[[MediaConfig], MountGuard]
@@ -91,6 +96,14 @@ def _changed() -> MediaError:
 def _pending() -> MediaError:
     return MediaError(
         "removal_pending", "Removal didn't finish. Try again.", status=503
+    )
+
+
+def _import_started() -> MediaError:
+    return MediaError(
+        "import_started",
+        "This file started importing. Remove it from its new row.",
+        status=409,
     )
 
 
@@ -122,6 +135,7 @@ class Member:
 
 @dataclass(frozen=True, slots=True)
 class Intent:
+    # The removed library row: a candidate, or a finished upload C1 has not registered.
     candidate_id: str
     slot: str
     phase: str
@@ -309,6 +323,36 @@ def _waiting(detail: CandidateDetailRecord) -> Source | None:
     if not members:
         return None
     return Source(parent, leaf, tuple(members), False, waiting=True)
+
+
+def upload_roster(db: sqlite3.Connection, upload_id: str) -> Source | None:
+    """A finished browser upload C1 has not registered yet (its library row waits to
+    import): its one file loose in `incoming/` at the identity recorded before the
+    rename, read on `db` (rows as `sqlite3.Row`). None when no such receipt is left
+    (removed, or its file was imported and removed since). Raises `import_started`
+    (409) once C1 has made a candidate of that file: the candidate owns it from then
+    on, and `item_busy` for a receipt whose recorded identity is invalid."""
+    r = db.execute(
+        "SELECT w.final_leaf, w.volume_dev, w.file_ino, w.size, w.mtime_ns,"
+        " w.candidate_id, EXISTS (SELECT 1 FROM candidate_files f WHERE "
+        + storage.UPLOAD_CANDIDATE_MATCH
+        + ") AS claimed FROM web_uploads w WHERE w.id = ? AND w.phase = 'complete'",
+        (upload_id,),
+    ).fetchone()
+    if r is None:
+        return None
+    if r["claimed"]:
+        raise _import_started()
+    if r["candidate_id"] is not None:
+        return None
+    try:
+        (name,) = recorded_relpath(f"incoming/{r['final_leaf']}", ("incoming",))[1:]
+        ident = recorded_identity(
+            r["volume_dev"], r["file_ino"], r["size"], r["mtime_ns"]
+        )
+    except ValidationError, ValueError:
+        raise _busy() from None
+    return Source("incoming", None, (Member(name, *ident, None),), False, waiting=True)
 
 
 def removal_roster(db: sqlite3.Connection, candidate_id: str) -> Source | None:
@@ -664,23 +708,28 @@ class Removals:
                 return
             try:
                 detail = storage.get_candidate_detail(candidate_id, database=self._db)
+                version = detail.candidate.version
+                source = removable(detail)
             except NotFoundError:
-                return  # already removed; ids are never reused
+                with storage._tx(self._db) as db:
+                    source = upload_roster(db, candidate_id)
+                if source is None:
+                    return  # already removed; ids are never reused
+                version = UPLOAD_VERSION
         except sqlite3.Error:
             raise _unavailable() from None
         except MalformedIntent:
             logger.warning("media: removal_journal_malformed")
             raise _unavailable() from None
-        if detail.candidate.version != expected_version:
+        if version != expected_version:
             raise ConflictError("version_conflict", "This item changed.")
-        source = removable(detail)
         if source is None:
             raise _busy()
         # The hold view, read inside the gate: another removal's members are left alone.
         holds = read_holds(database=self._db)
         if holds is None:
             raise _unavailable()
-        if holds.covers(detail.candidate.files):
+        if any((m.dev, m.ino) in holds.identities for m in source.members):
             raise _busy()
 
         result, mount = self._guards(self._cfg()).open_verified()
@@ -761,11 +810,13 @@ class Removals:
                     "SELECT version FROM candidates WHERE id = ?",
                     (intent.candidate_id,),
                 ).fetchone()
-                if (
-                    cur is None
-                    or cur["version"] != intent.confirmed_version
-                    or removal_roster(db, intent.candidate_id) != source
-                ):
+                if cur is None:
+                    version = UPLOAD_VERSION
+                    current = upload_roster(db, intent.candidate_id)
+                else:
+                    version = cur["version"]
+                    current = removal_roster(db, intent.candidate_id)
+                if version != intent.confirmed_version or current != source:
                     raise ConflictError("version_conflict", "This item changed.")
                 if _upload_publishing(db, intent.members):
                     raise _busy()
@@ -1143,28 +1194,42 @@ class Removals:
                     "SELECT version FROM candidates WHERE id = ?",
                     (intent.candidate_id,),
                 ).fetchone()
-                if held is None or cand is None:
+                if held is None:
                     raise _Retry
-                if cand["version"] != intent.confirmed_version:
-                    raise _Conflict
-                # A completed upload of a removed file keeps its display window: record
-                # the candidate it became, so it never shows again as waiting to import.
-                db.execute(
-                    "UPDATE web_uploads SET candidate_id = ? WHERE phase = 'complete'"
-                    " AND candidate_id IS NULL AND id IN (SELECT w.id FROM web_uploads w"
-                    " JOIN candidate_files f ON "
-                    + storage.UPLOAD_CANDIDATE_MATCH
-                    + " WHERE f.candidate_id = ?)",
-                    (intent.candidate_id, intent.candidate_id),
-                )
-                # The import goes first (cascades C3 deliveries and the link cache);
-                # the candidate cascades its files and plan.
-                db.execute(
-                    "DELETE FROM imports WHERE candidate_id = ?", (intent.candidate_id,)
-                )
-                db.execute(
-                    "DELETE FROM candidates WHERE id = ?", (intent.candidate_id,)
-                )
+                if cand is None:
+                    # A finished upload C1 never registered: its receipt ends canceled
+                    # (a permanent fence for its client UUID), so it leaves the library.
+                    cur = db.execute(
+                        "UPDATE web_uploads SET phase = 'canceled', name = NULL,"
+                        " size = NULL, committed = NULL, updated_at = ?"
+                        " WHERE id = ? AND phase = 'complete' AND candidate_id IS NULL",
+                        (now, intent.candidate_id),
+                    )
+                    if cur.rowcount != 1:
+                        raise _Retry
+                else:
+                    if cand["version"] != intent.confirmed_version:
+                        raise _Conflict
+                    # A completed upload of a removed file keeps its display window:
+                    # record the candidate it became, so it never shows again as
+                    # waiting to import.
+                    db.execute(
+                        "UPDATE web_uploads SET candidate_id = ? WHERE phase = 'complete'"
+                        " AND candidate_id IS NULL AND id IN (SELECT w.id FROM web_uploads"
+                        " w JOIN candidate_files f ON "
+                        + storage.UPLOAD_CANDIDATE_MATCH
+                        + " WHERE f.candidate_id = ?)",
+                        (intent.candidate_id, intent.candidate_id),
+                    )
+                    # The import goes first (cascades C3 deliveries and the link
+                    # cache); the candidate cascades its files and plan.
+                    db.execute(
+                        "DELETE FROM imports WHERE candidate_id = ?",
+                        (intent.candidate_id,),
+                    )
+                    db.execute(
+                        "DELETE FROM candidates WHERE id = ?", (intent.candidate_id,)
+                    )
                 db.execute(
                     "DELETE FROM media_removals WHERE candidate_id = ?",
                     (intent.candidate_id,),

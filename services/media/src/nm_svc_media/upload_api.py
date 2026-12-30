@@ -33,7 +33,7 @@ from .model import (
     CandidateDetailRecord,
     candidate_display_name,
 )
-from .removals import removable
+from .removals import UPLOAD_VERSION, removable
 from .uploads import (
     MAX_CHUNK_BYTES,
     WRITE_SLICE_BYTES,
@@ -152,9 +152,15 @@ def _decode_cursor(raw: str | None) -> tuple[str, str] | None:
     return seen, cid
 
 
+def _hold_issue(removal: str | None) -> str | None:
+    if removal is None:
+        return None
+    return "media_changed" if removal == "conflict" else "removal_pending"
+
+
 def _issue(detail: CandidateDetailRecord, removal: str | None) -> str | None:
     if removal is not None:
-        return "media_changed" if removal == "conflict" else "removal_pending"
+        return _hold_issue(removal)
     cand = detail.candidate
     if cand.state == "blocked_space":
         return "space_reserve"
@@ -164,15 +170,15 @@ def _issue(detail: CandidateDetailRecord, removal: str | None) -> str | None:
 
 
 def waiting_row(row: storage.WaitingUpload) -> dict:
-    """A completed upload C1 has not discovered yet: no candidate, no actions here."""
+    """A completed upload C1 has not discovered yet: no candidate; it can be removed."""
     return {
         "id": row.id,
         "title": row.name,
         "year": None,
         "state": "waiting",
-        "issue": None,
-        "version": 0,
-        "can_remove": False,
+        "issue": _hold_issue(row.removal),
+        "version": UPLOAD_VERSION,
+        "can_remove": row.removal != "conflict",
         "link_state": None,
         "jellyfin_url": None,
     }

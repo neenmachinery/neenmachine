@@ -2470,10 +2470,12 @@ LIBRARY_SECTION_STATES: tuple[str, ...] = tuple(
 
 @dataclass(frozen=True, slots=True)
 class WaitingUpload:
-    """A completed browser upload in `incoming/` that C1 has not discovered yet."""
+    """A completed browser upload in `incoming/` that C1 has not discovered yet, with
+    its removal hold (`pending`, `conflict`, or None)."""
 
     id: str
     name: str
+    removal: str | None
 
 
 UPLOAD_CANDIDATE_MATCH = (
@@ -2533,7 +2535,8 @@ def list_library_section(
     Returns `(rows, next_after)`; each candidate row carries the cached native Jellyfin
     item id found under the media root `link_root` (None for a link cached under
     another root, or none at all) and its removal hold (`pending`, `conflict`, or
-    None). `uploads_at` (an ISO time) merges completed uploads still waiting for C1
+    None); a waiting upload carries its hold too. `uploads_at` (an ISO time) merges
+    completed uploads still waiting for C1
     at that time into the same keyset (by their completion time). `next_after` is
     `(time, id)` of the last row when more exist.
     """
@@ -2557,12 +2560,17 @@ def list_library_section(
         ).fetchall()
         last: tuple[str, str] | None = None
         for key in page[:limit]:
+            hold = db.execute(
+                "SELECT conflict FROM media_removals WHERE candidate_id = ?",
+                (key["id"],),
+            ).fetchone()
+            removal = None if hold is None else ("conflict" if hold[0] else "pending")
             if key["kind"] == "upload":
                 leaf = db.execute(
                     "SELECT final_leaf FROM web_uploads WHERE id = ?", (key["id"],)
                 ).fetchone()
                 if leaf is not None:
-                    rows.append(WaitingUpload(id=key["id"], name=leaf["final_leaf"]))
+                    rows.append(WaitingUpload(key["id"], leaf["final_leaf"], removal))
                     last = (key["k"], key["id"])
                 continue
             cand = _load_candidate_with_files(db, key["id"])
@@ -2577,11 +2585,6 @@ def list_library_section(
                     (detail.import_record.id, link_root),
                 ).fetchone()
                 item_id = None if link is None else link["item_id"]
-            hold = db.execute(
-                "SELECT conflict FROM media_removals WHERE candidate_id = ?",
-                (key["id"],),
-            ).fetchone()
-            removal = None if hold is None else ("conflict" if hold[0] else "pending")
             rows.append((detail, item_id, removal))
             last = (key["k"], key["id"])
     next_after = last if len(page) > limit and last is not None else None
