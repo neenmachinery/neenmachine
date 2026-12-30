@@ -1,7 +1,9 @@
-"""Offline upload part of the media DB-only restore (run with media stopped).
+"""Offline upload steps for the media DB (run with media stopped).
 
 `python -m nm_svc_media.restore_cli --working WORKING.db [--current CURRENT.db]
-[--apply] [--quarantine-unresolved]`
+[--apply] [--quarantine-unresolved]` (the DB-only restore) and
+`python -m nm_svc_media.restore_cli settle [--db MEDIA.db]` (before a downgrade or a
+drive move; see `run_settle`).
 
 `WORKING.db` is a copy of the verified backup snapshot that will be installed;
 `CURRENT.db` is the preserved pre-restore database (its `-wal`/`-shm` files are read
@@ -10,9 +12,12 @@ bytes already sit in `incoming/`: after restore the journal has no row for it, s
 would take it as a fresh drop. This step compares both journals with the actual tree:
 
 - a file in `incoming/` whose identity any unresolved upload intent (either DB) owns,
-  or whose exact state an aborted-upload tombstone (either DB) records, is taken out
-  of intake to `.staging/.web-uploads/restore-held/` (same volume, exclusive rename,
-  bytes kept);
+  or that an upload tombstone (either DB) matches, is taken out of intake to
+  `.staging/.web-uploads/restore-held/` (same volume, exclusive rename, bytes kept);
+- no hold is dropped: every pending upload of either DB becomes a tombstone in the
+  restored DB, wherever its file is now (exact size and mtime for a sealed handoff,
+  the inode alone otherwise), so moving that file back into intake later is still
+  never a drop;
 - when the current DB is unreadable, every `incoming/` file the snapshot does not
   own is unresolved: exit 2 (keep media stopped) unless `--quarantine-unresolved`
   moves them out of intake too (bytes kept; copy back the ones that were drops);
@@ -21,8 +26,8 @@ would take it as a fresh drop. This step compares both journals with the actual 
   SQLite file is unreadable evidence, not an empty journal;
 - the working copy must pass integrity, media schema, and foreign key checks before
   anything moves; `--apply` then removes every upload row and derived link from it,
-  keeps its tombstones and adds the current DB's, and checks integrity and foreign
-  keys again. Private partials stay inert, never swept.
+  keeps its tombstones, adds the current DB's and the carried holds, and checks
+  integrity and foreign keys again. Private partials stay inert, never swept.
 
 Prints counts only (no paths, names, or identifiers). Exit 0 done/clean, 1 dry run
 with actions pending, 2 unresolved intake (keep media stopped), 3 error (an apply can
