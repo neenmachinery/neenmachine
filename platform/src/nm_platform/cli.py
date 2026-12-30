@@ -2,6 +2,7 @@
 
 import argparse
 import getpass
+import hashlib
 import io
 import json
 import os
@@ -9,6 +10,7 @@ import plistlib
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -30,6 +32,7 @@ from . import agent_status, agent_zeta, documents_key, mcp_env, media_init
 from .doctor import doctor
 from .ports import admin_port, gateway_port, listener_ports
 from .render import (
+    WEB_BUILD_STAMP,
     agent_plist,
     caddyfile,
     label,
@@ -632,6 +635,35 @@ def _web_tree_id(repo: Path) -> str | None:
     return tree.stdout.strip() or None
 
 
+def _web_build_key(repo: Path, bun: str) -> str | None:
+    tree = _web_tree_id(repo)
+    if tree is None:
+        return None
+    web = repo / "web"
+    dotenv = {}
+    try:
+        version = subprocess.run(
+            [bun, "--version"], cwd=web, capture_output=True, text=True, check=True
+        ).stdout.strip()
+        if not version:
+            return None
+        for path in web.iterdir():
+            if path.name.startswith(".env"):
+                if not stat.S_ISREG(path.stat().st_mode):
+                    return None
+                dotenv[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError, UnicodeDecodeError, subprocess.CalledProcessError:
+        return None
+    # Dotenv expansion can use any inherited variable, not just VITE_*.
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if dotenv or name.startswith("VITE_") or name in {"NODE_ENV", "MODE"}
+    }
+    inputs = json.dumps([tree, version, env, dotenv], sort_keys=True)
+    return hashlib.sha256(inputs.encode()).hexdigest()
+
+
 def _read_stamp(path: Path) -> str | None:
     if not path.is_file():
         return None
@@ -641,41 +673,45 @@ def _read_stamp(path: Path) -> str | None:
         return None
 
 
+def _publish_web_dist(staged: Path, dist: Path) -> None:
+    previous = staged.with_name("previous")
+    try:
+        if dist.exists():
+            dist.rename(previous)
+        staged.rename(dist)
+    finally:
+        if not dist.exists() and previous.exists():
+            previous.rename(dist)
+
+
 def _build_web() -> None:
     web = local_path(REPO / "web", REPO)
     dist = local_path(web / "dist", web)
-    stamp = local_path(web / ".dist-stamp", web)
-    tree = _web_tree_id(REPO)
+    stamp = dist / WEB_BUILD_STAMP
+    bun = tool("bun")
+    key = _web_build_key(REPO, bun)
     if (
-        tree is not None
-        and dist.is_dir()
+        key is not None
         and (dist / "index.html").is_file()
-        and _read_stamp(stamp) == tree
+        and _read_stamp(stamp) == key
     ):
         print("web build: unchanged, skipped")
         return
-    bun = tool("bun")
+
+    # Keep the old bundle on failure, but require the next run to rebuild it.
+    stamp.unlink(missing_ok=True)
     subprocess.run([bun, "install", "--frozen-lockfile"], cwd=web, check=True)
-    # Caddy reads dist directly, so never let the build overwrite the live files.
-    with TemporaryDirectory(dir=web) as directory:
+    # Stage outside web/ so the input recheck doesn't see our own output as dirty.
+    with TemporaryDirectory(dir=REPO) as directory:
         staged = Path(directory) / "dist"
-        previous = Path(directory) / "previous"
         subprocess.run(
             [bun, "run", "--bun", "build", "--outDir", str(staged)],
             cwd=web,
             check=True,
         )
-        try:
-            if dist.exists():
-                dist.rename(previous)
-            staged.rename(dist)
-        finally:
-            if not dist.exists() and previous.exists():
-                previous.rename(dist)
-    if tree is not None and _web_tree_id(REPO) == tree:
-        replace(stamp, f"{tree}\n".encode())
-    else:
-        stamp.unlink(missing_ok=True)
+        if key is not None and _web_build_key(REPO, bun) == key:
+            (staged / WEB_BUILD_STAMP).write_text(f"{key}\n", encoding="utf-8")
+        _publish_web_dist(staged, dist)
 
 
 def _up(

@@ -12,6 +12,8 @@ from nm_core.pages import PAGES_DISPATCH, isolation_headers, pages_origins
 
 from .ports import listener_ports
 
+WEB_BUILD_STAMP = ".dist-stamp"
+
 
 def main_csp(pages_origin: str | None = None) -> str:
     """Content-Security-Policy for the main Caddy app origin."""
@@ -192,7 +194,9 @@ def caddyfile(
                 "\t\t\t\t@revalidate path / /index.html /sw.js /manifest.webmanifest",
                 "\t\t\t\theader @revalidate Cache-Control no-cache",
                 "\t\t\t\theader /manifest.webmanifest Content-Type application/manifest+json",
-                "\t\t\t\tfile_server",
+                "\t\t\t\tfile_server {",
+                f"\t\t\t\t\thide {WEB_BUILD_STAMP}",
+                "\t\t\t\t}",
                 "\t\t\t}",
                 "\t\t}",
             ]

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from http.client import HTTPConnection
 from pathlib import Path
 from subprocess import CalledProcessError, CompletedProcess
 from unittest.mock import Mock, call
@@ -17,6 +18,7 @@ import pytest
 from nm_core import config
 from nm_core.manifest import Manifest
 from nm_platform import cli
+from nm_platform.scratch import scratch_gateway
 
 
 def test_agents_operations_match_cli(monkeypatch):
@@ -422,7 +424,7 @@ def test_build_web_stamp_skip_and_invalidation(monkeypatch, tmp_path, capsys):
     repo = tmp_path.resolve()
     web = repo / "web"
     web.mkdir()
-    (repo / ".gitignore").write_text("/web/dist/\n/web/.dist-stamp\n")
+    (repo / ".gitignore").write_text("/web/dist/\n/web/.env*\n")
     src = web / "index.html"
     src.write_text("v1")
 
@@ -453,117 +455,118 @@ def test_build_web_stamp_skip_and_invalidation(monkeypatch, tmp_path, capsys):
 
     monkeypatch.setattr(cli, "REPO", repo)
     monkeypatch.setattr(cli, "tool", lambda name: f"/fake/{name}")
-    builds = 0
-    fail_build = False
+    version = "1.2.3"
+    commands = []
+    failure = None
 
     def execute(args, **kwargs):
-        nonlocal builds
         if args[0] != "/fake/bun":
             return real_run(args, **kwargs)
-        if "--outDir" in args:
-            if fail_build:
-                raise CalledProcessError(1, args)
-            builds += 1
-            staged = Path(args[args.index("--outDir") + 1])
+        if args[1] == "--version":
+            return CompletedProcess(args, 0, f"{version}\n")
+        command = "build" if "--outDir" in args else "install"
+        commands.append(command)
+        if failure == command:
+            raise CalledProcessError(1, args)
+        if command == "build":
+            staged = Path(args[-1])
             staged.mkdir()
-            (staged / "index.html").write_text(f"{src.read_text()}#{builds}")
+            (staged / "index.html").write_text(src.read_text())
         return CompletedProcess(args, 0)
 
     monkeypatch.setattr(cli.subprocess, "run", execute)
     dist = web / "dist"
-    stamp = web / ".dist-stamp"
+    index = dist / "index.html"
+    stamp = dist / ".dist-stamp"
 
-    # Initial build writes dist and stamp.
-    cli._build_web()
-    assert builds == 1
-    assert (dist / "index.html").read_text() == "v1#1"
-    tree_v1 = git("rev-parse", "HEAD:web").stdout.strip()
-    assert stamp.read_text().strip() == tree_v1
-    assert capsys.readouterr().out == ""
+    def assert_rebuild(*, stamped=True):
+        commands.clear()
+        cli._build_web()
+        assert commands == ["install", "build"]
+        assert index.read_text() == src.read_text()
+        if stamped:
+            assert re.fullmatch(r"[0-9a-f]{64}\n", stamp.read_text())
+        else:
+            assert not stamp.exists()
 
-    # Unchanged clean tree skips build and prints notice.
-    cli._build_web()
-    assert builds == 1
-    assert capsys.readouterr().out.strip() == "web build: unchanged, skipped"
+    def assert_skip():
+        commands.clear()
+        cli._build_web()
+        assert commands == []
+        assert capsys.readouterr().out.strip() == "web build: unchanged, skipped"
 
-    # Commit outside web/ keeps the same HEAD:web tree and still skips.
-    (repo / "README.md").write_text("unrelated\n")
-    git("add", "README.md")
-    git("commit", "-q", "-m", "outside web")
-    cli._build_web()
-    assert builds == 1
-    assert capsys.readouterr().out.strip() == "web build: unchanged, skipped"
+    assert_rebuild()
+    assert_skip()
+    git("commit", "-q", "--allow-empty", "-m", "same web tree")
+    assert_skip()
 
-    # Missing dist rebuilds even when stamp still matches.
+    # An older CLI replaces the entire dist with no stamp.
     shutil.rmtree(dist)
-    cli._build_web()
-    assert builds == 2
-    assert (dist / "index.html").read_text() == "v1#2"
-    assert stamp.read_text().strip() == tree_v1
-    assert capsys.readouterr().out == ""
+    dist.mkdir()
+    index.write_text("rolled back")
+    assert_rebuild()
+    index.unlink()  # A matching stamp alone is not enough.
+    assert_rebuild()
+    shutil.rmtree(dist)
+    assert_rebuild()
 
-    # Dirty tracked file under web/ rebuilds and clears the stamp so reverting rebuilds.
-    src.write_text("dirty")
-    cli._build_web()
-    assert builds == 3
-    assert (dist / "index.html").read_text() == "dirty#3"
-    assert not stamp.exists()
-
-    # Reverting back to v1 must rebuild rather than serving the dirty dist.
+    src.write_text("v2")
+    assert_rebuild(stamped=False)
     git("checkout", "--", "web/index.html")
-    cli._build_web()
-    assert builds == 4
-    assert (dist / "index.html").read_text() == "v1#4"
-    assert stamp.read_text().strip() == tree_v1
-
-    # Untracked file under web/ counts as dirty and rebuilds.
+    assert_rebuild()
     untracked = web / "extra.ts"
-    untracked.write_text("export {}\n")
-    cli._build_web()
-    assert builds == 5
-    assert not stamp.exists()
+    untracked.touch()
+    assert_rebuild(stamped=False)
     untracked.unlink()
-    cli._build_web()
-    assert builds == 6
-    assert stamp.read_text().strip() == tree_v1
+    assert_rebuild()
 
-    # Committed change under web/ changes the tree id and rebuilds.
     src.write_text("v2")
     git("add", "web/index.html")
     git("commit", "-q", "-m", "update web")
-    tree_v2 = git("rev-parse", "HEAD:web").stdout.strip()
-    assert tree_v2 != tree_v1
-    cli._build_web()
-    assert builds == 7
-    assert (dist / "index.html").read_text() == "v2#7"
-    assert stamp.read_text().strip() == tree_v2
+    assert_rebuild()
+    assert_skip()
 
-    # Unchanged on v2 skips again.
-    capsys.readouterr()
-    cli._build_web()
-    assert builds == 7
-    assert capsys.readouterr().out.strip() == "web build: unchanged, skipped"
+    for name in ("NODE_ENV", "MODE", "VITE_EXAMPLE"):
+        monkeypatch.setenv(name, "synthetic-build-input")
+        assert_rebuild()
+    version = "1.2.4"
+    assert_rebuild()
+    dotenv = web / ".env.production.local"
+    dotenv.write_text("VITE_EXAMPLE=file-input\n")
+    assert_rebuild()
+    dotenv.write_text("VITE_EXAMPLE=changed-file-input\n")
+    assert_rebuild()
+    dotenv.unlink()
+    assert_rebuild()
+    assert_skip()
 
-    # Failed build leaves dist and stamp at v2.
-    src.write_text("v3")
-    git("add", "web/index.html")
-    git("commit", "-q", "-m", "v3")
-    fail_build = True
-    with pytest.raises(CalledProcessError):
-        cli._build_web()
-    assert (dist / "index.html").read_text() == "v2#7"
-    assert stamp.read_text().strip() == tree_v2
+    for failed_phase in ("install", "build"):
+        failure = failed_phase
+        # Return to the original key after failure: even then it must rebuild.
+        with monkeypatch.context() as env:
+            env.setenv("VITE_EXAMPLE", "failed-build-input")
+            with pytest.raises(CalledProcessError):
+                cli._build_web()
+        assert index.read_text() == "v2"
+        assert not stamp.exists()
+        failure = None
+        assert_rebuild()
 
-    # Non-git checkout always builds even with a stamp present.
-    fail_build = False
-    plain = (tmp_path / "plain").resolve()
-    (plain / "web" / "dist").mkdir(parents=True)
-    (plain / "web" / "dist" / "index.html").write_text("stale")
-    (plain / "web" / ".dist-stamp").write_text(tree_v2 + "\n")
-    monkeypatch.setattr(cli, "REPO", plain)
-    cli._build_web()
-    assert builds == 8
-    assert not (plain / "web" / ".dist-stamp").exists()
+
+def test_web_gateway_hides_build_stamp(tmp_path):
+    dist = tmp_path / "web" / "dist"
+    dist.mkdir(parents=True)
+    (dist / "index.html").write_text("the app")
+    (dist / ".dist-stamp").write_text("build fingerprint fixture")
+    dashboard = Manifest("dashboard", "/", 8100, tmp_path)
+    with scratch_gateway([dashboard], tmp_path) as gateway:
+        for path, expected in (("/", 200), ("/.dist-stamp", 404)):
+            conn = HTTPConnection("127.0.0.1", gateway.port, timeout=2)
+            try:
+                conn.request("GET", path)
+                assert conn.getresponse().status == expected
+            finally:
+                conn.close()
 
 
 def test_changed_job_waits_for_bootout_before_bootstrap(monkeypatch, tmp_path):
@@ -1555,6 +1558,7 @@ def test_documents_key_init_interrupted_output_aborts_real_subprocess_before_sto
 
     script = """
 import json, sys
+from http.client import HTTPConnection
 from pathlib import Path
 marker = Path(sys.argv[1])
 rec = sys.argv[2]
