@@ -172,6 +172,7 @@ function createVaultFixture(initialDocs) {
     nextUploadNum: 9000,
     failConflictOnce: false,
     failUploadMimeOnce: false,
+    failDetailGetOnce: false,
     requests: [],
     noStoreMissing: [],
   }
@@ -325,6 +326,10 @@ async function installVaultRoutes(page, base, vault) {
       if (!doc) return fulfillNoStore({ status: 404, json: { code: 'document_not_found', detail: 'Document not found.' } })
 
       if (!sub && req.method() === 'GET') {
+        if (vault.failDetailGetOnce) {
+          vault.failDetailGetOnce = false
+          return fulfillNoStore({ status: 500, json: { code: 'internal', detail: 'Could not read the document.' } })
+        }
         return fulfillNoStore({
           status: 200,
           headers: { ETag: `"v${doc.version}"` },
@@ -752,8 +757,22 @@ async function runCoreInteractions(browser, engine, base) {
   await page.getByText('Moved to trash.').waitFor()
   await openView('Trash')
   await page.getByRole('link', { name: /Corrupt Scan/ }).click()
+  await page.getByRole('heading', { level: 2, name: 'Corrupt Scan' }).waitFor()
+  // Restore meets a newer version and its reload fails: the problem shows by Restore with Details closed, its Retry
+  // repeats only the read, and a second Retry restores on the current version. Nothing is resent by itself.
+  const scan = vault.docs.get(docId(3))
+  scan.version += 1
+  vault.failDetailGetOnce = true
+  const restoreWrites = () => vault.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/restore')).length
   await page.getByRole('button', { name: 'Restore', exact: true }).click()
+  await page.getByRole('alert').getByText('Changed on the server and could not be reloaded.').waitFor()
+  assert.equal(restoreWrites(), 1, 'a conflicted restore is not resent')
+  await page.getByRole('button', { name: 'Retry restore' }).click()
+  await page.getByRole('alert').getByText(`Changed to v${scan.version} on the server. Retry on this version.`).waitFor()
+  assert.equal(restoreWrites(), 1, 'retrying the read sends no write')
+  await page.getByRole('button', { name: 'Retry restore' }).click()
   await page.getByText('Trash is empty.').waitFor()
+  assert.equal(restoreWrites(), 2, 'Retry restores once on the current version')
 
   // Verify no persistent browser storage was written and all responses were no-store
   const storageKeys = await page.evaluate(() => [Object.keys(localStorage), Object.keys(sessionStorage)])

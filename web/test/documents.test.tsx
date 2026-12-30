@@ -761,12 +761,16 @@ test('useDocumentDraft preserves in-memory drafts across selection, filter, and 
 })
 
 test('useDocumentDraft maps only code version_conflict to conflict state and preserves other typed 409s', async () => {
-  const detail = makeDetail(DOC_A, { version: 2 })
+  let detail = makeDetail(DOC_A, { version: 2 })
   let next409Code = 'document_trashed'
+  let failReads = false
+  const requests: string[] = []
 
   const harness = createDomHarness((url, init) => {
     const method = init?.method ?? 'GET'
+    requests.push(`${method} ${url}`)
     if (method === 'GET' && url === `/documents/api/documents/${DOC_A}`) {
+      if (failReads) return Response.json({ code: 'internal', detail: 'Read failed.' }, { status: 500 })
       return Response.json(detail)
     }
     return Response.json({ code: next409Code, detail: `Server returned ${next409Code}.` }, { status: 409 })
@@ -803,21 +807,53 @@ test('useDocumentDraft maps only code version_conflict to conflict state and pre
     expect(draftApi!.formError).toBe('Restore this document from trash before editing or reprocessing it.')
     expect(draftApi!.draft?.displayName).toBe('Edited Name')
 
-    // 409 document_processing on reprocess -> actionError set, NO version conflict state.
+    // 409 document_processing on reprocess -> actionProblem set, NO version conflict state.
     next409Code = 'document_processing'
     await act(async () => {
       await draftApi!.reprocess()
     })
     expect(draftApi!.conflict).toBeNull()
-    expect(draftApi!.actionError).toBe('This document is already processing locally.')
+    expect(draftApi!.actionProblem).toEqual({
+      action: 'reprocess',
+      message: 'This document is already processing locally.',
+      retry: null,
+    })
 
-    // 409 document_already_trashed on trash -> actionError set, NO version conflict state.
+    // 409 document_already_trashed on trash -> actionProblem set, NO version conflict state.
     next409Code = 'document_already_trashed'
     await act(async () => {
       await draftApi!.trash()
     })
     expect(draftApi!.conflict).toBeNull()
-    expect(draftApi!.actionError).toBe('This document is already in trash.')
+    expect(draftApi!.actionProblem?.message).toBe('This document is already in trash.')
+
+    // A lifecycle version_conflict whose reload fails: the problem stays on the action and its Retry is the read only.
+    next409Code = 'version_conflict'
+    detail = { ...detail, version: 3 }
+    failReads = true
+    await act(async () => {
+      await draftApi!.reprocess()
+    })
+    await harness.flush()
+    expect(draftApi!.conflict).toBeNull()
+    expect(draftApi!.actionProblem).toEqual({
+      action: 'reprocess',
+      message: 'Changed on the server and could not be reloaded.',
+      retry: 'read',
+    })
+    const writesBefore = requests.filter((r) => r.startsWith('POST')).length
+    failReads = false
+    await act(async () => {
+      draftApi!.retryProblem()
+    })
+    await harness.flush()
+    expect(requests.filter((r) => r.startsWith('POST')).length).toBe(writesBefore)
+    expect(draftApi!.detail?.version).toBe(3)
+    expect(draftApi!.actionProblem).toEqual({
+      action: 'reprocess',
+      message: 'Changed to v3 on the server. Retry on this version.',
+      retry: 'action',
+    })
   } finally {
     await harness.cleanup()
   }

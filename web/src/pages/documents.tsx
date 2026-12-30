@@ -9,6 +9,8 @@ import { DocumentsApiError, restoreDocument } from './documentsApi'
 import {
   DOCUMENT_CATEGORIES,
   EXPIRY_WINDOWS,
+  MAX_UPLOAD_BYTES,
+  MAX_UPLOAD_SELECTION,
   REVIEW_FILTERS,
   UPLOAD_ACCEPT,
   type DocumentListItem,
@@ -68,7 +70,6 @@ export function Component() {
   const params = useUrlParams()
   const filters = useMemo(() => parseUrlFilters(params), [params])
   const view = useMemo(() => parseDocumentView(params), [params])
-  const mainRef = useRef<HTMLElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const uploadButtonRef = useRef<HTMLButtonElement>(null)
   const lastTaxYearRef = useRef<string | null>(null)
@@ -87,7 +88,6 @@ export function Component() {
   }, [view, params])
 
   const [searchValue, setSearchValue] = useUrlSearch({ drop: [], trim: true })
-  const [dragging, setDragging] = useState(false)
   const [taxYearDraft, setTaxYearDraft] = useState(filters.taxYear)
 
   // Sync tax year input with URL changes (e.g. Back/Forward or Clear filters).
@@ -124,7 +124,6 @@ export function Component() {
 
   const handleDrop = (event: DragEvent<HTMLElement>) => {
     event.preventDefault()
-    setDragging(false)
     if (view !== 'vault') return
     uploads.enqueueFiles(Array.from(event.dataTransfer.files))
   }
@@ -206,7 +205,6 @@ export function Component() {
       name="options"
       label="Document options"
       activeCount={view === 'tax' ? 0 : activeFilterCount}
-      resultTarget={() => mainRef.current?.querySelector<HTMLElement>('.list-column [tabindex="0"]')}
     >
       <div className="flex flex-col gap-2.5">
         <Segmented
@@ -288,6 +286,11 @@ export function Component() {
             )}
           </>
         )}
+        {view === 'vault' && (
+          <p className="m-0 font-mono text-2xs text-muted">
+            Upload up to {MAX_UPLOAD_SELECTION} files at a time, {MAX_UPLOAD_BYTES / (1024 * 1024)} MiB each.
+          </p>
+        )}
       </div>
     </FilterDisclosure>
   )
@@ -316,16 +319,8 @@ export function Component() {
 
   return (
     <main
-      ref={mainRef}
       className="documents [.content>&]:mx-auto [.content>&]:flex [.content>&]:h-full [.content>&]:max-w-data [.content>&]:flex-col [.content>&]:p-0 [&_.list-detail]:min-h-0 [&_.list-detail]:flex-1 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_:is(.list-column,.detail-panel)]:box-border [&_:is(.list-column,.detail-panel)]:pb-[calc(var(--spacing-notice-action)+42px+env(safe-area-inset-bottom))] [&_.panel-bar]:justify-start [&_.panel-bar_.button]:min-h-(--spacing-target-coarse) [&_.panel-bar_.button]:min-w-(--spacing-target-coarse) [&_.rows>.row]:grid-cols-[minmax(0,1fr)] [&_.rows>.row:nth-child(odd):not([data-current],[data-picked])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current],[data-picked]):hover]:bg-hover [&_.rows>.row>[data-id]]:min-w-0 [&_.rows>.row>[data-id]]:items-center [&_.rows>.row>[data-id]]:py-2"
-      data-dragging={dragging || undefined}
-      onDragOver={(event) => {
-        event.preventDefault()
-        if (!dragging && view === 'vault') setDragging(true)
-      }}
-      onDragLeave={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false)
-      }}
+      onDragOver={(event) => event.preventDefault()}
       onDrop={handleDrop}
     >
       <title>documents · neenmachine</title>

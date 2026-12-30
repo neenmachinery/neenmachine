@@ -34,7 +34,8 @@ export function UploadPanel({
         </p>
       )}
       {rows.length > 0 && (
-        <ul className="m-0 flex list-none flex-col p-0">
+        // Bounded, with its own scroll, so a full batch leaves search and the list in view.
+        <ul className="m-0 flex max-h-[min(25dvh,10rem)] list-none flex-col overflow-y-auto overscroll-contain p-0">
           {rows.map((item) => (
             <li
               key={item.clientId}
@@ -54,10 +55,14 @@ export function UploadPanel({
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
                 {item.status === 'processing' && item.documentId && (
-                  <Button onClick={() => onOpenDocument(item.documentId!)}>Open</Button>
+                  <Button aria-label={`Open ${item.label}`} onClick={() => onOpenDocument(item.documentId!)}>
+                    Open
+                  </Button>
                 )}
                 {item.status === 'failed' && item.mime !== null && (
-                  <Button onClick={() => onRetry(item.clientId)}>Retry</Button>
+                  <Button aria-label={`Retry ${item.label}`} onClick={() => onRetry(item.clientId)}>
+                    Retry
+                  </Button>
                 )}
               </div>
             </li>

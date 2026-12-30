@@ -1,4 +1,4 @@
-import { useCallback, useId, useRef, useState } from 'react'
+import { type ReactNode, type Ref, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Dialog, openDialog } from '../../Dialog'
 import { Time } from '../../Time'
 import { Button, buttonStyle, Checkbox, type ChoiceOption, Facts, Input, NameField, Note, Segmented, Select } from '../../ui'
@@ -24,7 +24,7 @@ import {
 } from '../documentsTypes'
 import { DocumentPreview } from './DocumentPreview'
 import { DocumentTextViewer } from './DocumentTextViewer'
-import { type DocumentDraftStore, useDocumentDraft } from './useDocumentDraft'
+import { type ActionProblem, type DocumentDraftStore, useDocumentDraft } from './useDocumentDraft'
 
 const CATEGORY_OPTIONS: ChoiceOption[] = DOCUMENT_CATEGORIES.map((category) => ({
   value: category,
@@ -39,6 +39,49 @@ const CONFIRM_FIELD_LABELS: Record<ConfirmableField, string> = {
 }
 
 type DetailsSection = 'edit' | 'text' | 'info'
+
+// Where an action's problem shows: by the control that triggered it, or under the header when that control is hidden.
+type ProblemSlot = 'top' | 'failed' | 'edit' | 'details'
+
+function problemSlot(
+  problem: ActionProblem,
+  { detailsOpen, section, failedShown }: { detailsOpen: boolean; section: DetailsSection; failedShown: boolean },
+): ProblemSlot {
+  if (problem.action === 'reprocess' && failedShown) return 'failed'
+  if (problem.action === 'restore' || !detailsOpen) return 'top'
+  if (problem.action === 'confirm' && section === 'edit') return 'edit'
+  return 'details'
+}
+
+const RETRY_NAMES: Record<ActionProblem['action'], string> = {
+  reprocess: 'reprocess',
+  trash: 'move to trash',
+  restore: 'restore',
+  confirm: 'confirm',
+}
+
+// A local failure line with an optional Retry, shown by the control it belongs to.
+function Problem({
+  message,
+  retry,
+  focusRef,
+}: {
+  message: string
+  retry?: ReactNode
+  focusRef?: Ref<HTMLDivElement>
+}) {
+  return (
+    <div
+      ref={focusRef}
+      tabIndex={focusRef ? -1 : undefined}
+      className="flex flex-wrap items-center gap-x-3 gap-y-1.5 focus-visible:focus-indicator"
+      role="alert"
+    >
+      <p className="m-0 min-w-0 font-mono text-xs text-danger wrap-anywhere">{message}</p>
+      {retry}
+    </div>
+  )
+}
 
 const linkButton = `${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`
 
@@ -76,6 +119,8 @@ export function DocumentDetailPane({
   const detailsId = useId()
   const formRef = useRef<HTMLFormElement>(null)
   const conflictRef = useRef<HTMLDivElement>(null)
+  const formErrorRef = useRef<HTMLParagraphElement>(null)
+  const problemRef = useRef<HTMLDivElement>(null)
   const [purgeOpen, setPurgeOpen] = useState(false)
   const [purgeInput, setPurgeInput] = useState('')
   // A pinned draft from an earlier visit opens Details, so its edits stay in view.
@@ -83,9 +128,20 @@ export function DocumentDetailPane({
   const [section, setSection] = useState<DetailsSection>('edit')
   const [previewVisible, setPreviewVisible] = useState(true)
 
-  const focusConflict = useCallback(() => {
-    conflictRef.current?.focus()
+  // A draft conflict opens Details on Edit and moves focus to it (or to the form error when the reload failed).
+  const [conflictFocusPending, setConflictFocusPending] = useState(false)
+  const revealConflict = useCallback(() => {
+    setDetailsOpen(true)
+    setSection('edit')
+    setConflictFocusPending(true)
   }, [])
+  useEffect(() => {
+    if (!conflictFocusPending) return
+    const target = conflictRef.current ?? formErrorRef.current
+    if (!target) return
+    target.focus()
+    setConflictFocusPending(false)
+  })
 
   const controller = useDocumentDraft({
     docId,
@@ -95,8 +151,16 @@ export function DocumentDetailPane({
     onRestored,
     onPurged,
     onVaultNotReady,
-    onConflictFocus: focusConflict,
+    onConflict: revealConflict,
   })
+
+  // An action problem whose control went away (a busy or replaced button) takes focus, so it is not lost to the page.
+  const { actionProblem } = controller
+  useEffect(() => {
+    if (actionProblem && (document.activeElement === null || document.activeElement === document.body)) {
+      problemRef.current?.focus()
+    }
+  }, [actionProblem])
 
   if (controller.isLoading && !controller.detail) {
     return (
@@ -142,11 +206,41 @@ export function DocumentDetailPane({
     setSection(next)
     setDetailsOpen(true)
   }
-  const actionError = controller.actionError && (
-    <p className="m-0 font-mono text-xs text-danger" role="alert">
-      {controller.actionError}
-    </p>
-  )
+  const failedShown = !trashed && detail.state === 'failed'
+  const slot = actionProblem ? problemSlot(actionProblem, { detailsOpen, section, failedShown }) : null
+  const problemAt = (at: ProblemSlot) =>
+    actionProblem && slot === at ? (
+      <Problem
+        focusRef={problemRef}
+        message={actionProblem.message}
+        retry={
+          actionProblem.retry && (
+            <Button
+              aria-label={`Retry ${RETRY_NAMES[actionProblem.action]}`}
+              busy={actionProblem.retry === 'read' ? controller.readFetching : actionBusy === actionProblem.action}
+              disabled={saving || (actionBusy !== null && actionBusy !== actionProblem.action)}
+              onClick={controller.retryProblem}
+            >
+              Retry
+            </Button>
+          )
+        }
+      />
+    ) : null
+  // A failed read of a document already on screen: its own Retry repeats only the read.
+  const readError =
+    controller.isError && actionProblem?.retry !== 'read' ? (
+      <Problem
+        message={
+          controller.error instanceof DocumentsApiError ? controller.error.message : 'Could not refresh this document.'
+        }
+        retry={
+          <Button aria-label="Retry loading document" busy={controller.readFetching} onClick={() => void controller.refetch()}>
+            Retry
+          </Button>
+        }
+      />
+    ) : null
   const reprocessButton = (
     <Button
       busy={actionBusy === 'reprocess'}
@@ -181,14 +275,16 @@ export function DocumentDetailPane({
         </div>
       </header>
 
-      {!detailsOpen && actionError && <div className="mt-3">{actionError}</div>}
+      {readError && <div className="mt-3">{readError}</div>}
+      {slot === 'top' && <div className="mt-3">{problemAt('top')}</div>}
 
-      {!trashed && detail.state === 'failed' && (
-        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5" role="alert">
-          <p className="m-0 min-w-0 font-mono text-xs text-danger wrap-anywhere">
-            {errorMessageForCode(detail.last_error_code, 'Text could not be read from this document.')}
-          </p>
-          {reprocessButton}
+      {failedShown && (
+        <div className="mt-3 flex flex-col gap-1.5">
+          <Problem
+            message={errorMessageForCode(detail.last_error_code, 'Text could not be read from this document.')}
+            retry={reprocessButton}
+          />
+          {problemAt('failed')}
         </div>
       )}
 
@@ -270,6 +366,7 @@ export function DocumentDetailPane({
                   )}
                 </div>
               )}
+              {problemAt('edit')}
 
               {conflict && (
                 <div ref={conflictRef} tabIndex={-1} className="focus-visible:focus-indicator">
@@ -449,7 +546,7 @@ export function DocumentDetailPane({
                 </fieldset>
 
                 {controller.formError && (
-                  <p className="m-0 font-mono text-xs text-danger" role="alert">
+                  <p ref={formErrorRef} tabIndex={-1} className="m-0 font-mono text-xs text-danger" role="alert">
                     {controller.formError}
                   </p>
                 )}
@@ -536,7 +633,7 @@ export function DocumentDetailPane({
               {previewVisible ? 'Hide preview' : 'Show preview'}
             </Button>
           </div>
-          {actionError}
+          {problemAt('details')}
         </section>
       )}
 

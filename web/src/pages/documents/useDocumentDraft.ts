@@ -47,6 +47,19 @@ export type DocumentDraftStore = {
 
 type LocalDraftEntry = StoredDocumentDraft & { docId: string }
 
+export type DocumentAction = 'reprocess' | 'trash' | 'restore' | 'confirm'
+
+// A failed action, shown by the control that triggered it. `retry` names what its Retry repeats: the action on the
+// current version (after a version conflict reloaded it), or only the read when that reload failed.
+export type ActionProblem = { action: DocumentAction; message: string; retry: 'action' | 'read' | null }
+
+// Whether a lifecycle action still applies to this version of the document.
+function actionApplies(action: DocumentAction, detail: DocumentDetail): boolean {
+  if (action === 'restore') return detail.deleted_at !== null
+  if (action === 'reprocess') return detail.deleted_at === null && detail.state !== 'processing'
+  return detail.deleted_at === null
+}
+
 /**
  * In-memory per-document draft store scoped to the documents view lifecycle.
  * Preserves unsaved edits and conflict states across selection, filter, and back navigation
@@ -77,7 +90,7 @@ export function useDocumentDraft({
   onRestored,
   onPurged,
   onVaultNotReady,
-  onConflictFocus,
+  onConflict,
 }: {
   docId: string
   draftStore: DocumentDraftStore
@@ -86,7 +99,8 @@ export function useDocumentDraft({
   onRestored: (summary: DocumentSummary) => void
   onPurged: (receipt: PurgeReceipt) => void
   onVaultNotReady: (error: DocumentsApiError) => void
-  onConflictFocus?: () => void
+  // A draft conflict (or its failed reload) needs Edit in view.
+  onConflict?: () => void
 }) {
   const queryClient = useQueryClient()
   const mountedRef = useRef(true)
@@ -116,8 +130,8 @@ export function useDocumentDraft({
   })
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
-  const [actionBusy, setActionBusy] = useState<'reprocess' | 'trash' | 'restore' | 'confirm' | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
+  const [actionBusy, setActionBusy] = useState<DocumentAction | null>(null)
+  const [actionProblem, setActionProblem] = useState<ActionProblem | null>(null)
   const [purgeBusy, setPurgeBusy] = useState(false)
   const [purgeError, setPurgeError] = useState<string | null>(null)
 
@@ -154,7 +168,7 @@ export function useDocumentDraft({
     const stored = draftStore.get(docId)
     setDraftEntry(stored ? { docId, ...stored } : null)
     setFormError(null)
-    setActionError(null)
+    setActionProblem(null)
     setPurgeError(null)
     setSaving(false)
     setActionBusy(null)
@@ -243,7 +257,7 @@ export function useDocumentDraft({
         if (mountedRef.current && activeDocIdRef.current === requestDocId) {
           setDraftEntry({ docId: requestDocId, ...stored })
           setFormError(null)
-          queueMicrotask(() => onConflictFocus?.())
+          queueMicrotask(() => onConflict?.())
         }
         onChanged()
         return latest
@@ -251,11 +265,12 @@ export function useDocumentDraft({
         if (isNotReadyError(error)) onVaultNotReady(error)
         if (mountedRef.current && activeDocIdRef.current === requestDocId) {
           setFormError('This document changed on the server and could not be reloaded. Retry shortly.')
+          queueMicrotask(() => onConflict?.())
         }
         return null
       }
     },
-    [docId, draftStore, onChanged, onConflictFocus, onVaultNotReady, queryClient],
+    [docId, draftStore, onChanged, onConflict, onVaultNotReady, queryClient],
   )
 
   const saveDraft = useCallback(
@@ -288,7 +303,7 @@ export function useDocumentDraft({
       holdFocusForWrite(options?.formElement ?? null)
       setSaving(true)
       setFormError(null)
-      setActionError(null)
+      setActionProblem(null)
       try {
         const updated = await patchDocument(targetDetail.id, targetDetail.version, built.patch)
         queryClient.setQueryData(['documents', 'detail', requestDocId], updated)
@@ -329,7 +344,7 @@ export function useDocumentDraft({
       const hadUnsavedEdits = hasDraftEdits(activeEntry.baseDetail, currentDraft)
 
       setActionBusy('confirm')
-      setActionError(null)
+      setActionProblem(null)
       setFormError(null)
       const confirmations: Partial<Record<ConfirmableField, boolean>> = {}
       for (const field of fields) confirmations[field] = true
@@ -373,7 +388,11 @@ export function useDocumentDraft({
           return
         }
         if (mountedRef.current && activeDocIdRef.current === requestDocId) {
-          setActionError(error instanceof DocumentsApiError ? error.message : 'Could not confirm field.')
+          setActionProblem({
+            action: 'confirm',
+            message: error instanceof DocumentsApiError ? error.message : 'Could not confirm field.',
+            retry: null,
+          })
         }
       } finally {
         if (mountedRef.current && activeDocIdRef.current === requestDocId) {
@@ -384,80 +403,106 @@ export function useDocumentDraft({
     [actionBusy, activeEntry, detail, docId, draftStore, onChanged, onVaultNotReady, queryClient, reloadAfterConflict, saving],
   )
 
-  const reprocess = useCallback(async () => {
-    if (!detail || !activeEntry || detail.deleted_at || detail.state === 'processing' || actionBusy || saving) return
-    const requestDocId = docId
-    setActionBusy('reprocess')
-    setActionError(null)
-    try {
-      await reprocessDocument(detail.id, detail.version)
-      await detailQuery.refetch()
-      onChanged()
-    } catch (error) {
-      if (isNotReadyError(error)) onVaultNotReady(error)
-      if (isVersionConflictError(error)) {
-        await reloadAfterConflict(detail, activeEntry.draft, activeEntry.baseDetail)
+  // A lifecycle write met a newer version: reload the document (never resend the write) and say so by its control.
+  // The Retry then repeats the action on the reloaded version, or only the read when the reload failed.
+  const reloadForAction = useCallback(
+    async (action: DocumentAction) => {
+      const requestDocId = docId
+      const result = await detailQuery.refetch()
+      if (!mountedRef.current || activeDocIdRef.current !== requestDocId) return
+      const latest = result.data
+      if (result.isError || !latest) {
+        setActionProblem({ action, message: 'Changed on the server and could not be reloaded.', retry: 'read' })
         return
       }
-      if (mountedRef.current && activeDocIdRef.current === requestDocId) {
-        setActionError(error instanceof DocumentsApiError ? error.message : 'Could not queue reprocessing.')
+      const applies = actionApplies(action, latest)
+      setActionProblem({
+        action,
+        message: `Changed to v${latest.version} on the server.${applies ? ' Retry on this version.' : ''}`,
+        retry: applies ? 'action' : null,
+      })
+      onChanged()
+    },
+    [detailQuery, docId, onChanged],
+  )
+
+  // Runs one lifecycle write with shared busy, conflict, and error handling.
+  const runAction = useCallback(
+    async (action: Exclude<DocumentAction, 'confirm'>, write: () => Promise<void>, fallback: string) => {
+      const requestDocId = docId
+      setActionBusy(action)
+      setActionProblem(null)
+      try {
+        await write()
+      } catch (error) {
+        if (isNotReadyError(error)) onVaultNotReady(error)
+        if (isVersionConflictError(error)) {
+          await reloadForAction(action)
+          return
+        }
+        if (mountedRef.current && activeDocIdRef.current === requestDocId) {
+          setActionProblem({ action, message: error instanceof DocumentsApiError ? error.message : fallback, retry: null })
+        }
+      } finally {
+        if (mountedRef.current && activeDocIdRef.current === requestDocId) {
+          setActionBusy(null)
+        }
       }
-    } finally {
-      if (mountedRef.current && activeDocIdRef.current === requestDocId) {
-        setActionBusy(null)
-      }
-    }
-  }, [actionBusy, activeEntry, detail, detailQuery, docId, onChanged, onVaultNotReady, reloadAfterConflict, saving])
+    },
+    [docId, onVaultNotReady, reloadForAction],
+  )
+
+  const idle = Boolean(detail && activeEntry) && !actionBusy && !saving
+
+  const reprocess = useCallback(async () => {
+    if (!idle || !detail || !actionApplies('reprocess', detail)) return
+    await runAction(
+      'reprocess',
+      async () => {
+        await reprocessDocument(detail.id, detail.version)
+        // The write succeeded; a failed follow-up read shows as the document's read error, never as a resend.
+        await detailQuery.refetch()
+        onChanged()
+      },
+      'Could not queue reprocessing.',
+    )
+  }, [detail, detailQuery, idle, onChanged, runAction])
 
   const trash = useCallback(async () => {
-    if (!detail || !activeEntry || detail.deleted_at || actionBusy || saving) return
-    const requestDocId = docId
-    setActionBusy('trash')
-    setActionError(null)
-    try {
-      const summary = await trashDocument(detail.id, detail.version)
-      draftStore.clear(requestDocId)
-      onTrashed(summary)
-    } catch (error) {
-      if (isNotReadyError(error)) onVaultNotReady(error)
-      if (isVersionConflictError(error)) {
-        await reloadAfterConflict(detail, activeEntry.draft, activeEntry.baseDetail)
-        return
-      }
-      if (mountedRef.current && activeDocIdRef.current === requestDocId) {
-        setActionError(error instanceof DocumentsApiError ? error.message : 'Could not move document to trash.')
-      }
-    } finally {
-      if (mountedRef.current && activeDocIdRef.current === requestDocId) {
-        setActionBusy(null)
-      }
-    }
-  }, [actionBusy, activeEntry, detail, docId, draftStore, onTrashed, onVaultNotReady, reloadAfterConflict, saving])
+    if (!idle || !detail || !actionApplies('trash', detail)) return
+    await runAction(
+      'trash',
+      async () => {
+        const summary = await trashDocument(detail.id, detail.version)
+        draftStore.clear(detail.id)
+        onTrashed(summary)
+      },
+      'Could not move document to trash.',
+    )
+  }, [detail, draftStore, idle, onTrashed, runAction])
 
   const restore = useCallback(async () => {
-    if (!detail || !activeEntry || !detail.deleted_at || actionBusy || saving) return
-    const requestDocId = docId
-    setActionBusy('restore')
-    setActionError(null)
-    try {
-      const summary = await restoreDocument(detail.id, detail.version)
-      draftStore.clear(requestDocId)
-      onRestored(summary)
-    } catch (error) {
-      if (isNotReadyError(error)) onVaultNotReady(error)
-      if (isVersionConflictError(error)) {
-        await reloadAfterConflict(detail, activeEntry.draft, activeEntry.baseDetail)
-        return
-      }
-      if (mountedRef.current && activeDocIdRef.current === requestDocId) {
-        setActionError(error instanceof DocumentsApiError ? error.message : 'Could not restore document.')
-      }
-    } finally {
-      if (mountedRef.current && activeDocIdRef.current === requestDocId) {
-        setActionBusy(null)
-      }
+    if (!idle || !detail || !actionApplies('restore', detail)) return
+    await runAction(
+      'restore',
+      async () => {
+        const summary = await restoreDocument(detail.id, detail.version)
+        draftStore.clear(detail.id)
+        onRestored(summary)
+      },
+      'Could not restore document.',
+    )
+  }, [detail, draftStore, idle, onRestored, runAction])
+
+  // The problem's Retry: the read alone, or the same action on the current version. Never automatic.
+  const retryProblem = useCallback(() => {
+    if (actionProblem?.retry === 'read') void reloadForAction(actionProblem.action)
+    else if (actionProblem?.retry === 'action') {
+      if (actionProblem.action === 'reprocess') void reprocess()
+      else if (actionProblem.action === 'trash') void trash()
+      else if (actionProblem.action === 'restore') void restore()
     }
-  }, [actionBusy, activeEntry, detail, docId, draftStore, onRestored, onVaultNotReady, reloadAfterConflict, saving])
+  }, [actionProblem, reloadForAction, reprocess, restore, trash])
 
   const purge = useCallback(
     async (confirmationInput: string, complete: (afterClose?: () => void) => void) => {
@@ -476,27 +521,22 @@ export function useDocumentDraft({
         complete(() => onPurged(receipt))
       } catch (error) {
         if (isNotReadyError(error)) onVaultNotReady(error)
+        let message = error instanceof DocumentsApiError ? error.message : 'Could not permanently delete document.'
         if (isVersionConflictError(error)) {
-          const latest = await reloadAfterConflict(detail, activeEntry.draft, activeEntry.baseDetail)
-          if (mountedRef.current && activeDocIdRef.current === requestDocId) {
-            setPurgeError(
-              latest
-                ? `Document changed to v${latest.version}. Review the current state before deleting permanently.`
-                : 'Document changed on the server. Reload before deleting permanently.',
-            )
-          }
-          return
+          const latest = await detailQuery.refetch()
+          message =
+            !latest.isError && latest.data
+              ? `Document changed to v${latest.data.version}. Review the current state before deleting permanently.`
+              : 'Document changed on the server. Reload before deleting permanently.'
         }
-        if (mountedRef.current && activeDocIdRef.current === requestDocId) {
-          setPurgeError(error instanceof DocumentsApiError ? error.message : 'Could not permanently delete document.')
-        }
+        if (mountedRef.current && activeDocIdRef.current === requestDocId) setPurgeError(message)
       } finally {
         if (mountedRef.current && activeDocIdRef.current === requestDocId) {
           setPurgeBusy(false)
         }
       }
     },
-    [activeEntry, detail, docId, draftStore, onPurged, onVaultNotReady, purgeBusy, reloadAfterConflict],
+    [activeEntry, detail, detailQuery, docId, draftStore, onPurged, onVaultNotReady, purgeBusy],
   )
 
   const baseDetail = activeEntry?.baseDetail ?? null
@@ -517,7 +557,9 @@ export function useDocumentDraft({
     saving,
     formError,
     actionBusy,
-    actionError,
+    actionProblem,
+    retryProblem,
+    readFetching: detailQuery.isFetching,
     purgeBusy,
     purgeError,
     setPurgeError,
