@@ -10,7 +10,6 @@ from typing import Annotated, Literal
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from nm_core.manifest import load_manifest
-from nm_core.redaction import redact_secrets
 from nm_core.scheduler import scheduled
 from nm_core.web import install_guard
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -33,6 +32,7 @@ async def lifespan(app: FastAPI):
     await to_thread(store.initialize)
     await to_thread(runner.initialize_feeds)
     stop_feeds = runner.start_feeds()
+    stop_google = runner.start_google()
     refresh = asyncio.create_task(ingress.run())
     # A failed bind (None) is logged and leaves the API and the polls running.
     server = await ingress.serve()
@@ -46,6 +46,7 @@ async def lifespan(app: FastAPI):
             server.close_clients()
             await server.wait_closed()
         await to_thread(stop_feeds)
+        await to_thread(stop_google)
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None)
@@ -187,6 +188,7 @@ class IngestEvent(BaseModel):
         Annotated[str, StringConstraints(max_length=2048, pattern=r"^https?://\S+$")]
         | None
     ) = None
+    scope: Text | None = None
     occurred_at: Annotated[str, StringConstraints(min_length=1, max_length=40)]
     external_id: Text
     extra: dict[Annotated[str, StringConstraints(min_length=1, max_length=64)], Scalar]
@@ -206,18 +208,12 @@ def ingest(body: IngestEvent, response: Response):
     extra = json.dumps(body.extra, separators=(",", ":"), allow_nan=False)
     if len(extra.encode()) > MAX_EXTRA_BYTES:
         raise HTTPException(422, f"extra is over {MAX_EXTRA_BYTES} bytes")
-    # The serialized form keeps each key next to its value, as in "api_key":"...".
-    texts = [body.title, body.url or "", body.external_id, extra]
-    texts += [*body.extra]
-    texts += [value for value in body.extra.values() if isinstance(value, str)]
-    if any(redact_secrets(text) != text for text in texts):
-        raise HTTPException(422, "event holds a secret-looking value")
     event = Event(
         body.source,
         body.kind,
         body.title,
         body.url,
-        None,
+        body.scope,
         None,
         occurred_at,
         body.external_id,

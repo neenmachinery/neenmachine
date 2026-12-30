@@ -111,8 +111,7 @@ def linear_api(monkeypatch, tmp_path):
         account_id="org-example",
         identity={"user": "Sam", "user_id": "u1", "admin": True, "workspace": "Ex"},
         scopes=[],
-        kind=linear.KIND,
-        value=KEY_CANARY,
+        secrets_by_kind={linear.KIND: KEY_CANARY},
     )
 
     def start(admin=True):
@@ -135,7 +134,7 @@ def test_reconcile_makes_public_and_private_team_hooks_and_leaves_foreign_ones(
     assert stand_in.writes == [
         ("AccountsHookDelete", {"id": "h-gone"}),
         ("AccountsHookCreate", {"input": {"allPublicTeams": True} | made}),
-        ("AccountsHookUpdate", {"id": "h-ops", "input": wanted}),
+        ("AccountsHookUpdate", {"id": "h-ops", "input": {"url": URL} | wanted}),
         ("AccountsHookCreate", {"input": {"teamId": "t-sec"} | made}),
     ]
     assert stand_in.hooks["h-foreign"]["url"] != URL
@@ -155,6 +154,19 @@ def test_reconcile_makes_public_and_private_team_hooks_and_leaves_foreign_ones(
     linear_hooks.reconcile(key, connection)
     assert stand_in.writes == [], "a reconcile with nothing to fix writes nothing"
 
+    # A new public origin: our hooks are found by their stored ids and moved, never
+    # made a second time.
+    monkeypatch.setenv("NM_PAGES_ORIGIN", "https://moved.example.ts.net:10000")
+    moved = "https://moved.example.ts.net:8443/webhooks/linear"
+    linear_hooks.reconcile(key, connection)
+    assert [op for op, _ in stand_in.writes] == ["AccountsHookUpdate"] * 3
+    assert sorted(h["url"] for h in stand_in.hooks.values()) == [
+        "https://ci.example.com/linear",
+        moved,
+        moved,
+        moved,
+    ]
+
     listed = json.dumps(store.list_connections())
     assert secret not in listed and KEY_CANARY not in listed
     assert secret not in caplog.text and KEY_CANARY not in caplog.text
@@ -168,7 +180,7 @@ def test_reconcile_makes_public_and_private_team_hooks_and_leaves_foreign_ones(
         == 204
     )
     assert list(stand_in.hooks) == ["h-foreign"]
-    assert store.connected("linear") == []
+    assert store.connections_of("linear") == []
 
 
 def test_a_non_admin_key_keeps_polling_and_shows_needs_admin(linear_api):

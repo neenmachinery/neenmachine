@@ -15,7 +15,7 @@ _REPO = "example-org/example-repo"
 def requests(tmp_path, monkeypatch):
     """Record PR title requests against an empty data dir and no .env."""
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv("NM_HOME", raising=False)
+    monkeypatch.delenv("NM_HOME")
     monkeypatch.setattr(gh.GitHub, "active_repos", lambda self, **_: [_REPO])
     store.initialize()
     sent, titles = [], {}
@@ -376,7 +376,7 @@ def _completed_run(run_id, attempt, updated_at, **fields):
 
 def test_ci_completed_rows_per_run_attempt_on_every_branch(tmp_path, monkeypatch):
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv("NM_HOME", raising=False)
+    monkeypatch.delenv("NM_HOME")
     monkeypatch.setattr(gh.GitHub, "active_repos", lambda self, **_: [_REPO])
     monkeypatch.setattr(
         gh.GitHub, "repo_events", lambda self, repo, cursor: ([], cursor)
@@ -513,3 +513,33 @@ def test_github_poll_without_a_broker_token_runs_no_gh(
         runner.poll_github()
     [source] = [s for s in store.list_sources()["sources"] if s["name"] == "github"]
     assert source["status"] == status
+
+
+def test_a_repo_under_a_failing_hook_is_polled_and_names_ignore_case(
+    requests, monkeypatch
+):
+    """Accounts lists a repo in `poll` while the hook that covers it fails: the
+    backstop reads it. A hook covers a repo whatever the case of its name."""
+    org = _REPO.split("/")[0]
+    active: list[str] = []
+    read: list[str] = []
+    monkeypatch.setattr(gh.GitHub, "active_repos", lambda self, **_: active)
+    monkeypatch.setattr(
+        gh.GitHub,
+        "repo_events",
+        lambda self, repo, cursor: (read.append(repo), ([], cursor))[1],
+    )
+    monkeypatch.setattr(gh.GitHub, "workflow_runs", lambda self, *a, **k: [])
+    monkeypatch.setattr(gh.GitHub, "completed_runs", lambda self, *a, **k: [])
+    cursor = json.dumps({"repos": {}, "ci": {}})
+
+    failing = github._Hooks(orgs=frozenset({org}), poll=(_REPO,))
+    monkeypatch.setattr(github, "_hooks", lambda: failing)
+    github.poll(cursor)
+    assert read == [_REPO]
+
+    read.clear()
+    active.append(_REPO.upper())
+    monkeypatch.setattr(github, "_hooks", lambda: github._Hooks(orgs=frozenset({org})))
+    github.poll(cursor)
+    assert read == []

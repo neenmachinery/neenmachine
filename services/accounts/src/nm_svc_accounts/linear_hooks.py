@@ -6,7 +6,7 @@ including later ones) and one hook per other team the key sees (private or
 restricted). Every hook points
 at the public `/webhooks/linear` URL and is signed with the connection's one webhook
 secret (made and sealed by accounts). A hook is ours exactly when its URL is that
-URL; no other hook is read for change, changed, or deleted. A disabled hook (Linear
+URL or its id is one we stored; no other hook is changed or deleted. A disabled hook (Linear
 disables one after failed deliveries), other resource types, or a secret set before
 a rotation is updated; ours twice on one target keeps one; ours on a target no
 longer wanted (a private team made public or deleted) is deleted.
@@ -135,11 +135,14 @@ def reconcile(key: bytes, connection: store.Connection) -> dict:
     secret = store.webhook_secret(key, connection)
     fingerprint = store.fingerprint(secret)
     old = {row["target"]: row for row in store.hooks(connection.id)}
+    stored = {str(row["hook_id"]) for row in old.values()}
     wanted = [PUBLIC, *(f"team:{team_id}" for team_id in sorted(private))]
     ours: dict[str, list[dict]] = {}
     errors = 0
     for hook in hooks:
-        if hook.get("url") != url or not isinstance(hook.get("id"), str):
+        if not isinstance(hook.get("id"), str) or (
+            hook["id"] not in stored and hook.get("url") != url
+        ):
             continue  # not ours: never touched
         target = _target(hook)
         if target in wanted:
@@ -154,14 +157,28 @@ def reconcile(key: bytes, connection: store.Connection) -> dict:
     for target in wanted:
         found = ours.get(target, [])
         try:
-            for extra in found[1:]:  # ours twice (a lost create reply): keep one
+            previous = old.get(target)
+            # The stored one first, so a duplicate (a lost create reply) goes.
+            found.sort(
+                key=lambda hook: (
+                    previous is None or hook["id"] != str(previous["hook_id"])
+                )
+            )
+            for extra in found[1:]:
                 _delete(api, extra["id"])
             if found:
                 hook_id = found[0]["id"]
-                stored = old.get(target)
-                stale = stored is None or stored["secret_fingerprint"] != fingerprint
-                if stale or str(stored["hook_id"]) != hook_id or _drifted(found[0]):
+                stale = (
+                    previous is None or previous["secret_fingerprint"] != fingerprint
+                )
+                if (
+                    stale
+                    or str(previous["hook_id"]) != hook_id
+                    or found[0].get("url") != url
+                    or _drifted(found[0])
+                ):
                     update = {
+                        "url": url,
                         "enabled": True,
                         "resourceTypes": list(RESOURCE_TYPES),
                         "secret": secret,
@@ -224,7 +241,8 @@ def reconcile(key: bytes, connection: store.Connection) -> dict:
 
 
 def remove(key: bytes, connection: store.Connection) -> None:
-    """Delete every hook this connection made (on disconnect); best effort."""
+    """Delete every hook this connection made (on disconnect); best effort. Run
+    under `run_lock`, so no reconcile makes a hook while this deletes them."""
     rows = store.hooks(connection.id)
     if not rows:
         return
@@ -239,15 +257,15 @@ def remove(key: bytes, connection: store.Connection) -> None:
         _LOG.warning("linear hooks: %d could not be deleted on disconnect", failed)
 
 
-_run_lock = threading.Lock()
+run_lock = threading.Lock()
 
 
 def reconcile_all(key: bytes | None) -> None:
     """Every connected Linear connection, one reconcile at a time."""
     if key is None:
         return
-    with _run_lock:
-        for connection in store.connected("linear"):
+    with run_lock:
+        for connection in store.connections_of("linear"):
             try:
                 reconcile(key, connection)
             except Exception as exc:  # noqa: BLE001 - one connection never stops the rest

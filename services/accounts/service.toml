@@ -16,3 +16,8 @@ target = "nm_svc_accounts.app:reconcile_github"
 name = "linear-hooks"
 cron = "7,22,37,52 * * * *"
 target = "nm_svc_accounts.app:reconcile_linear"
+
+[[schedule]]
+name = "google-reconcile"
+cron = "*/15 * * * *"
+target = "nm_svc_accounts.google:reconcile_all"

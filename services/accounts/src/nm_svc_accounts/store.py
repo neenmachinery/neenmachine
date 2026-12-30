@@ -150,10 +150,11 @@ def save_connection(
     account_id: str,
     identity: dict,
     scopes: list[str],
-    kind: str,
-    value: str,
+    secrets_by_kind: dict[str, str],
+    expires_at: str | None = None,
 ) -> dict:
-    """Insert or replace the connection for (provider, account id) and seal its secret."""
+    """Insert or replace the connection for (provider, account id) and seal its
+    secrets (kind -> value); `expires_at` is the access credential's expiry."""
     stamp = now()
     with closing(connect(SERVICE)) as db, transaction(db, write=True):
         row = db.execute(
@@ -165,10 +166,11 @@ def save_connection(
             """
             INSERT INTO connections (id, provider, account, account_id, identity, scopes,
                 status, expires_at, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'connected', NULL, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, 'connected', ?, ?, ?)
             ON CONFLICT (id) DO UPDATE SET account = excluded.account,
                 identity = excluded.identity, scopes = excluded.scopes,
-                status = 'connected', expires_at = NULL, updated_at = excluded.updated_at
+                status = 'connected', expires_at = excluded.expires_at,
+                updated_at = excluded.updated_at
             """,
             (
                 connection_id,
@@ -177,11 +179,13 @@ def save_connection(
                 account_id,
                 json.dumps(identity),
                 json.dumps(scopes),
+                expires_at,
                 stamp,
                 stamp,
             ),
         )
-        _put_secret(db, key, provider, connection_id, kind, value, stamp)
+        for kind, value in secrets_by_kind.items():
+            _put_secret(db, key, provider, connection_id, kind, value, stamp)
         return _metadata(
             db.execute(
                 "SELECT * FROM connections WHERE id = ?", (connection_id,)
@@ -301,17 +305,41 @@ def webhook_secrets(key: bytes, provider: str) -> list[dict]:
     return [entry for entry in found.values() if "current" in entry]
 
 
-def get_connection(connection_id: str) -> Connection:
+def update_secrets(
+    key: bytes,
+    connection: Connection,
+    secrets_by_kind: dict[str, str],
+    expires_at: str | None,
+) -> None:
+    """Replace some sealed secrets of a connection and its expiry (a token refresh)."""
+    stamp = now()
+    with closing(connect(SERVICE)) as db, transaction(db, write=True):
+        for kind, value in secrets_by_kind.items():
+            _put_secret(db, key, connection.provider, connection.id, kind, value, stamp)
+        db.execute(
+            "UPDATE connections SET expires_at = ?, updated_at = ? WHERE id = ?",
+            (expires_at, stamp, connection.id),
+        )
+
+
+def set_status(connection_id: str, status: str) -> None:
+    with closing(connect(SERVICE)) as db, transaction(db, write=True):
+        db.execute(
+            "UPDATE connections SET status = ?, updated_at = ? WHERE id = ?",
+            (status, now(), connection_id),
+        )
+
+
+def get_connection(connection_id: str) -> Connection | None:
     with closing(connect(SERVICE)) as db:
         row = db.execute(
             "SELECT * FROM connections WHERE id = ?", (connection_id,)
         ).fetchone()
-    if row is None:
-        raise NotConnected
-    return _connection(row)
+    return None if row is None else _connection(row)
 
 
-def connected(provider: str) -> list[Connection]:
+def connections_of(provider: str) -> list[Connection]:
+    """Every connected connection of a provider."""
     with closing(connect(SERVICE)) as db:
         rows = db.execute(
             "SELECT * FROM connections WHERE provider = ? AND status = 'connected'"
@@ -384,6 +412,16 @@ def _webhooks(connection_id: str, summary: str | None, hook_rows: list) -> dict 
     }
 
 
+def _connection(row: sqlite3.Row) -> Connection:
+    return Connection(
+        row["id"],
+        row["provider"],
+        row["account"],
+        tuple(json.loads(row["scopes"])),
+        row["expires_at"],
+    )
+
+
 def list_connections() -> list[dict]:
     with closing(connect(SERVICE)) as db:
         rows = db.execute(
@@ -436,16 +474,6 @@ def select_connection(provider: str, account: str | None) -> Connection:
     if len(rows) > 1:
         raise Ambiguous
     return _connection(rows[0])
-
-
-def _connection(row: sqlite3.Row) -> Connection:
-    return Connection(
-        row["id"],
-        row["provider"],
-        row["account"],
-        tuple(json.loads(row["scopes"])),
-        row["expires_at"],
-    )
 
 
 def open_secret(key: bytes, connection: Connection, kind: str) -> str:

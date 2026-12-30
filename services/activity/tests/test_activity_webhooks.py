@@ -12,6 +12,7 @@ from nm_core.db import connect
 from nm_core.webhooks import owned_paths
 from nm_svc_activity import runner, store, webhooks
 from nm_svc_activity.app import app
+from nm_svc_activity.webhook_secrets import ProviderSecrets
 
 SECRET = b"SENTINEL-github-webhook-secret-current"
 PREVIOUS = b"SENTINEL-github-webhook-secret-previous"
@@ -122,8 +123,10 @@ def ingress(monkeypatch):
     store.initialize()
     woken = []
     monkeypatch.setattr(runner, "wake", woken.append)
-    route = webhooks.GitHubRoute(fetch=lambda: [SECRET, PREVIOUS])
-    route.refresh()
+    route = webhooks.GitHubRoute(
+        ProviderSecrets("github", fetch=lambda: [SECRET, PREVIOUS])
+    )
+    route.secrets.refresh()
     served = webhooks.Ingress(route)
 
     def run(*requests):
@@ -218,3 +221,15 @@ def test_a_finished_ci_run_is_stored_with_the_poll_id_and_wakes_the_ci_poll(ingr
     assert [s for s, _ in run(raw(body, signed(body, event="workflow_run")))] == [200]
     assert stored()[0] == [f"ci:{REPO}:11:2"]
     assert woken == ["github"]
+
+
+def test_a_token_in_a_delivered_title_is_stored_redacted(ingress):
+    run, _, _ = ingress
+    canary = "ghp_" + "Canary9" * 6
+    body = pull_closed().replace(b"Add folders", f"Add folders {canary}".encode())
+    assert [s for s, _ in run(raw(body, signed(body)))] == [200]
+    with closing(connect("activity")) as db:
+        rows = db.execute("SELECT title, url, extra FROM events").fetchall()
+    assert len(rows) == 1
+    assert canary not in json.dumps([list(row) for row in rows])
+    assert "[redacted]" in rows[0][0]

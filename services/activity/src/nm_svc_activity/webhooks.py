@@ -2,7 +2,9 @@
 
 It serves the activity rows of `nm_core.webhooks.PUBLIC_WEBHOOKS`, so the Funnel
 mappings that `bin/nm expose` makes and doctor checks always have a target. Paths
-without a handler yet answer 401 to everything.
+without a handler yet answer 401 to everything; `/webhooks/google` checks Calendar
+channel notifications (`calendar.Channels`) and `/webhooks/linear` Linear
+deliveries (`linear_webhook`).
 
 `/webhooks/github` (NM-304 S10): `X-Hub-Signature-256` is HMAC-SHA256 over the raw
 body with the connection's webhook secret (current, or previous for 24 h after a
@@ -17,13 +19,10 @@ reason, and nothing is logged per request.
 """
 
 import asyncio
-import hashlib
-import hmac
 import json
 import logging
 import os
 import re
-import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -32,8 +31,9 @@ from nm_core.manifest import LOOPBACK
 from nm_core.webhook_listener import Headers, Listener, Route, unconfigured
 from nm_core.webhooks import ACTIVITY_LISTENER, owned_paths
 
-from . import github, linear_webhook, runner, store
+from . import calendar, github, linear_webhook, runner, store
 from .model import utc_timestamp
+from .webhook_secrets import ProviderSecrets
 
 GITHUB_PATH = "/webhooks/github"
 GITHUB_MAX_BODY = (
@@ -42,8 +42,6 @@ GITHUB_MAX_BODY = (
 GITHUB_HEADERS = frozenset(
     {"x-hub-signature-256", "x-github-event", "x-github-delivery"}
 )
-REFRESH_SECONDS = 60.0  # secrets are read again this often
-STALE_SECONDS = 10.0  # and at most this often after a signature that did not match
 _SIGNATURE = re.compile(r"sha256=[0-9a-f]{64}")
 _EVENT = re.compile(r"[a-z_]{1,64}")
 _DELIVERY = re.compile(r"[0-9A-Fa-f-]{1,64}")
@@ -56,19 +54,13 @@ class GitHubRoute:
 
     def __init__(
         self,
+        secrets: ProviderSecrets | None = None,
         *,
-        fetch: Callable[[], list[bytes]] = lambda: accounts.webhook_secrets(
-            _CLIENT, "github"
-        ),
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ):
-        self._fetch = fetch
+        self.secrets = secrets or ProviderSecrets("github")
         self._now = now
-        self._secrets: tuple[bytes, ...] | None = None  # None: never read
-        self._stale = asyncio.Event()
-        self._last_refresh = 0.0
         self._tasks: set[asyncio.Task] = set()
-        self.secret = "unavailable"
         self.last_verified_at: str | None = None
 
     def __repr__(self):
@@ -84,36 +76,10 @@ class GitHubRoute:
             single_headers=GITHUB_HEADERS,
         )
 
-    def refresh(self) -> None:
-        """Read the secrets from the broker; keep the last ones when it cannot answer."""
-        self._last_refresh = time.monotonic()
-        try:
-            found = tuple(self._fetch())
-        except accounts.AccountsError:
-            if self._secrets is None:
-                self.secret = "unavailable"
-            return
-        self._secrets = found
-        self.secret = "set" if found else "unset"
-
-    async def run(self) -> None:
-        """Refresh every REFRESH_SECONDS, and soon after a mismatch (a rotation)."""
-        while True:
-            await asyncio.to_thread(self.refresh)
-            self._stale.clear()
-            try:
-                await asyncio.wait_for(self._stale.wait(), REFRESH_SECONDS)
-            except TimeoutError:
-                continue
-            wait = self._last_refresh + STALE_SECONDS - time.monotonic()
-            if wait > 0:
-                await asyncio.sleep(wait)
-
     def _check_head(self, headers: Headers) -> bool | str:
-        if self._secrets is None:
-            return "secret_unset"  # 503: accounts not reachable yet
-        if not self._secrets:
-            return "unauthorized"
+        ready = self.secrets.head_outcome()
+        if ready is not True:
+            return ready
         return (
             bool(_SIGNATURE.fullmatch(headers.get("x-hub-signature-256", "")))
             and bool(_EVENT.fullmatch(headers.get("x-github-event", "")))
@@ -122,13 +88,7 @@ class GitHubRoute:
 
     def _verify(self, headers: Headers, body: bytes) -> bool | str:
         signature = headers["x-hub-signature-256"].removeprefix("sha256=").encode()
-        matched = False
-        for secret in self._secrets or ():
-            digest = hmac.new(secret, body, hashlib.sha256).hexdigest().encode()
-            matched |= hmac.compare_digest(digest, signature)
-        if not matched:
-            self._stale.set()
-        return matched or "unauthorized"
+        return self.secrets.matches(signature, body) or "unauthorized"
 
     async def _handle(self, headers: Headers, body: bytes) -> str:
         now = self._now()
@@ -171,24 +131,28 @@ class GitHubRoute:
 
 
 class Ingress:
-    """The activity listener: the GitHub route, an unconfigured route for each
-    other activity path, and the status `/activity/api/webhooks` shows."""
+    """The activity listener: the GitHub, Linear, and Google routes, an unconfigured route
+    for each other activity path, and the status `/activity/api/webhooks` shows."""
 
     def __init__(
         self,
         github_route: GitHubRoute | None = None,
         linear_route: linear_webhook.LinearRoute | None = None,
+        channels: calendar.Channels | None = None,
     ):
         self.github = github_route or GitHubRoute()
         self.linear = linear_route or linear_webhook.LinearRoute()
+        self.channels = channels or runner.GOOGLE.channels
         routes = {path: unconfigured(path) for path in owned_paths("activity")}
         routes[GITHUB_PATH] = self.github.route()
         routes[linear_webhook.PATH] = self.linear.route()
+        routes[calendar.PATH] = self.channels.route()
         self.listener = Listener("activity", routes.values())
 
     async def run(self) -> None:
-        """Keep each route's secrets fresh (until cancelled)."""
-        await asyncio.gather(self.github.run(), self.linear.secrets.run())
+        """Keep the GitHub and Linear secrets fresh (until cancelled); the Calendar
+        channel tokens are kept by the Google runner."""
+        await asyncio.gather(self.github.secrets.run(), self.linear.secrets.run())
 
     def status(self) -> dict:
         """Names, states, counts, and times only."""
@@ -196,19 +160,20 @@ class Ingress:
             "listener": self.listener.state,
             "counts": self.listener.counts(),
             "paths": {
-                path: (
-                    {
-                        "secret": self.github.secret,
-                        "last_verified_at": self.github.last_verified_at,
-                    }
-                    if path == GITHUB_PATH
-                    else self.linear.status()
-                    if path == linear_webhook.PATH
-                    else {"secret": "unset", "last_verified_at": None}
-                )
-                for path in owned_paths("activity")
+                path: self._path_status(path) for path in owned_paths("activity")
             },
         }
+
+    def _path_status(self, path: str) -> dict:
+        if path == GITHUB_PATH:
+            secret, verified = self.github.secrets.state, self.github.last_verified_at
+        elif path == linear_webhook.PATH:
+            secret, verified = self.linear.secrets.state, self.linear.last_verified_at
+        elif path == calendar.PATH:
+            secret, verified = self.channels.secret, self.channels.last_verified_at
+        else:
+            secret, verified = "unset", None
+        return {"secret": secret, "last_verified_at": verified}
 
     async def serve(self) -> asyncio.Server | None:
         """The server on NM_ACTIVITY_WEBHOOK_PORT, or None when it cannot bind."""

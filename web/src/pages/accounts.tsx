@@ -11,13 +11,17 @@ type Connection = {
   id: string
   provider: string
   account: string
-  identity: { user?: string; workspace?: string; admin?: boolean; login?: string; id?: number }
+  identity: { user?: string; workspace?: string; admin?: boolean; login?: string; id?: number; email?: string }
   status: string
   scopes: string[]
   expires_at: string | null
   last_used_at: string | null
   clients: { client: string; last_used_at: string }[]
   webhooks: Webhooks | null
+  // Google only: the Calendar push channels accounts keeps for the account.
+  push?: { state: 'ok' | 'failed' | 'pending'; error: string | null; calendars: number; poll_only?: string[]; renew_at: string | null }
+  // Google only, status missing_scopes: the scopes the consent left out.
+  missing_scopes?: string[]
 }
 // GitHub reports orgs, repos, and polled repos; Linear the public-teams hook and its private teams.
 type Webhooks = {
@@ -26,13 +30,30 @@ type Webhooks = {
   ok: number; failing: number; last_delivery_at: string | null
 }
 type Setup = { provider: string; command: string; revoke: string }
-type Snapshot = { key: 'ok' | 'key_unavailable'; connections: Connection[]; setup: Setup[] }
+type Google = { client: boolean; redirect_uri: string | null }
+type Snapshot = { key: 'ok' | 'key_unavailable'; connections: Connection[]; setup: Setup[]; google?: Google }
 
-const statusTone: Record<string, 'good' | 'warn' | 'bad' | 'neutral'> = { connected: 'good', revoked: 'bad', refresh_failed: 'bad', needs_admin: 'warn' }
+const statusTone: Record<string, 'good' | 'warn' | 'bad' | 'neutral'> = { connected: 'good', revoked: 'bad', refresh_failed: 'bad', needs_admin: 'warn', missing_scopes: 'warn' }
 const valid = (body: any) => Array.isArray(body?.connections) && Array.isArray(body?.setup) && ['ok', 'key_unavailable'].includes(body?.key)
 
 async function readAccounts(signal: AbortSignal): Promise<Snapshot> {
   return readJson(await fetch('/accounts/api/connections', { signal, cache: 'no-store' }), valid)
+}
+
+// The authorize URL from the server; the page then navigates there at top level, never in a frame or popup.
+async function connectGoogle() {
+  const response = await fetch('/accounts/api/connect/google', { method: 'POST' })
+  if (!response.ok) throw new Error(isWriteRefusal(response.status) ? 'refused' : 'failed')
+  const body = await response.json()
+  if (typeof body?.authorize_url !== 'string' || !body.authorize_url.startsWith('https://accounts.google.com/')) throw new Error('failed')
+  window.location.assign(body.authorize_url)
+}
+
+// What the OAuth callback put in the address: a short code, never a token.
+const callbackNotice = (params: URLSearchParams) => {
+  if (params.get('connected') === 'google') return { ok: true, text: 'connected google. its calendars and mail start arriving in activity within a minute.' }
+  const error = params.get('error')
+  return error?.startsWith('google_') ? { ok: false, text: `google did not connect (${error.slice(7).replaceAll('_', ' ')}). press connect google to try again.` } : undefined
 }
 
 async function disconnect(id: string) {
@@ -40,13 +61,15 @@ async function disconnect(id: string) {
   if (!response.ok && response.status !== 404) throw new Error(isWriteRefusal(response.status) ? 'refused' : 'failed')
 }
 
-// Under 700px each row stacks into labelled lines, so the page never scrolls sideways. The label is visual only:
-// the sr-only column header already names the cell.
-const cell = 'border-b border-line-soft px-3 py-2 text-left align-top first:ps-0 last:pe-0 max-[700px]:flex max-[700px]:gap-3 max-[700px]:border-0 max-[700px]:p-0 max-[700px]:py-0.5 max-[700px]:before:w-[6.5rem] max-[700px]:before:flex-none max-[700px]:before:text-muted max-[700px]:before:content-[attr(data-label)_/_""]'
-// Short values stay on one line; only the account and the scope list may wrap.
+// The table has fixed column widths, so opening a scope list moves nothing. When its container is narrower than the
+// columns need (72rem), each row becomes a grid of labelled cells instead, so the page never scrolls sideways. The
+// label is visual only: the sr-only column header already names the cell.
+const cell = 'border-b border-line-soft px-3 py-3 text-left align-top first:ps-0 last:pe-0 @max-[72rem]:flex @max-[72rem]:min-w-0 @max-[72rem]:items-baseline @max-[72rem]:gap-3 @max-[72rem]:border-0 @max-[72rem]:p-0 @max-[72rem]:py-0.5 @max-[72rem]:before:w-[6.5rem] @max-[72rem]:before:flex-none @max-[72rem]:before:text-muted @max-[72rem]:before:content-[attr(data-label)_/_""]'
+// Values break only between words; a single word breaks only when it is longer than its whole column.
+const wide = `${cell} wrap-break-word`
 const short = `${cell} whitespace-nowrap`
-const wide = `${cell} wrap-anywhere`
 const columns = ['provider', 'account', 'status', 'scopes', 'expires', 'last used', 'webhooks', 'actions']
+const widths = ['w-[5.5rem]', '', 'w-[8.5rem]', 'w-[7.5rem]', 'w-[9.5rem]', 'w-[10rem]', 'w-[11rem]', 'w-[8.5rem]']
 
 function Expires({ iso }: { iso: string | null }) {
   if (!iso) return <span className="text-muted">never</span>
@@ -55,8 +78,10 @@ function Expires({ iso }: { iso: string | null }) {
 
 function Scopes({ scopes }: { scopes: string[] }) {
   if (!scopes.length) return <span className="text-muted">all the key allows</span>
-  return <details className="min-w-0 [&_summary]:cursor-pointer [&_summary]:whitespace-nowrap">
-    <summary>{scopes.length} {scopes.length === 1 ? 'scope' : 'scopes'}</summary>
+  // An own marker, so both engines show the same "+ 21 scopes"; the toggle is only as wide as its text.
+  return <details className="group min-w-0">
+    <summary className="flex w-fit cursor-pointer list-none items-center whitespace-nowrap before:w-[2ch] before:flex-none before:content-['+'] group-open:before:content-['−'] max-[700px]:min-h-target-coarse pointer-coarse:min-h-target-coarse [&::-webkit-details-marker]:hidden">
+      {scopes.length} {scopes.length === 1 ? 'scope' : 'scopes'}</summary>
     <ul className="m-0 mt-1 list-none p-0 text-2xs text-muted">{scopes.map((scope) => <li key={scope}>{scope}</li>)}</ul>
   </details>
 }
@@ -81,22 +106,46 @@ function WebhookState({ hooks }: { hooks: Webhooks | null }) {
   </div>
 }
 
+// Google only: the Calendar push channels, under the status badge. Every other provider updates by polling.
+function Push({ push }: { push: NonNullable<Connection['push']> }) {
+  if (push.state === 'pending') return <div className="text-2xs text-muted">push: setting up</div>
+  const calendars = `${push.calendars} ${push.calendars === 1 ? 'calendar' : 'calendars'}`
+  if (push.state === 'failed') return <div className="text-2xs text-muted"><span className="text-danger">push: refused</span> ({push.error?.replaceAll('_', ' ') ?? 'error'}); {calendars} read every 60 s</div>
+  const polled = push.poll_only?.length ?? 0
+  return <div className="text-2xs text-muted">push: {calendars}{polled > 0 && <>, {polled} without push read every 60 s</>}
+    {push.renew_at && <>, renew <Until iso={push.renew_at} /></>}</div>
+}
+
+// The short name of a Google scope URL: `https://www.googleapis.com/auth/calendar` -> `calendar`.
+const scopeName = (scope: string) => scope === 'https://mail.google.com/' ? 'gmail' : scope.split('/').pop()
+
+function Status({ connection, subdued, expired }: { connection: Connection; subdued: boolean; expired: boolean }) {
+  // The badge never breaks inside a word; the lines under it break a word only when it is longer than the column.
+  return <div className="min-w-0 wrap-break-word [&>span]:wrap-normal">
+    <StatusBadge subdued={subdued} tone={expired ? 'bad' : statusTone[connection.status] ?? 'neutral'}>{expired ? 'expired' : connection.status.replaceAll('_', ' ')}</StatusBadge>
+    {connection.missing_scopes?.length ? <div className="text-2xs text-muted">not granted: {connection.missing_scopes.map(scopeName).join(', ')}. press connect google again and allow every box.</div> : null}
+    {connection.push && <Push push={connection.push} />}
+  </div>
+}
+
 function Row({ connection, subdued, busy, onDisconnect }: {
   connection: Connection; subdued: boolean; busy: boolean; onDisconnect: (event: MouseEvent<HTMLButtonElement>) => void
 }) {
   const user = connection.identity.user
   const [provider, account, status, scopes, expires, used, webhooks, actions] = columns
-  return <tr className="max-[700px]:block max-[700px]:border-b max-[700px]:border-line-soft max-[700px]:py-2">
-    <td className={short} data-label={provider}>{connection.provider}</td>
+  // A connection whose key has expired is not usable, whatever the stored status says.
+  const expired = connection.status === 'connected' && connection.expires_at !== null && Date.parse(connection.expires_at) <= Date.now()
+  return <tr className="@max-[72rem]:grid @max-[72rem]:grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))] @max-[72rem]:gap-x-6 @max-[72rem]:border-b @max-[72rem]:border-line-soft @max-[72rem]:py-2">
+    <td className={wide} data-label={provider}>{connection.provider}</td>
     <td className={wide} data-label={account}><div className="min-w-0"><div>{connection.account}</div>{user && <div className="text-2xs text-muted">as {user}</div>}</div></td>
-    <td className={short} data-label={status}><StatusBadge subdued={subdued} tone={statusTone[connection.status] ?? 'neutral'}>{connection.status.replaceAll('_', ' ')}</StatusBadge></td>
+    <td className={cell} data-label={status}><Status connection={connection} subdued={subdued} expired={expired} /></td>
     <td className={wide} data-label={scopes}><Scopes scopes={connection.scopes} /></td>
-    <td className={short} data-label={expires}><Expires iso={connection.expires_at} /></td>
-    <td className={short} data-label={used}><div>{connection.last_used_at ? <Ago iso={connection.last_used_at} /> : <span className="text-muted">not yet</span>}
+    <td className={wide} data-label={expires}><Expires iso={connection.expires_at} /></td>
+    <td className={wide} data-label={used}><div className="min-w-0">{connection.last_used_at ? <Ago iso={connection.last_used_at} /> : <span className="text-muted">not yet</span>}
       {connection.clients.length > 0 && <div className="text-2xs text-muted">{connection.clients.map((item) => item.client).join(', ')}</div>}</div></td>
-    <td className={short} data-label={webhooks}><WebhookState hooks={connection.webhooks} /></td>
+    <td className={wide} data-label={webhooks}>{connection.provider === 'github' ? <WebhookState hooks={connection.webhooks} /> : <span className="text-muted">{connection.push ? 'calendar push' : 'polling'}</span>}</td>
     <td className={short} data-label={actions}>
-      <Button className="ghost -my-2 max-[700px]:my-0" busy={busy} onClick={onDisconnect}
+      <Button className="ghost -my-2.5 @max-[72rem]:my-0" busy={busy} onClick={onDisconnect}
         aria-label={`disconnect ${connection.provider} ${connection.account}`}>{busy ? 'disconnecting…' : 'disconnect'}</Button>
     </td>
   </tr>
@@ -104,9 +153,11 @@ function Row({ connection, subdued, busy, onDisconnect }: {
 
 export function Component() {
   const client = useQueryClient()
-  const accounts = useQuery({ queryKey: ['accounts'], queryFn: ({ signal }) => readAccounts(signal), refetchInterval: 30_000 })
+  const accounts = useQuery({ queryKey: ['accounts'], queryFn: ({ signal }) => readAccounts(signal), refetchInterval: 30_000, retry: 1 })
   const [confirm, setConfirm] = useState<Connection>()
   const [done, setDone] = useState<string>()
+  const [notice] = useState(() => callbackNotice(new URLSearchParams(window.location.search)))
+  const connect = useMutation({ mutationFn: connectGoogle })
   const heading = useRef<HTMLDivElement>(null)
   const remove = useMutation({
     mutationFn: (connection: Connection) => disconnect(connection.id),
@@ -121,6 +172,11 @@ export function Component() {
   const missing = data?.setup.filter((item) => !connections.some((connection) => connection.provider === item.provider)) ?? []
   const revoke = data?.setup.find((item) => item.provider === confirm?.provider)?.revoke
   const line = 'mt-4 mb-0 font-mono text-sm'
+  const google = data?.google
+  const redirect = google?.redirect_uri
+    ? <>register <code className="wrap-anywhere">{google.redirect_uri}</code> as the client's authorized redirect URI.</>
+    : <>set <code>NM_PAGES_ORIGIN</code> in the deploy .env first: the redirect URI comes from it.</>
+  const connectButton = <Button className="mt-2" busy={connect.isPending} onClick={() => connect.mutate()}>{connect.isPending ? 'opening google…' : 'connect google'}</Button>
 
   // Loading and error keep the loaded page's header, so nothing moves when the data arrives.
   return <main className="mx-auto box-border w-full max-w-data px-12 pt-6 pb-12 max-[900px]:px-5 max-[700px]:pt-3 max-[700px]:[&_button]:min-h-target-coarse">
@@ -135,29 +191,43 @@ export function Component() {
         {keyState !== 'ok' && <Note tone="danger" role="alert" label="key unavailable">the token store key cannot be read. the login keychain is possibly locked. every caller fails closed. unlock the login keychain, then run <code>bin/nm up accounts</code> from deploy.</Note>}
         {remove.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">disconnect failed. reload and try again.</p>}
         {done && <p role="status" className="my-2 mx-0 font-mono text-2xs text-muted">{done}</p>}
-        {connections.length > 0 ? <div className="mt-4">
-          <table className="w-full border-collapse font-mono text-sm tabular-nums max-[700px]:block [&_time]:text-[length:inherit]">
-            <thead className="text-2xs text-muted max-[700px]:sr-only">
+        {notice && <p role={notice.ok ? 'status' : 'alert'} className={`my-2 mx-0 font-mono text-2xs ${notice.ok ? 'text-muted' : 'text-deleted'}`}>{notice.text}</p>}
+        {connect.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">could not start google sign-in. reload and try again.</p>}
+        {connections.length > 0 ? <div className="@container mt-4">
+          <table className="w-full table-fixed border-collapse font-mono text-sm tabular-nums @max-[72rem]:block [&_time]:text-[length:inherit]">
+            <colgroup>{widths.map((width, index) => <col key={columns[index]} className={width} />)}</colgroup>
+            <thead className="text-2xs text-muted @max-[72rem]:sr-only">
               <tr>{columns.map((label) =>
                 <th key={label} scope="col" className="whitespace-nowrap border-b border-line-soft px-3 py-2 text-left font-normal first:ps-0 last:pe-0">{label}</th>)}</tr>
             </thead>
-            <tbody className="max-[700px]:block">{connections.map((connection) => <Row key={connection.id} connection={connection} subdued={keyState !== 'ok'}
+            <tbody className="@max-[72rem]:block">{connections.map((connection) => <Row key={connection.id} connection={connection} subdued={keyState !== 'ok'}
               busy={remove.isPending && remove.variables?.id === connection.id}
               onDisconnect={(event) => openDialog(event, () => setConfirm(connection))} />)}</tbody>
           </table>
+          <p className="mx-0 mt-2 mb-0 font-mono text-2xs text-muted">{connections.some((connection) => connection.push) ? 'google calendars update by push where the status says so; everything else by polling.' : 'every provider updates by polling.'}</p>
         </div> : <p className={`${line} text-muted`}>no connected accounts yet.</p>}
         {missing.length > 0 && <section className="mt-8">
           <h2 className="mx-0 mt-0 mb-2 font-mono text-sm font-semibold">not connected</h2>
           <ul className="m-0 list-none p-0 font-mono text-sm">{missing.map((item) => <li key={item.provider} className="border-b border-line-soft py-2">
-            <strong className="font-medium">{item.provider}</strong>: from the deploy checkout run <code>{item.command}</code> and paste the value at the hidden prompt.
+            {item.provider === 'google' && google?.client
+              ? <><strong className="font-medium">google</strong>: the client is stored. {redirect}<div>{connectButton}</div></>
+              : <><strong className="font-medium">{item.provider}</strong>: from the deploy checkout run <code>{item.command}</code> and paste the value at the hidden prompt.
+                {item.provider === 'google' && <> before that, {redirect}</>}</>}
           </li>)}</ul>
+        </section>}
+        {google?.client && connections.some((connection) => connection.provider === 'google') && <section className="mt-8 font-mono text-sm">
+          <h2 className="mx-0 mt-0 mb-2 text-sm font-semibold">google</h2>
+          <p className="m-0">connect another Google account, or reconnect one. {redirect}</p>
+          {connectButton}
         </section>}
       </>}
     </div>
-    <Dialog open={!!confirm} onOpenChange={(open) => { if (!open) setConfirm(undefined) }} title="disconnect account?" intent="danger" initialFocus="cancel"
+    <Dialog open={!!confirm} onOpenChange={(open) => { if (!open) setConfirm(undefined) }} title={`disconnect ${confirm?.provider ?? ''} ${confirm?.account ?? ''}?`} intent="danger" initialFocus="cancel"
       finalFocus={(opener) => (opener?.isConnected ? opener : heading.current) ?? false}
-      description={<>this deletes <strong>{confirm?.provider} {confirm?.account}</strong> and its stored key; callers stop getting a token at once.
-        the key itself stays valid: revoke it in {revoke ?? 'the provider settings'}.</>}>
+      description={confirm?.provider === 'google'
+        ? <>this stops the calendar channels of <strong>{confirm.account}</strong>, revokes its grant at Google, and deletes its stored tokens; callers stop getting a token at once.</>
+        : <>this deletes <strong>{confirm?.provider} {confirm?.account}</strong> and its stored key; callers stop getting a token at once.
+          the key itself stays valid: revoke it in {revoke ?? 'the provider settings'}.</>}>
       {(cancel, complete) => <div className="actions flex flex-wrap items-center gap-1.5 dialog-actions mt-2.5">{cancel}
         <Button className="danger" onClick={() => {
           if (confirm) complete(() => {

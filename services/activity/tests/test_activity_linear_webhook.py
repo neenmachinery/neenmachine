@@ -62,7 +62,9 @@ def ingress(monkeypatch):
     secrets = ProviderSecrets("linear", fetch=lambda: [ALPHA, ALPHA_OLD, BETA])
     secrets.refresh()
     route = linear_webhook.LinearRoute(secrets, now=lambda: NOW)
-    served = webhooks.Ingress(webhooks.GitHubRoute(fetch=list), linear_route=route)
+    served = webhooks.Ingress(
+        webhooks.GitHubRoute(ProviderSecrets("github", fetch=list)), linear_route=route
+    )
 
     def run(*requests):
         async def go():

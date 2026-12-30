@@ -125,11 +125,6 @@ def test_documents_ingest_kinds_dedupe_and_filter(
             "kind": "tax_packet_due",
             "extra": {"nested": {"a": 1}},
         },
-        {
-            "source": "documents",
-            "kind": "expiry_due",
-            "extra": {"secret_token": "ghp_" + "a" * 30},
-        },
     ],
 )
 def test_documents_ingest_rejects_invalid_kind_source_or_extra(
@@ -177,3 +172,28 @@ def test_sources_lists_the_extra_keys_of_each_kind(tmp_path, monkeypatch):
     # Every documented kind belongs to its source.
     for source, kinds in keys.items():
         assert set(kinds) <= set(body["kinds"][source])
+
+
+def test_mcp_ingest_keeps_its_scope_for_watcher_filters(tmp_path, monkeypatch):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    store.initialize()
+    payload = {
+        "source": "mcp",
+        "kind": "credential_failed",
+        "title": "MCP upstream credential failed",
+        "scope": "linear",
+        "occurred_at": "2027-01-10T14:00:00+00:00",
+        "external_id": "credential_failed/linear/2027-01-10T14",
+        "extra": {},
+    }
+    with closing(TestClient(app)) as client:
+        route = "/activity/api/events"
+        assert client.post(route, json=payload).json()["created"] is True
+        listed = client.get(route, params={"source": "mcp", "scope": "linear"})
+        [event] = listed.json()["events"]
+        assert (event["kind"], event["scope"]) == ("credential_failed", "linear")
+        # A secret-shaped scope is stored redacted, like every stored text.
+        secret = {**payload, "external_id": "x", "scope": "ghp_" + "a" * 30}
+        assert client.post(route, json=secret).status_code == 200
+        [event] = client.get(route, params={"scope": "[redacted]"}).json()["events"]
+        assert event["title"] == "MCP upstream credential failed"

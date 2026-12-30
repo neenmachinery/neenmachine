@@ -5,15 +5,19 @@ makes one org hook on each org where the operator is an owner, and one repo hook
 each other repo where the operator has admin and no org hook covers it. Every hook
 points at the public `/webhooks/github` URL and is signed with the connection's one
 webhook secret (made and sealed by accounts). A hook is ours exactly when its
-config URL is that URL; no other hook is read, changed, or deleted. Drift (events,
-content type, TLS check, active, or a secret set before a rotation) is PATCHed.
-Each reconcile asks GitHub to redeliver, once, the failed deliveries since the last
-one: GitHub itself never retries, so a delivery missed while activity restarted
-still arrives.
+config URL is that URL or its id is the one we stored; no other hook is read,
+changed, or deleted. Drift (URL, events, content type, TLS check, active, or a
+secret set before a rotation) is PATCHed.
 
-Repos with no hook are what activity's poll backstop reads (`webhooks` in the
-connection metadata). Logs carry counts and fixed text only; the token and the
-secret stay inside this process.
+GitHub never retries a delivery and keeps them 3 days. While a hook's newest
+delivery fails (activity is down or unreachable), each reconcile pings the hook;
+once a delivery succeeds again, each reconcile asks GitHub to redeliver every
+delivery of the window whose every attempt failed, at most REDELIVERIES times per
+delivery, so an outage of any length up to the window loses nothing.
+
+Repos with no healthy hook are what activity's poll backstop reads (`poll` in the
+connection metadata): repos with no hook, and repos whose hook is failing. Logs
+carry counts and fixed text only; the token and the secret stay inside this process.
 """
 
 from __future__ import annotations
@@ -22,7 +26,6 @@ import logging
 import os
 import re
 import threading
-from datetime import datetime
 
 from nm_core.webhooks import public_url
 
@@ -47,6 +50,8 @@ EVENTS = (
     "workflow_run",
 )
 DELIVERY_PAGES = 5
+# Redeliveries per delivery (GUID), so a delivery activity refuses is not asked forever.
+REDELIVERIES = 3
 _NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 _REPO = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}")
 
@@ -61,18 +66,16 @@ def _base(target: str) -> str:
     raise ValueError("invalid hook target")
 
 
-def _time(value: object) -> datetime | None:
-    try:
-        return datetime.fromisoformat(value) if isinstance(value, str) else None
-    except ValueError:
-        return None
+def _config(hook: dict) -> dict:
+    return hook["config"] if isinstance(hook.get("config"), dict) else {}
 
 
-def _drifted(hook: dict) -> bool:
-    config = hook.get("config") if isinstance(hook.get("config"), dict) else {}
+def _drifted(hook: dict, url: str) -> bool:
+    config = _config(hook)
     events = hook.get("events") if isinstance(hook.get("events"), list) else []
     return (
         hook.get("active") is not True
+        or config.get("url") != url
         or sorted(map(str, events)) != list(EVENTS)
         or config.get("content_type") != "json"
         or str(config.get("insecure_ssl")) != "0"
@@ -106,16 +109,18 @@ class _Reconcile:
         """Make or repair our hook on `target`, then redeliver its failures.
         True when the target has a hook after this call."""
         base = _base(target)
+        old = self.old.get(target)
+        stored = old["hook_id"] if old else None
         try:
-            hooks = self.api.list_all(f"{base}/hooks?per_page=100")
+            hooks, _ = self.api.list_all(f"{base}/hooks?per_page=100")
             ours = [
                 hook
                 for hook in hooks
                 if isinstance(hook, dict)
-                and isinstance(hook.get("config"), dict)
-                and hook["config"].get("url") == self.url
                 and type(hook.get("id")) is int
+                and (hook["id"] == stored or _config(hook).get("url") == self.url)
             ]
+            ours.sort(key=lambda hook: hook["id"] != stored)  # the stored one first
             if not ours:
                 hook, _ = self.api.call(
                     "POST", f"{base}/hooks", {"name": "web"} | self.body()
@@ -126,17 +131,15 @@ class _Reconcile:
                 hook = ours[0]
                 for extra in ours[1:]:  # ours twice (a lost create reply): keep one
                     self.api.call("DELETE", f"{base}/hooks/{extra['id']}")
-                old = self.old.get(target)
                 stale = old is None or old["secret_fingerprint"] != self.fingerprint
-                if stale or old["hook_id"] != hook["id"] or _drifted(hook):
+                if stale or stored != hook["id"] or _drifted(hook, self.url):
                     self.api.call("PATCH", f"{base}/hooks/{hook['id']}", self.body())
-            state, last = self.redeliver(target, base, hook["id"])
+            state, last = self.redeliver(base, hook["id"])
         except ApiError as error:
             if error.sso:
                 self.sso_required.append(target)
             else:
                 self.errors += 1
-            old = self.old.get(target)
             if old is not None:  # keep what we know of a hook we could not read
                 self.rows.append(old | {"state": "error"})
             return False
@@ -152,61 +155,60 @@ class _Reconcile:
         )
         return True
 
-    def redeliver(self, target: str, base: str, hook_id: int) -> tuple[str, str | None]:
-        """Ask once for each delivery that failed since the last reconcile (every
-        attempt failed and none is a redelivery); the hook's state and last delivery."""
-        old = self.old.get(target)
-        since = (
-            _time(old["reconciled_at"]) if old and old["hook_id"] == hook_id else None
+    def redeliver(self, base: str, hook_id: int) -> tuple[str, str | None]:
+        """The hook's state and last delivery time. While the newest delivery fails,
+        ping the hook (its result shows the next reconcile whether the listener is
+        back); else ask again for each listed delivery whose every attempt failed."""
+        items, _ = self.api.list_all(
+            f"{base}/hooks/{hook_id}/deliveries?per_page=100", pages=DELIVERY_PAGES
         )
-        deliveries = [
-            item
-            for item in self.api.list_all(
-                f"{base}/hooks/{hook_id}/deliveries?per_page=100", pages=DELIVERY_PAGES
-            )
-            if isinstance(item, dict)
-        ]
+        deliveries = [item for item in items if isinstance(item, dict)]
         if not deliveries:
             return "ok", None
         newest = deliveries[0]
-        state = "ok" if _succeeded(newest) else "failing"
         last = (
-            newest.get("delivered_at")
+            newest["delivered_at"]
             if isinstance(newest.get("delivered_at"), str)
             else None
         )
-        if since is None:
-            return state, last
+        if not _succeeded(newest):
+            try:
+                self.api.call("POST", f"{base}/hooks/{hook_id}/pings")
+            except ApiError:
+                self.errors += 1
+            return "failing", last
         attempts: dict[str, list[dict]] = {}
         for item in deliveries:
-            attempts.setdefault(str(item.get("guid")), []).append(item)
-        for tries in attempts.values():
-            if any(
-                _succeeded(item) or item.get("redelivery") is True for item in tries
-            ):
+            if isinstance(item.get("guid"), str):
+                attempts.setdefault(item["guid"], []).append(item)
+        for tries in attempts.values():  # newest attempt first, the original last
+            if any(_succeeded(item) for item in tries):
                 continue
-            original = tries[-1]
-            delivered = _time(original.get("delivered_at"))
-            if (
-                delivered is None
-                or delivered < since
-                or type(original.get("id")) is not int
-            ):
+            if sum(item.get("redelivery") is True for item in tries) >= REDELIVERIES:
+                continue
+            if type(tries[-1].get("id")) is not int:
                 continue
             try:
                 self.api.call(
                     "POST",
-                    f"{base}/hooks/{hook_id}/deliveries/{original['id']}/attempts",
+                    f"{base}/hooks/{hook_id}/deliveries/{tries[-1]['id']}/attempts",
                 )
             except ApiError:
                 self.errors += 1
-        return state, last
+        return "ok", last
 
-    def remove_stale(self, kept: set[str]) -> None:
+    def remove_stale(
+        self, kept: set[str], listed: set[str], complete: set[str]
+    ) -> None:
         """Delete our hooks on targets no longer wanted (admin lost, or an org hook
-        now covers the repo), by the id we stored."""
+        now covers the repo), by the id we stored. A target its listing did not show
+        is kept when that listing was cut short (`complete` names the kinds, "org"
+        and "repo", listed in full): it may still be wanted."""
         for target, row in self.old.items():
             if target in kept:
+                continue
+            if target not in listed and target.partition(":")[0] not in complete:
+                self.rows.append(row)
                 continue
             try:
                 self.api.call("DELETE", f"{_base(target)}/hooks/{row['hook_id']}")
@@ -223,8 +225,11 @@ def _succeeded(delivery: dict) -> bool:
     return type(code) is int and 200 <= code < 300
 
 
-def _owner_orgs(api: Api) -> list[str]:
-    memberships = api.list_all("/user/memberships/orgs?state=active&per_page=100")
+def _owner_orgs(api: Api) -> tuple[list[str], bool]:
+    """(orgs where the account is an owner, whether every membership was listed)."""
+    memberships, complete = api.list_all(
+        "/user/memberships/orgs?state=active&per_page=100"
+    )
     orgs = set()
     for item in memberships:
         org = item.get("organization") if isinstance(item, dict) else None
@@ -235,13 +240,13 @@ def _owner_orgs(api: Api) -> list[str]:
             and _NAME.fullmatch(login)
         ):
             orgs.add(login)
-    return sorted(orgs, key=str.lower)
+    return sorted(orgs, key=str.lower), complete
 
 
-def _repos(api: Api) -> tuple[list[str], list[str]]:
+def _repos(api: Api) -> tuple[list[str], list[str], bool]:
     """(repos where the account has admin, every repo it reaches), unarchived,
-    most recently pushed first."""
-    repos = api.list_all(
+    most recently pushed first, and whether every repo was listed."""
+    repos, complete = api.list_all(
         "/user/repos?affiliation=owner,collaborator,organization_member"
         "&sort=pushed&direction=desc&per_page=100"
     )
@@ -256,7 +261,7 @@ def _repos(api: Api) -> tuple[list[str], list[str]]:
         permissions = item.get("permissions")
         if isinstance(permissions, dict) and permissions.get("admin") is True:
             admin.append(name)
-    return admin, reached
+    return admin, reached, complete
 
 
 def reconcile(key: bytes, connection: store.Connection) -> dict:
@@ -274,8 +279,8 @@ def reconcile(key: bytes, connection: store.Connection) -> dict:
     token = store.open_secret(key, connection, github.KIND)
     run = _Reconcile(Api(token), url, store.webhook_secret(key, connection), old)
     try:
-        orgs = _owner_orgs(run.api)
-        repos, reached = _repos(run.api)
+        orgs, orgs_complete = _owner_orgs(run.api)
+        repos, reached, repos_complete = _repos(run.api)
     except ApiError as error:
         summary |= {"state": "unauthorized" if error.status == 401 else "error"}
         summary |= {"orgs": [], "repos": [], "poll": []}
@@ -288,18 +293,28 @@ def reconcile(key: bytes, connection: store.Connection) -> dict:
         for repo in repos
         if repo.split("/")[0].lower() not in covered and run.ensure(f"repo:{repo}")
     ]
-    run.remove_stale({row["target"] for row in run.rows})
+    run.remove_stale(
+        {row["target"] for row in run.rows},
+        {f"org:{org}" for org in orgs} | {f"repo:{repo}" for repo in reached},
+        {
+            kind
+            for kind, done in (("org", orgs_complete), ("repo", repos_complete))
+            if done
+        },
+    )
     store.replace_hooks(connection.id, run.rows)
-    hooked = {repo.lower() for repo in hooked_repos}
+    healthy = {row["target"].lower() for row in run.rows if row["state"] == "ok"}
     summary |= {
         "state": "ok" if not run.errors and not run.sso_required else "partial",
         "orgs": hooked_orgs,
         "repos": hooked_repos,
-        # Reached repos no hook covers, newest push first: activity polls these.
+        # Reached repos no healthy hook covers, newest push first: activity polls
+        # these (a failing hook's repos too, until its deliveries succeed again).
         "poll": [
             repo
             for repo in reached
-            if repo.split("/")[0].lower() not in covered and repo.lower() not in hooked
+            if f"org:{repo.split('/')[0]}".lower() not in healthy
+            and f"repo:{repo}".lower() not in healthy
         ],
         "sso_required": [target.partition(":")[2] for target in run.sso_required],
         "errors": run.errors,
@@ -316,7 +331,8 @@ def reconcile(key: bytes, connection: store.Connection) -> dict:
 
 
 def remove(key: bytes, connection: store.Connection) -> None:
-    """Delete every hook this connection made (on disconnect); best effort."""
+    """Delete every hook this connection made (on disconnect); best effort. Run
+    under `run_lock`, so no reconcile makes a hook while this deletes them."""
     rows = store.hooks(connection.id)
     if not rows:
         return
@@ -333,15 +349,15 @@ def remove(key: bytes, connection: store.Connection) -> None:
         _LOG.warning("github hooks: %d could not be deleted on disconnect", failed)
 
 
-_run_lock = threading.Lock()
+run_lock = threading.Lock()
 
 
 def reconcile_all(key: bytes | None) -> None:
     """Every connected GitHub connection, one reconcile at a time."""
     if key is None:
         return
-    with _run_lock:
-        for connection in store.connected("github"):
+    with run_lock:
+        for connection in store.connections_of("github"):
             try:
                 reconcile(key, connection)
             except Exception as exc:  # noqa: BLE001 - one connection never stops the rest
