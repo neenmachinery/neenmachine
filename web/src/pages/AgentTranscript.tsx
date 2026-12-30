@@ -7,66 +7,10 @@ import { Glyph, IconButton, Note, StateMessage } from '../ui'
 import { copiedStatus, useCopy } from '../useCopy'
 import { type Attachment, type Message, type Step } from './agentApi'
 import { AgentDetails } from './AgentDetails'
-import { hostEvent, hostLine } from './hostEvent'
+import { hostEvent } from './hostEvent'
+import { groupTurns, type Turn } from './agentTurns'
 import { detailCache, type Readers, TurnDetails } from './AgentSteps'
 import { useTranscriptDisclosures } from './useTranscriptDisclosures'
-// A turn: the operator's message (or host event), what the agent did, and its replies. Its one details row ends it.
-// `user` is its first input; `ended` is set by a notice, after which a new input starts a new turn.
-type Turn = { type: 'turn'; key: string; user?: Message; steps: Step[]; replies: Message[]; ended?: boolean }
-type Row = { type: 'message'; message: Message } | Turn
-
-// A committed step row as a step; other rows are none.
-function stepOf(message: Message): Step | undefined {
-  if (message.tool) return { kind: 'tool', id: message.id, tool: message.tool }
-  if (message.role !== 'reasoning') return
-  const fields = message.reasoning
-  return { kind: 'reasoning', id: message.id, reasoning: { id: message.id, text: message.text, summary: !!fields?.provider_summary,
-    clipped: !!fields?.clipped, live: false } }
-}
-
-// Message rows, each turn's steps folded into the turn's details row after its last message. A turn is keyed by its
-// operator message, else (the window starts inside a turn, or its message is not committed yet) by its first step. Its
-// members are its step ids, then its key: `useTranscriptDisclosures` keeps openness and focus by members and finds a
-// group by its first one, so a turn keeps both when older rows load or its live steps commit with its message. The live
-// reply streams above its turn's details.
-function groupRows(messages: Message[], live: Step[], partial?: Message) {
-  const rows: Row[] = []
-  let turn: Turn = { type: 'turn', key: '', steps: [], replies: [] }
-  const end = () => { if (turn.user || turn.steps.length) rows.push(turn) }
-  for (const message of messages) {
-    const step = stepOf(message)
-    if (step) {
-      turn.key ||= `turn:${step.id}`
-      turn.steps.push(step)
-      continue
-    }
-    if (message.role === 'user') {
-      // A run of inputs with nothing between them is one turn: the server projects a joined or steered text right after
-      // its head, and no committed field tells it apart from a turn that did nothing, so the run shares one details row.
-      if (!turn.user || turn.steps.length || turn.replies.length || turn.ended) {
-        end()
-        turn = { type: 'turn', key: `turn:${message.id}`, user: message, steps: [], replies: [] }
-      }
-    } else if (message.role === 'assistant') turn.replies.push(message)
-    else if (message.role === 'notice') turn.ended = true
-    rows.push({ type: 'message', message })
-  }
-  // Live steps belong to the running turn: the last one, unless it already ended with a reply or notice (the running
-  // turn's message commits with its steps at the end). A live step can outlast the arrival of a later committed step.
-  const tail = messages.at(-1)
-  if (live.length && (tail?.role === 'assistant' || tail?.role === 'notice')) {
-    end()
-    turn = { type: 'turn', key: '', steps: [], replies: [] }
-  }
-  for (const step of live) {
-    turn.key ||= `turn:${step.id}`
-    turn.steps.push(step)
-  }
-  if (partial) rows.push({ type: 'message', message: partial })
-  end()
-  return { rows, last: turn }
-}
-
 // Image types every supported browser draws inline; any other file is a link.
 const inline = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
 
@@ -115,7 +59,7 @@ export type TranscriptView = {
 export function AgentTranscript({ view, sending, read }: { view: TranscriptView; sending: boolean; read?: Readers }) {
   const { messages, live, partial, running, loaded } = view
   const [cache] = useState(detailCache)
-  const { rows, last } = groupRows(messages, live, partial && { ...partial, role: 'assistant', state: null, tool: null, delivery_id: null })
+  const { rows, last } = groupTurns(messages, live, partial && { ...partial, role: 'assistant', state: null, tool: null, delivery_id: null })
   const busy = running || sending
   const tail = messages.at(-1)
   // Until the turn shows reasoning, a step, or reply text. Its details row waits until then.
@@ -141,7 +85,7 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
       {rows.map((row) => {
         // Keyed by its first member, as its disclosure is found: a live step that commits into its turn keeps its nodes.
         if (row.type === 'turn') return row === pending ? null : <TurnDetails key={members(row)[0]} members={members(row)} steps={row.steps}
-          facts={{ at: row.user?.created_at, host: !!row.user && hostLine(row.user.text) !== null, replies: row.replies }}
+          facts={{ at: row.user?.created_at, host: row.host, replies: row.replies }}
           live={row === last && busy} streaming={streaming} read={read} cache={cache} disclosures={disclosures} />
         const { message } = row
         if (message.role === 'assistant' && message.attachment) return <li className="agent-assistant grid min-w-0 gap-[4px]" key={message.id} data-row={message.id}>

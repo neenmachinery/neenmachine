@@ -30,6 +30,8 @@ const surfaces = {
     },
     signIn: (scope) => scope.getByRole('button', { name: 'sign in to codex', exact: true }),
     paste: 'sign-in callback URL', submit: 'submit URL', pasted: 'URL not confirmed.',
+    // A paste the server refused: its reason at the field, and the announcement in the attempt's one line.
+    refusedField: 'URL not accepted. paste the full URL from your browser’s address bar.', refused: 'the sign-in URL was refused.',
     outage: 'cannot check the codex sign-in: the agent engine is unavailable.',
     succeeded: 'signed in to codex.',
     failed: 'sign-in failed. start again or use the host command.',
@@ -49,6 +51,7 @@ const surfaces = {
     },
     signIn: (scope) => scope.getByRole('button', { name: /^sign in to server .linear.$/ }),
     paste: 'sign-in address', submit: 'submit address', pasted: 'address not confirmed.',
+    refusedField: 'address not accepted', refused: 'the sign-in address was refused.',
     outage: 'cannot check this sign-in: the agent engine is unavailable.',
     succeeded: 'signed in. the main agent uses it after bin/nm up agent.',
     failed: 'sign-in failed. check the server’s sign-in settings, then sign in again.',
@@ -104,8 +107,7 @@ const table = [
   { name: 'failed callback during an outage', plan: [down], async run(t) {
     await t.seeOutage()
     t.writesDown = true
-    await t.scope.getByLabel(t.s.paste).fill('http://127.0.0.1:1455/auth/callback?code=x&state=y')
-    await t.scope.getByRole('button', { name: t.s.submit, exact: true }).click()
+    await t.paste()
     await t.seeOneLine(`${t.s.outage} ${t.s.pasted}`)
     await t.retryReadsOnly(`${t.s.outage} ${t.s.pasted}`)
     assert.equal(t.callbacks, 1, 'retry does not paste again')
@@ -114,6 +116,21 @@ const table = [
     await t.retry()
     await t.scope.getByRole('button', { name: 'retry', exact: true }).waitFor({ state: 'detached' })
     assert.equal(await t.scope.getByRole('alert').count(), 0)
+  } },
+  // A paste the server refused (4xx) says so at its field, described by it, while the attempt keeps its one line.
+  { name: 'refused paste while status stays 503', plan: [down], async run(t) {
+    await t.seeOutage()
+    t.callbackRefused = true
+    await t.paste()
+    await t.seeOneLine(`${t.s.outage} ${t.s.refused}`)
+    await t.seeFieldRefusal()
+  } },
+  { name: 'refused paste with status healthy', plan: ['pending'], async run(t) {
+    t.callbackRefused = true
+    await t.paste()
+    await t.seeOneLine(t.s.refused)
+    await t.seeFieldRefusal()
+    assert.equal(await t.scope.getByRole('button', { name: 'retry', exact: true }).count(), 0, 'nothing to retry: the status answers')
   } },
 ]
 
@@ -134,7 +151,7 @@ if (failures) { console.log(`${failures} failed`); process.exit(1) }
 async function verify(browser, s, row) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
   context.setDefaultTimeout(5_000)
-  const t = { s, plan: [...row.plan], reads: 0, starts: 0, cancels: 0, callbacks: 0, started: false, writesDown: false }
+  const t = { s, plan: [...row.plan], reads: 0, starts: 0, cancels: 0, callbacks: 0, started: false, writesDown: false, callbackRefused: false }
   await context.route('https://login.example.invalid/**', (route) => route.fulfill({ body: 'mock provider' }))
   await context.route(/\/api\/(?!main\/events)/, (route) => {
     const req = route.request()
@@ -149,7 +166,10 @@ async function verify(browser, s, row) {
       t.started = false
       return reply(s.reply('cancelled'))
     }
-    if (method === 'POST' && path === `${s.startPath}/callback`) { t.callbacks++; return unavailable() }
+    if (method === 'POST' && path === `${s.startPath}/callback`) {
+      t.callbacks++
+      return t.callbackRefused ? reply({ code: 'callback_url_invalid', detail: 'address not accepted' }, 400) : unavailable()
+    }
     if (method === 'GET' && path === s.statusPath) {
       if (!t.started) return reply(s.reply('idle'))
       t.reads++
@@ -201,6 +221,20 @@ async function verify(browser, s, row) {
         await page.waitForTimeout(2_500)
         assert.equal(t.reads, reads + 1, 'a retry reads once')
         await t.seeOneLine(text)
+      },
+      async paste() {
+        await scope.getByLabel(s.paste).fill('http://127.0.0.1:1455/auth/callback?code=x&state=y')
+        await scope.getByRole('button', { name: s.submit, exact: true }).click()
+      },
+      // The refusal stays at the field as plain text that describes the input.
+      async seeFieldRefusal() {
+        const field = scope.getByLabel(s.paste)
+        assert.equal(await field.getAttribute('aria-invalid'), 'true')
+        const described = await field.getAttribute('aria-describedby')
+        assert.ok(described, 'the field names its refusal')
+        const text = page.locator(`[id="${described}"]`)
+        assert.equal(await text.textContent(), s.refusedField)
+        assert.equal(await text.getAttribute('role'), null, 'the field text is not a live region')
       },
       async noOutage() {
         assert.equal(await scope.getByText(s.outage, { exact: true }).count(), 0)

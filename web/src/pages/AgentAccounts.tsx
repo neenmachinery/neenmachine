@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Dialog } from '../Dialog'
 import { Button, Facts, Glyph, Icon, Meter, StatusBadge } from '../ui'
 import { type Account, type Accounts, AgentRefusal, changeAccount, type EngineDetails, holdAccounts, readEngine } from './agentApi'
-import { useAgentLogin, AgentLogin } from './AgentLogin'
+import { useAgentLogin, AgentLogin, urlRefused } from './AgentLogin'
 import { PendingStatusError } from './usePendingStatus'
 import type { MainThread } from './useMainThread'
 
@@ -78,9 +78,9 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
   const confirmationHeading = useId()
   const accountsHeading = useRef<HTMLHeadingElement>(null)
   const login = useAgentLogin(open, checkAccounts)
-  // The accounts read failed while the pending sign-in has its own line (a failed status read or an unconfirmed write):
-  // one line and one retry for both.
-  const outage = accountsError && (login.status.unavailable || !!login.status.unconfirmed)
+  // The accounts read failed while the pending sign-in has its own line (a failed status read, an unconfirmed write, or a
+  // refused paste): one line and one retry for both.
+  const outage = accountsError && (login.status.unavailable || !!login.status.unconfirmed || !!login.status.refused)
   // Set before the read below runs: effects run in order.
   const accountsRead = useRef<ReturnType<typeof holdAccounts>>(undefined)
   useEffect(() => {
@@ -140,7 +140,7 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
           {/* A failed read is one error and one read-only retry: no sign-in or refresh until the list is known. */}
           {accountsError ? <PendingStatusError retry={() => { checkAccounts(); login.status.retry() }}>{[login.status.unavailable
             ? `the agent engine is unavailable: cannot read accounts or check the ${login.pending} sign-in.`
-            : `cannot read accounts${engine === 'ready' ? '' : ': the agent engine is unavailable'}.`, outage && login.status.unconfirmed].filter(Boolean).join(' ')}</PendingStatusError>
+            : `cannot read accounts${engine === 'ready' ? '' : ': the agent engine is unavailable'}.`, outage && login.status.unconfirmed, outage && login.status.refused && urlRefused].filter(Boolean).join(' ')}</PendingStatusError>
             : !accounts ? <p role="status">loading accounts…</p> : !accounts.accounts.length && <p>no accounts. sign in below.</p>}
           {locked && !!accounts?.accounts.length && <p className="text-2xs/normal text-muted">wait for the main thread to be idle to switch, remove, or refresh accounts.</p>}
           {accounts?.accounts.map((account) => {

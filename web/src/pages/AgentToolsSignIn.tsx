@@ -1,7 +1,7 @@
 // NM-260 M3: OAuth sign-in for one MCP server at a time. The provider URL goes straight into a tab opened before the
 // request (so no pop-up blocker); it is never shown as text or kept in state. On another device the provider's
 // redirect to the engine's loopback address fails, so the operator pastes the address the browser shows.
-import { type FormEvent, useEffect, useRef, useState } from 'react'
+import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
 import { Button, Input } from '../ui'
 import { PendingStatusLine, usePendingStatus } from './usePendingStatus'
 import { cancelMcpSignIn, MainRefusal, type McpSignIn, type McpSignInState, readMcpSignIn, startMcpSignIn, submitMcpSignIn } from './agentMainApi'
@@ -59,12 +59,13 @@ export function useMcpSignIn(refresh: () => void) {
   })
 
   // A failed write on a still pending attempt joins the attempt's one status line; otherwise it is the panel's error. A
-  // paste the server refused is answered inside `callback`: its reason shows at the field.
+  // paste the server refused is answered inside `callback`: its reason at the field, announced by the line.
   async function run(action: () => Promise<void>, failure: string) {
     if (writing.current) return
     writing.current = true
     setBusy(true)
     setError('')
+    status.refuse()
     // A write the engine answered means it is reachable again: polling resumes.
     try { await action(); status.retry() }
     catch (cause) {
@@ -128,7 +129,7 @@ export function useMcpSignIn(refresh: () => void) {
           return
         }
         if (!(cause instanceof MainRefusal) || cause.status >= 500) throw cause
-        setError(cause.code === 'invalid' ? invalid : cause.message)
+        status.refuse(name, cause.code === 'invalid' ? invalid : cause.message)
       }
     }, 'address not confirmed.')
   }
@@ -172,12 +173,13 @@ export function SignInPanel({ signIn }: { signIn: SignIn }) {
   const { attempt, error, busy, status, callback, cancel } = signIn
   const paste = useRef<HTMLInputElement>(null)
   const line = useRef<HTMLParagraphElement>(null)
+  const reason = useId()
   const [shown, setShown] = useState(false)
   const state = attempt?.state
   const waiting = state === 'pending' && !attempt!.submitted
   useEffect(() => { if (waiting) paste.current?.focus() }, [waiting])
   // A refused paste: the field is empty again and takes focus for the next try.
-  useEffect(() => { if (waiting && error) paste.current?.focus() }, [waiting, error])
+  useEffect(() => { if (waiting && status.refused) paste.current?.focus() }, [waiting, status.refused])
   useEffect(() => {
     if (!state || live(state) || state === 'idle') return
     const active = document.activeElement
@@ -186,22 +188,23 @@ export function SignInPanel({ signIn }: { signIn: SignIn }) {
   if (!attempt) return null
   const { provider, submitted } = attempt
   const failure = ended[attempt.state]
-  const alert = error && <p role="alert" className="m-0 wrap-anywhere text-danger">{error}</p>
   return <div className="grid min-w-0 gap-2 border-l-[3px] border-line-soft bg-toolbar p-[8px] font-mono text-xs">
     {state === 'starting' && <p role="status" className="m-0">opening sign-in…</p>}
     {state === 'pending' && !status.unavailable && (submitted ? <p role="status" className="m-0">finishing sign-in…</p>
       : <p role="status" className="m-0 wrap-anywhere">{provider
         ? <>sign in at <strong className="font-normal">{provider}</strong>. expires in about 5 minutes.</>
         : 'sign-in is pending. it expires about 5 minutes after it started.'}</p>)}
-    {state === 'pending' && <PendingStatusLine status={status} outage="cannot check this sign-in: the agent engine is unavailable." />}
+    {state === 'pending' && <PendingStatusLine status={status} outage="cannot check this sign-in: the agent engine is unavailable."
+      refused="the sign-in address was refused." />}
     {state === 'pending' && <form className="grid min-w-0 gap-[6px]" autoComplete="off" onSubmit={callback}>
       {!submitted && <label className="w-full">after you sign in, paste the full address from the browser’s address bar, even if the page did not load.
         <Input ref={paste} className="mt-[4px] w-full bg-canvas!" aria-label="sign-in address" type={shown ? 'text' : 'password'} inputMode="url"
-          autoComplete="off" spellCheck={false} maxLength={4096} required readOnly={busy} />
+          autoComplete="off" spellCheck={false} maxLength={4096} required readOnly={busy}
+          aria-invalid={!!status.refused || undefined} aria-describedby={status.refused ? reason : undefined} />
       </label>}
-      {alert}
+      {status.refused && <p id={reason} className="m-0 wrap-anywhere text-danger">{status.refused}</p>}
       <div className="flex flex-wrap items-center gap-1">
-        {!submitted && <Button type="submit" busy={busy} failed={!!error}>submit address</Button>}
+        {!submitted && <Button type="submit" busy={busy} failed={!!status.refused}>submit address</Button>}
         {!submitted && <Button aria-pressed={shown} onClick={() => setShown((value) => !value)}>show address</Button>}
         <Button disabled={busy} onClick={cancel}>cancel sign-in</Button>
       </div>
@@ -210,8 +213,7 @@ export function SignInPanel({ signIn }: { signIn: SignIn }) {
       signed in. the main agent uses it after <code>bin/nm up agent</code>.</p>}
     {state === 'cancelled' && <p ref={line} tabIndex={-1} role="status" className="m-0 wrap-anywhere outline-none focus-visible:focus-indicator">
       {attempt.closed ? 'sign-in cancelled: the sign-in tab was closed.' : 'sign-in cancelled.'}</p>}
-    {failure && <p ref={line} tabIndex={-1} role="alert" className="m-0 wrap-anywhere text-danger outline-none focus-visible:focus-indicator">
-      {state === 'failed' && error || failure}</p>}
-    {state !== 'pending' && !(state === 'failed' && error) && alert}
+    {state !== 'pending' && <PendingStatusLine status={status} line={line}
+      ended={state === 'failed' && error ? error : [failure, error].filter(Boolean).join(' ')} />}
   </div>
 }

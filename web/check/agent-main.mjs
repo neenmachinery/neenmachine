@@ -67,6 +67,13 @@ const joinedTurn = () => [
   stepRow(stepTool('join-cal', 'nm__nm_query', 'done', { args: 'resource="calendar.list"', result: '[]', duration_ms: 30 })),
   message('a-join', 'assistant', 'nothing today or tomorrow.'),
 ]
+// A text turn that sent nothing, then the host's reminder (its own turn, main_thread queues it after the turn ends) and
+// the reminder's reply: two details rows, the reply in the reminder's.
+const reminderTurn = () => [
+  message('u-silent', 'user', 'remind me later', { delivery_id: 'd-silent', state: 'sent' }),
+  message('u-remind', 'user', 'host event host_notice: {"kind":"host_notice","payload":{"event_id":"d-silent"}}', { delivery_id: 'd-remind', state: 'sent' }),
+  message('a-remind', 'assistant', 'noted: nothing to send.'),
+]
 const stepDetails = {
   'r-claude': { text: claudeThought, provider_summary: false },
   'think-ls': { args: { text: 'ls', truncated: false }, result: { text: 'a.txt', truncated: false, exit_code: 0, stdout: 'a.txt\n', stderr: '', cwd_after: null, images: 0 } },
@@ -84,7 +91,7 @@ const longTranscript = () => {
     if (n % 4 === 0) rows.push(toolRow(n))
     rows.push(message(`a-${n}`, 'assistant', n % 5 === 0 ? `| column | value |\n|---|---|\n| long | ${'x'.repeat(160)} |\n\n\`\`\`\n${'code '.repeat(60)}\n\`\`\`` : `answer ${n}: the deploy is **green**.`))
   }
-  rows.push(...stepTurn(), ...reasoningTurn(), ...joinedTurn())
+  rows.push(...stepTurn(), ...reasoningTurn(), ...joinedTurn(), ...reminderTurn())
   rows.push(message('u-final', 'user', 'anything else?', { delivery_id: 'd-final', state: 'sent' }), message('a-final', 'assistant', 'final answer: nothing else.'))
   rows.push(message('notice-1', 'notice', 'the account reached its limit. choose another account, then send again.'))
   return rows
@@ -507,6 +514,16 @@ async function scenarios(browser, origin, viewport) {
     await group.locator('summary').first().click()
     await group.locator('.agent-step').first().waitFor()
     assert.equal(await group.locator('.agent-step').count(), 1, 'the head\'s details hold the turn\'s step')
+    await group.locator('summary').first().click()
+  })
+
+  await step('host reminder: its own turn after the silent text turn, with the reminder\'s reply', async (page) => {
+    await page.locator('[data-row="a-remind"]').waitFor()
+    assert.equal(await turnOf(page, 'u-silent').count(), 1, 'the silent text turn keeps its details row')
+    const group = turnOf(page, 'u-remind')
+    assert.equal(await group.count(), 1, 'the reminder is a turn of its own')
+    await group.locator('summary').first().click()
+    assert.match(await group.locator('.agent-turn-facts').innerText(), /^host event\n+recorded .+\n+replies shown here only, not texted/)
     await group.locator('summary').first().click()
   })
 
