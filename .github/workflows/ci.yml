@@ -104,7 +104,7 @@ jobs:
           chmod +x "$capture/apt-get"
           PATH="$capture:$PATH" PLAYWRIGHT_APT_PACKAGES="$capture/packages" \
             ./node_modules/.bin/playwright install-deps --dry-run chromium >/dev/null
-          test -s "$capture/packages"
+          test -s "$capture/packages" || { echo "playwright install-deps --dry-run no longer runs apt-get install -s; update this step" >&2; exit 1; }
           mapfile -t packages < "$capture/packages"
 
           for attempt in 1 2 3; do
@@ -113,7 +113,7 @@ jobs:
             if sudo -n timeout -k 10 100 bash -ec '
               apt-get update -o APT::Update::Error-Mode=any
               exec apt-get install -y --no-install-recommends --download-only "$@"
-            ' apt-download "${packages[@]}" >/dev/null 2>&1; then
+            ' apt-download "${packages[@]}"; then
               echo "apt download succeeded on attempt $attempt"
               # No timeout during unpack/configure, and no fallback to the network.
               sudo -n apt-get install -y --no-install-recommends --no-download "${packages[@]}"
@@ -127,7 +127,7 @@ jobs:
         working-directory: web
         run: |
           for attempt in 1 2 3; do
-            if timeout -k 10 20 ./node_modules/.bin/playwright install --only-shell chromium >/dev/null 2>&1; then
+            if timeout -k 10 20 ./node_modules/.bin/playwright install --only-shell chromium; then
               echo "chromium shell download succeeded on attempt $attempt"
               exit 0
             else
