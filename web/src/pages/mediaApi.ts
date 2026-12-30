@@ -446,7 +446,8 @@ export function issueLabel(issue: string | null): string | null {
 
 export type UploadSession = {
   id: string
-  state: 'receiving' | 'complete'
+  // `outcome_unknown`: a finish was interrupted and the file could not be traced.
+  state: 'receiving' | 'publishing' | 'complete' | 'outcome_unknown'
   size: number | null
   offset: number | null
   expires_at: string
@@ -504,9 +505,11 @@ export function completeUpload(id: string): Promise<UploadSession> {
 
 // Cancel by client UUID: the server fences the UUID (a later create with it is refused)
 // whether or not a create ever arrived, and drops its partial.
+// Resolves only on 204; every other answer (a 410 fence included) is an error with its status.
 export async function abortUploadByClient(clientId: string): Promise<void> {
   const response = await fetch(`/media/api/uploads/by-client/${encodeURIComponent(clientId)}`, { method: 'DELETE', cache: 'no-store' })
-  if (!response.ok) throw await uploadError(response)
+  if (response.status === 204) return
+  throw await uploadError(response)
 }
 
 // One counted chunk: File.slice + Upload-Offset/Upload-Length; the browser owns HTTP framing.
