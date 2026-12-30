@@ -939,3 +939,48 @@ def test_watcher_delivers_within_two_seconds_through_the_wait_api(store):
     assert (gap["outcome"], gap["external_id"]) == ("gap", "gap:1:3")
     assert (hit["outcome"], hit["external_id"]) == ("delivered", "run-3")
     assert watchers.cursor() == 3
+
+
+class RestoredActivity(FakeActivity):
+    """A restored activity.db: its head is below the runner's cursor, so the wait
+    answers `reset_required` until the cursor is at or below the head."""
+
+    def __init__(self):
+        super().__init__()
+        self.waits = []
+
+    async def wait(self, cursor):
+        self.waits.append(cursor)
+        if cursor > self.next_id - 1:
+            return False
+        await asyncio.sleep(0.01)
+        return True
+
+
+def test_a_restored_stream_rebases_the_cursor_to_its_head(store, monkeypatch):
+    activity = RestoredActivity()
+    for i in range(3):
+        activity.add(f"restored-{i}", source="linear")
+    watchers.create(spec("deploys"), created_by="agent")
+    watchers.commit([], 10)  # the runner had read up to id 10 before the restore
+    deliver = FakeDeliver()
+
+    async def scenario():
+        stop = asyncio.Event()
+        run = asyncio.create_task(Runner(activity, deliver, no_judge).run(stop))
+        try:
+            deadline = asyncio.get_running_loop().time() + 5
+            while not activity.waits and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.01)
+            activity.add("after-restore")  # id 4: below the old cursor
+            while not deliver.calls and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.01)
+        finally:
+            stop.set()
+            await asyncio.wait_for(run, 5)
+
+    asyncio.run(scenario())
+    assert [hit["external_id"] for hit in all_hits()] == ["after-restore"], (
+        "an event stored after the restore reaches its watcher"
+    )
+    assert watchers.cursor() == 4

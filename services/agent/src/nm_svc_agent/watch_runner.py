@@ -5,7 +5,9 @@ through an injected `Deliver`. It never texts.
 Between batches it long-polls the activity wait API after its cursor: activity
 answers as soon as an event is stored, so a watcher reacts within about a
 second. When activity cannot answer (down, or an older release without the wait
-API) or reports a restored stream, the runner reads again after RETRY_SECONDS.
+API), the runner reads again after RETRY_SECONDS. When it reports a restored
+stream (its head is below the cursor, so new events get ids the cursor already
+passed), the cursor moves down to the head and the runner goes on from there.
 
 Restart safety: the hits of one event and the cursor move to that event
 commit in one transaction. An event cut off by a crash runs again; a hit
@@ -343,7 +345,7 @@ class Runner:
 
     async def _waited(self, stop: asyncio.Event) -> bool:
         """Wait until an event may follow the cursor, or `stop`. False when the
-        caller should back off instead (activity unavailable or reset)."""
+        caller should back off instead (activity unavailable)."""
         cursor = await asyncio.to_thread(watchers.cursor)
         if cursor is None:
             return False
@@ -360,7 +362,13 @@ class Runner:
         if waiter.exception() is not None:
             _LOG.warning("activity wait failed: %s", type(waiter.exception()).__name__)
             return False
-        return waiter.result()
+        if not waiter.result():
+            # A restored activity.db: events stored from now on get ids at or
+            # below the old cursor. Every event up to the head was read before.
+            head = await self._activity.newest()
+            await asyncio.to_thread(watchers.commit, [], head)
+            _LOG.warning("activity stream restored: cursor moved to its head")
+        return True
 
     async def poll(self, stop: asyncio.Event | None = None) -> int:
         """Run one batch after the cursor; return how many events it finished.
