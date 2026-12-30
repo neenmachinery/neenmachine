@@ -662,12 +662,24 @@ async function runCoreInteractions(browser, engine, base) {
   await page.getByRole('button', { name: 'Show preview' }).click()
   await page.waitForFunction(() => window.__nmBlobAudit.created.length === 2)
 
-  // 5. Stale edit conflict (409): reloads v2 while preserving unsaved draft, then saves draft to v2
+  // 5. Stale edit conflict (409) whose reload fails: the draft survives, Save cannot resend the stale version, and the
+  // Retry by the Edit error repeats only the read. That read shows v2 and an explicit save writes the draft to v2.
   vault.failConflictOnce = true
+  vault.failDetailGetOnce = true
+  const passportPath = `/documents/api/documents/${docId(1)}`
+  const passportCalls = (method) => vault.requests.filter((r) => r.method === method && r.path === passportPath).length
   const nameInput = page.getByLabel('Display name')
+  const saveButton = page.getByRole('button', { name: 'Save changes' })
   await nameInput.fill('Passport Renewal Draft Preserved')
-  await page.getByRole('button', { name: 'Save changes' }).click()
+  await saveButton.click()
+  await page.getByRole('alert').getByText('Changed on the server and could not be reloaded.').waitFor()
+  assert.equal(await nameInput.inputValue(), 'Passport Renewal Draft Preserved', 'draft must survive a failed reload')
+  assert.equal(await saveButton.isDisabled(), true, 'Save must not resend the known-stale version')
+  const [patchesBefore, getsBefore] = [passportCalls('PATCH'), passportCalls('GET')]
+  await page.getByRole('button', { name: 'Retry save' }).click()
   await page.getByText(/Changed to v2/i).waitFor()
+  assert.equal(passportCalls('PATCH'), patchesBefore, 'Retry sends no PATCH')
+  assert.equal(passportCalls('GET'), getsBefore + 1, 'Retry repeats only the read')
   assert.equal(await nameInput.inputValue(), 'Passport Renewal Draft Preserved', 'draft must be preserved on 409')
   await page.getByRole('button', { name: 'Save my draft to v2' }).click()
   await page.getByRole('heading', { level: 2, name: 'Passport Renewal Draft Preserved' }).waitFor()
@@ -736,13 +748,24 @@ async function runCoreInteractions(browser, engine, base) {
   await dialog.waitFor({ state: 'hidden' })
   await purgeOpener.and(page.locator(':focus')).waitFor()
 
-  // Reopen and complete purge with exact confirmation token
+  // Reopen and complete purge with exact confirmation token. The first purge meets a newer version and its reload
+  // fails: the dialog's Retry repeats only the read, and only a second explicit purge deletes.
+  const insurance = vault.docs.get(docId(5))
+  insurance.version += 1
+  vault.failDetailGetOnce = true
+  const purgeWrites = () => vault.requests.filter((r) => r.method === 'DELETE' && r.path.startsWith('/documents/api/trash/')).length
   await purgeOpener.click()
   await dialog.waitFor()
-  const confirmBtn = dialog.getByRole('button', { name: 'Delete permanently' })
+  const confirmBtn = dialog.getByRole('button', { name: 'Delete permanently', exact: true })
   assert.equal(await confirmBtn.isDisabled(), true, 'purge button disabled before confirmation token')
   await dialog.getByLabel(/Type purge:/).fill(`purge:${docId(5)}`)
   assert.equal(await confirmBtn.isDisabled(), false, 'purge button enabled with exact confirmation token')
+  await confirmBtn.click()
+  await dialog.getByRole('alert').getByText('Changed on the server and could not be reloaded.').waitFor()
+  assert.equal(await confirmBtn.isDisabled(), true, 'purge must not resend the known-stale version')
+  await dialog.getByRole('button', { name: 'Retry delete permanently' }).click()
+  await dialog.getByRole('alert').getByText(`Changed to v${insurance.version} on the server.`).waitFor()
+  assert.equal(purgeWrites(), 1, 'retrying the read sends no purge')
   await confirmBtn.click()
   await dialog.waitFor({ state: 'hidden' })
   await page.getByText('Trash is empty.').waitFor()

@@ -41,15 +41,22 @@ const CONFIRM_FIELD_LABELS: Record<ConfirmableField, string> = {
 type DetailsSection = 'edit' | 'text' | 'info'
 
 // Where an action's problem shows: by the control that triggered it, or under the header when that control is hidden.
-type ProblemSlot = 'top' | 'failed' | 'edit' | 'details'
+type ProblemSlot = 'top' | 'failed' | 'edit' | 'form' | 'details' | 'dialog'
 
 function problemSlot(
   problem: ActionProblem,
-  { detailsOpen, section, failedShown }: { detailsOpen: boolean; section: DetailsSection; failedShown: boolean },
+  {
+    detailsOpen,
+    section,
+    failedShown,
+    purgeOpen,
+  }: { detailsOpen: boolean; section: DetailsSection; failedShown: boolean; purgeOpen: boolean },
 ): ProblemSlot {
+  if (problem.action === 'purge' && purgeOpen) return 'dialog'
   if (problem.action === 'reprocess' && failedShown) return 'failed'
   if (problem.action === 'restore' || !detailsOpen) return 'top'
   if (problem.action === 'confirm' && section === 'edit') return 'edit'
+  if (problem.action === 'save' && section === 'edit') return 'form'
   return 'details'
 }
 
@@ -58,6 +65,8 @@ const RETRY_NAMES: Record<ActionProblem['action'], string> = {
   trash: 'move to trash',
   restore: 'restore',
   confirm: 'confirm',
+  save: 'save',
+  purge: 'delete permanently',
 }
 
 // A local failure line with an optional Retry, shown by the control it belongs to.
@@ -65,16 +74,18 @@ function Problem({
   message,
   retry,
   focusRef,
+  className = '',
 }: {
   message: string
   retry?: ReactNode
   focusRef?: Ref<HTMLDivElement>
+  className?: string
 }) {
   return (
     <div
       ref={focusRef}
       tabIndex={focusRef ? -1 : undefined}
-      className="flex flex-wrap items-center gap-x-3 gap-y-1.5 focus-visible:focus-indicator"
+      className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 focus-visible:focus-indicator ${className}`}
       role="alert"
     >
       <p className="m-0 min-w-0 font-mono text-xs text-danger wrap-anywhere">{message}</p>
@@ -119,7 +130,6 @@ export function DocumentDetailPane({
   const detailsId = useId()
   const formRef = useRef<HTMLFormElement>(null)
   const conflictRef = useRef<HTMLDivElement>(null)
-  const formErrorRef = useRef<HTMLParagraphElement>(null)
   const problemRef = useRef<HTMLDivElement>(null)
   const [purgeOpen, setPurgeOpen] = useState(false)
   const [purgeInput, setPurgeInput] = useState('')
@@ -128,7 +138,7 @@ export function DocumentDetailPane({
   const [section, setSection] = useState<DetailsSection>('edit')
   const [previewVisible, setPreviewVisible] = useState(true)
 
-  // A draft conflict opens Details on Edit and moves focus to it (or to the form error when the reload failed).
+  // A draft conflict opens Details on Edit and moves focus to its problem when the reload failed, else to the comparison.
   const [conflictFocusPending, setConflictFocusPending] = useState(false)
   const revealConflict = useCallback(() => {
     setDetailsOpen(true)
@@ -137,7 +147,7 @@ export function DocumentDetailPane({
   }, [])
   useEffect(() => {
     if (!conflictFocusPending) return
-    const target = conflictRef.current ?? formErrorRef.current
+    const target = problemRef.current ?? conflictRef.current
     if (!target) return
     target.focus()
     setConflictFocusPending(false)
@@ -189,7 +199,7 @@ export function DocumentDetailPane({
     )
   }
 
-  const { detail, baseDetail, draft, conflict, dirty, saving, actionBusy, purgeBusy } = controller
+  const { detail, baseDetail, draft, conflict, dirty, saving, actionBusy, purgeBusy, stale } = controller
   if (!detail || !baseDetail || !draft) return null
 
   const title = documentTitle(detail)
@@ -207,10 +217,11 @@ export function DocumentDetailPane({
     setDetailsOpen(true)
   }
   const failedShown = !trashed && detail.state === 'failed'
-  const slot = actionProblem ? problemSlot(actionProblem, { detailsOpen, section, failedShown }) : null
-  const problemAt = (at: ProblemSlot) =>
+  const slot = actionProblem ? problemSlot(actionProblem, { detailsOpen, section, failedShown, purgeOpen }) : null
+  const problemAt = (at: ProblemSlot, className?: string) =>
     actionProblem && slot === at ? (
       <Problem
+        className={className}
         focusRef={problemRef}
         message={actionProblem.message}
         retry={
@@ -244,7 +255,7 @@ export function DocumentDetailPane({
   const reprocessButton = (
     <Button
       busy={actionBusy === 'reprocess'}
-      disabled={detail.state === 'processing' || saving || (actionBusy !== null && actionBusy !== 'reprocess')}
+      disabled={detail.state === 'processing' || saving || stale || (actionBusy !== null && actionBusy !== 'reprocess')}
       onClick={() => void controller.reprocess()}
     >
       {actionBusy === 'reprocess' ? 'Queuing…' : 'Reprocess'}
@@ -260,7 +271,7 @@ export function DocumentDetailPane({
             <Button
               className="primary"
               busy={actionBusy === 'restore'}
-              disabled={actionBusy !== null && actionBusy !== 'restore'}
+              disabled={stale || (actionBusy !== null && actionBusy !== 'restore')}
               onClick={() => void controller.restore()}
             >
               {actionBusy === 'restore' ? 'Restoring…' : 'Restore'}
@@ -348,7 +359,7 @@ export function DocumentDetailPane({
                     <Button
                       key={field}
                       busy={actionBusy === 'confirm'}
-                      disabled={saving || (actionBusy !== null && actionBusy !== 'confirm')}
+                      disabled={saving || stale || (actionBusy !== null && actionBusy !== 'confirm')}
                       onClick={() => void controller.quickConfirm([field])}
                     >
                       Confirm {CONFIRM_FIELD_LABELS[field]}
@@ -358,7 +369,7 @@ export function DocumentDetailPane({
                     <Button
                       className="primary"
                       busy={actionBusy === 'confirm'}
-                      disabled={saving || (actionBusy !== null && actionBusy !== 'confirm')}
+                      disabled={saving || stale || (actionBusy !== null && actionBusy !== 'confirm')}
                       onClick={() => void controller.quickConfirm(pendingConfirmations)}
                     >
                       Confirm all
@@ -380,7 +391,7 @@ export function DocumentDetailPane({
                       <Button
                         className="primary"
                         busy={saving}
-                        disabled={conflict.latest.deleted_at !== null}
+                        disabled={conflict.latest.deleted_at !== null || stale}
                         onClick={() =>
                           void controller.saveDraft({ targetOverride: conflict.latest, formElement: formRef.current })
                         }
@@ -546,10 +557,11 @@ export function DocumentDetailPane({
                 </fieldset>
 
                 {controller.formError && (
-                  <p ref={formErrorRef} tabIndex={-1} className="m-0 font-mono text-xs text-danger" role="alert">
+                  <p className="m-0 font-mono text-xs text-danger" role="alert">
                     {controller.formError}
                   </p>
                 )}
+                {problemAt('form')}
 
                 {!trashed && (
                   <div className="flex flex-wrap items-center gap-2">
@@ -557,7 +569,7 @@ export function DocumentDetailPane({
                       type="submit"
                       className="primary"
                       busy={saving}
-                      disabled={(!dirty && !conflict) || actionBusy !== null}
+                      disabled={(!dirty && !conflict) || stale || actionBusy !== null}
                     >
                       {saving ? 'Saving…' : 'Save changes'}
                     </Button>
@@ -610,7 +622,7 @@ export function DocumentDetailPane({
                 <Button
                   className="danger"
                   busy={actionBusy === 'trash'}
-                  disabled={saving || (actionBusy !== null && actionBusy !== 'trash')}
+                  disabled={saving || stale || (actionBusy !== null && actionBusy !== 'trash')}
                   onClick={() => void controller.trash()}
                 >
                   {actionBusy === 'trash' ? 'Moving to trash…' : 'Move to trash'}
@@ -622,7 +634,7 @@ export function DocumentDetailPane({
                 disabled={actionBusy !== null}
                 onClick={(event) => {
                   setPurgeInput('')
-                  controller.setPurgeError(null)
+                  controller.dismissProblem('purge')
                   openDialog(event, () => setPurgeOpen(true))
                 }}
               >
@@ -651,7 +663,7 @@ export function DocumentDetailPane({
           setPurgeOpen(open)
           if (!open) {
             setPurgeInput('')
-            controller.setPurgeError(null)
+            controller.dismissProblem('purge')
           }
         }}
         title="Delete document permanently?"
@@ -689,18 +701,14 @@ export function DocumentDetailPane({
                 disabled={purgeBusy}
                 onChange={(event) => {
                   setPurgeInput(event.target.value)
-                  controller.setPurgeError(null)
+                  controller.dismissProblem('purge')
                 }}
               />
             </div>
-            {controller.purgeError && (
-              <p className="form-error font-mono text-xs text-danger" role="alert">
-                {controller.purgeError}
-              </p>
-            )}
+            {problemAt('dialog', 'form-error')}
             <div className="actions flex flex-wrap justify-end gap-2">
               {cancel}
-              <Button type="submit" className="danger" busy={purgeBusy} disabled={!purgeMatches}>
+              <Button type="submit" className="danger" busy={purgeBusy} disabled={!purgeMatches || !trashed || stale}>
                 {purgeBusy ? 'Deleting…' : 'Delete permanently'}
               </Button>
             </div>

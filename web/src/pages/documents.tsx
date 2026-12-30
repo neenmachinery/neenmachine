@@ -128,14 +128,9 @@ export function Component() {
     uploads.enqueueFiles(Array.from(event.dataTransfer.files))
   }
 
-  const updateFilters = useCallback(
-    (patch: Partial<DocumentUrlFilters>, options?: { push?: boolean; dropSelection?: boolean }) => {
-      const changes = filterParamChanges(patch)
-      if (options?.dropSelection) changes.id = null
-      void setUrlParams(changes, { push: options?.push })
-    },
-    [],
-  )
+  const updateFilters = useCallback((patch: Partial<DocumentUrlFilters>) => {
+    void setUrlParams(filterParamChanges(patch))
+  }, [])
 
   const clearAllFilters = useCallback(() => {
     setTaxYearDraft('')
