@@ -13,7 +13,7 @@ stay in `~/.nm-node/node.json` (mode 0600).
 ```text
 preflight -> install -> init --roots <dirs> -> login -> enroll -> setup --sender <hosted-addr> -> start -> status
                                                                    senders --sender <hosted-addr>   (new hosted address, same root)
-stop (bootout + disable)   upgrade (new zeta.rev)   uninstall [--purge]
+stop (bootout + disable)   update <sha> (new kit + upgrade)   uninstall [--purge]
 ```
 
 `senders` needs the node job stopped first (`stop`). Its `resume` can start an
@@ -28,7 +28,7 @@ before it changes the sender. On that timeout (exit 5) or a pending approval
 | 1 | `mkdir -m 700 ~/.nm-node && git clone https://github.com/neenmachinery/neenmachine ~/.nm-node/machine`, then `git -C ~/.nm-node/machine checkout --detach <deployed-sha>` | |
 | 2 | `K=~/.nm-node/machine/services/agent/node/node.py; /usr/bin/python3 $K preflight` | `preflight ok` |
 | 3 | `/usr/bin/python3 $K install` | `install ok zeta=<sha9>` |
-| 4 | `/usr/bin/python3 $K init --provider claude --roots ~/Downloads` (add `--keep-in-backups` to skip the Time Machine exclusion) | `init ok epoch=<n> roots=<n>` |
+| 4 | `/usr/bin/python3 $K init --provider claude --roots "$HOME"` (add `--keep-in-backups` to skip the Time Machine exclusion) | `init ok epoch=<n> roots=<n>` |
 | 5 | `/usr/bin/python3 $K login` (finish the sign-in in this Mac's browser) | `login ok provider=<provider>` |
 | 6 | create an enrollment token in `/relay`, then `/usr/bin/python3 $K enroll --slug <slug> --server <gateway-origin>` and paste the token at the hidden prompt | `enrolled` |
 | 7 | `/usr/bin/python3 $K setup --sender <hosted-addr>` | `relay=live senders=1 assignment_limit=null token_limit=null` |
@@ -51,7 +51,18 @@ exits at start (65-70): run `stop` and report.
 
 ## upgrade
 
-`git -C ~/.nm-node/machine fetch && git -C ~/.nm-node/machine checkout --detach origin/main`,
-then `node.py upgrade`: it builds the new release beside the old one, stops the
-job, backs up and advances the home epoch when needed, switches `current`,
-renders the rules again, starts, and rolls back when `status` does not pass.
+`/usr/bin/python3 $K update <deployed-sha>` (a full 40-hex sha). it refuses a
+checkout `~/.nm-node/machine` with local changes (tracked or untracked, not
+ignored) before it fetches, then fetches `origin`, checks out that commit, and
+runs `upgrade` from the new `node.py`: it builds the zeta release when
+`zeta.rev` changed, stops the job, backs up and advances the home epoch when
+needed, switches `current`, renders the rules again from the new
+`node_rules.md` with the stored roots, starts, and rolls back when `status`
+does not pass. check lines: `update checkout=<sha9>`, then `upgrade ok zeta=<sha9>`.
+
+a failed `status` rolls back the zeta runtime (`current`) and the home only. the
+kit checkout stays at the new commit and the rendered rules stay new: check out
+the previous commit and run `upgrade` again to return to it.
+
+a kit installed before `update` existed moves once by hand:
+`git -C ~/.nm-node/machine fetch origin && git -C ~/.nm-node/machine checkout --detach <deployed-sha> && /usr/bin/python3 $K upgrade`.

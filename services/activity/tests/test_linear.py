@@ -16,7 +16,7 @@ _NOW = "2026-12-01T11:02:00Z"
 
 
 @pytest.fixture
-def responses(monkeypatch):
+def responses(monkeypatch, linear_broker):
     data = json.loads(
         (Path(__file__).parent / "fixtures/linear_activity.json").read_text()
     )
@@ -67,7 +67,7 @@ def responses(monkeypatch):
 
     monkeypatch.setattr(linear, "HTTPSConnection", FixtureConnection)
     monkeypatch.setattr(linear, "datetime", FixedClock)
-    monkeypatch.setenv("LINEAR_API_KEY", _FAKE_KEY)
+    linear_broker({"example": _FAKE_KEY})
     return data, calls
 
 
@@ -319,14 +319,47 @@ def test_run_request_budget_commits_partial_poll(
     )
 
 
-def test_missing_key_is_not_configured(monkeypatch):
-    monkeypatch.delenv("LINEAR_API_KEY", raising=False)
+def test_poll_takes_each_workspace_key_from_the_broker(responses, linear_broker):
+    _, calls = responses
+    linear.poll(None)
+    # Every Linear request carried the key the broker granted (FixtureConnection checks
+    # the Authorization header); the key came from one token call per workspace.
+    assert calls
+    requests = linear_broker.started[0].requests
+    assert requests == [
+        ("GET", "/v1/connections", None),
+        (
+            "POST",
+            "/v1/token",
+            {
+                "client": "activity",
+                "provider": "linear",
+                "purpose": "read",
+                "account": "example",
+            },
+        ),
+    ]
+    linear.poll(None)
+    assert len(requests) == 3, "the token is cached; only the workspace list repeats"
+
+
+def test_missing_key_is_not_configured(monkeypatch, linear_broker):
+    linear_broker({})
 
     def unexpected_connection(*args, **kwargs):
         pytest.fail("missing key must not open a connection")
 
     monkeypatch.setattr(linear, "HTTPSConnection", unexpected_connection)
     with pytest.raises(NotConfigured):
+        linear.poll(None)
+
+
+def test_broker_down_fails_closed_without_a_linear_request(monkeypatch):
+    def unexpected_connection(*args, **kwargs):
+        pytest.fail("no broker must not open a Linear connection")
+
+    monkeypatch.setattr(linear, "HTTPSConnection", unexpected_connection)
+    with pytest.raises(RuntimeError, match="Linear account unavailable"):
         linear.poll(None)
 
 

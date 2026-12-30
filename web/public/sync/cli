@@ -54,6 +54,7 @@ SCAN_BYTES = 8 * 1024 * 1024
 FREE_AFTER_DAYS = 14
 # A clean, pushed worktree is removed only after this many idle days.
 WORKTREE_AFTER_DAYS = 7
+SKIPPED_SAMPLE_LIMIT = 20
 # Heavy or rebuildable data, matched case-insensitively against every path segment.
 # A trailing "/" matches directories only.
 EXCLUDED = [
@@ -1642,8 +1643,28 @@ def human_totals(verb, totals):
     ]
 
 
-def human_report(report):
+def human_skipped(skipped, limit=SKIPPED_SAMPLE_LIMIT):
+    grouped = {}
+    for entry in skipped:
+        grouped.setdefault(entry["reason"], []).append(entry["path"])
+    lines = []
+    for reason, paths in sorted(
+        grouped.items(), key=lambda item: (-len(item[1]), item[0])
+    ):
+        lines.append(f"  skipped {reason} ({len(paths)}):")
+        lines.extend(f"    {path}" for path in paths[:limit])
+        if len(paths) > limit:
+            lines.append(f"    ... and {len(paths) - limit} more")
+    return lines
+
+
+def human_report(report, *, summarize_skipped=False):
     dry = report["dry_run"]
+    skipped_lines = (
+        human_skipped(report["skipped"])
+        if summarize_skipped
+        else (f"  skipped {s['reason']}: {s['path']}" for s in report["skipped"])
+    )
     lines = [
         *human_totals("would upload" if dry else "uploaded", report["upload"]),
         *human_totals("would free" if dry else "freed", report["free"]),
@@ -1653,7 +1674,7 @@ def human_report(report):
             f" replaced {report['replaced']}, skipped {len(report['skipped'])},"
             f" failed {len(report['failed'])}"
         ),
-        *(f"  skipped {s['reason']}: {s['path']}" for s in report["skipped"]),
+        *skipped_lines,
         *(f"  failed {f['error']}: {f['path']}" for f in report["failed"]),
     ]
     removed, kept = report["worktrees"]["removed"], report["worktrees"]["kept"]
@@ -1699,7 +1720,7 @@ def main():
             text = (
                 f"skipped: the last full success was at {result['recent_success']}"
                 if "recent_success" in result
-                else human_report(result)
+                else human_report(result, summarize_skipped=True)
             )
         elif args.command == "uninstall":
             result = uninstall()
