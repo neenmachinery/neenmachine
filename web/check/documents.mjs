@@ -172,6 +172,7 @@ function createVaultFixture(initialDocs) {
     nextUploadNum: 9000,
     failConflictOnce: false,
     failUploadMimeOnce: false,
+    failDetailGetOnce: false,
     requests: [],
     noStoreMissing: [],
   }
@@ -187,15 +188,6 @@ async function installVaultRoutes(page, base, vault) {
 
     if (url.pathname === '/api/services') {
       return route.fulfill({ json: { services: [], checked_at: NOW } })
-    }
-
-    if (url.pathname === '/documents/healthz') {
-      vault.requests.push({ method: req.method(), path: url.pathname })
-      return route.fulfill({
-        status: 200,
-        headers: { 'Cache-Control': 'no-store' },
-        json: { status: 'ok', readiness: vault.readiness },
-      })
     }
 
     if (!url.pathname.startsWith('/documents/api/')) {
@@ -334,6 +326,10 @@ async function installVaultRoutes(page, base, vault) {
       if (!doc) return fulfillNoStore({ status: 404, json: { code: 'document_not_found', detail: 'Document not found.' } })
 
       if (!sub && req.method() === 'GET') {
+        if (vault.failDetailGetOnce) {
+          vault.failDetailGetOnce = false
+          return fulfillNoStore({ status: 500, json: { code: 'internal', detail: 'Could not read the document.' } })
+        }
         return fulfillNoStore({
           status: 200,
           headers: { ETag: `"v${doc.version}"` },
@@ -602,7 +598,7 @@ async function runCoreInteractions(browser, engine, base) {
   const noStoreViolations = []
   page.on('response', (res) => {
     const url = new URL(res.url())
-    if (url.pathname.startsWith('/documents/api/') || url.pathname === '/documents/healthz') {
+    if (url.pathname.startsWith('/documents/api/')) {
       const cc = res.headers()['cache-control'] || ''
       if (!cc.toLowerCase().includes('no-store')) {
         noStoreViolations.push(`${url.pathname}: Cache-Control=${cc}`)
@@ -610,24 +606,25 @@ async function runCoreInteractions(browser, engine, base) {
     }
   })
 
-  // 1. setup_required & key_unavailable states
+  // 1. setup_required & key_unavailable fail only the list, inline; search and Upload stay
   vault.readiness = 'setup_required'
   await page.goto(`${base}/documents`)
   await page.getByRole('heading', { name: 'Documents', exact: true }).waitFor()
-  await page.getByText('bin/nm documents-key init').waitFor()
-  assert.equal(await page.locator('main input').count(), 0, 'setup_required must render no inputs')
+  await page.getByRole('alert').getByText('Set up the vault on the host.').waitFor()
+  await page.getByRole('searchbox', { name: 'Search documents' }).waitFor()
+  await page.getByRole('button', { name: 'Upload', exact: true }).waitFor()
+  assert.equal(await page.getByText(/bin\/nm/).count(), 0, 'no host commands on the page')
 
   vault.readiness = 'key_unavailable'
-  await page.getByRole('button', { name: 'Check readiness' }).click()
-  await page.getByText('bin/nm documents-key restore').waitFor()
-  assert.equal(await page.locator('main input').count(), 0, 'key_unavailable must render no inputs')
+  await page.getByRole('button', { name: 'Retry' }).click()
+  await page.getByText('Unlock the vault on the host.').waitFor()
 
   // 2. Transition to ready vault
   vault.readiness = 'ready'
   await page.getByRole('button', { name: 'Retry' }).click()
   await page.getByText('Passport Renewal').waitFor()
   await page.getByText('OCR failed').waitFor()
-  await page.getByText('processing').first().waitFor()
+  assert.equal(await page.getByRole('alert').count(), 0, 'a loaded list shows no failure')
 
   // Verify no OCR excerpt appears in list by default and no tax packet UI exists
   const bodyTextDefault = await page.locator('main').innerText()
@@ -644,12 +641,12 @@ async function runCoreInteractions(browser, engine, base) {
 
   // No-result search state
   await searchBox.fill('nonexistenttermxyz')
-  await page.getByText('No documents match these filters.').waitFor()
+  await page.getByText('No documents match.').waitFor()
   await page.getByRole('button', { name: 'Clear filters' }).click()
   await page.getByText('Passport Renewal').waitFor()
 
-  // FilterDisclosure keyboard open + Escape returns focus to trigger
-  const filterBtn = page.getByRole('button', { name: /^filters/i })
+  // Options keyboard open + Escape returns focus to trigger
+  const filterBtn = page.getByRole('button', { name: /^options/i })
   await filterBtn.click()
   await page.getByRole('button', { name: 'done' }).waitFor()
   await page.keyboard.press('Escape')
@@ -659,17 +656,30 @@ async function runCoreInteractions(browser, engine, base) {
   await page.getByRole('link', { name: /Passport Renewal/ }).click()
   await page.getByRole('heading', { level: 2, name: 'Passport Renewal' }).waitFor()
   await page.waitForFunction(() => window.__nmBlobAudit.created.length === 1)
+  await page.getByRole('button', { name: 'Details' }).click()
   await page.getByRole('button', { name: 'Hide preview' }).click()
   await page.waitForFunction(() => window.__nmBlobAudit.revoked.length === 1)
   await page.getByRole('button', { name: 'Show preview' }).click()
   await page.waitForFunction(() => window.__nmBlobAudit.created.length === 2)
 
-  // 5. Stale edit conflict (409): reloads v2 while preserving unsaved draft, then saves draft to v2
+  // 5. Stale edit conflict (409) whose reload fails: the draft survives, Save cannot resend the stale version, and the
+  // Retry by the Edit error repeats only the read. That read shows v2 and an explicit save writes the draft to v2.
   vault.failConflictOnce = true
+  vault.failDetailGetOnce = true
+  const passportPath = `/documents/api/documents/${docId(1)}`
+  const passportCalls = (method) => vault.requests.filter((r) => r.method === method && r.path === passportPath).length
   const nameInput = page.getByLabel('Display name')
+  const saveButton = page.getByRole('button', { name: 'Save changes' })
   await nameInput.fill('Passport Renewal Draft Preserved')
-  await page.getByRole('button', { name: 'Save changes' }).click()
-  await page.getByText(/updated to v2/i).waitFor()
+  await saveButton.click()
+  await page.getByRole('alert').getByText('Changed on the server and could not be reloaded.').waitFor()
+  assert.equal(await nameInput.inputValue(), 'Passport Renewal Draft Preserved', 'draft must survive a failed reload')
+  assert.equal(await saveButton.isDisabled(), true, 'Save must not resend the known-stale version')
+  const [patchesBefore, getsBefore] = [passportCalls('PATCH'), passportCalls('GET')]
+  await page.getByRole('button', { name: 'Retry save' }).click()
+  await page.getByText(/Changed to v2/i).waitFor()
+  assert.equal(passportCalls('PATCH'), patchesBefore, 'Retry sends no PATCH')
+  assert.equal(passportCalls('GET'), getsBefore + 1, 'Retry repeats only the read')
   assert.equal(await nameInput.inputValue(), 'Passport Renewal Draft Preserved', 'draft must be preserved on 409')
   await page.getByRole('button', { name: 'Save my draft to v2' }).click()
   await page.getByRole('heading', { level: 2, name: 'Passport Renewal Draft Preserved' }).waitFor()
@@ -677,9 +687,11 @@ async function runCoreInteractions(browser, engine, base) {
   // 6. Switch to 100-page PDF doc (revokes doc 1 object URL, creates doc 2 object URL) + confirm fields + page 2 text
   await page.getByRole('link', { name: new RegExp(longName.slice(0, 24)) }).click()
   await page.waitForFunction(() => window.__nmBlobAudit.created.length === 3 && window.__nmBlobAudit.revoked.length === 2)
+  await page.getByRole('button', { name: 'Review' }).click()
   await page.getByRole('button', { name: 'Confirm all' }).click()
-  await page.getByText('reviewed').first().waitFor()
-  await page.getByText(/100 pages/).waitFor()
+  await page.getByRole('button', { name: 'Confirm all' }).waitFor({ state: 'detached' })
+  await page.getByRole('radio', { name: 'Text', exact: true }).check()
+  await page.locator('pre').getByText(/marker-page-two/).waitFor()
   await assertNoOverflowAndTargets(page, { width: 1440, height: 900 }, `${engine} detail-100p-long`)
 
   // Close panel with Escape -> revokes active object URL and returns focus to row
@@ -699,24 +711,32 @@ async function runCoreInteractions(browser, engine, base) {
     buffer: idx === 1 ? Buffer.alloc(0) : PDF_BYTES,
   }))
   await page.locator('input[type="file"]').setInputFiles(uploadFiles)
-  await page.getByText(/At most 10 files can be uploaded per selection\. 2 extra files were not queued\./).waitFor()
-  await page.waitForFunction(() => document.querySelectorAll('.documents-uploads li').length === 10)
+  await page.getByText('2 files were not added: at most 10 per upload.').waitFor()
   await page.getByText('File contents do not match the declared file type.').waitFor()
   await page.getByText(/Empty file \(0 B\)/).waitFor()
   const uploadText = await page.locator('.documents-uploads').innerText()
   assert.ok(!/\b\d{1,3}%/.test(uploadText), 'upload status must be state-based with no fake percentage')
-  await page.getByRole('button', { name: 'Clear upload list' }).click()
+  await page.getByRole('button', { name: 'Clear uploads' }).click()
+  await page.locator('.documents-uploads').waitFor({ state: 'detached' })
 
-  // 8. Trash view -> permanent purge confirmation dialog (danger intent, backup aging, Escape, token gate)
-  await page.getByRole('radio', { name: 'Trash', exact: true }).click()
+  // 8. Trash view (from Options) -> permanent purge confirmation dialog (danger intent, backup aging, Escape, token gate)
+  const openView = async (name) => {
+    await page.getByRole('button', { name: /^options/i }).click()
+    const radio = page.getByRole('radio', { name, exact: true })
+    await radio.click()
+    await radio.and(page.locator(':checked')).waitFor()
+    await page.getByRole('button', { name: 'done' }).click()
+  }
+  await openView('Trash')
   await page.waitForFunction(() => new URL(location.href).searchParams.get('trash') === 'true')
   await page.getByRole('link', { name: /Old Insurance Policy/ }).click()
   await page.getByRole('heading', { level: 2, name: 'Old Insurance Policy' }).waitFor()
+  await page.getByRole('button', { name: 'Details' }).click()
   const purgeOpener = page.getByRole('button', { name: 'Delete permanently…' })
   await purgeOpener.click()
   const dialog = page.getByRole('dialog', { name: 'Delete document permanently?' })
   await dialog.waitFor()
-  await dialog.getByText(/30-set backup retention policy/).waitFor()
+  await dialog.getByText(/30-set retention/).waitFor()
   // Cancel gets initial focus for danger dialogs
   await dialog.getByRole('button', { name: 'cancel' }).and(page.locator(':focus')).waitFor()
   // Cmd/Ctrl+K must NOT open palette while modal dialog is open
@@ -728,28 +748,55 @@ async function runCoreInteractions(browser, engine, base) {
   await dialog.waitFor({ state: 'hidden' })
   await purgeOpener.and(page.locator(':focus')).waitFor()
 
-  // Reopen and complete purge with exact confirmation token
+  // Reopen and complete purge with exact confirmation token. The first purge meets a newer version and its reload
+  // fails: the dialog's Retry repeats only the read, and only a second explicit purge deletes.
+  const insurance = vault.docs.get(docId(5))
+  insurance.version += 1
+  vault.failDetailGetOnce = true
+  const purgeWrites = () => vault.requests.filter((r) => r.method === 'DELETE' && r.path.startsWith('/documents/api/trash/')).length
   await purgeOpener.click()
   await dialog.waitFor()
-  const confirmBtn = dialog.getByRole('button', { name: 'Delete permanently' })
+  const confirmBtn = dialog.getByRole('button', { name: 'Delete permanently', exact: true })
   assert.equal(await confirmBtn.isDisabled(), true, 'purge button disabled before confirmation token')
   await dialog.getByLabel(/Type purge:/).fill(`purge:${docId(5)}`)
   assert.equal(await confirmBtn.isDisabled(), false, 'purge button enabled with exact confirmation token')
   await confirmBtn.click()
+  await dialog.getByRole('alert').getByText('Changed on the server and could not be reloaded.').waitFor()
+  assert.equal(await confirmBtn.isDisabled(), true, 'purge must not resend the known-stale version')
+  await dialog.getByRole('button', { name: 'Retry delete permanently' }).click()
+  await dialog.getByRole('alert').getByText(`Changed to v${insurance.version} on the server.`).waitFor()
+  assert.equal(purgeWrites(), 1, 'retrying the read sends no purge')
+  await confirmBtn.click()
   await dialog.waitFor({ state: 'hidden' })
-  await page.getByText(/Trash is empty/).waitFor()
+  await page.getByText('Trash is empty.').waitFor()
 
-  // 9. Switch back to Vault, move a document to trash, then restore it from Trash
-  await page.getByRole('radio', { name: 'Vault', exact: true }).click()
+  // 9. Back to Documents, move a document to trash, then restore it from Trash
+  await page.getByRole('button', { name: 'Back to documents' }).click()
   await page.waitForFunction(() => !new URL(location.href).searchParams.get('trash'))
   await page.getByRole('link', { name: /Corrupt Scan/ }).click()
   await page.getByRole('heading', { level: 2, name: 'Corrupt Scan' }).waitFor()
+  await page.getByRole('button', { name: 'Details' }).click()
   await page.getByRole('button', { name: 'Move to trash' }).click()
-  await page.getByText(/Moved document to trash/).waitFor()
-  await page.getByRole('radio', { name: 'Trash', exact: true }).click()
+  await page.getByText('Moved to trash.').waitFor()
+  await openView('Trash')
   await page.getByRole('link', { name: /Corrupt Scan/ }).click()
-  await page.getByRole('button', { name: 'Restore from trash' }).click()
-  await page.getByText(/Restored document to vault/).waitFor()
+  await page.getByRole('heading', { level: 2, name: 'Corrupt Scan' }).waitFor()
+  // Restore meets a newer version and its reload fails: the problem shows by Restore with Details closed, its Retry
+  // repeats only the read. After the read succeeds no recovery Retry remains: only the regular Restore writes again.
+  const scan = vault.docs.get(docId(3))
+  scan.version += 1
+  vault.failDetailGetOnce = true
+  const restoreWrites = () => vault.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/restore')).length
+  await page.getByRole('button', { name: 'Restore', exact: true }).click()
+  await page.getByRole('alert').getByText('Changed on the server and could not be reloaded.').waitFor()
+  assert.equal(restoreWrites(), 1, 'a conflicted restore is not resent')
+  await page.getByRole('button', { name: 'Retry restore' }).click()
+  await page.getByRole('alert').getByText(`Changed to v${scan.version} on the server.`).waitFor()
+  assert.equal(restoreWrites(), 1, 'retrying the read sends no write')
+  assert.equal(await page.getByRole('button', { name: /^Retry/ }).count(), 0, 'no recovery Retry remains after a successful read')
+  await page.getByRole('button', { name: 'Restore', exact: true }).click()
+  await page.getByText('Trash is empty.').waitFor()
+  assert.equal(restoreWrites(), 2, 'only the regular Restore restores on the current version')
 
   // Verify no persistent browser storage was written and all responses were no-store
   const storageKeys = await page.evaluate(() => [Object.keys(localStorage), Object.keys(sessionStorage)])
@@ -790,13 +837,13 @@ async function runPaginationAndResponsiveMatrix(browser, engine, base) {
       const vault = createVaultFixture(docs500)
       await installVaultRoutes(page, base, vault)
       await page.goto(`${base}/documents`)
-      await page.getByText('50 shown').waitFor()
+      await page.waitForFunction(() => document.querySelectorAll('.list-column .row').length === 50)
       await assertNoOverflowAndTargets(page, vp, `${engine}-${theme}-list`)
 
       // Load second page on 1440 light to prove pagination works across 500 records
       if (theme === 'light' && vp.width === 1440) {
         await page.getByRole('button', { name: 'Show more documents' }).click()
-        await page.getByText('100 shown').waitFor()
+        await page.waitForFunction(() => document.querySelectorAll('.list-column .row').length === 100)
       }
 
       // Open detail (full-screen sheet on 390 phone, side panel on 1440/1920)
@@ -822,7 +869,7 @@ async function runEmptyState(browser, engine, base) {
   const vault = createVaultFixture([])
   await installVaultRoutes(page, base, vault)
   await page.goto(`${base}/documents`)
-  await page.getByText('No documents in the vault yet.').waitFor()
+  await page.getByText('No documents yet.').waitFor()
   await assertNoOverflowAndTargets(page, { width: 390, height: 844 }, `${engine}-empty-phone`)
   await context.close()
 }

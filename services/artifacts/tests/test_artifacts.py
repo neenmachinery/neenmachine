@@ -399,14 +399,20 @@ def test_recovery_queues_behind_uncommitted_upload(blob_root, monkeypatch):
         assert response.content == b"pending"
 
 
+@pytest.mark.parametrize("linked_shard", [False, True], ids=["real", "linked"])
 def test_recovery_reports_missing_blob_after_failed_repair(
-    blob_root, monkeypatch, caplog
+    blob_root, tmp_path, monkeypatch, caplog, linked_shard
 ):
     with TestClient(app) as client:
         original = upload(client, "original.txt", b"missing")
     digest = original["sha256"]
     blob = blob_root / digest[:2] / digest
     blob.unlink()
+    if linked_shard:
+        shard_target = tmp_path / "linked-shard"
+        shard_target.mkdir()
+        blob.parent.rmdir()
+        blob.parent.symlink_to(shard_target)
     installed, scanned = Event(), Event()
     scan_blobs = storage._scan_blobs
     sync_dir = storage._sync_dir
@@ -415,7 +421,8 @@ def test_recovery_reports_missing_blob_after_failed_repair(
     def scan_during_repair(*args):
         assert installed.wait(10)
         scan = scan_blobs(*args)
-        assert digest in scan[0]
+        physical, aliases, _ = scan
+        assert digest in (aliases if linked_shard else physical)
         scanned.set()
         return scan
 
@@ -446,21 +453,45 @@ def test_shutdown_stops_recovery_before_cleanup(blob_root, monkeypatch, caplog):
     blob_root.mkdir(parents=True)
     abandoned = blob_root / ".upload-abcdefgh"
     abandoned.touch()
-    scanned, stopped = Event(), Event()
-    real_scan = storage._scan_blobs
 
-    def pause_scan(root, prefix, stop):
-        scan = real_scan(root, prefix, stop)
-        scanned.set()
-        assert stop.wait(10), "shutdown must signal recovery to stop"
-        stopped.set()
-        return scan
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        scanned, stopped, exiting = (asyncio.Event() for _ in range(3))
+        release, exited = Event(), Event()
+        real_scan = storage._scan_blobs
 
-    monkeypatch.setattr(storage, "_scan_blobs", pause_scan)
-    with TestClient(app) as client:
-        assert client.get("/artifacts/healthz").status_code == 200
-        assert scanned.wait(5)
-    assert stopped.is_set()
+        def pause_scan(root, prefix, stop):
+            try:
+                scan = real_scan(root, prefix, stop)
+                loop.call_soon_threadsafe(scanned.set)
+                assert stop.wait(10), "shutdown must signal recovery to stop"
+                loop.call_soon_threadsafe(stopped.set)
+                assert release.wait(10)
+                return scan
+            finally:
+                exited.set()
+
+        async def serve():
+            async with artifacts_app.lifespan(artifacts_app.api):
+                await asyncio.wait_for(exiting.wait(), 10)
+
+        monkeypatch.setattr(storage, "_scan_blobs", pause_scan)
+        task = asyncio.create_task(serve())
+        try:
+            await asyncio.wait_for(scanned.wait(), 5)
+            exiting.set()
+            await asyncio.wait_for(stopped.wait(), 5)
+            responsive = asyncio.Event()
+            loop.call_soon(responsive.set)
+            await asyncio.wait_for(responsive.wait(), 5)
+            assert not exited.is_set(), "shutdown blocked the loop on the scanner"
+            assert not task.done(), "lifespan returned before the scanner exited"
+        finally:
+            exiting.set()
+            release.set()
+            await asyncio.wait_for(task, 10)
+
+    asyncio.run(exercise())
     assert abandoned.is_file()
     assert not any(r.levelname == "ERROR" for r in caplog.records)
 
