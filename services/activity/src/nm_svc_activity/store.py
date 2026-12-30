@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 from nm_core.db import connect, transaction
 
-from .model import EXTRA_KEYS, KINDS, Event, utc_timestamp
+from .model import EXTRA_KEYS, INGEST_KINDS, KINDS, Event, utc_timestamp
 
 # Ids are an insertion sequence a watcher cursors through: AUTOINCREMENT never
 # reuses the id of a deleted newest row. `received_at` is the ingest time (NULL for
@@ -77,9 +77,16 @@ def initialize() -> None:
                     repo TEXT NOT NULL,
                     number INTEGER NOT NULL,
                     title TEXT NOT NULL,
+                    merge_sha TEXT,
+                    author TEXT,
                     PRIMARY KEY (repo, number)
                 );
             """)
+            # Additive: older code writes title only and leaves these null.
+            columns = {row[1] for row in db.execute("PRAGMA table_info(pr_titles)")}
+            for column in ("merge_sha", "author"):
+                if column not in columns:
+                    db.execute(f"ALTER TABLE pr_titles ADD COLUMN {column} TEXT")
             db.executemany(
                 "INSERT INTO source_state (name, status) VALUES (?, ?) ON CONFLICT(name) DO NOTHING",
                 [
@@ -416,5 +423,6 @@ def list_sources() -> dict:
     return {
         "sources": [dict(row) for row in rows],
         "kinds": KINDS,
+        "ingest_kinds": INGEST_KINDS,
         "extra_keys": EXTRA_KEYS,
     }

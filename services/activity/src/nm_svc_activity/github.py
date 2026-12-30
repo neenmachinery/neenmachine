@@ -49,8 +49,13 @@ def _subject(number: int, title: object, fallback: str) -> str:
     return f"#{number} {text}" if text else fallback
 
 
-class _PullTitles:
-    """PR titles cached in sqlite by repo and number, fetched at most _TITLE_FETCHES times."""
+class _Pulls:
+    """PR title, merge sha, and author cached in sqlite by repo and number.
+
+    The Events API payload trims these, so each PR costs one GET, at most
+    _TITLE_FETCHES per poll. A merged PR cached before its merge is read again
+    once, since the merge sha exists only after the merge.
+    """
 
     def __init__(self, db: sqlite3.Connection):
         self._db = db
@@ -58,34 +63,47 @@ class _PullTitles:
         self._fetches = 0
         self._failed: set[tuple[str, int]] = set()
 
-    def __call__(self, repo: str, number: int) -> str | None:
+    def __call__(self, repo: str, number: int, merged: bool) -> dict:
         key = (repo.lower(), number)
         row = self._db.execute(
-            "SELECT title FROM pr_titles WHERE repo = ? AND number = ?", key
+            "SELECT title, merge_sha, author FROM pr_titles WHERE repo = ? AND number = ?",
+            key,
         ).fetchone()
-        if row is not None:
-            return row[0]
+        cached = (
+            {"title": row[0], "merge_commit_sha": row[1], "user": {"login": row[2]}}
+            if row is not None
+            else {}
+        )
+        if row is not None and (row[1] is not None or not merged):
+            return cached
         if key in self._failed or self._fetches >= _TITLE_FETCHES:
-            return None
-        title = None
+            return cached
+        pull = None
         try:
             if self._github is None:
                 self._github = GitHub(_REPO_ROOT)
             pull = self._github.repo_json(repo, "pulls", str(number))
             self._fetches += 1
-            title = pull.get("title") if isinstance(pull, dict) else None
         except GitHubError as exc:
             # Config and allowlist rejections happen before any request is sent.
             self._fetches += exc.kind not in ("config", "allowlist", "repository")
+        title = pull.get("title") if isinstance(pull, dict) else None
         if not isinstance(title, str):
             self._failed.add(key)
-            return None
+            return cached
+        merge_sha = pull.get("merge_commit_sha") if pull.get("merged") is True else None
+        author = _login(pull.get("user"))
         with transaction(self._db, write=True):
             self._db.execute(
-                "INSERT OR REPLACE INTO pr_titles (repo, number, title) VALUES (?, ?, ?)",
-                (*key, title),
+                "INSERT OR REPLACE INTO pr_titles (repo, number, title, merge_sha, author)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (*key, title, _text(merge_sha), author),
             )
-        return title
+        return {
+            "title": title,
+            "merge_commit_sha": merge_sha,
+            "user": {"login": author},
+        }
 
 
 _TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
@@ -110,9 +128,13 @@ def _login(record: object) -> str | None:
     return _text(record.get("login")) if isinstance(record, dict) else None
 
 
-def _trusted(record: dict) -> bool:
-    """Whether the author has a role on the repo; strangers' rows are kept but marked."""
-    return record.get("author_association") in _TRUSTED
+def _trusted(record: dict) -> bool | None:
+    """Whether the author has a role on the repo, or None when the payload omits it.
+
+    Webhooks always carry `author_association`; strangers' rows are kept but marked.
+    """
+    association = record.get("author_association")
+    return association in _TRUSTED if isinstance(association, str) else None
 
 
 def _ref(record: object, key: str) -> dict:
@@ -127,165 +149,200 @@ def _at(value: object, fallback: str) -> str:
     return utc_timestamp(datetime.fromisoformat(value))
 
 
-def _describe(
-    event: str, payload: dict, repo: str, occurred_at: str
-) -> tuple[str, str, str, str, dict] | None:
-    """(kind, external id, title, url, extra) for one webhook-shaped payload."""
+# (kind, external id, title, url, extra) for one webhook-shaped payload.
+_Row = tuple[str, str, str, str, dict]
+
+
+def _pull_request(payload: dict, repo: str, occurred_at: str) -> _Row | None:
     action = payload.get("action")
-    base, key = f"https://github.com/{repo}", repo.lower()
-    if event == "pull_request" and action in ("opened", "closed", "reopened"):
-        pull = payload["pull_request"]
-        number = payload.get("number", pull.get("number"))
-        if not _positive_int(number):
-            return None
-        head, extra = _ref(pull, "head"), {"repo": repo, "number": number}
-        extra |= {"head_sha": _text(head.get("sha"))}
-        extra |= {"base": _text(_ref(pull, "base").get("ref"))}
-        if action == "closed" and pull.get("merged") is True:
-            # A PR merges once, so the id needs no time: poll and webhook always agree.
-            action, external_id = "merged", f"pr:{key}#{number}:merged"
-            extra |= {
-                "merge_sha": _text(pull.get("merge_commit_sha")),
-                "author": _login(pull.get("user")),
-            }
-        else:
-            extra["draft"] = (
-                pull.get("draft") if type(pull.get("draft")) is bool else None
-            )
-            external_id = f"pr:{key}#{number}:{action}"
-            if action == "closed":
-                external_id += f":{_at(pull.get('closed_at'), occurred_at)}"
-            elif action == "reopened":
-                external_id += f":{_at(pull.get('updated_at'), occurred_at)}"
-        title = _subject(number, pull.get("title"), f"{action} PR #{number}")
-        return f"pr_{action}", external_id, title, f"{base}/pull/{number}", extra
-    if event == "pull_request_review" and action == "submitted":
-        review = payload["review"]
-        number, review_id = payload["pull_request"]["number"], review["id"]
-        if not (_positive_int(number) and _positive_int(review_id)):
-            return None
-        state = review.get("state")
-        return (
-            "review",
-            f"review:{review_id}",
-            f"reviewed PR #{number}",
-            f"{base}/pull/{number}#pullrequestreview-{review_id}",
-            {
-                "repo": repo,
-                "number": number,
-                "state": state.lower() if isinstance(state, str) else None,
-                "review_id": review_id,
-                "trusted_author": _trusted(review),
-            },
-        )
-    if (
-        event in ("issue_comment", "pull_request_review_comment")
-        and action == "created"
-    ):
-        title = None
-        if event == "pull_request_review_comment":
-            number = payload["pull_request"]["number"]
-            on, label, path, anchor = "review", "PR", "pull", "discussion_r"
-        else:
-            issue = payload["issue"]
-            number, title = issue["number"], issue.get("title")
-            on, label, path = (
-                ("pr", "PR", "pull")
-                if "pull_request" in issue
-                else ("issue", "issue", "issues")
-            )
-            anchor = "issuecomment-"
-        comment = payload["comment"]
-        comment_id = comment["id"]
-        if not (_positive_int(number) and _positive_int(comment_id)):
-            return None
-        return (
-            "comment",
-            f"comment:{comment_id}",
-            _subject(number, title, f"commented on {label} #{number}"),
-            f"{base}/{path}/{number}#{anchor}{comment_id}",
-            {
-                "repo": repo,
-                "number": number,
-                "comment_id": comment_id,
-                "on": on,
-                "trusted_author": _trusted(comment),
-            },
-        )
-    if event == "issues" and action in ("opened", "closed"):
-        issue = payload["issue"]
-        number = issue["number"]
-        if not _positive_int(number):
-            return None
-        external_id = f"issue:{key}#{number}:{action}"
+    if action not in ("opened", "closed", "reopened"):
+        return None
+    pull = payload["pull_request"]
+    number = payload.get("number", pull.get("number"))
+    if not _positive_int(number):
+        return None
+    key, head = repo.lower(), _ref(pull, "head")
+    extra = {
+        "repo": repo,
+        "number": number,
+        "head_sha": _text(head.get("sha")),
+        "base": _text(_ref(pull, "base").get("ref")),
+    }
+    if action == "closed" and pull.get("merged") is True:
+        # A PR merges once, so the id needs no time: poll and webhook always agree.
+        action, external_id = "merged", f"pr:{key}#{number}:merged"
+        extra |= {
+            "merge_sha": _text(pull.get("merge_commit_sha")),
+            "author": _login(pull.get("user")),
+        }
+    else:
+        extra["draft"] = pull.get("draft") if type(pull.get("draft")) is bool else None
+        external_id = f"pr:{key}#{number}:{action}"
         if action == "closed":
-            external_id += f":{_at(issue.get('closed_at'), occurred_at)}"
-        return (
-            f"issue_{action}",
-            external_id,
-            _subject(number, issue.get("title"), f"{action} issue #{number}"),
-            f"{base}/issues/{number}",
-            {"repo": repo, "number": number, "trusted_author": _trusted(issue)},
-        )
-    if event == "push":
-        ref, head, before = (
-            payload.get("ref"),
-            payload.get("after"),
-            payload.get("before"),
-        )
-        if not (isinstance(ref, str) and ref and _commit(head)):
-            return None
-        url = (
-            f"{base}/compare/{before}...{head}"
-            if _commit(before)
-            else f"{base}/commit/{head}"
-        )
-        # Events API items carry `size`; webhooks list the commits instead.
-        count, commits = payload.get("size"), payload.get("commits")
-        if not (type(count) is int and count >= 0):
-            count = len(commits) if isinstance(commits, list) else None
-        title = (
-            "pushed commits"
-            if count is None
-            else f"pushed {count} {'commit' if count == 1 else 'commits'}"
-        )
-        return (
-            "push",
-            f"push:{key}:{ref}:{head}",
-            title,
-            url,
-            {
-                "repo": repo,
-                "ref": ref,
-                "head_sha": head,
-                "before": before if _commit(before) else None,
-                "commit_count": count,
-            },
-        )
-    if event == "create" and payload.get("ref_type") in ("branch", "tag"):
-        ref, ref_type = payload.get("ref"), payload["ref_type"]
-        if not (isinstance(ref, str) and ref):
-            return None
-        return (
-            "create",
-            f"create:{key}:{ref_type}:{ref}",
-            f"created {ref_type} {ref}",
-            f"{base}/tree/{quote(ref, safe='')}",
-            {"repo": repo, "ref_type": ref_type, "ref": ref},
-        )
-    if event == "release" and action == "published":
-        release = payload["release"]
-        tag, release_id = release["tag_name"], release["id"]
-        if not (isinstance(tag, str) and tag and _positive_int(release_id)):
-            return None
-        return (
-            "release",
-            f"release:{release_id}",
-            f"published release {tag}",
-            f"{base}/releases/tag/{quote(tag, safe='')}",
-            {"repo": repo, "tag": tag, "release_id": release_id},
-        )
-    return None
+            external_id += f":{_at(pull.get('closed_at'), occurred_at)}"
+        elif action == "reopened":
+            external_id += f":{_at(pull.get('updated_at'), occurred_at)}"
+    title = _subject(number, pull.get("title"), f"{action} PR #{number}")
+    url = f"https://github.com/{repo}/pull/{number}"
+    return f"pr_{action}", external_id, title, url, extra
+
+
+def _review(payload: dict, repo: str, occurred_at: str) -> _Row | None:
+    if payload.get("action") != "submitted":
+        return None
+    review = payload["review"]
+    number, review_id = payload["pull_request"]["number"], review["id"]
+    if not (_positive_int(number) and _positive_int(review_id)):
+        return None
+    state = review.get("state")
+    return (
+        "review",
+        f"review:{review_id}",
+        f"reviewed PR #{number}",
+        f"https://github.com/{repo}/pull/{number}#pullrequestreview-{review_id}",
+        {
+            "repo": repo,
+            "number": number,
+            "state": state.lower() if isinstance(state, str) else None,
+            "review_id": review_id,
+            "trusted_author": _trusted(review),
+        },
+    )
+
+
+def _comment(
+    payload: dict, repo: str, number: object, title: object, place: tuple
+) -> _Row | None:
+    on, label, path, anchor = place
+    comment = payload["comment"]
+    comment_id = comment["id"]
+    if payload.get("action") != "created" or not (
+        _positive_int(number) and _positive_int(comment_id)
+    ):
+        return None
+    return (
+        "comment",
+        f"comment:{comment_id}",
+        _subject(number, title, f"commented on {label} #{number}"),
+        f"https://github.com/{repo}/{path}/{number}#{anchor}{comment_id}",
+        {
+            "repo": repo,
+            "number": number,
+            "comment_id": comment_id,
+            "on": on,
+            "trusted_author": _trusted(comment),
+        },
+    )
+
+
+def _issue_comment(payload: dict, repo: str, occurred_at: str) -> _Row | None:
+    issue = payload["issue"]
+    place = (
+        ("pr", "PR", "pull", "issuecomment-")
+        if "pull_request" in issue
+        else ("issue", "issue", "issues", "issuecomment-")
+    )
+    return _comment(payload, repo, issue["number"], issue.get("title"), place)
+
+
+def _review_comment(payload: dict, repo: str, occurred_at: str) -> _Row | None:
+    number = payload["pull_request"]["number"]
+    return _comment(
+        payload, repo, number, None, ("review", "PR", "pull", "discussion_r")
+    )
+
+
+def _issues(payload: dict, repo: str, occurred_at: str) -> _Row | None:
+    action, issue = payload.get("action"), payload["issue"]
+    number = issue["number"]
+    if action not in ("opened", "closed") or not _positive_int(number):
+        return None
+    external_id = f"issue:{repo.lower()}#{number}:{action}"
+    if action == "closed":
+        external_id += f":{_at(issue.get('closed_at'), occurred_at)}"
+    return (
+        f"issue_{action}",
+        external_id,
+        _subject(number, issue.get("title"), f"{action} issue #{number}"),
+        f"https://github.com/{repo}/issues/{number}",
+        {"repo": repo, "number": number, "trusted_author": _trusted(issue)},
+    )
+
+
+def _push(payload: dict, repo: str, occurred_at: str) -> _Row | None:
+    ref, head, before = payload.get("ref"), payload.get("after"), payload.get("before")
+    if not (isinstance(ref, str) and ref and _commit(head)):
+        return None
+    base = f"https://github.com/{repo}"
+    url = (
+        f"{base}/compare/{before}...{head}"
+        if _commit(before)
+        else f"{base}/commit/{head}"
+    )
+    # Events API items carry `size`; webhooks list the commits instead.
+    count, commits = payload.get("size"), payload.get("commits")
+    if not (type(count) is int and count >= 0):
+        count = len(commits) if isinstance(commits, list) else None
+    title = (
+        "pushed commits"
+        if count is None
+        else f"pushed {count} {'commit' if count == 1 else 'commits'}"
+    )
+    return (
+        "push",
+        f"push:{repo.lower()}:{ref}:{head}",
+        title,
+        url,
+        {
+            "repo": repo,
+            "ref": ref,
+            "head_sha": head,
+            "before": before if _commit(before) else None,
+            "commit_count": count,
+        },
+    )
+
+
+def _create(payload: dict, repo: str, occurred_at: str) -> _Row | None:
+    ref, ref_type = payload.get("ref"), payload.get("ref_type")
+    if ref_type not in ("branch", "tag") or not (isinstance(ref, str) and ref):
+        return None
+    return (
+        "create",
+        f"create:{repo.lower()}:{ref_type}:{ref}",
+        f"created {ref_type} {ref}",
+        f"https://github.com/{repo}/tree/{quote(ref, safe='')}",
+        {"repo": repo, "ref_type": ref_type, "ref": ref},
+    )
+
+
+def _release(payload: dict, repo: str, occurred_at: str) -> _Row | None:
+    if payload.get("action") != "published":
+        return None
+    release = payload["release"]
+    tag, release_id = release["tag_name"], release["id"]
+    if not (isinstance(tag, str) and tag and _positive_int(release_id)):
+        return None
+    return (
+        "release",
+        f"release:{release_id}",
+        f"published release {tag}",
+        f"https://github.com/{repo}/releases/tag/{quote(tag, safe='')}",
+        {"repo": repo, "tag": tag, "release_id": release_id},
+    )
+
+
+# Webhook event name (X-GitHub-Event) -> its row, or None for an action not kept.
+_DESCRIBE = {
+    "pull_request": _pull_request,
+    "pull_request_review": _review,
+    "issue_comment": _issue_comment,
+    "pull_request_review_comment": _review_comment,
+    "issues": _issues,
+    "push": _push,
+    "create": _create,
+    "release": _release,
+}
 
 
 def map_github(event: str, payload: dict, occurred_at: str) -> list[Event]:
@@ -296,6 +353,9 @@ def map_github(event: str, payload: dict, occurred_at: str) -> list[Event]:
     deliveries and the poll backstop both map here, so both give the same
     external ids and the store keeps one row. Rows are data, never instructions.
     """
+    describe = _DESCRIBE.get(event)
+    if describe is None:
+        return []
     try:
         repo = payload["repository"]["full_name"]
         if not _REPO.fullmatch(repo) or repo.endswith(("/.", "/..")):
@@ -303,7 +363,7 @@ def map_github(event: str, payload: dict, occurred_at: str) -> list[Event]:
         actor = _login(payload["sender"])
         if actor is None:
             return []
-        described = _describe(event, payload, repo, occurred_at)
+        described = describe(payload, repo, occurred_at)
     except KeyError, TypeError, ValueError, AttributeError, OverflowError:
         # A malformed payload must not stall the rest of the feed.
         return []
@@ -318,7 +378,7 @@ def map_github(event: str, payload: dict, occurred_at: str) -> list[Event]:
     ]
 
 
-def _from_events_api(row: dict, pr_titles: _PullTitles) -> tuple[str, dict, str] | None:
+def _from_events_api(row: dict, pulls: _Pulls) -> tuple[str, dict, str] | None:
     """Translate one Events API item to (webhook event name, payload, occurred_at)."""
     name = _WEBHOOK_NAMES.get(row.get("type"))
     if name is None:
@@ -331,9 +391,12 @@ def _from_events_api(row: dict, pr_titles: _PullTitles) -> tuple[str, dict, str]
         if action == "merged":
             payload["action"], pull["merged"] = "closed", True
         number = payload.get("number", pull.get("number"))
-        # The Events API payload has no PR title, so the poll reads it.
-        if "title" not in pull and _positive_int(number) and _REPO.fullmatch(repo):
-            pull["title"] = pr_titles(repo, number)
+        merged = pull.get("merged") is True
+        # The Events API payload trims the title, author, and merge sha; read them.
+        missing = "title" not in pull or "user" not in pull
+        missing |= merged and "merge_commit_sha" not in pull
+        if missing and _positive_int(number) and _REPO.fullmatch(repo):
+            pull = pulls(repo, number, merged) | pull
         payload["pull_request"] = pull
     elif name == "pull_request_review" and action == "created":
         payload["action"] = "submitted"
@@ -342,13 +405,24 @@ def _from_events_api(row: dict, pr_titles: _PullTitles) -> tuple[str, dict, str]
     return name, payload, utc_timestamp(datetime.fromisoformat(row["created_at"]))
 
 
-def _map_event(row: dict, pr_titles: _PullTitles) -> Event | None:
+def _map_event(row: dict, pulls: _Pulls, login: str | None) -> Event | None:
     try:
-        translated = _from_events_api(row, pr_titles)
+        translated = _from_events_api(row, pulls)
     except KeyError, TypeError, ValueError, AttributeError, OverflowError:
         return None
     rows = map_github(*translated) if translated else []
-    return rows[0] if rows else None
+    if not rows:
+        return None
+    event = rows[0]
+    # The feed is the authenticated user's own, and Events API payloads omit
+    # `author_association`: the user's own items are trusted, others unknown.
+    if (
+        "trusted_author" in event.extra
+        and login
+        and event.actor.casefold() == login.casefold()
+    ):
+        event.extra["trusted_author"] = True
+    return event
 
 
 def _ci_colors(runs: list[WorkflowRun]) -> dict[str, tuple[str, WorkflowRun]]:
@@ -478,23 +552,34 @@ def _cursor(value: str | None) -> tuple[str | None, dict, dict]:
     return body["events"], body["ci"], body.get("runs", {})
 
 
-def _newer(row: dict, cursor: str | None) -> bool:
-    """Events API ids grow; an item at or below the cursor was stored under its old id."""
-    try:
-        return cursor is None or int(row["id"]) > int(cursor)
-    except KeyError, TypeError, ValueError:
-        return False
+def _stored_ids(db: sqlite3.Connection, rows: list[dict]) -> set[str]:
+    """Events API ids of the page that older code stored as external ids.
+
+    Events API ids are not ordered across item types, so no id compare can tell
+    them apart; the store can. A stored item is skipped, so it gets no second row
+    under its natural id.
+    """
+    ids = [row["id"] for row in rows if isinstance(row.get("id"), str)]
+    if not ids:
+        return set()
+    found = db.execute(
+        "SELECT external_id FROM events WHERE source = 'github'"
+        f" AND external_id IN ({','.join('?' * len(ids))})",
+        ids,
+    ).fetchall()
+    return {row[0] for row in found}
 
 
 def poll(cursor: str | None) -> tuple[list[Event], str | None]:
     events_cursor, ci, runs = _cursor(cursor)
-    rows, next_cursor = user_events(events_cursor)
+    rows, next_cursor, login = user_events(events_cursor)
     with closing(connect("activity")) as db:
-        titles = _PullTitles(db)
+        pulls, stored = _Pulls(db), _stored_ids(db, rows)
         events = [
             e
             for row in rows
-            if _newer(row, events_cursor) and (e := _map_event(row, titles)) is not None
+            if row.get("id") not in stored
+            and (e := _map_event(row, pulls, login)) is not None
         ]
     ci_events, ci, runs = _poll_ci(ci, runs)
     return events + ci_events, json.dumps(

@@ -145,7 +145,9 @@ def ci(tmp_path, monkeypatch):
     monkeypatch.delenv("NM_HOME", raising=False)
     monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
     monkeypatch.setattr(github, "_REPO_ROOT", tmp_path)
-    monkeypatch.setattr(github, "user_events", lambda cursor: ([], cursor))
+    monkeypatch.setattr(
+        github, "user_events", lambda cursor: ([], cursor, "example-user")
+    )
     store.initialize()
     runs: list[dict] = []
     sent: list[str] = []
@@ -207,7 +209,9 @@ def test_legacy_events_cursor_is_kept_and_ci_starts_silent(ci, monkeypatch):
     poll, _ = ci
     seen = []
     monkeypatch.setattr(
-        github, "user_events", lambda cursor: (seen.append(cursor) or [], cursor)
+        github,
+        "user_events",
+        lambda cursor: (seen.append(cursor) or [], cursor, "example-user"),
     )
     with closing(connect("activity")) as db, db:
         db.execute("UPDATE source_state SET cursor = '916' WHERE name = 'github'")

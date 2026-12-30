@@ -294,8 +294,11 @@ def _pages(
     raise GitHubError("page_cap", "GitHub query exceeded the page limit")
 
 
-def user_events(cursor: str | None = None) -> tuple[list[dict], str | None]:
-    """Read the authenticated user's retained activity, without a repository query."""
+def user_events(cursor: str | None = None) -> tuple[list[dict], str | None, str]:
+    """Read the authenticated user's retained activity, without a repository query.
+
+    Returns (events newest first, the next cursor, the authenticated login).
+    """
     user, _ = _get("user")
     login = _field(user, "login", str)
     if len(login) > 39 or not _LOGIN.fullmatch(login):
@@ -309,9 +312,9 @@ def user_events(cursor: str | None = None) -> tuple[list[dict], str | None]:
             if not _EVENT_ID.fullmatch(event_id):
                 raise _invalid_response()
             if event_id == cursor:
-                return list(events.values()), next(iter(events), cursor)
+                return list(events.values()), next(iter(events), cursor), login
             events.setdefault(event_id, row)
-    return list(events.values()), next(iter(events), cursor)
+    return list(events.values()), next(iter(events), cursor), login
 
 
 class GitHub:

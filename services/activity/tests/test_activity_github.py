@@ -27,14 +27,16 @@ def requests(tmp_path, monkeypatch):
         title = titles[int(endpoint.rsplit("/", 1)[1])]
         if isinstance(title, Exception):
             raise title
-        return {"title": title}, {}
+        return (title if isinstance(title, dict) else {"title": title}), {}
 
     monkeypatch.setattr(gh, "_get", get)
     return sent, titles
 
 
 def _poll(monkeypatch, rows):
-    monkeypatch.setattr(github, "user_events", lambda cursor: (rows, None))
+    monkeypatch.setattr(
+        github, "user_events", lambda cursor: (rows, None, "example-user")
+    )
     return [event.title for event in github.poll(None)[0]]
 
 
@@ -56,7 +58,9 @@ def test_map_user_events(requests, monkeypatch):
     )
     # A malicious repository name and an unsupported type must not create links.
     rows.insert(0, {**rows[0], "id": "916", "repo": {"name": "example-org/.."}})
-    monkeypatch.setattr(github, "user_events", lambda cursor: (rows, "916"))
+    monkeypatch.setattr(
+        github, "user_events", lambda cursor: (rows, "916", "example-user")
+    )
     events, cursor = github.poll(None)
     assert json.loads(cursor) == {"events": "916", "ci": {}, "runs": {}}
     repo = "example-org/example-repo"
@@ -111,7 +115,9 @@ def test_map_user_events(requests, monkeypatch):
         "draft": None,
     }
     assert events[4].extra["state"] == "approved"
-    assert [e.extra["trusted_author"] for e in events[7:10]] == [True, False, False]
+    # Events API payloads omit author_association: the user's own items are
+    # trusted, another actor's are unknown.
+    assert [e.extra["trusted_author"] for e in events[7:10]] == [True, None, True]
     assert [e.extra["on"] for e in events[7:10]] == ["issue", "pr", "review"]
     assert events[10].extra["commit_count"] == 2
     assert events[11].extra["commit_count"] is None
@@ -262,22 +268,55 @@ def test_events_api_item_maps_to_the_webhook_id_of_the_same_merge(requests):
             },
         },
     }
-    titles = requests[1]
-    titles[7] = "Add folders"
+    sent, pulls = requests
     with closing(connect("activity")) as db:
-        polled = github._map_event(item, github._PullTitles(db))
+        # Cached while open, so it has no merge sha yet: the merge reads it again.
+        pulls[7] = _PULL
+        github._Pulls(db)(_REPO, 7, False)
+        pulls[7] = _PULL | {"merged": True}
+        polled = github._map_event(item, github._Pulls(db), "example-user")
+        again = github._map_event(item, github._Pulls(db), "example-user")
     assert polled.external_id == webhook[0].external_id == f"pr:{_REPO}#7:merged"
     assert (polled.kind, polled.title) == ("pr_merged", "#7 Add folders")
-    assert polled.extra["head_sha"] == webhook[0].extra["head_sha"]
+    assert polled.extra == again.extra == webhook[0].extra
+    assert len(sent) == 2  # the third read uses the cache
 
 
-def test_poll_skips_items_stored_under_their_old_events_api_id(requests, monkeypatch):
-    requests[1].update({5: "new", 6: "old"})
-    seen = [_pr(5, event_id="900"), _pr(6, event_id="898")]
-    # The cursor item 899 was deleted, so the read runs past it into stored items.
-    monkeypatch.setattr(github, "user_events", lambda cursor: (seen, "900"))
-    events, _ = github.poll(json.dumps({"events": "899", "ci": {}}))
-    assert [event.external_id for event in events] == [f"pr:{_REPO}#5:opened"]
+def test_poll_keeps_items_with_smaller_ids_and_skips_old_events_api_ids(
+    requests, monkeypatch
+):
+    """Events API ids are not ordered across types: push ids run far above PR ids."""
+    requests[1].update({5: "merged", 6: "old"})
+    merged = _pr(5, event_id="25400000005")
+    merged["payload"] |= {"action": "merged"}
+    # Stored before natural ids, under its Events API id.
+    stored = _pr(6, event_id="25400000004")
+    with closing(connect("activity")) as db:
+        store.upsert_events(
+            db,
+            [
+                github.Event(
+                    "github",
+                    "pr_opened",
+                    "#6 old",
+                    None,
+                    _REPO,
+                    "example-user",
+                    "2026-12-01T03:00:00.000000Z",
+                    "25400000004",
+                    {},
+                )
+            ],
+        )
+        db.commit()
+    # The cursor is a push item, whose id is larger than every PR item's id.
+    monkeypatch.setattr(
+        github,
+        "user_events",
+        lambda cursor: ([merged, stored], "31700000009", "example-user"),
+    )
+    events, _ = github.poll(json.dumps({"events": "31700000008", "ci": {}}))
+    assert [event.external_id for event in events] == [f"pr:{_REPO}#5:merged"]
 
 
 def _completed_run(run_id, attempt, updated_at, **fields):
@@ -302,7 +341,9 @@ def test_ci_completed_rows_per_run_attempt_on_every_branch(tmp_path, monkeypatch
     monkeypatch.delenv("NM_HOME", raising=False)
     monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
     monkeypatch.setattr(github, "_REPO_ROOT", tmp_path)
-    monkeypatch.setattr(github, "user_events", lambda cursor: ([], cursor))
+    monkeypatch.setattr(
+        github, "user_events", lambda cursor: ([], cursor, "example-user")
+    )
     store.initialize()
     completed: list[dict] = []
 
