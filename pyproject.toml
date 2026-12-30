@@ -22,6 +22,7 @@ dev = ["ruff", "pytest", "httpx2", "pytest-xdist"]
 
 # Makes the repo root the pytest rootdir for every invocation, so conftest.py loads.
 [tool.pytest.ini_options]
+faulthandler_timeout = 240
 
 [tool.uv]
 package = false
