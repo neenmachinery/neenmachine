@@ -603,35 +603,27 @@ def _web_tree_id(repo: Path) -> str | None:
                 "-C",
                 str(repo),
                 "status",
-                "--porcelain",
-                "--untracked-files=normal",
+                "--porcelain=v1",
+                "-z",
+                "--no-renames",
+                "--ignored",
+                "--untracked-files=all",
                 "--",
                 "web",
             ],
             capture_output=True,
-            text=True,
             check=False,
         )
-        if status.returncode != 0 or status.stdout.strip():
-            return None
-        # Vite copies public assets even when Git ignores them.
-        ignored_public = subprocess.run(
-            [
-                git,
-                "-C",
-                str(repo),
-                "ls-files",
-                "-z",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "--",
-                "web/public",
-            ],
-            capture_output=True,
-            check=False,
-        )
-        if ignored_public.returncode != 0 or ignored_public.stdout:
+        # Only local dependency and output files are safe to ignore. Use NUL
+        # records so arbitrary names cannot be mistaken for exempt paths.
+        if status.returncode != 0 or any(
+            entry
+            and not (
+                entry[:3] in (b"?? ", b"!! ")
+                and entry[3:].startswith((b"web/node_modules/", b"web/dist/"))
+            )
+            for entry in status.stdout.split(b"\0")
+        ):
             return None
         tree = subprocess.run(
             [
@@ -658,28 +650,24 @@ def _web_build_key(repo: Path, bun: str) -> str | None:
     tree = _web_tree_id(repo)
     if tree is None:
         return None
-    web = repo / "web"
-    dotenv = {}
     try:
         version = subprocess.run(
-            [bun, "--version"], cwd=web, capture_output=True, text=True, check=True
+            [bun, "--version"],
+            cwd=repo / "web",
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout.strip()
         if not version:
             return None
-        for path in web.iterdir():
-            if path.name.startswith(".env"):
-                if not stat.S_ISREG(path.stat().st_mode):
-                    return None
-                dotenv[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError, UnicodeDecodeError, subprocess.CalledProcessError:
         return None
-    # Dotenv expansion can use any inherited variable, not just VITE_*.
     env = {
         name: value
         for name, value in os.environ.items()
-        if dotenv or name.startswith("VITE_") or name in {"NODE_ENV", "MODE"}
+        if name.startswith("VITE_") or name in {"NODE_ENV", "MODE"}
     }
-    inputs = json.dumps([tree, version, env, dotenv], sort_keys=True)
+    inputs = json.dumps([tree, version, env], sort_keys=True)
     return hashlib.sha256(inputs.encode()).hexdigest()
 
 
@@ -695,7 +683,7 @@ def _web_dist_inventory(dist: Path) -> dict[str, int] | None:
                 info = path.lstat()
                 if stat.S_ISDIR(info.st_mode):
                     pending.append(path)
-                elif stat.S_ISREG(info.st_mode):
+                elif stat.S_ISREG(info.st_mode) and os.access(path, os.R_OK):
                     files[path.relative_to(dist).as_posix()] = info.st_size
                 else:
                     return None

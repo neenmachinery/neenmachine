@@ -178,6 +178,11 @@ def caddyfile(
                 f"\t\t\treverse_proxy {LOOPBACK}:{service.port}",
                 "\t\t}",
                 f"\t\troot * {json.dumps(str(repo.resolve() / 'web/dist'), ensure_ascii=False)}",
+                # Caddy's path matcher is case-insensitive, unlike file_server hide.
+                f"\t\t@build_stamp path /{WEB_BUILD_STAMP} /{WEB_BUILD_STAMP}/*",
+                "\t\thandle @build_stamp {",
+                '\t\t\trespond "Not found" 404',
+                "\t\t}",
                 "\t\thandle /assets/* {",
                 '\t\t\theader Cache-Control "public, max-age=31536000, immutable" {',
                 "\t\t\t\tmatch status 2xx 304",
@@ -194,9 +199,7 @@ def caddyfile(
                 "\t\t\t\t@revalidate path / /index.html /sw.js /manifest.webmanifest",
                 "\t\t\t\theader @revalidate Cache-Control no-cache",
                 "\t\t\t\theader /manifest.webmanifest Content-Type application/manifest+json",
-                "\t\t\t\tfile_server {",
-                f"\t\t\t\t\thide {WEB_BUILD_STAMP}",
-                "\t\t\t\t}",
+                "\t\t\t\tfile_server",
                 "\t\t\t}",
                 "\t\t}",
             ]

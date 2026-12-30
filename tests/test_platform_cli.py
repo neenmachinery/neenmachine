@@ -421,16 +421,22 @@ def test_web_swap_preserves_old_dist_on_interrupt(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "ignored_public", [False, True], ids=["cache", "ignored-public"]
+    "local_file",
+    [None, "public/local/data.txt", ".ENV", ".ENV.local"],
+    ids=["cache", "ignored-public", "untracked-dotenv", "ignored-dotenv"],
 )
 def test_build_web_stamp_skip_and_invalidation(
-    monkeypatch, tmp_path, capsys, ignored_public
+    monkeypatch, tmp_path, capsys, local_file
 ):
     repo = tmp_path.resolve()
     web = repo / "web"
     web.mkdir()
-    (repo / ".gitignore").write_text("/web/dist/\n/web/.env*\n/web/public/local/\n")
+    (repo / ".gitignore").write_text(
+        "/web/dist/\n/web/node_modules/\n/web/.ENV.local\n/web/public/local/\n"
+    )
     public_asset = web / "public/local/data.txt"
+    (web / "node_modules").mkdir()
+    (web / "node_modules/dependency").touch()
     src = web / "index.html"
     src.write_text("v1")
 
@@ -507,14 +513,16 @@ def test_build_web_stamp_skip_and_invalidation(
 
     assert_rebuild()
     assert_skip()
-    if ignored_public:
-        public_asset.parent.mkdir(parents=True)
+    if local_file is not None:
+        path = web / local_file
+        path.parent.mkdir(parents=True, exist_ok=True)
         copied = dist / "local/data.txt"
         for content in ("first", "other"):
-            public_asset.write_text(content)
+            path.write_text(content)
             assert_rebuild(stamped=False)
-            assert copied.read_text() == content
-        public_asset.unlink()
+            if path == public_asset:
+                assert copied.read_text() == content
+        path.unlink()
         assert_rebuild()
         assert not copied.exists()
         assert_skip()
@@ -537,6 +545,12 @@ def test_build_web_stamp_skip_and_invalidation(
     chunk.write_text("")
     assert_rebuild()
     assert chunk.read_text() == "export {};"
+    real_access = os.access
+    with monkeypatch.context() as permissions:
+        permissions.setattr(
+            os, "access", lambda path, mode: path != chunk and real_access(path, mode)
+        )
+        assert_rebuild()
     record = json.loads(stamp.read_text())
     assert re.fullmatch(r"[0-9a-f]{64}", record["key"])
     assert record["files"] == {"assets/chunk.js": 10, "index.html": 2}
@@ -567,13 +581,6 @@ def test_build_web_stamp_skip_and_invalidation(
         assert_rebuild()
     version = "1.2.4"
     assert_rebuild()
-    dotenv = web / ".env.production.local"
-    dotenv.write_text("VITE_EXAMPLE=file-input\n")
-    assert_rebuild()
-    dotenv.write_text("VITE_EXAMPLE=changed-file-input\n")
-    assert_rebuild()
-    dotenv.unlink()
-    assert_rebuild()
     assert_skip()
 
     for failed_phase in ("install", "build"):
@@ -596,7 +603,11 @@ def test_web_gateway_hides_build_stamp(tmp_path):
     (dist / ".dist-stamp").write_text("build fingerprint fixture")
     dashboard = Manifest("dashboard", "/", 8100, tmp_path)
     with scratch_gateway([dashboard], tmp_path) as gateway:
-        for path, expected in (("/", 200), ("/.dist-stamp", 404)):
+        for path, expected in (
+            ("/", 200),
+            ("/.dist-stamp", 404),
+            ("/.DIST-STAMP", 404),
+        ):
             conn = HTTPConnection("127.0.0.1", gateway.port, timeout=2)
             try:
                 conn.request("GET", path)
