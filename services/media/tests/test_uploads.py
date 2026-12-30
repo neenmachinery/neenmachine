@@ -435,7 +435,8 @@ def test_short_or_substituted_partial_is_an_integrity_error(client, env):
     os.truncate(slot, 1)
     r = _patch(client, uid, 3, b"def")
     assert r.status_code == 409 and r.json()["code"] == "upload_integrity"
-    slot.unlink()
+    # Keep the old inode alive so the substitute cannot reuse its number (ext4 does).
+    slot.rename(env.private / "displaced")
     slot.write_bytes(b"abc")
     os.chmod(slot, 0o600)
     assert _patch(client, uid, 3, b"def").json()["code"] == "upload_integrity"

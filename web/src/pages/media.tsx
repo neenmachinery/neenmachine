@@ -193,6 +193,7 @@ export function Component() {
   const library = useQuery({
     queryKey: ['media', 'library'],
     queryFn: ({ signal }) => fetchLibrary({}, signal),
+    retry: false, // the poll is the retry; show a failed first load at once
     refetchOnWindowFocus: true,
     refetchInterval: (query) => {
       const data = query.state.data as LibraryPage | undefined
@@ -217,14 +218,14 @@ export function Component() {
     return { review: merge('review'), library: merge('library') }
   }, [library.data, more])
 
-  const loadMore = async (key: SectionKey) => {
-    const after = cursors[key]
+  const loadMore = async (section: SectionKey) => {
+    const after = cursors[section]
     if (!after) return
-    setLoadingMore(key)
+    setLoadingMore(section)
     try {
-      const page = await fetchLibrary(key === 'review' ? { reviewAfter: after } : { libraryAfter: after })
-      setMore((prev) => ({ ...prev, [key]: [...prev[key], ...page[key].items] }))
-      setCursors((prev) => ({ ...prev, [key]: page[key].next_after }))
+      const page = await fetchLibrary(section === 'review' ? { reviewAfter: after } : { libraryAfter: after })
+      setMore((prev) => ({ ...prev, [section]: [...prev[section], ...page[section].items] }))
+      setCursors((prev) => ({ ...prev, [section]: page[section].next_after }))
     } finally {
       setLoadingMore(null)
     }

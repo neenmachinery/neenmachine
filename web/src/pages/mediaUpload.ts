@@ -32,7 +32,7 @@ type Entry = Omit<UploadItem, 'settling'> & {
   controller: AbortController | null
   canceled: boolean
   running: boolean
-  createdAt: number
+  createDeadline: number
 }
 
 const MAX_CHUNK = 8 * 1024 * 1024
@@ -98,7 +98,7 @@ export function useUploadQueue(onComplete: (candidateId: string | null) => void)
           continue
         }
         if (err instanceof UploadHttpError) throw err
-        if (Date.now() - entry.createdAt > CREATE_RETRY_MS) throw new UploadHttpError(0, 'upload_not_found', '', null, null)
+        if (Date.now() > entry.createDeadline) throw new UploadHttpError(0, 'upload_not_found', '', null, null)
         await wait(2000, signal)
       }
     }
@@ -184,7 +184,7 @@ export function useUploadQueue(onComplete: (candidateId: string | null) => void)
       entries.current.push({
         key: crypto.randomUUID(), name: file.name, size: file.size, committed: 0, inflight: 0,
         phase: 'waiting', error: null, file, clientId: crypto.randomUUID(), sessionId: null,
-        controller: null, canceled: false, running: false, createdAt: Date.now(),
+        controller: null, canceled: false, running: false, createDeadline: Date.now() + CREATE_RETRY_MS,
       })
     }
     publish()
@@ -196,7 +196,7 @@ export function useUploadQueue(onComplete: (candidateId: string | null) => void)
     // A transfer still settling its finalize keeps retrying by itself.
     if (!entry || entry.running) return
     if (entry.error === ERRORS.upload_not_found) {
-      Object.assign(entry, { sessionId: null, committed: 0, clientId: crypto.randomUUID(), createdAt: Date.now() })
+      Object.assign(entry, { sessionId: null, committed: 0, clientId: crypto.randomUUID(), createDeadline: Date.now() + CREATE_RETRY_MS })
     }
     update(entry, { phase: 'waiting', error: null, controller: null })
     void pump()
