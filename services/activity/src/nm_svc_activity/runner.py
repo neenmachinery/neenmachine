@@ -166,7 +166,14 @@ def _run_woken(source: str) -> None:
 
 
 def poll_neenmachine() -> None:
+    """Every minute: service health, deploys, run failures, disk, and the stored
+    doctor and backup results (a few loopback reads; doctor itself runs hourly in
+    the dashboard)."""
     run_poll("neenmachine", neenmachine.poll)
+
+
+def prune_artifacts() -> None:
+    """Every 5 minutes: one artifacts request per stored upload event."""
     # Pruning deletes upload events: never beside the artifacts feed's own poll.
     with _lock(feed_source("artifacts")):
         neenmachine.prune_artifacts()

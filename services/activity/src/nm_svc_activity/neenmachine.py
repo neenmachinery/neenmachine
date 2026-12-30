@@ -273,7 +273,7 @@ def _artifact_gone(conn: http.client.HTTPConnection, route: str, artifact_id: st
 def prune_artifacts() -> None:
     """Drop upload events whose file is gone; an artifacts outage keeps them all.
 
-    The runner calls it on the slow neenmachine schedule (it makes many requests),
+    The runner calls it on its own 5-minute schedule (it makes many requests),
     under the artifacts feed's lock."""
     prefix, deleted = "artifact_uploaded:", []
     try:
