@@ -1409,7 +1409,7 @@ def test_human_report_groups_and_caps_skipped_entries():
         "worktrees": {"removed": [], "kept": []},
         "error": None,
     }
-    text = cli["human_report"](report)
+    text = cli["human_report"](report, summarize_skipped=True)
     lines = text.splitlines()
 
     assert "  kept server_differs: proj/kept.txt" in lines
@@ -1438,11 +1438,17 @@ def test_human_report_groups_and_caps_skipped_entries():
         assert f"  failed HTTP 500: proj/fail/{i:02d}.txt" in lines
     assert report["skipped"] == skipped_entries
 
+    full_lines = cli["human_report"](report).splitlines()
+    for entry in skipped_entries:
+        assert f"  skipped {entry['reason']}: {entry['path']}" in full_lines
+    assert not any(line.startswith("    ... and ") for line in full_lines)
+
     empty_report = {**report, "skipped": [], "failed": []}
+    assert "  skipped " not in cli["human_report"](empty_report, summarize_skipped=True)
     assert "  skipped " not in cli["human_report"](empty_report)
 
 
-def test_human_output_caps_skipped_while_json_and_state_db_stay_complete(sync):
+def test_human_output_caps_skipped_while_status_json_and_state_db_stay_complete(sync):
     sync.install("--no-agent")
     for i in range(25):
         sync.write(f"proj/s{i:02d}/.env", "SECRET=1")
@@ -1461,6 +1467,21 @@ def test_human_output_caps_skipped_while_json_and_state_db_stay_complete(sync):
     hdr = lines.index("  skipped secret_name (25):")
     assert len(lines[hdr + 1 : hdr + 21]) == 20
     assert lines[hdr + 21] == "    ... and 5 more"
+
+    status_proc = subprocess.run(
+        [sys.executable, "-I", "-S", str(CLI), "status"],
+        check=False,
+        env=sync.env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert status_proc.returncode == 0, status_proc.stdout + status_proc.stderr
+    status_lines = status_proc.stdout.splitlines()
+    assert "  skipped secret_name (25):" not in status_lines
+    assert not any(line.startswith("    ... and ") for line in status_lines)
+    for i in range(25):
+        assert f"  skipped secret_name: proj/s{i:02d}/.env" in status_lines
 
     status = sync.cli("status")
     assert len(status["last_run"]["skipped"]) == 25
