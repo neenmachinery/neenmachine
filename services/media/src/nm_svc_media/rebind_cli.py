@@ -17,7 +17,7 @@ all refuse them. This step proves each copy and records the destination identiti
 - `--apply` updates the members' device/inode/mtime in one transaction with a
   version compare-and-set per group, bumps each version and drops cached links.
 
-Refuses while any upload, removal or C2 work is unsettled. Prints counts only.
+Refuses while any removal or C2 work is unsettled. Prints counts only.
 Exit 0 done/nothing to do, 1 dry run with rebinds pending, 2 refused or unresolved
 (keep media stopped), 3 error.
 """
@@ -46,8 +46,7 @@ from .mount import MountGuard, VerifiedMount
 from .removals import Member, Source, removable
 
 _UNSETTLED_SQL = (
-    "SELECT (SELECT count(*) FROM web_uploads WHERE phase != 'complete')"
-    " + (SELECT count(*) FROM media_removals)"
+    "SELECT (SELECT count(*) FROM media_removals)"
     " + (SELECT count(*) FROM candidates"
     "    WHERE state IN ('queued', 'staging', 'publishing', 'blocked_space'))"
 )
@@ -273,7 +272,7 @@ def run_cli(
             with closing(storage._open_db(args.database)) as db:
                 if db.execute(_UNSETTLED_SQL).fetchone()[0]:
                     print(
-                        "keep media stopped: settle uploads, removals and imports"
+                        "keep media stopped: settle removals and imports"
                         " before a drive move",
                         file=out,
                     )

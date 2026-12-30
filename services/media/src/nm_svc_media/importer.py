@@ -2443,8 +2443,8 @@ def execute_c2_plans(
 ) -> C2Summary:
     """Execute and recover durable C2 import plans and review placement plans.
 
-    `holds` is the hold view the caller read inside the reconcile gate: a plan with a
-    held member is left untouched this pass.
+    `holds` is the removal hold view the caller read inside the reconcile gate: a plan
+    with a held member is left untouched this pass.
     """
     active_fs: MediaFilesystem = PosixMediaFilesystem() if fs is None else fs
     pending = tuple(

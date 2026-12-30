@@ -7,7 +7,6 @@ import os
 import stat
 import unicodedata
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from nm_svc_media.config import ENV_MEDIA_ROOT, ENV_MEDIA_VOLUME_UUID, load_config
@@ -494,12 +493,3 @@ def test_no_follow_streaming_hash_and_mutation_detection(tmp_path: Path):
         )
         assert link_res.ok is False
         assert link_res.reason == "source_missing_or_invalid"
-
-
-def test_inode_only_tombstone_matches_every_state_and_is_never_superseded():
-    holds = Holds(tombstones=frozenset({(1, 2, None, None), (1, 3, 10, 20)}))
-    f = SimpleNamespace(source_dev=1, source_ino=2, size=99, mtime_ns=7)
-    assert holds.excludes(f) and holds.superseded(f) == []
-    changed = SimpleNamespace(source_dev=1, source_ino=3, size=11, mtime_ns=20)
-    assert not holds.excludes(changed)
-    assert holds.superseded(changed) == [(1, 3, 10, 20)]

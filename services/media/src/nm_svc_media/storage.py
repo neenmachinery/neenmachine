@@ -69,7 +69,6 @@ V1_TABLES: frozenset[str] = frozenset(
         "imports",
         "delivery_outbox",
         "web_uploads",
-        "upload_tombstones",
         "media_links",
         "media_removals",
         "library_dirty",
@@ -80,36 +79,6 @@ _ACTIVE_STATES_SQL = (
     "('observing', 'matching', 'review', 'queued', "
     "'staging', 'publishing', 'blocked_space')"
 )
-
-UPLOAD_TOMBSTONES_DDL: tuple[str, ...] = (
-    """
-CREATE TABLE IF NOT EXISTS upload_tombstones (
-  id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16))))
-    CHECK (length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
-  volume_dev INTEGER NOT NULL CHECK (volume_dev >= 0),
-  ino INTEGER NOT NULL CHECK (ino >= 0),
-  size INTEGER CHECK (size IS NULL OR size >= 0),
-  mtime_ns INTEGER,
-  parent_ino INTEGER CHECK (parent_ino IS NULL OR parent_ino >= 0),
-  slot TEXT CHECK (slot IS NULL OR (length(slot) > 0 AND instr(slot, '/') = 0)),
-  seen_relpath TEXT
-    CHECK (seen_relpath IS NULL OR (length(seen_relpath) > 0 AND substr(seen_relpath, 1, 1) != '/')),
-  created_at TEXT NOT NULL,
-  CHECK ((size IS NULL) = (mtime_ns IS NULL)),
-  CHECK ((slot IS NULL) = (parent_ino IS NULL))
-)
-""",
-    """
-CREATE UNIQUE INDEX IF NOT EXISTS upload_tombstones_state ON upload_tombstones(
-  volume_dev, ino, coalesce(size, -1), coalesce(mtime_ns, -1)
-)
-""",
-)
-"""Aborted or unresolved upload files (also created by the offline restore when missing).
-
-Size and mtime are both NULL when only the inode is known: that row matches any file on
-the inode and only our own verified removal ends it. Slot and parent are NULL when no
-private slot of ours holds the file (a hold a restore carried forward): nothing replays."""
 
 V1_STATEMENTS: tuple[str, ...] = (
     """
@@ -275,42 +244,31 @@ CREATE TABLE IF NOT EXISTS delivery_outbox (
 CREATE INDEX IF NOT EXISTS delivery_outbox_pending_idx
   ON delivery_outbox(state, next_attempt_at)
 """,
-    # NM-309: browser upload journal. One row per tab upload; private stage slots are
-    # never reused. Completed rows keep only ids, candidate id and expiry.
+    # NM-309: browser upload journal, one row per tab upload (client UUID). A
+    # `canceled` row only fences its UUID. `volume_dev`/`file_ino` are the partial's
+    # identity, which the rename at completion keeps: the final file's identity.
     """
 CREATE TABLE IF NOT EXISTS web_uploads (
   id TEXT PRIMARY KEY
     CHECK (length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
   client_id TEXT NOT NULL UNIQUE CHECK (length(client_id) = 36),
-  phase TEXT NOT NULL
-    CHECK (phase IN ('creating', 'receiving', 'finalizing', 'complete')),
+  phase TEXT NOT NULL CHECK (phase IN ('receiving', 'complete', 'canceled')),
   name TEXT CHECK (name IS NULL OR (length(name) > 0 AND instr(name, '/') = 0)),
   size INTEGER CHECK (size IS NULL OR size > 0),
   committed INTEGER CHECK (committed IS NULL OR committed >= 0),
-  slot TEXT NOT NULL UNIQUE CHECK (length(slot) > 0 AND instr(slot, '/') = 0),
-  volume_dev INTEGER NOT NULL CHECK (volume_dev >= 0),
-  parent_ino INTEGER NOT NULL CHECK (parent_ino >= 0),
-  stage_ino INTEGER CHECK (stage_ino IS NULL OR stage_ino >= 0),
-  target_leaf TEXT CHECK (target_leaf IS NULL OR instr(target_leaf, '/') = 0),
-  target_mtime_ns INTEGER,
-  candidate_id TEXT REFERENCES candidates(id) ON DELETE SET NULL,
-  error TEXT,
-  seen_relpath TEXT
-    CHECK (seen_relpath IS NULL OR (length(seen_relpath) > 0 AND substr(seen_relpath, 1, 1) != '/')),
-  created_at TEXT NOT NULL,
+  volume_dev INTEGER CHECK (volume_dev IS NULL OR volume_dev >= 0),
+  file_ino INTEGER CHECK (file_ino IS NULL OR file_ino >= 0),
+  final_leaf TEXT CHECK (final_leaf IS NULL OR (length(final_leaf) > 0 AND instr(final_leaf, '/') = 0)),
   updated_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
-  CHECK (phase = 'complete' OR (name IS NOT NULL AND size IS NOT NULL AND committed IS NOT NULL)),
-  CHECK (committed IS NULL OR size IS NULL OR committed <= size)
+  CHECK (phase != 'receiving' OR (name IS NOT NULL AND size IS NOT NULL
+    AND committed IS NOT NULL AND committed <= size AND file_ino IS NOT NULL)),
+  CHECK (phase != 'complete' OR (final_leaf IS NOT NULL AND file_ino IS NOT NULL))
 )
 """,
     """
-CREATE INDEX IF NOT EXISTS web_uploads_phase_idx ON web_uploads(phase, expires_at)
+CREATE INDEX IF NOT EXISTS web_uploads_expiry_idx ON web_uploads(expires_at)
 """,
-    # NM-309: an aborted upload's partial by its exact state. A file that matches is
-    # never a drop, wherever it is. Ended only by a positive event (our verified
-    # unlink, or the inode seen holding a different file), never by absence.
-    *UPLOAD_TOMBSTONES_DDL,
     # NM-309: import-scoped Jellyfin native item link cache (no secrets, no URLs).
     """
 CREATE TABLE IF NOT EXISTS media_links (
@@ -522,105 +480,6 @@ def _validate_candidate_file_input(item: CandidateFileInput) -> CandidateFileInp
     )
 
 
-def _insert_candidate_in_tx(
-    db: sqlite3.Connection,
-    *,
-    state: str,
-    location: str,
-    source_relpath: str,
-    files: Sequence[CandidateFileInput],
-    parsed_title: str | None,
-    parsed_year: int | None,
-    proposed_title: str | None,
-    proposed_year: int | None,
-    review_reason: str | None,
-    stable_since: str | None,
-    now: str,
-) -> str:
-    """Insert one candidate and its files inside the caller's write transaction."""
-    candidate_id = new_id()
-    is_active = 1 if state in ACTIVE_CANDIDATE_STATES else 0
-    db.execute(
-        """
-        INSERT INTO candidates (
-          id, state, location, source_relpath,
-          parsed_title, parsed_year, proposed_title, proposed_year,
-          review_reason, version, first_seen_at, stable_since, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-        """,
-        (
-            candidate_id,
-            state,
-            location,
-            source_relpath,
-            parsed_title,
-            parsed_year,
-            proposed_title,
-            proposed_year,
-            review_reason,
-            now,
-            stable_since,
-            now,
-        ),
-    )
-    for item in files:
-        db.execute(
-            """
-            INSERT INTO candidate_files (
-              candidate_id, kind, current_relpath,
-              source_dev, source_ino, size, mtime_ns,
-              sha256, capture_phase, is_active,
-              source_relpath, dest_basename
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                candidate_id,
-                item.kind,
-                item.current_relpath,
-                item.source_dev,
-                item.source_ino,
-                item.size,
-                item.mtime_ns,
-                item.sha256,
-                item.capture_phase,
-                is_active,
-                item.source_relpath,
-                item.dest_basename,
-            ),
-        )
-    return candidate_id
-
-
-def insert_observing_group(
-    db: sqlite3.Connection,
-    *,
-    source_relpath: str,
-    files: Sequence[CandidateFileInput],
-    now: str,
-) -> str:
-    """Register one discovered incoming group as `observing` in the caller's transaction.
-
-    Shared by C1 discovery and the browser upload handoff. The active uniqueness
-    indexes raise `sqlite3.IntegrityError` when another active candidate owns a member.
-    """
-    if not files:
-        raise ValidationError("empty_files", "At least one observed file is required.")
-    return _insert_candidate_in_tx(
-        db,
-        state="observing",
-        location="incoming",
-        source_relpath=validate_relpath(source_relpath),
-        files=[_validate_candidate_file_input(item) for item in files],
-        parsed_title=None,
-        parsed_year=None,
-        proposed_title=None,
-        proposed_year=None,
-        review_reason=None,
-        stable_since=now,
-        now=now,
-    )
-
-
 def create_observed_candidate(
     *,
     source_relpath: str,
@@ -648,24 +507,60 @@ def create_observed_candidate(
 
     clean_source = validate_relpath(source_relpath)
     clean_files = [_validate_candidate_file_input(item) for item in files]
+    candidate_id = new_id()
     ts = utc_now() if now is None else now
+    is_active = 1 if state in ACTIVE_CANDIDATE_STATES else 0
 
     try:
         with _tx(database, write=True) as db:
-            candidate_id = _insert_candidate_in_tx(
-                db,
-                state=state,
-                location=location,
-                source_relpath=clean_source,
-                files=clean_files,
-                parsed_title=parsed_title,
-                parsed_year=parsed_year,
-                proposed_title=proposed_title,
-                proposed_year=proposed_year,
-                review_reason=review_reason,
-                stable_since=stable_since,
-                now=ts,
+            db.execute(
+                """
+                INSERT INTO candidates (
+                  id, state, location, source_relpath,
+                  parsed_title, parsed_year, proposed_title, proposed_year,
+                  review_reason, version, first_seen_at, stable_since, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                """,
+                (
+                    candidate_id,
+                    state,
+                    location,
+                    clean_source,
+                    parsed_title,
+                    parsed_year,
+                    proposed_title,
+                    proposed_year,
+                    review_reason,
+                    ts,
+                    stable_since,
+                    ts,
+                ),
             )
+            for item in clean_files:
+                db.execute(
+                    """
+                    INSERT INTO candidate_files (
+                      candidate_id, kind, current_relpath,
+                      source_dev, source_ino, size, mtime_ns,
+                      sha256, capture_phase, is_active,
+                      source_relpath, dest_basename
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        candidate_id,
+                        item.kind,
+                        item.current_relpath,
+                        item.source_dev,
+                        item.source_ino,
+                        item.size,
+                        item.mtime_ns,
+                        item.sha256,
+                        item.capture_phase,
+                        is_active,
+                        item.source_relpath,
+                        item.dest_basename,
+                    ),
+                )
             record = _load_candidate_with_files(db, candidate_id)
     except sqlite3.IntegrityError as exc:
         raise ConflictError(
@@ -2534,19 +2429,22 @@ LIBRARY_SECTION_STATES: tuple[str, ...] = tuple(
 
 
 @dataclass(frozen=True, slots=True)
-class IncompleteUpload:
-    """A held or aborted upload file seen in `incoming/`: shown in review, never imported."""
+class WaitingUpload:
+    """A completed browser upload in `incoming/` that C1 has not discovered yet."""
 
     id: str
     name: str
 
 
-_INCOMPLETE_KEYS = (
-    " UNION ALL SELECT created_at, id, 'tombstone' FROM upload_tombstones"
-    " WHERE seen_relpath IS NOT NULL"
-    " UNION ALL SELECT created_at, id, 'upload' FROM web_uploads"
-    " WHERE phase != 'complete' AND seen_relpath IS NOT NULL"
+_WAITING_KEYS = (
+    " UNION ALL SELECT w.updated_at, w.id, 'upload' FROM web_uploads w"
+    " WHERE w.phase = 'complete' AND NOT EXISTS (SELECT 1 FROM candidate_files f"
+    " JOIN candidates c ON c.id = f.candidate_id WHERE f.kind = 'video'"
+    " AND f.source_dev = w.volume_dev AND f.source_ino = w.file_ino"
+    " AND c.first_seen_at >= w.updated_at)"
 )
+"""Completed uploads by final identity with no candidate first seen since: once C1 makes
+that candidate, the candidate row takes the upload's place."""
 
 
 def list_library_section(
@@ -2554,31 +2452,31 @@ def list_library_section(
     *,
     after: tuple[str, str] | None,
     limit: int,
-    with_incomplete: bool = False,
+    with_uploads: bool = False,
     database: Path | None = None,
 ) -> tuple[
-    list[tuple[CandidateDetailRecord, str | None, str | None] | IncompleteUpload],
+    list[tuple[CandidateDetailRecord, str | None, str | None] | WaitingUpload],
     tuple[str, str] | None,
 ]:
     """Keyset page (newest first by immutable first-seen time, then id) with link item ids.
 
     Returns `(rows, next_after)`; each candidate row carries the cached native Jellyfin
     item id (or None) and its removal hold (`pending`, `conflict`, or None).
-    `with_incomplete` merges held and aborted upload files seen in `incoming/` into the
-    same keyset (by their creation time), so they page with the section. `next_after`
-    is `(time, id)` of the last row when more exist.
+    `with_uploads` merges completed uploads still waiting for C1 into the same keyset
+    (by their completion time). `next_after` is `(time, id)` of the last row when more
+    exist.
     """
     marks = ", ".join("?" for _ in states)
     params: list[object] = list(states)
     keys = f"SELECT first_seen_at AS k, id, 'candidate' AS kind FROM candidates WHERE state IN ({marks})"
-    if with_incomplete:
-        keys += _INCOMPLETE_KEYS
+    if with_uploads:
+        keys += _WAITING_KEYS
     where = ""
     if after is not None:
         where = " WHERE k < ? OR (k = ? AND id < ?)"
         params += [after[0], after[0], after[1]]
     rows: list[
-        tuple[CandidateDetailRecord, str | None, str | None] | IncompleteUpload
+        tuple[CandidateDetailRecord, str | None, str | None] | WaitingUpload
     ] = []
     with _tx(database) as db:
         page = db.execute(
@@ -2587,16 +2485,12 @@ def list_library_section(
         ).fetchall()
         last: tuple[str, str] | None = None
         for key in page[:limit]:
-            if key["kind"] != "candidate":
-                table = (
-                    "upload_tombstones" if key["kind"] == "tombstone" else "web_uploads"
-                )
-                seen = db.execute(
-                    f"SELECT seen_relpath FROM {table} WHERE id = ?", (key["id"],)
+            if key["kind"] == "upload":
+                leaf = db.execute(
+                    "SELECT final_leaf FROM web_uploads WHERE id = ?", (key["id"],)
                 ).fetchone()
-                if seen is not None and seen["seen_relpath"] is not None:
-                    name = seen["seen_relpath"].rsplit("/", 1)[-1]
-                    rows.append(IncompleteUpload(id=key["id"], name=name))
+                if leaf is not None:
+                    rows.append(WaitingUpload(id=key["id"], name=leaf["final_leaf"]))
                     last = (key["k"], key["id"])
                 continue
             cand = _load_candidate_with_files(db, key["id"])

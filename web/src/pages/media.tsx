@@ -128,13 +128,12 @@ function rowState(row: LibraryRow): string {
   return issueLabel(row.issue) ?? 'Needs review'
 }
 
-// A held or aborted upload file in intake: never imported. PR1 has no verified remove,
-// so the row says what to do by hand.
-function IncompleteRow({ row }: { row: LibraryRow }) {
+// A finished upload in intake before discovery picks it up: no item to open yet.
+function WaitingRow({ row }: { row: LibraryRow }) {
   return (
     <li className="flex flex-col gap-0.5 border-b border-line-soft px-3 py-2.5 font-mono">
-      <span className="min-w-0 text-sm text-fg wrap-anywhere">Incomplete upload · {row.title}</span>
-      <span className="text-xs text-orange">Move it out of the media folder and add the original again.</span>
+      <span className="min-w-0 text-sm text-fg wrap-anywhere">{row.title}</span>
+      <span className="text-xs text-muted">Waiting to import</span>
     </li>
   )
 }
@@ -445,8 +444,8 @@ export function Component() {
           </h2>
           <ul className="m-0 list-none border-t border-line-soft p-0">
             {rows.map((row) =>
-              row.state === 'incomplete' ? (
-                <IncompleteRow key={row.id} row={row} />
+              row.state === 'waiting' ? (
+                <WaitingRow key={row.id} row={row} />
               ) : (
               <MediaRow
                 key={row.id}

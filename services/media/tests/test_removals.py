@@ -35,7 +35,6 @@ from nm_svc_media.mount import MountCheckResult
 from nm_svc_media.outbox import verify_import_destination
 from nm_svc_media.reconciler import reconcile_once
 from nm_svc_media.removals import Removals, refresh_dirty_library
-from nm_svc_media.uploads import UploadAuthority
 
 API = "/media/api"
 TESTS = Path(__file__).resolve().parent
@@ -84,7 +83,6 @@ def _reconcile(env: Env, lock, now=T0, **kw):
         now_fn=lambda: now,
         deliver_outboxes=False,
         lock=lock,
-        upload_owner=threading.Lock(),
         **kw,
     )
 
@@ -139,18 +137,7 @@ def _remover(env: Env, lock, fs=None) -> Removals:
         mount_guard_factory=env.guard,
         database=env.db,
         reconcile=lock,
-        holds=_authority(env, lock).holds,
         fs=fs,
-    )
-
-
-def _authority(env: Env, lock) -> UploadAuthority:
-    return UploadAuthority(
-        config_loader=lambda: env.cfg,
-        mount_guard_factory=env.guard,
-        database=env.db,
-        owner=threading.Lock(),
-        reconcile=lock,
     )
 
 
@@ -294,14 +281,11 @@ from pathlib import Path
 from media_upload_env import make_env
 from nm_svc_media import removals
 from nm_svc_media.fs import PosixMediaFilesystem
-from nm_svc_media.uploads import UploadAuthority
 env = make_env(Path({str(env.tmp)!r}), init=False)
 {patch}
 lock = threading.Lock()
-auth = UploadAuthority(config_loader=lambda: env.cfg, mount_guard_factory=env.guard,
-                       database=env.db, owner=threading.Lock(), reconcile=lock)
 r = removals.Removals(config_loader=lambda: env.cfg, mount_guard_factory=env.guard,
-                      database=env.db, reconcile=lock, holds=auth.holds)
+                      database=env.db, reconcile=lock)
 r.remove({cid!r}, {version})
 os._exit(9)
 """
@@ -400,9 +384,9 @@ def test_changed_slot_goes_back_and_hold_blocks_every_pass(client, env, lock):
         json={"expected_version": v, "title": "Mystery", "year": 2000},
     )
     assert (r.status_code, r.json()["code"]) == (409, "item_busy")
-    # One hold view: the removal's members are in it, as for an upload intent.
+    # The hold view: the removal's members are in it.
     held = storage.get_candidate_detail(clip, database=env.db).candidate.files
-    assert _authority(env, lock).holds().covers(held)
+    assert removals.read_holds(database=env.db).covers(held)
     # Imported hold: C3 deliveries and the link job skip it.
     assert len(storage.list_pending_outbox_items(database=env.db)) == 2
     with storage._tx(env.db, write=True) as db:
@@ -607,7 +591,6 @@ def test_rebind_proves_copies_then_c3_and_removal_work_on_the_new_drive(
         mount_guard_factory=new.guard,
         database=env.db,
         reconcile=lock,
-        holds=_authority(env, lock).holds,
     )
     remover.remove(movie, _version(env, movie))
     remover.remove(clip, _version(env, clip))
@@ -879,7 +862,7 @@ def test_restore_classifies_intake_by_inode(
     movies = {
         p: p.read_bytes() for p in (env.root / "Movies").rglob("*") if p.is_file()
     }
-    held_dir = env.root / ".staging" / ".web-uploads" / restore_cli.HELD_DIR
+    held_dir = env.root / ".staging" / restore_cli.HELD_DIR
 
     def states(database: Path = working) -> dict[str, str]:
         with closing(sqlite3.connect(database)) as db:
@@ -1011,11 +994,10 @@ def test_failed_first_parent_sync_is_retried_by_the_next_claim(
     assert not (env.root / MOVIE).exists() and _gone(env, movie)
 
 
-@pytest.mark.parametrize("parent", [".staging", ".web-uploads"])
 def test_restore_quarantine_retries_a_failed_first_parent_sync(
-    env, tmp_path, monkeypatch, parent
+    env, tmp_path, monkeypatch
 ):
-    """`mkdir` of a private directory succeeded but syncing its parent failed: the
+    """`mkdir` of the held directory succeeded but syncing its parent failed: the
     entry may not be durable. The rerun finds the directory and must sync the parent
     again before it moves any file out of intake."""
     drop = env.incoming / "Drop.2001.mkv"
@@ -1024,9 +1006,7 @@ def test_restore_quarantine_retries_a_failed_first_parent_sync(
     shutil.copy2(env.db, working)
     garbage = tmp_path / "garbage.db"
     garbage.write_bytes(b"not a database")  # unreadable current: the drop is unresolved
-    private = env.root / ".staging" / ".web-uploads"
-    shutil.rmtree(private, ignore_errors=True)
-    parent_path = env.root / ".staging" if parent == ".staging" else private
+    parent_path = env.root / ".staging"
     real_fsync = os.fsync
     syncs: list[bool] = []
 
@@ -1063,5 +1043,5 @@ def test_restore_quarantine_retries_a_failed_first_parent_sync(
     code, out = restore()
     assert code == 0, out
     assert syncs[:2] == [False, True]
-    held = private / restore_cli.HELD_DIR / drop.name
+    held = parent_path / restore_cli.HELD_DIR / drop.name
     assert held.read_bytes() == b"d" * 512 and not drop.exists()

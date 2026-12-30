@@ -1,20 +1,15 @@
-"""NM-309 library listing, native Jellyfin links, and the offline upload restore step."""
+"""NM-309 library listing and native Jellyfin links."""
 
 from __future__ import annotations
 
-import io
-import os
-import shutil
-import sqlite3
 import threading
-import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from media_upload_env import Env, make_env
-from nm_svc_media import links, storage, uploads
+from nm_svc_media import links, storage
 from nm_svc_media.app import create_app
 from nm_svc_media.jellyfin import (
     JellyfinClient,
@@ -25,7 +20,6 @@ from nm_svc_media.jellyfin import (
 )
 from nm_svc_media.model import CandidateFileInput
 from nm_svc_media.mount import MountCheckResult
-from nm_svc_media.restore_cli import HELD_DIR, run_cli
 
 ID_A = "a" * 32
 ID_B = "b" * 32
@@ -270,7 +264,6 @@ def _app(env: Env):
         database=env.db,
         enable_scheduler=False,
         mount_guard_factory=env.guard,
-        reconcile_lock=threading.Lock(),
         upload_owner=threading.Lock(),
     )
 
@@ -328,176 +321,6 @@ def test_library_sections_keyset_paging_and_links(env):
         assert c.get("/media/api/library", params={"limit": 101}).status_code == 400
 
 
-# --- offline restore inventory -----------------------------------------------------
-
-
-def _pending_handoff(env: Env) -> tuple[str, str]:
-    """Upload fully received with its intent committed and the file renamed to incoming/."""
-    owner, recon = threading.Lock(), threading.Lock()
-    u = uploads.UploadAuthority(
-        config_loader=lambda: env.cfg,
-        mount_guard_factory=env.guard,
-        database=env.db,
-        owner=owner,
-        reconcile=recon,
-    )
-    view, _ = u.mutate("create", str(uuid.uuid4()), name="Late (2024).mkv", size=3)
-    w = u.mutate("chunk", view.id, offset=0, length=3)
-    w.write(b"abc")
-    w.commit()
-    w.close(committed=True)
-    u.mutate("seal", view.id)
-    os.rename(env.private / f"{view.id}.part", env.incoming / "Late (2024).mkv")
-    return view.id, "Late (2024).mkv"
-
-
-def _restore(env: Env, *args: str) -> tuple[int, str]:
-    out = io.StringIO()
-    code = run_cli(
-        list(args), config_loader=lambda: env.cfg, guard_factory=env.guard, stdout=out
-    )
-    return code, out.getvalue()
-
-
-def test_restore_moves_pending_handoff_missing_from_backup_out_of_intake(env, tmp_path):
-    snapshot = tmp_path / "snapshot.db"
-    shutil.copy2(env.db, snapshot)  # backup taken before the upload started
-    _uid, leaf = _pending_handoff(env)
-    (env.incoming / "Dropped (1999).mkv").write_bytes(b"drop")
-    code, out = _restore(env, "--working", str(snapshot), "--current", str(env.db))
-    assert code == 1 and "pending upload handoffs in intake: 1" in out
-    assert (env.incoming / leaf).exists()  # dry run changes nothing
-    code, _ = _restore(
-        env, "--working", str(snapshot), "--current", str(env.db), "--apply"
-    )
-    assert code == 0
-    assert not (env.incoming / leaf).exists()
-    assert (env.private / HELD_DIR / leaf).read_bytes() == b"abc"
-    assert (env.incoming / "Dropped (1999).mkv").exists()
-    with sqlite3.connect(snapshot) as db:
-        assert db.execute("SELECT count(*) FROM web_uploads").fetchone()[0] == 0
-
-
-def test_restore_with_unreadable_current_db_keeps_media_stopped(env, tmp_path):
-    snapshot = tmp_path / "snapshot.db"
-    shutil.copy2(env.db, snapshot)
-    _uid, leaf = _pending_handoff(env)
-    broken = tmp_path / "broken.db"
-    broken.write_bytes(b"not a database" * 100)
-    code, out = _restore(
-        env, "--working", str(snapshot), "--current", str(broken), "--apply"
-    )
-    assert code == 2 and "keep media stopped" in out
-    assert (env.incoming / leaf).exists()
-    code, _ = _restore(
-        env,
-        "--working",
-        str(snapshot),
-        "--current",
-        str(broken),
-        "--apply",
-        "--quarantine-unresolved",
-    )
-    assert code == 0 and (env.private / HELD_DIR / leaf).read_bytes() == b"abc"
-
-
-def test_restore_strips_journal_rows_present_in_backup(env, tmp_path):
-    _uid, leaf = _pending_handoff(env)
-    snapshot = tmp_path / "snapshot.db"
-    with sqlite3.connect(env.db) as src, sqlite3.connect(snapshot) as dst:
-        src.backup(dst)
-    code, _ = _restore(env, "--working", str(snapshot), "--apply")
-    assert code == 0 and (env.private / HELD_DIR / leaf).exists()
-    with sqlite3.connect(snapshot) as db:
-        assert db.execute("SELECT count(*) FROM web_uploads").fetchone()[0] == 0
-
-
-def test_restore_inventories_tombstones_like_holds_and_keeps_them(env, tmp_path):
-    snapshot = tmp_path / "snapshot.db"
-    shutil.copy2(env.db, snapshot)  # backup taken before the abort
-    partial = env.incoming / "Partial (2020).mkv"
-    partial.write_bytes(b"abc")
-    st = partial.stat()
-    with sqlite3.connect(env.db) as db:
-        db.execute(
-            "INSERT INTO upload_tombstones (volume_dev, ino, size, mtime_ns,"
-            " parent_ino, slot, created_at) VALUES (?, ?, ?, ?, 1, 'x.part', 't')",
-            (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns),
-        )
-    code, out = _restore(env, "--working", str(snapshot), "--current", str(env.db))
-    assert code == 1 and "pending upload handoffs in intake: 1" in out
-    code, _ = _restore(
-        env, "--working", str(snapshot), "--current", str(env.db), "--apply"
-    )
-    assert code == 0
-    assert (env.private / HELD_DIR / partial.name).read_bytes() == b"abc"
-    with sqlite3.connect(snapshot) as db:
-        kept = db.execute("SELECT volume_dev, ino FROM upload_tombstones").fetchall()
-    assert kept == [(st.st_dev, st.st_ino)]
-
-
-def _unrelated_db(path: Path) -> Path:
-    with sqlite3.connect(path) as db:
-        db.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)")
-    return path
-
-
-def test_restore_treats_an_unrelated_current_db_as_unreadable(env, tmp_path):
-    snapshot = tmp_path / "snapshot.db"
-    shutil.copy2(env.db, snapshot)
-    _uid, leaf = _pending_handoff(env)
-    for current in (_unrelated_db(tmp_path / "other.db"), tmp_path / "empty.db"):
-        sqlite3.connect(current).close()
-        code, out = _restore(
-            env, "--working", str(snapshot), "--current", str(current), "--apply"
-        )
-        assert code == 2 and "current journal: unreadable" in out
-        assert (env.incoming / leaf).exists()
-
-
-def test_restore_accepts_a_verified_pre_upload_media_db(env, tmp_path):
-    snapshot = tmp_path / "snapshot.db"
-    shutil.copy2(env.db, snapshot)
-    old = tmp_path / "old.db"
-    shutil.copy2(env.db, old)
-    with sqlite3.connect(old) as db:
-        db.execute("DROP TABLE media_links")
-        db.execute("DROP TABLE web_uploads")
-    (env.incoming / "Dropped (1999).mkv").write_bytes(b"drop")
-    code, out = _restore(env, "--working", str(snapshot), "--current", str(old))
-    assert code == 0 and "current journal: readable" in out
-
-
-@pytest.mark.parametrize("kind", ["foreign_key", "unrelated", "corrupt"])
-def test_restore_validates_the_working_copy_before_any_move(env, tmp_path, kind):
-    _uid, leaf = _pending_handoff(env)
-    working = tmp_path / "working.db"
-    if kind == "foreign_key":
-        shutil.copy2(env.db, working)
-        with sqlite3.connect(working) as db:
-            db.execute(
-                "INSERT INTO imports (id, candidate_id, target_relpath, title, year,"
-                " imported_at) VALUES (?, ?, 'Movies/X (2001)', 'X', 2001, ?)",
-                ("e" * 32, "f" * 32, "2026-01-01T00:00:00.000000Z"),
-            )
-    elif kind == "unrelated":
-        _unrelated_db(working)
-    else:
-        working.write_bytes(b"SQLite format 3\x00" + b"\x00" * 4000)
-    code, out = _restore(
-        env,
-        "--working",
-        str(working),
-        "--current",
-        str(env.db),
-        "--apply",
-        "--quarantine-unresolved",
-    )
-    assert (env.incoming / leaf).exists(), "intake moved before validation"
-    assert not (env.private / HELD_DIR).exists()
-    assert code == 3 and out.startswith("error: working copy")
-
-
 def test_find_movies_sends_one_bounded_targeted_items_query(env, monkeypatch):
     seen = []
     monkeypatch.setattr(
@@ -512,153 +335,3 @@ def test_find_movies_sends_one_bounded_targeted_items_query(env, monkeypatch):
     assert limit == 20
     assert query.startswith("/Items?Recursive=true&IncludeItemTypes=Movie&Fields=Path")
     assert "&searchTerm=Am%C3%A9lie%20%26%20Co%2F1&Limit=20" in query
-
-
-# --- holds survive a DB-only restore wherever the file sits --------------------------
-
-
-def _restore_into_live(env: Env, working: Path) -> None:
-    with sqlite3.connect(working) as src, sqlite3.connect(env.db) as dst:
-        src.backup(dst)
-
-
-def _partial_in_review(env: Env) -> Path:
-    """A 3-of-6 byte upload whose stage file was moved into public review/."""
-    from test_upload_authority_table import Rig, _slot
-
-    rig = Rig(env)
-    try:
-        uid = rig.create(size=6).json()["id"]
-        assert rig.patch(uid, 0, b"abc").status_code == 200
-        moved = env.root / "review" / "Moved (2020).mkv"
-        _slot(env, uid).rename(moved)
-    finally:
-        rig.close()
-    return moved
-
-
-def _handoff_moved_out(env: Env) -> Path:
-    """A complete-size journaled handoff moved out of incoming/ before the restore."""
-    _uid, leaf = _pending_handoff(env)
-    moved = env.root / "review" / leaf
-    (env.incoming / leaf).rename(moved)
-    return moved
-
-
-@pytest.mark.parametrize("where", ["partial_in_review", "handoff_moved_out"])
-def test_restore_keeps_a_hold_whose_file_is_outside_intake(env, tmp_path, where):
-    from test_upload_authority_table import Rig, _cands
-
-    snapshot = tmp_path / "snapshot.db"
-    shutil.copy2(env.db, snapshot)  # the backup predates the upload
-    moved = (
-        _partial_in_review(env)
-        if where == "partial_in_review"
-        else _handoff_moved_out(env)
-    )
-    code, _ = _restore(
-        env, "--working", str(snapshot), "--current", str(env.db), "--apply"
-    )
-    assert code == 0
-    _restore_into_live(env, snapshot)
-    moved.rename(env.incoming / moved.name)  # the operator drags it back
-    rig = Rig(env)
-    try:
-        t0 = datetime.now(UTC)
-        rig.reconcile(t0)
-        rig.reconcile(t0 + timedelta(seconds=120))
-        assert _cands(env) == [], "a restore dropped the hold of an upload"
-    finally:
-        rig.close()
-    assert (env.incoming / moved.name).exists()
-
-
-# --- offline settle before a downgrade or a drive move ------------------------------
-
-SETTLE_HELD = Path(".staging") / ".web-uploads" / "settle-held"
-
-
-def _tombstone(env: Env, path: Path) -> None:
-    st = path.stat()
-    with sqlite3.connect(env.db) as db:
-        db.execute(
-            "INSERT INTO upload_tombstones (volume_dev, ino, size, mtime_ns,"
-            " parent_ino, slot, created_at) VALUES (?, ?, ?, ?, 1, 'x.part', 't')",
-            (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns),
-        )
-
-
-def _settle_found_partial(env: Env, tmp_path: Path) -> Path:
-    partial = env.incoming / "Partial (2020).mkv"
-    partial.write_bytes(b"abc")
-    _tombstone(env, partial)
-    return partial
-
-
-def _settle_found_handoff(env: Env, tmp_path: Path) -> Path:
-    snapshot = tmp_path / "snapshot.db"
-    shutil.copy2(env.db, snapshot)
-    moved = _handoff_moved_out(env)
-    code, _ = _restore(
-        env, "--working", str(snapshot), "--current", str(env.db), "--apply"
-    )
-    assert code == 0
-    _restore_into_live(env, snapshot)
-    folder = env.root / "Movies" / "Late (2024)"
-    folder.mkdir()
-    return moved.rename(folder / moved.name)
-
-
-def _settle_missing(env: Env, tmp_path: Path) -> None:
-    gone = env.incoming / "Gone (2001).mkv"
-    gone.write_bytes(b"abc")
-    _tombstone(env, gone)
-    (tmp_path / "elsewhere").mkdir()
-    gone.rename(tmp_path / "elsewhere" / gone.name)  # off the media volume tree
-
-
-def _settle_pending(env: Env, tmp_path: Path) -> None:
-    from test_upload_authority_table import Rig
-
-    rig = Rig(env)
-    try:
-        uid = rig.create(size=6).json()["id"]
-        assert rig.patch(uid, 0, b"abc").status_code == 200
-    finally:
-        rig.close()
-
-
-@pytest.mark.parametrize(
-    ("row", "code", "line"),
-    [
-        ("found_partial", 0, "moved to quarantine: 1"),
-        ("found_handoff", 0, "moved to quarantine: 1"),
-        ("missing", 1, "unresolved holds: 1"),
-        ("pending", 1, "pending uploads: 1"),
-    ],
-)
-def test_settle_quarantines_every_found_hold_and_fails_while_any_remains(
-    env, tmp_path, row, code, line
-):
-    unrelated = [env.incoming / "Drop (1999).mkv", env.root / "review" / "Other.mkv"]
-    for f in unrelated:
-        f.write_bytes(b"mine")
-    build = {
-        "found_partial": _settle_found_partial,
-        "found_handoff": _settle_found_handoff,
-        "missing": _settle_missing,
-        "pending": _settle_pending,
-    }[row]
-    found = build(env, tmp_path)
-    data = None if found is None else found.read_bytes()
-    got, out = _restore(env, "settle", "--db", str(env.db))
-    assert (got, line in out) == (code, True), out
-    if found is not None:
-        assert not found.exists()
-        assert (env.root / SETTLE_HELD / found.name).read_bytes() == data
-        assert f"moved: {found.name}" in out
-    for f in unrelated:
-        assert f.read_bytes() == b"mine", "settle touched an unrelated file"
-    with sqlite3.connect(env.db) as db:
-        tombs = db.execute("SELECT count(*) FROM upload_tombstones").fetchone()[0]
-    assert tombs == (0 if row == "pending" else 1), "settle dropped a hold"

@@ -1338,7 +1338,6 @@ def test_raw_exceptions_and_secrets_never_enter_db_api_or_logs(
             "imports",
             "delivery_outbox",
             "web_uploads",
-            "upload_tombstones",
             "media_links",
             "media_removals",
             "library_dirty",

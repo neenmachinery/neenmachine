@@ -92,7 +92,7 @@ def make_env(tmp: Path, *, init: bool = True) -> Env:
     return env
 
 
-def make_app(env: Env, reconcile_lock, owner):
+def make_app(env: Env, owner, body):
     """The real media app on the scratch volume (no scheduler)."""
     from nm_svc_media.app import create_app
     from nm_svc_media.jellyfin import JellyfinProbeResult
@@ -104,8 +104,8 @@ def make_app(env: Env, reconcile_lock, owner):
         database=env.db,
         enable_scheduler=False,
         mount_guard_factory=env.guard,
-        reconcile_lock=reconcile_lock,
         upload_owner=owner,
+        upload_body=body,
     )
 
 

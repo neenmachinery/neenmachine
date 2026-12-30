@@ -44,9 +44,9 @@ from .matching import (
 from .model import CandidateFileInput, CandidateRecord, ConflictError
 from .mount import MountGuard, VerifiedMount
 from .outbox import C3Summary, DeliveryHook, RandomFn, deliver_pending_outboxes
-from .removals import Removals, refresh_dirty_library
+from .removals import Removals, read_holds, refresh_dirty_library
 from .timeline_client import TimelineClient
-from .uploads import UPLOAD_OWNER, UploadAuthority
+from .uploads import UploadAuthority
 
 logger = logging.getLogger("nm_core.media")
 _RECONCILE_LOCK = threading.Lock()
@@ -885,7 +885,6 @@ def reconcile_once(
     execute_plans: bool = True,
     deliver_outboxes: bool = True,
     lock: threading.Lock | None = None,
-    upload_owner: threading.Lock = UPLOAD_OWNER,
 ) -> ReconcileSummary:
     """Run one serialized media reconciler pass (C2 recovery/moves + C1 discovery/planning + C3 delivery)."""
     active_lock = _RECONCILE_LOCK if lock is None else lock
@@ -904,27 +903,17 @@ def reconcile_once(
         now_dt = clock()
         now_iso = _format_utc(now_dt)
 
-        # Phase 0a: drive unfinished removals inside the gate (rows read inside it).
-        authority = UploadAuthority(
-            config_loader=lambda: cfg,
-            mount_guard_factory=mount_guard_factory,
-            database=database,
-            owner=upload_owner,
-            reconcile=active_lock,
-            now_fn=lambda: now_dt,
-        )
+        # Phase 0a: drive unfinished removals inside the gate (rows read inside it),
+        # then read the removal hold view.
         Removals(
             config_loader=lambda: cfg,
             mount_guard_factory=mount_guard_factory,
             database=database,
             reconcile=active_lock,
-            holds=authority.holds,
             fs=fs,
             now_fn=lambda: now_dt,
         ).replay_pass()
-        # Phase 0b: settle durable browser-upload handoffs and read the one hold view
-        # (upload intents and unresolved removals).
-        holds = authority.reconcile_pass()
+        holds = read_holds(database=database)
 
         # Phase 0: recover and execute any already-durable C2 plans before scanning
         # incoming/review. Without a hold view no plan runs (fail closed); a plan whose
@@ -1004,7 +993,7 @@ def reconcile_once(
                 # Intake scope cannot be established: no C1 mutations this pass.
                 return _maybe_log_summary(
                     ReconcileSummary(
-                        skipped_reason="upload_holds_unavailable",
+                        skipped_reason="removal_holds_unavailable",
                         capacity_state=capacity.state,
                     )
                 )
@@ -1017,7 +1006,6 @@ def reconcile_once(
             # Phase 2: direct scan of `incoming/` and active candidate reconciliation.
             # Candidates with a held member are not revalidated, released, or planned.
             incoming_scan = scan_incoming(mount, holds=holds)
-            authority.observe_intake(incoming_scan, holds)
             obs_by_relpath, group_by_relpath = _index_incoming_groups(
                 incoming_scan.groups
             )
@@ -1085,7 +1073,11 @@ def reconcile_once(
 
         # Phase 6: execute newly committed durable C1 plans via C2 (with fresh MountGuard/
         # capacity), under a hold view read again inside the gate.
-        post_holds = authority.holds() if execute_plans and newly_planned_ids else None
+        post_holds = (
+            read_holds(database=database)
+            if execute_plans and newly_planned_ids
+            else None
+        )
         c2_post = (
             execute_c2_plans(
                 cfg,
@@ -1150,11 +1142,18 @@ def reconcile_scheduled() -> None:
     summary = reconcile_once()
     if summary.skipped_reason is not None:
         logger.info("media reconcile skipped: reason=%s", summary.skipped_reason)
-    # Native item links: bounded network lookup outside the reconcile lock.
+    # Outside the reconcile lock: inert upload partials, then native item links
+    # (bounded network lookups). Neither ever breaks reconciliation.
     cfg = load_config()
     try:
+        UploadAuthority(
+            config_loader=load_config, mount_guard_factory=MountGuard, database=None
+        ).sweep()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("media: upload_sweep_failed error_type=%s", type(exc).__name__)
+    try:
         refresh_links(cfg, JellyfinClient())
-    except Exception as exc:  # noqa: BLE001 - links never break reconciliation
+    except Exception as exc:  # noqa: BLE001
         logger.warning("media: link_refresh_failed error_type=%s", type(exc).__name__)
     # Post-delete library refresh: one due dirty generation, outside the lock.
     try:

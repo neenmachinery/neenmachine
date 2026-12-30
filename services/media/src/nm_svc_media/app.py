@@ -71,9 +71,9 @@ from .model import (
 )
 from .mount import MountCheckResult, MountGuard
 from .reconciler import _RECONCILE_LOCK
-from .removals import Removals
+from .removals import Removals, read_holds
 from .upload_api import _bad, _read_bounded, _single, build_upload_router
-from .uploads import UPLOAD_OWNER, UploadAuthority, UploadError
+from .uploads import UPLOAD_BODY, UPLOAD_OWNER, UploadAuthority, UploadError
 
 logger = logging.getLogger("nm_core.media")
 _STRONG_VERSION = re.compile(r'"([1-9][0-9]{0,17})"')
@@ -339,7 +339,6 @@ def _build_api_router(
     jellyfin_prober: JellyfinProber,
     database: Path | None,
     reconcile_lock: threading.Lock,
-    authority: UploadAuthority,
     removals: Removals,
 ) -> APIRouter:
     api = APIRouter(prefix=f"{manifest.route}/api")
@@ -437,8 +436,8 @@ def _build_api_router(
                     retry_after=5,
                 )
             try:
-                # The hold view is read inside the gate; held scope is left alone.
-                holds = authority.holds()
+                # The removal hold view is read inside the gate; held scope is left alone.
+                holds = read_holds(database=database)
                 if holds is None:
                     raise UploadError(
                         503, "media_unavailable", "Media storage is not available."
@@ -508,6 +507,7 @@ def create_app(
     mount_guard_factory: MountGuardFactory = MountGuard,
     reconcile_lock: threading.Lock = _RECONCILE_LOCK,
     upload_owner: threading.Lock = UPLOAD_OWNER,
+    upload_body: threading.Lock = UPLOAD_BODY,
 ) -> FastAPI:
     """Create the guarded media FastAPI app with injectable runtime probes."""
 
@@ -533,6 +533,12 @@ def create_app(
             state.capacity.state,
             ",".join(state.reasons) if state.reasons else "none",
         )
+        try:
+            await to_thread(authority.sweep)
+        except Exception as exc:  # noqa: BLE001 - absent media never blocks startup
+            logger.warning(
+                "media: upload_sweep_failed error_type=%s", type(exc).__name__
+            )
         if enable_scheduler:
             async with scheduled(manifest):
                 yield
@@ -605,7 +611,7 @@ def create_app(
         mount_guard_factory=mount_guard_factory,
         database=database,
         owner=upload_owner,
-        reconcile=reconcile_lock,
+        body=upload_body,
     )
     application.include_router(
         _build_api_router(
@@ -614,13 +620,11 @@ def create_app(
             jellyfin_prober=jellyfin_prober,
             database=database,
             reconcile_lock=reconcile_lock,
-            authority=authority,
             removals=Removals(
                 config_loader=config_loader,
                 mount_guard_factory=mount_guard_factory,
                 database=database,
                 reconcile=reconcile_lock,
-                holds=authority.holds,
             ),
         )
     )

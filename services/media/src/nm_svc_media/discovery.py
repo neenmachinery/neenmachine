@@ -71,12 +71,6 @@ class IncomingScanResult:
 
     groups: tuple[DiscoveredGroup, ...]
     ignored_count: int
-    tombstoned: tuple[ObservedFile, ...] = ()
-    """Files left out because they are an aborted or unresolved upload's file."""
-    held: tuple[ObservedFile, ...] = ()
-    """Files left out because an unresolved upload intent owns them."""
-    reused: tuple[ObservedFile, ...] = ()
-    """Files on a tombstoned inode whose size or mtime differ: a different file."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,76 +259,37 @@ def group_incoming_files(files: Sequence[ObservedFile]) -> tuple[DiscoveredGroup
     return tuple(groups)
 
 
-HeldIdentities = frozenset[tuple[int, int]]
-"""`(st_dev, st_ino)` of files that an unresolved durable intent owns (browser upload handoffs)."""
-
-TombstoneState = tuple[int, int, int | None, int | None]
-"""`(st_dev, st_ino, st_size, st_mtime_ns)` of an aborted or unresolved upload file.
-
-Size and mtime are None when only the inode is known (a hold a DB-only restore could not
-resolve): that tombstone matches any file on the inode."""
-
-TombstoneIdentities = frozenset[TombstoneState]
-
-
 class _HasIdentity(Protocol):
     @property
     def source_dev(self) -> int: ...
     @property
     def source_ino(self) -> int: ...
-    @property
-    def size(self) -> int: ...
-    @property
-    def mtime_ns(self) -> int: ...
 
 
 @dataclass(frozen=True, slots=True)
 class Holds:
-    """The durable hold view, read fresh inside a mutation gate.
+    """The removal hold view, read fresh inside the reconcile gate.
 
-    `identities` are files owned by unresolved upload intents. `tombstones` are the
-    states of aborted or unresolved upload files: a file is one while its inode matches
-    and (when recorded) its size and mtime too, wherever it sits. Every mutation entry
-    (C1 scans, both C2 passes, the manual queue) reads one view under the reconcile lock
-    and leaves held scope alone; an unreadable journal yields no view at all, and the
-    caller then mutates nothing.
+    `identities` are the `(st_dev, st_ino)` of every member of an unresolved removal.
+    Every mutation entry (C1 scans and review verification, both C2 passes, the manual
+    queue) reads one view under the reconcile lock and leaves held scope alone; an
+    unreadable journal yields no view at all, and the caller then mutates nothing.
     """
 
-    identities: HeldIdentities = frozenset()
-    tombstones: TombstoneIdentities = frozenset()
-
-    def _states(self, f: _HasIdentity) -> list[TombstoneState]:
-        return [
-            t for t in self.tombstones if (t[0], t[1]) == (f.source_dev, f.source_ino)
-        ]
-
-    def tombstoned(self, f: _HasIdentity) -> bool:
-        return any(
-            t[2] is None or (t[2], t[3]) == (f.size, f.mtime_ns)
-            for t in self._states(f)
-        )
+    identities: frozenset[tuple[int, int]] = frozenset()
 
     def held(self, f: _HasIdentity) -> bool:
         return (f.source_dev, f.source_ino) in self.identities
 
-    def excludes(self, f: _HasIdentity) -> bool:
-        return self.held(f) or self.tombstoned(f)
-
     def covers(self, files: Iterable[_HasIdentity]) -> bool:
-        return any(self.excludes(f) for f in files)
-
-    def superseded(self, f: _HasIdentity) -> list[TombstoneState]:
-        """Recorded states of `f`'s inode that `f` (another size or mtime) replaces:
-        the positive reuse event. Empty when `f` is excluded."""
-        return [] if self.excludes(f) else self._states(f)
+        return any(self.held(f) for f in files)
 
 
 def scan_incoming(mount: VerifiedMount, *, holds: Holds) -> IncomingScanResult:
     """Read-only direct scan and grouping of `incoming/` via verified `dir_fd`.
 
-    Every C1 scan site passes the same hold view: held files and aborted partials are
-    dropped *before* grouping, wherever they sit in `incoming/`, so they can never
-    join, split, or block an unrelated group by name.
+    Held files are dropped *before* grouping, wherever they sit in `incoming/`, so they
+    can never join, split, or block an unrelated group by name.
     """
     incoming_fd = mount.child_fds["incoming"]
     files, ignored = _scan_direct_regular_files(
@@ -342,13 +297,10 @@ def scan_incoming(mount: VerifiedMount, *, holds: Holds) -> IncomingScanResult:
         relpath_prefix="incoming",
         expected_dev=mount.root_dev,
     )
-    visible = [f for f in files if not holds.excludes(f)]
+    visible = [f for f in files if not holds.held(f)]
     return IncomingScanResult(
         groups=group_incoming_files(visible),
         ignored_count=ignored + (len(files) - len(visible)),
-        tombstoned=tuple(f for f in files if holds.tombstoned(f)),
-        held=tuple(f for f in files if holds.held(f) and not holds.tombstoned(f)),
-        reused=tuple(f for f in visible if holds.superseded(f)),
     )
 
 

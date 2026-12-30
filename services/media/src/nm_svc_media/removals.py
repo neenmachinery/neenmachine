@@ -231,16 +231,22 @@ def read_intents(db: sqlite3.Connection) -> list[Intent]:
     ]
 
 
-def removal_identities(*, database: Path | None) -> frozenset[tuple[int, int]]:
-    """Member identities of every unresolved removal (raises on an unreadable DB).
+def read_holds(*, database: Path | None) -> Holds | None:
+    """The removal hold view: member identities of every unresolved removal.
 
-    They join the one hold view (`UploadAuthority.holds`), so C1, both C2 passes, and
-    the manual queue leave a group alone from claim until the final commit.
+    Read inside the reconcile gate by C1, both C2 passes, the manual queue, and a new
+    removal, so each leaves a group alone from claim until the final commit. None when
+    the journal cannot be read; the caller then mutates nothing in that scope.
     """
-    with storage._tx(database) as db:
-        return frozenset(
-            (m.dev, m.ino) for intent in read_intents(db) for m in intent.members
-        )
+    try:
+        with storage._tx(database) as db:
+            intents = read_intents(db)
+    except sqlite3.Error:
+        logger.warning("media: removal_journal_unreadable")
+        return None
+    return Holds(
+        identities=frozenset((m.dev, m.ino) for i in intents for m in i.members)
+    )
 
 
 def mark_library_dirty(db: sqlite3.Connection, now: str) -> None:
@@ -315,7 +321,6 @@ class Removals:
         mount_guard_factory: MountGuardFactory,
         database: Path | None,
         reconcile: threading.Lock,
-        holds: Callable[[], Holds | None],
         fs: MediaFilesystem | None = None,
         now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -323,7 +328,6 @@ class Removals:
         self._guards = mount_guard_factory
         self._db = database
         self._lock = reconcile
-        self._holds = holds
         self._fs: MediaFilesystem = PosixMediaFilesystem() if fs is None else fs
         self._now = now_fn
 
@@ -365,8 +369,8 @@ class Removals:
         source = removable(detail)
         if source is None:
             raise _busy()
-        # The one hold view, read inside the gate: held scope is left alone.
-        holds = self._holds()
+        # The hold view, read inside the gate: another removal's members are left alone.
+        holds = read_holds(database=self._db)
         if holds is None:
             raise _unavailable()
         if holds.covers(detail.candidate.files):
@@ -455,7 +459,7 @@ class Removals:
         """Reconcile lock held: drive unfinished intents read inside it.
 
         An unreadable journal is logged only; the hold view then reads None and the
-        pass mutates nothing in held scope.
+        pass mutates nothing in C1 or C2.
         """
         try:
             with storage._tx(self._db) as db:

@@ -5,7 +5,7 @@ mutations from headers before any ASGI `receive()`. These handlers then validate
 framing and admission before reading a single body byte, read bodies only through
 counted bounded slices, and run every blocking step in a worker thread. A PATCH body
 is owned by a separate task (not the HTTP task), so a disconnect or cancellation still
-joins the writer and settles the durable offset before the owner lock is released.
+joins the writer and settles the durable offset before the body slot is released.
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ from .uploads import (
     UploadAuthority,
     UploadError,
     UploadView,
+    read_view,
     validate_client_id,
     validate_upload_id,
     validate_upload_name,
@@ -128,12 +129,6 @@ async def _read_bounded(request: Request, limit: int) -> bytes:
     return bytes(buf)
 
 
-def _view_json(row) -> dict:
-    from .uploads import view_of
-
-    return asdict(view_of(row))
-
-
 def _encode_cursor(after: tuple[str, str] | None) -> str | None:
     if after is None:
         return None
@@ -169,28 +164,28 @@ def _issue(detail: CandidateDetailRecord, removal: str | None) -> str | None:
     return None
 
 
-def incomplete_row(row: storage.IncompleteUpload) -> dict:
-    """A held or aborted upload file in `incoming/`: never imported, no actions here."""
+def waiting_row(row: storage.WaitingUpload) -> dict:
+    """A completed upload C1 has not discovered yet: no candidate, no actions here."""
     return {
         "id": row.id,
         "title": row.name,
         "year": None,
-        "state": "incomplete",
+        "state": "waiting",
         "issue": None,
         "version": 0,
         "can_manual_import": False,
+        "can_remove": False,
         "link_state": None,
         "jellyfin_url": None,
     }
 
 
 def library_row(
-    row: tuple[CandidateDetailRecord, str | None, str | None]
-    | storage.IncompleteUpload,
+    row: tuple[CandidateDetailRecord, str | None, str | None] | storage.WaitingUpload,
     cfg: MediaConfig,
 ) -> dict:
-    if isinstance(row, storage.IncompleteUpload):
-        return incomplete_row(row)
+    if isinstance(row, storage.WaitingUpload):
+        return waiting_row(row)
     detail, item_id, removal = row
     cand = detail.candidate
     imported = detail.import_record
@@ -262,25 +257,14 @@ def build_upload_router(
         client_id = validate_client_id(payload["client_id"])
         name = validate_upload_name(payload["name"])
         size = validate_upload_size(payload["size"])
-        view, created = await to_thread(
-            uploads.mutate, "create", client_id, name=name, size=size
-        )
+        view, created = await to_thread(uploads.create, client_id, name=name, size=size)
         return JSONResponse(asdict(view), status_code=201 if created else 200)
 
     @api.get("/uploads/{upload_id}")
     async def get_upload(upload_id: str) -> JSONResponse:
         clean = validate_upload_id(upload_id)
-        row = await to_thread(storage_read, clean)
-        if row is None:
-            raise UploadError(
-                404, "upload_not_found", "This upload is no longer available."
-            )
-        return JSONResponse(_view_json(row))
-
-    def storage_read(upload_id: str):
-        from .uploads import read_upload
-
-        return read_upload(upload_id, database=database)
+        view = await to_thread(read_view, clean, database=database)
+        return JSONResponse(asdict(view))
 
     @api.patch("/uploads/{upload_id}")
     async def patch_upload(upload_id: str, request: Request) -> JSONResponse:
@@ -295,11 +279,11 @@ def build_upload_router(
             receipt = await asyncio.shield(owner)
         except asyncio.CancelledError:
             # The route is gone: ask the owner to stop receiving. It joins any in-flight
-            # write or commit and settles the durable offset before releasing ownership.
+            # write or commit and settles the durable offset before freeing the body slot.
             owner.cancel()
             raise
-        # The reply is the commit's own receipt, built under ownership; nothing about
-        # this PATCH is read again after the owner is released.
+        # The reply is the commit's own receipt, read in its transaction; nothing about
+        # this PATCH is read again after the body slot is freed.
         return JSONResponse(asdict(receipt))
 
     @api.post("/uploads/{upload_id}/complete")
@@ -307,24 +291,16 @@ def build_upload_router(
         clean = validate_upload_id(upload_id)
         if await _read_bounded(request, 0):
             raise _bad()
-        row = await to_thread(uploads.complete, clean)
-        return JSONResponse(_view_json(row))
-
-    @api.delete("/uploads/{upload_id}")
-    async def delete_upload(upload_id: str, request: Request) -> Response:
-        clean = validate_upload_id(upload_id)
-        if await _read_bounded(request, 0):
-            raise _bad()
-        await to_thread(uploads.mutate, "cancel", clean)
-        return Response(status_code=204)
+        view = await to_thread(uploads.complete, clean)
+        return JSONResponse(asdict(view))
 
     @api.delete("/uploads/by-client/{client_id}")
     async def delete_upload_by_client(client_id: str, request: Request) -> Response:
-        """Abort whatever this client UUID admitted, without admitting or finishing it."""
+        """Fence this client UUID as canceled (admitted or not) and drop its partial."""
         clean = validate_client_id(client_id)
         if await _read_bounded(request, 0):
             raise _bad()
-        await to_thread(uploads.mutate, "cancel_client", clean)
+        await to_thread(uploads.cancel, clean)
         return Response(status_code=204)
 
     @api.get("/library")
@@ -344,13 +320,13 @@ def build_upload_router(
                 storage.REVIEW_SECTION_STATES,
                 after=r_after,
                 limit=limit,
-                with_incomplete=True,
                 database=database,
             )
             lib = storage.list_library_section(
                 storage.LIBRARY_SECTION_STATES,
                 after=l_after,
                 limit=limit,
+                with_uploads=True,
                 database=database,
             )
             return review, lib
@@ -379,7 +355,7 @@ def build_upload_router(
 async def _join(fn, *args, release=None, **kwargs):
     """Run one blocking step; a cancellation waits for the step to finish, then raises.
 
-    The fd, the stage file, and the owner lock are never touched by a settle step while
+    The fd, the partial, and the body slot are never touched by a settle step while
     an earlier write or commit is still running in its thread. `release` disposes of a
     result produced after the caller was canceled. An exception of the step itself is
     dropped there: the settle step decides from durable state.
@@ -407,15 +383,14 @@ async def _own_chunk(
     offset: int,
     length: int,
 ) -> UploadView:
-    """Owner task: the writer keeps the authority's lifetime until it is joined and
+    """Owner task: the writer keeps the body slot until it is joined and
     settled; no body byte is received before the chunk intent is admitted. Returns the
     commit's receipt."""
     writer: ChunkWriter | None = None
     committed = False
     try:
         writer = await _join(
-            uploads.mutate,
-            "chunk",
+            uploads.chunk,
             upload_id,
             offset=offset,
             length=length,
