@@ -67,8 +67,8 @@ const fixtures = {
   '/relay/api/admin/machines': { items: [], next_cursor: null },
   '/relay/api/admin/enrollment-tokens': { items: [], next_cursor: null },
   '/activity/api/sources': {
-    sources: ['github', 'linear', 'neenmachine'].map(name => ({ name, status: 'ok', last_polled_at: null })),
-    kinds: { github: ['pr_opened'], linear: [], neenmachine: [] },
+    sources: ['github', 'linear', 'neenmachine', 'slack', 'email', 'calendar'].map(name => ({ name, status: 'ok', last_polled_at: null })),
+    kinds: { github: ['pr_opened'], linear: [], neenmachine: [], slack: [], email: [], calendar: [] },
   },
 }
 

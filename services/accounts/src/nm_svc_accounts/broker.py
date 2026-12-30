@@ -3,8 +3,10 @@
 Endpoints:
 - `POST /v1/token {client, provider, purpose, account?}` -> `{access_token, expires_at,
   scopes, account}`; `409 ambiguous_account` when several connections match.
-- `GET /v1/webhook-secrets/{provider}` (activity) -> `{secrets: [{connection, current,
-  previous?}]}`; `previous` only for 24 h after a rotation.
+- `GET /v1/webhook-secrets/{provider}` (activity) -> `{secrets: [...]}`: by default
+  each connection's `{connection, current, previous?}` (`previous` only for 24 h after
+  a rotation); Slack: one row per workspace app `{connection, account, app_id,
+  current, previous?}`; Google: one row per Calendar channel.
 - `POST /v1/reconcile/github` (activity) -> `{}`; the GitHub hooks are reconciled
   soon on a background thread (a new GitHub repo).
 - `GET /v1/connections` -> `{key, connections}`; metadata only.
@@ -39,7 +41,16 @@ from nm_core.accounts import CLIENT_HEADER
 from nm_core.google_api import GoogleUnavailable
 from nm_core.sealed import KeyUnavailable, SealedOpenError, load_or_create_key
 
-from . import github, github_hooks, google, linear, linear_hooks, policy, store
+from . import (
+    github,
+    github_hooks,
+    google,
+    linear,
+    linear_hooks,
+    policy,
+    slack_app,
+    store,
+)
 from .errors import ImportRefused
 
 _LOG = logging.getLogger("nm_core.accounts.broker")
@@ -51,8 +62,22 @@ MAX_VALUE = 4096
 IMPORTS = {("linear", "api_key"): linear, ("github", "classic"): github}
 # The credential kind each provider's token comes from.
 TOKEN_KIND = {"linear": "api_key", "github": "classic"}
-# Imports that store a provider's client rather than a connection.
-CLIENT_IMPORTS = {("google", "client"): google.import_client}
+# Imports that set a provider up (an app or an OAuth client) rather than store
+# one credential; each answers {connection, account, scopes, status}.
+SETUP_IMPORTS = {
+    ("slack", "config_refresh"): slack_app.import_config,
+    ("google", "client"): google.import_client,
+}
+# Providers whose tokens are refreshed on demand: (key, connection) -> (token, expiry).
+REFRESHED = {
+    slack_app.PROVIDER: slack_app.access_token,
+    google.PROVIDER: google.access_token,
+}
+# Providers whose webhook secrets have their own rows (activity): key -> rows.
+WEBHOOK_SECRETS = {
+    slack_app.PROVIDER: slack_app.webhook_secrets,
+    google.PROVIDER: google.channel_secrets,
+}
 
 
 class Vault:
@@ -210,12 +235,13 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _Refusal(503, "unavailable")
             try:
                 connection = store.select_connection(provider, account)
-                if provider == google.PROVIDER:
-                    token, expires_at = google.access_token(key, connection)
+                refreshed = REFRESHED.get(provider)
+                if refreshed is not None:
+                    token, expires_at = refreshed(key, connection)
                 else:
                     token = store.open_secret(key, connection, TOKEN_KIND[provider])
                     expires_at = connection.expires_at
-            except GoogleUnavailable:
+            except slack_app.TokenUnavailable, GoogleUnavailable:
                 raise _Refusal(503, "unavailable") from None
             except store.NotConnected, KeyError:
                 raise _Refusal(404, "not_connected") from None
@@ -256,13 +282,13 @@ class _Handler(BaseHTTPRequestHandler):
         except _Refusal as refusal:
             self._audit(**audit, outcome=refusal.code)
             raise
-        # Google: one row per Calendar channel, its token as `current`. Other
-        # providers: each connection's webhook secret (GitHub hooks).
+        # Slack and Google have their own rows; every other provider gives each
+        # connection's webhook secret (GitHub hooks).
+        reader = WEBHOOK_SECRETS.get(
+            provider, lambda key: store.webhook_secrets(key, provider)
+        )
         try:
-            if provider == google.PROVIDER:
-                rows = google.channel_secrets(self.server.vault.key)
-            else:
-                rows = store.webhook_secrets(self.server.vault.key, provider)
+            rows = reader(self.server.vault.key)
         except SealedOpenError:
             _LOG.warning("broker could not open a sealed secret")
             self._audit(**audit, outcome="unavailable")
@@ -298,8 +324,8 @@ class _Handler(BaseHTTPRequestHandler):
             if client not in policy.IMPORT:
                 raise _Refusal(403, "forbidden")
             importer = IMPORTS.get((provider, kind))
-            client_import = CLIENT_IMPORTS.get((provider, kind))
-            if importer is None and client_import is None:
+            setup = SETUP_IMPORTS.get((provider, kind))
+            if importer is None and setup is None:
                 raise _Refusal(422, "unsupported_kind")
             if (
                 not isinstance(value, str)
@@ -311,8 +337,8 @@ class _Handler(BaseHTTPRequestHandler):
             if key is None:
                 raise _Refusal(503, "unavailable")
             try:
-                if client_import is not None:
-                    stored = client_import(key, value)
+                if setup is not None:
+                    done = setup(key, value)
                 else:
                     importer.check_shape(value)
                     found = importer.identify(value)
@@ -321,9 +347,13 @@ class _Handler(BaseHTTPRequestHandler):
         except _Refusal as refusal:
             self._audit(**audit, outcome=refusal.code)
             raise
-        if client_import is not None:
-            self._audit(**audit, outcome="imported")
-            return 200, stored
+        if setup is not None:
+            self._audit(
+                **audit | {"account": done["account"]},
+                connection_id=done["connection"],
+                outcome="imported",
+            )
+            return 200, done
         saved = store.save_connection(
             key, provider=provider, secrets_by_kind={kind: value}, **found
         )

@@ -2,7 +2,7 @@
 
 The HTTP API under `/accounts/api` (tailnet, through Caddy) returns metadata only and
 never takes a secret. Secrets enter through the broker socket (`bin/nm accounts-import`)
-or an OAuth callback (Google), whose tokens never reach the browser.
+or an OAuth callback (Slack, Google), whose tokens never reach the browser.
 """
 
 import asyncio
@@ -20,7 +20,15 @@ from nm_core.manifest import load_manifest
 from nm_core.scheduler import scheduled
 from nm_core.web import install_guard
 
-from . import broker, github_hooks, google, linear_hooks, store
+from . import (
+    broker,
+    github_hooks,
+    google,
+    linear_hooks,
+    slack_app,
+    slack_manifest,
+    store,
+)
 
 _LOG = logging.getLogger("nm_core.accounts")
 manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
@@ -39,6 +47,11 @@ SETUP = [
         "provider": "linear",
         "command": "bin/nm accounts-import linear",
         "revoke": "Linear > Settings > Account > Security & access",
+    },
+    {
+        "provider": "slack",
+        "command": "bin/nm accounts-import slack-config",
+        "revoke": "Slack > your profile > Settings > Apps, or api.slack.com/apps",
     },
     {
         "provider": "google",
@@ -84,6 +97,37 @@ async def connections(response: Response):
     }
 
 
+@app.post(f"{manifest.route}/api/connect/slack/{{connection_id}}")
+async def connect_slack(connection_id: str, response: Response):
+    """The Slack authorize URL for one workspace; the page navigates there."""
+    response.headers["Cache-Control"] = "no-store"
+    if not _CONNECTION_ID.fullmatch(connection_id):
+        raise HTTPException(404, "connection not found")
+    if vault.key is None:
+        raise HTTPException(503, "the token store key is unavailable")
+    try:
+        url, cookie = await to_thread(slack_app.start, vault.key, connection_id)
+    except store.NotConnected:
+        raise HTTPException(404, "connection not found") from None
+    except slack_app.OAuthFailed:
+        raise HTTPException(
+            409,
+            "the Slack app is not made yet: run bin/nm accounts-import slack-config",
+        ) from None
+    except slack_manifest.NoOrigin:
+        raise HTTPException(409, "NM_PAGES_ORIGIN is not set") from None
+    response.set_cookie(
+        slack_app.COOKIE,
+        cookie,
+        max_age=int(slack_app.STATE_TTL.total_seconds()),
+        path=slack_manifest.CALLBACK_PATH,
+        secure=True,
+        httponly=True,
+        samesite="lax",
+    )
+    return {"authorize_url": url}
+
+
 @app.post(f"{manifest.route}/api/connect/google")
 async def connect_google(response: Response):
     """The Google authorize URL; the page navigates there (top level)."""
@@ -108,6 +152,42 @@ async def connect_google(response: Response):
         samesite="lax",
     )
     return {"authorize_url": url}
+
+
+@app.get(slack_manifest.CALLBACK_PATH)
+async def slack_callback(
+    request: Request,
+    state: str | None = None,
+    code: str | None = None,
+    error: str | None = None,
+):
+    """Slack's redirect after consent: connect, then 303 to the page. Neither the
+    answer nor the redirect target carries a token or the code."""
+    target = "/accounts?connected=slack"
+    try:
+        if vault.key is None:
+            raise slack_app.OAuthFailed("key_unavailable")
+        await to_thread(
+            slack_app.finish,
+            vault.key,
+            state,
+            request.cookies.get(slack_app.COOKIE),
+            code,
+            error,
+        )
+    except slack_app.OAuthFailed as failed:
+        target = f"/accounts?error=slack_{failed.code}"
+    except store.NotConnected:
+        target = "/accounts?error=slack_disconnected"
+    except slack_manifest.NoOrigin:
+        target = "/accounts?error=slack_no_origin"
+    redirect = RedirectResponse(target, status_code=303)
+    redirect.delete_cookie(
+        slack_app.COOKIE, path=slack_manifest.CALLBACK_PATH, secure=True, httponly=True
+    )
+    redirect.headers["Cache-Control"] = "no-store"
+    redirect.headers["Referrer-Policy"] = "no-referrer"
+    return redirect
 
 
 @app.get(google.CALLBACK_PATH)
@@ -175,17 +255,25 @@ def _disconnect(connection_id: str) -> bool:
         return store.delete_connection(connection_id)
 
 
-@app.delete(f"{manifest.route}/api/connections/{{connection_id}}", status_code=204)
+@app.delete(f"{manifest.route}/api/connections/{{connection_id}}")
 async def disconnect(connection_id: str):
+    """Delete a connection; `notice` is what the operator must still do, or None."""
     if not _CONNECTION_ID.fullmatch(connection_id):
         raise HTTPException(404, "connection not found")
     found = await to_thread(store.get_connection, connection_id)
-    if found is not None and found.provider == google.PROVIDER:
-        await to_thread(google.disconnect, vault.key, connection_id)
-    if not await to_thread(_disconnect, connection_id):
+    if found is None:
         raise HTTPException(404, "connection not found")
+    notice = None
+    if found.provider == slack_app.PROVIDER:
+        # Deletes the row under the workspace's reconcile lock.
+        notice = await to_thread(slack_app.disconnect, vault.key, connection_id)
+    else:
+        if found.provider == google.PROVIDER:
+            await to_thread(google.disconnect, vault.key, connection_id)
+        if not await to_thread(_disconnect, connection_id):
+            raise HTTPException(404, "connection not found")
     _LOG.info("accounts connection removed")
-    return Response(status_code=204)
+    return {"notice": notice}
 
 
 @app.post(f"{manifest.route}/api/connections/{{connection_id}}/webhook-secret")

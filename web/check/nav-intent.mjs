@@ -61,8 +61,8 @@ const fixtures = {
   '/api/services': { checked_at: now, revision: 'fixture', error: null, storage: null, services: [] },
   '/board/api/boards': { items: [{ id: hex(90), title: 'nav board', revision: 0, updated_at: now }], total: 1, limit: 50, offset: 0 },
   '/activity/api/sources': {
-    sources: ['github', 'linear', 'neenmachine'].map((name) => ({ name, status: 'ok', last_polled_at: null })),
-    kinds: { github: ['pr_opened'], linear: [], neenmachine: ['artifact_uploaded'] },
+    sources: ['github', 'linear', 'neenmachine', 'slack', 'email', 'calendar'].map((name) => ({ name, status: 'ok', last_polled_at: null })),
+    kinds: { github: ['pr_opened'], linear: [], neenmachine: ['artifact_uploaded'], slack: [], email: [], calendar: [] },
   },
   '/activity/api/events': { events, next: null },
   '/activity/api/events/1/detail': { event: events[0], detail: pr, error: null },

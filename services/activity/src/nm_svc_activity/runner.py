@@ -11,7 +11,7 @@ from nm_core import accounts
 from nm_core.db import connect, transaction
 from nm_core.errors import SafeError
 
-from . import calendar, detail, github, gmail, linear, neenmachine, store
+from . import calendar, detail, github, gmail, linear, neenmachine, slack, store
 from .model import Event, NotConfigured, utc_timestamp
 
 # Events per source whose detail panel is prefetched after each poll: this many of the
@@ -198,6 +198,11 @@ def prune_artifacts() -> None:
 
 def poll_linear() -> None:
     _poll_and_warm("linear", linear.poll)
+
+
+def poll_slack() -> None:
+    """The backstop: the Events API stores each message as it comes."""
+    run_poll("slack", slack.poll)
 
 
 _WAKES = {"github": poll_github, "linear": poll_linear}

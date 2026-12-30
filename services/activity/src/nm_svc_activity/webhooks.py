@@ -2,9 +2,9 @@
 
 It serves the activity rows of `nm_core.webhooks.PUBLIC_WEBHOOKS`, so the Funnel
 mappings that `bin/nm expose` makes and doctor checks always have a target. Paths
-without a handler yet answer 401 to everything; `/webhooks/google` checks Calendar
-channel notifications (`calendar.Channels`) and `/webhooks/linear` Linear
-deliveries (`linear_webhook`).
+without a handler yet answer 401 to everything; `/webhooks/slack` is served by
+`slack.ROUTE`, `/webhooks/google` checks Calendar channel notifications
+(`calendar.Channels`), and `/webhooks/linear` Linear deliveries (`linear_webhook`).
 
 `/webhooks/github` (NM-304 S10): `X-Hub-Signature-256` is HMAC-SHA256 over the raw
 body with the connection's webhook secret (current, or previous for 24 h after a
@@ -31,7 +31,7 @@ from nm_core.manifest import LOOPBACK
 from nm_core.webhook_listener import Headers, Listener, Route, unconfigured
 from nm_core.webhooks import ACTIVITY_LISTENER, owned_paths
 
-from . import calendar, github, linear_webhook, runner, store
+from . import calendar, github, linear_webhook, runner, slack, store
 from .model import utc_timestamp
 from .webhook_secrets import ProviderSecrets
 
@@ -131,8 +131,9 @@ class GitHubRoute:
 
 
 class Ingress:
-    """The activity listener: the GitHub, Linear, and Google routes, an unconfigured route
-    for each other activity path, and the status `/activity/api/webhooks` shows."""
+    """The activity listener: the GitHub, Linear, Slack, and Google routes, an
+    unconfigured route for each other activity path, and the status
+    `/activity/api/webhooks` shows."""
 
     def __init__(
         self,
@@ -143,9 +144,11 @@ class Ingress:
         self.github = github_route or GitHubRoute()
         self.linear = linear_route or linear_webhook.LinearRoute()
         self.channels = channels or runner.GOOGLE.channels
+        self.slack = slack.ROUTE
         routes = {path: unconfigured(path) for path in owned_paths("activity")}
         routes[GITHUB_PATH] = self.github.route()
         routes[linear_webhook.PATH] = self.linear.route()
+        routes[slack.PATH] = self.slack.route()
         routes[calendar.PATH] = self.channels.route()
         self.listener = Listener("activity", routes.values())
 
@@ -169,6 +172,8 @@ class Ingress:
             secret, verified = self.github.secrets.state, self.github.last_verified_at
         elif path == linear_webhook.PATH:
             secret, verified = self.linear.secrets.state, self.linear.last_verified()
+        elif path == slack.PATH:
+            secret, verified = self.slack.secret, self.slack.last_verified_at
         elif path == calendar.PATH:
             secret, verified = self.channels.secret, self.channels.last_verified_at
         else:

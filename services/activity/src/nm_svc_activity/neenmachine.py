@@ -230,11 +230,24 @@ def _poll_artifacts() -> list[Event]:
             if response.status != 200:
                 raise ValueError("artifacts is unavailable")
             scratch = _scratch_folder(json.load(response))
+            feed = None
             if scratch:
                 files += f"&exclude={scratch}"
+                # The feed walks only the folders outside scratch; the listing scans past it.
+                feed = (
+                    f"{manifest.route}/api/files/feed?exclude={scratch}&limit={limit}"
+                )
             for offset in range(0, _ARTIFACT_BOUND, limit):
-                conn.request("GET", f"{files}&offset={offset}")
-                response = conn.getresponse()
+                if feed:
+                    conn.request("GET", f"{feed}&offset={offset}")
+                    response = conn.getresponse()
+                    if response.status == 404:
+                        # An artifacts release without the feed: list for the rest of this poll.
+                        response.read()
+                        feed = None
+                if not feed:
+                    conn.request("GET", f"{files}&offset={offset}")
+                    response = conn.getresponse()
                 if response.status != 200:
                     raise ValueError("artifacts is unavailable")
                 body = json.load(response)

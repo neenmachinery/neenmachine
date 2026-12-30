@@ -125,11 +125,7 @@ class Gateway:
         """Expand the broker-backed definitions, then rebuild every server's catalog;
         a failed server keeps its last good one."""
         async with self.refreshing:
-            brokered = any(
-                s.credential and s.credential.provider
-                for s in self.definitions.values()
-            )
-            if brokered:
+            if any(s.credential for s in self.definitions.values()):
                 connections = await asyncio.to_thread(credentials.connections)
                 self._expand(connections)
                 self.broker_read = connections is not None
@@ -196,9 +192,9 @@ class Gateway:
                 "state": "pending" if row is None else row["error"] or "ready",
                 "tools": len(row["tools"]) if row else 0,
                 "built_at": row and row["built_at"],
-                "credential": server.credential.source if server.credential else "none",
+                "credential": "broker" if server.credential else "none",
             }
-            if server.credential and server.credential.provider:
+            if server.credential:
                 states[name]["account"] = server.label
         for name in self.invalid:
             states[name] = {"valid": False, "state": "invalid", "tools": 0}
@@ -216,9 +212,9 @@ class Gateway:
             health[name] = {
                 "state": next((c for c in codes if c != "ready"), "ready"),
                 "tools": sum(states[s.name]["tools"] for s in members),
-                "credential": credential.source if credential else "none",
+                "credential": "broker" if credential else "none",
             }
-            if credential and credential.provider:
+            if credential:
                 health[name]["accounts"] = sum(s.account is not None for s in members)
         for name in self.invalid:
             health[name] = {"state": "invalid", "tools": 0}

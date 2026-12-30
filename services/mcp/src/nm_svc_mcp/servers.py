@@ -18,23 +18,14 @@ NAME = re.compile(r"^[a-z][a-z0-9]{1,11}$")
 SERVER = re.compile(r"^[a-z][a-z0-9]{1,11}(?:_[a-z0-9]{1,11})?$")
 SLUG = 11
 PROVIDERS = ("github", "linear", "slack", "google")
-ENV = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
-HEADER = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,63}$")
 MAX_TIMEOUT = 300
 
 
 @dataclass(frozen=True)
 class Credential:
-    """An accounts broker provider (bearer token), or one environment value."""
+    """An accounts broker provider; its token goes upstream as a bearer token."""
 
-    header: str
-    template: str
-    provider: str | None = None
-    env: str | None = None
-
-    @property
-    def source(self) -> str:
-        return "broker" if self.provider else "env"
+    provider: str
 
 
 @dataclass(frozen=True)
@@ -77,27 +68,11 @@ def _url(value) -> str:
 def _credential(value) -> Credential | None:
     if value == "none":
         return None
-    if isinstance(value, dict) and value.keys() == {"provider"}:
-        if value["provider"] not in PROVIDERS:
-            raise ValueError(f"credential.provider must be one of {PROVIDERS}")
-        return Credential("Authorization", "Bearer {token}", provider=value["provider"])
-    if not isinstance(value, dict) or value.keys() != {"env", "header", "template"}:
-        raise ValueError(
-            'credential must be "none", { provider }, or a table: env, header, template'
-        )
-    env, header, template = value["env"], value["header"], value["template"]
-    if not isinstance(env, str) or not ENV.match(env):
-        raise ValueError("credential.env must be an environment variable name")
-    if not isinstance(header, str) or not HEADER.match(header):
-        raise ValueError("credential.header must be a header name")
-    if (
-        not isinstance(template, str)
-        or template.count("{token}") != 1
-        or not template.isprintable()
-        or len(template) > 64
-    ):
-        raise ValueError("credential.template must hold {token} once")
-    return Credential(header, template, env=env)
+    if not isinstance(value, dict) or value.keys() != {"provider"}:
+        raise ValueError('credential must be "none" or { provider }')
+    if value["provider"] not in PROVIDERS:
+        raise ValueError(f"credential.provider must be one of {PROVIDERS}")
+    return Credential(value["provider"])
 
 
 def parse(name: str, data: dict) -> Server:
@@ -166,10 +141,10 @@ def expand(
     """
     result: dict[str, Server] = {}
     for name, server in sorted(definitions.items()):
-        provider = server.credential and server.credential.provider
-        if not provider:
+        if server.credential is None:
             result[name] = server
             continue
+        provider = server.credential.provider
         if connections is None:
             kept = [s for s in (previous or {}).values() if s.definition == name]
             result |= {s.name: s for s in kept} or {name: server}

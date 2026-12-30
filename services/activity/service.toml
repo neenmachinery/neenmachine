@@ -23,6 +23,11 @@ cron = "*/5 * * * *"
 target = "nm_svc_activity.runner:poll_linear"
 
 [[schedule]]
+name = "slack"
+cron = "*/5 * * * *"
+target = "nm_svc_activity.runner:poll_slack"
+
+[[schedule]]
 name = "prune-events"
 cron = "40 4 * * *"
 target = "nm_svc_activity.store:prune_events"
