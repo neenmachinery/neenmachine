@@ -56,8 +56,8 @@ const pages = [
   { name: 'activity', path: '/activity', width: 1440,
     responses: {
       '/activity/api/sources': {
-        sources: ['github', 'linear', 'neenmachine'].map((name) => ({ name, status: 'never', last_polled_at: null, last_success_at: null, error: null })),
-        kinds: { github: ['pr_opened'], linear: ['issue_created'], neenmachine: ['service_up'] },
+        sources: ['github', 'linear', 'neenmachine', 'slack', 'email', 'calendar'].map((name) => ({ name, status: 'never', last_polled_at: null, last_success_at: null, error: null })),
+        kinds: { github: ['pr_opened'], linear: ['issue_created'], neenmachine: ['service_up'], slack: [], email: [], calendar: [] },
       },
       '/activity/api/events': { next: null, events: [{ id: 1, source: 'neenmachine', kind: 'service_up', title: 'ux event', url: null, scope: null, actor: null, occurred_at: now }] },
     },

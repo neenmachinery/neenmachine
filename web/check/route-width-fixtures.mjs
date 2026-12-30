@@ -36,7 +36,7 @@ const pr = {
   })), files_truncated: false,
 }
 const activity = {
-  '/activity/api/sources': { sources: ['github', 'linear', 'neenmachine'].map(name => ({ name, status: 'never', last_polled_at: null, last_success_at: null, error: null })), kinds: { github: ['pr_opened'], linear: [], neenmachine: [] } },
+  '/activity/api/sources': { sources: ['github', 'linear', 'neenmachine', 'slack', 'email', 'calendar'].map(name => ({ name, status: 'never', last_polled_at: null, last_success_at: null, error: null })), kinds: { github: ['pr_opened'], linear: [], neenmachine: [], slack: [], email: [], calendar: [] } },
   '/activity/api/events': { events: [event], next: null },
   '/activity/api/events/247/detail': { event, detail: pr, error: null },
 }
