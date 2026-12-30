@@ -33,11 +33,18 @@ def requests(tmp_path, monkeypatch):
     return sent, titles
 
 
+def _own(monkeypatch):
+    """The accounts metadata names the connected login; no hook covers the repo."""
+    monkeypatch.setattr(github, "_hooks", lambda: github._Hooks(login="example-user"))
+
+
 def _poll(monkeypatch, rows):
+    _own(monkeypatch)
     monkeypatch.setattr(
-        gh.GitHub, "user_events", lambda self, cursor: (rows, None, "example-user")
+        gh.GitHub, "repo_events", lambda self, repo, cursor: (rows, "1")
     )
-    return [event.title for event in github.poll(None)[0]]
+    cursor = json.dumps({"repos": {_REPO: "0"}, "ci": {}})
+    return [event.title for event in github.poll(cursor)[0]]
 
 
 def _pr(number, repo=_REPO, event_id=None):
@@ -51,8 +58,8 @@ def _pr(number, repo=_REPO, event_id=None):
     }
 
 
-def test_map_user_events(requests, monkeypatch):
-    monkeypatch.setattr(gh.GitHub, "active_repos", lambda self, **_: [])
+def test_map_repo_events(requests, monkeypatch):
+    _own(monkeypatch)
 
     def not_connected(*_args, **_kwargs):
         raise gh.GitHubError("not_connected", "GitHub is not connected")
@@ -64,10 +71,10 @@ def test_map_user_events(requests, monkeypatch):
     # A malicious repository name and an unsupported type must not create links.
     rows.insert(0, {**rows[0], "id": "916", "repo": {"name": "example-org/.."}})
     monkeypatch.setattr(
-        gh.GitHub, "user_events", lambda self, cursor: (rows, "916", "example-user")
+        gh.GitHub, "repo_events", lambda self, repo, cursor: (rows, "916")
     )
-    events, cursor = github.poll(None)
-    assert json.loads(cursor) == {"events": "916", "ci": {}, "runs": {}}
+    events, cursor = github.poll(json.dumps({"repos": {_REPO: "1"}, "ci": {}}))
+    assert json.loads(cursor)["repos"] == {_REPO: "916"}
     repo = "example-org/example-repo"
     assert [
         (
@@ -287,6 +294,32 @@ def test_events_api_item_maps_to_the_webhook_id_of_the_same_merge(requests):
     assert len(sent) == 2  # the third read uses the cache
 
 
+def test_events_api_close_gets_the_webhook_id_from_the_pr_close_time(requests):
+    """Events API items carry no closed_at and their created_at can be a second off
+    the PR's: the poll reads closed_at so a close seen both ways is one row."""
+    closed_at = "2026-12-01T03:00:00Z"
+    webhook = github.map_github(
+        "pull_request",
+        _webhook(
+            action="closed", number=7, pull_request=_PULL | {"closed_at": closed_at}
+        ),
+        _AT,
+    )
+    item = {
+        **_pr(7, event_id="5002"),
+        "created_at": "2026-12-01T03:00:01Z",
+        "payload": {"action": "closed", "number": 7, "pull_request": {"number": 7}},
+    }
+    sent, pulls = requests
+    with closing(connect("activity")) as db:
+        pulls[7] = _PULL  # cached while open: no close time yet
+        github._Pulls(db)(_REPO, 7, False)
+        pulls[7] = _PULL | {"closed_at": closed_at}
+        polled = github._map_event(item, github._Pulls(db), "example-user")
+    assert polled.external_id == webhook[0].external_id
+    assert polled.external_id == f"pr:{_REPO}#7:closed:2026-12-01T03:00:00.000000Z"
+
+
 def test_poll_keeps_items_with_smaller_ids_and_skips_old_events_api_ids(
     requests, monkeypatch
 ):
@@ -317,10 +350,10 @@ def test_poll_keeps_items_with_smaller_ids_and_skips_old_events_api_ids(
     # The cursor is a push item, whose id is larger than every PR item's id.
     monkeypatch.setattr(
         gh.GitHub,
-        "user_events",
-        lambda self, cursor: ([merged, stored], "31700000009", "example-user"),
+        "repo_events",
+        lambda self, repo, cursor: ([merged, stored], "31700000009"),
     )
-    events, _ = github.poll(json.dumps({"events": "31700000008", "ci": {}}))
+    events, _ = github.poll(json.dumps({"repos": {_REPO: "31700000008"}, "ci": {}}))
     assert [event.external_id for event in events] == [f"pr:{_REPO}#5:merged"]
 
 
@@ -346,7 +379,7 @@ def test_ci_completed_rows_per_run_attempt_on_every_branch(tmp_path, monkeypatch
     monkeypatch.delenv("NM_HOME", raising=False)
     monkeypatch.setattr(gh.GitHub, "active_repos", lambda self, **_: [_REPO])
     monkeypatch.setattr(
-        gh.GitHub, "user_events", lambda self, cursor: ([], cursor, "example-user")
+        gh.GitHub, "repo_events", lambda self, repo, cursor: ([], cursor)
     )
     store.initialize()
     completed: list[dict] = []
