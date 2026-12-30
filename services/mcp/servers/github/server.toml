@@ -1,9 +1,6 @@
-# GitHub's vendor-hosted remote MCP server, every toolset (read and write).
+# GitHub's vendor-hosted remote MCP server, every toolset (read and write); it takes
+# the connected account's token as a bearer token from the accounts broker.
 transport = "http"
 url = "https://api.githubcopilot.com/mcp/x/all"
 call_timeout_s = 60
-
-[credential]
-env = "MCP_GITHUB_TOKEN"
-header = "Authorization"
-template = "Bearer {token}"
+credential = { provider = "github" }

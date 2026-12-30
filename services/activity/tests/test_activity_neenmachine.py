@@ -211,7 +211,9 @@ def test_upload_burst_between_polls_is_paged_back_to_the_last_seen_upload(
     assert len(store.external_ids("neenmachine", "artifact_uploaded", 1000)) == 401
 
 
-def test_scratch_uploads_stay_out_of_activity(tmp_path, monkeypatch):
+# feed: whether artifacts serves the upload feed (a release without it answers 404).
+@pytest.mark.parametrize("feed", [True, False])
+def test_scratch_uploads_stay_out_of_activity(tmp_path, monkeypatch, feed):
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     store.initialize()
     scratch = "5" * 32
@@ -226,17 +228,25 @@ def test_scratch_uploads_stay_out_of_activity(tmp_path, monkeypatch):
     with closing(connect("activity")) as db, db:
         store.upsert_events(db, _artifact_events({"items": files[-1:]}, "/artifacts"))
 
+    routes = []
+
     class Connection:
         def __init__(self, host, port, timeout):
             pass
 
         def request(self, method, path):
-            query = dict(p.split("=") for p in path.split("?")[1].split("&"))
+            route, params = path.split("?")
+            query = dict(p.split("=") for p in params.split("&"))
+            routes.append(route)
+            self.status = 200
             if "folder" in query:
                 self.body = {
                     "items": [],
                     "folders": [{"id": scratch, "name": "scratch"}],
                 }
+                return
+            if route.endswith("/feed") and not feed:
+                self.status, self.body = 404, {"detail": "Artifact not found"}
                 return
             assert query["exclude"] == scratch
             kept = [f for f in files if f["f"] != scratch]
@@ -245,7 +255,7 @@ def test_scratch_uploads_stay_out_of_activity(tmp_path, monkeypatch):
 
         def getresponse(self):
             response = io.BytesIO(json.dumps(self.body).encode())
-            response.status = 200
+            response.status = self.status
             return response
 
         def close(self):
@@ -257,6 +267,9 @@ def test_scratch_uploads_stay_out_of_activity(tmp_path, monkeypatch):
         store.external_ids("neenmachine", "artifact_uploaded", 10)
     )
     assert new == {f"artifact_uploaded:{2:032x}"}
+    listing, files_feed = "/artifacts/api/files", "/artifacts/api/files/feed"
+    # The pages come from the feed; without it, the listing serves the rest of the poll.
+    assert routes == [listing, files_feed] if feed else [listing, files_feed, listing]
 
 
 _TASK_AT = "2026-12-01T06:30:00.000000Z"
@@ -291,7 +304,11 @@ def task_feed(tmp_path, monkeypatch):
 
         class Connection:
             def __init__(self, host, port, timeout):
-                assert (host, port, timeout) == ("127.0.0.1", manifest.port, 5)
+                assert (host, port, timeout) == (
+                    "127.0.0.1",
+                    manifest.port,
+                    neenmachine.FEED_TIMEOUT,
+                )
 
             def request(self, method, path):
                 assert method == "GET"
@@ -576,7 +593,7 @@ def producer_feeds(tmp_path, monkeypatch):
 
         class Connection:
             def __init__(self, host, port, timeout):
-                assert host == "127.0.0.1" and timeout == 5
+                assert host == "127.0.0.1" and timeout == neenmachine.FEED_TIMEOUT
                 assert port in ports
                 self.name, self.route = ports[port]
 

@@ -97,7 +97,7 @@ def initialize() -> None:
             db.executemany(
                 "INSERT INTO source_state (name, status) VALUES (?, ?) ON CONFLICT(name) DO NOTHING",
                 [
-                    (name, "not_configured" if name == "linear" else "never")
+                    (name, "not_configured" if name in ("linear", "slack") else "never")
                     for name in KINDS
                 ],
             )
@@ -237,6 +237,16 @@ def record_delivery(delivery_id: str, events: list[Event]) -> bool:
     if inserted:
         changed()
     return True
+
+
+def last_receipt(prefix: str) -> str | None:
+    """When the newest kept receipt whose delivery id starts with `prefix` arrived."""
+    with closing(connect("activity")) as db:
+        return db.execute(
+            "SELECT max(received_at) FROM webhook_receipts WHERE delivery_id >= ?"
+            " AND delivery_id < ?",
+            (prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)),
+        ).fetchone()[0]
 
 
 # Retention: rows older than this go, except each source's newest KEEP_PER_SOURCE.

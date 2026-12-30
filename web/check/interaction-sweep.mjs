@@ -66,8 +66,8 @@ const fixtures = [
     label: 'activity', path: '/activity', sentinel: (page) => page.getByText('ux route activity', { exact: true }),
     responses: {
       '/activity/api/sources': {
-        sources: ['github', 'linear', 'neenmachine'].map((name) => ({ name, status: 'never', last_polled_at: null, last_success_at: null, error: null })),
-        kinds: { github: ['pr_opened'], linear: ['issue_created'], neenmachine: ['service_up'] },
+        sources: ['github', 'linear', 'neenmachine', 'slack', 'email', 'calendar'].map((name) => ({ name, status: 'never', last_polled_at: null, last_success_at: null, error: null })),
+        kinds: { github: ['pr_opened'], linear: ['issue_created'], neenmachine: ['service_up'], slack: [], email: [], calendar: [] },
       },
       '/activity/api/events': {
         next: null,

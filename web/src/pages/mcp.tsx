@@ -63,7 +63,7 @@ function serverState(server: Server): { tone: 'good' | 'warn' | 'bad' | 'neutral
   // With an account the connection exists and the broker refused its token; without one there is nothing connected yet.
   if (server.state === 'credential_unavailable') return { tone: 'warn', label: 'needs credential', hint: server.account
     ? `the accounts broker gave no token for ${server.account}: check it in /accounts, then refresh catalog`
-    : server.credential === 'broker' ? 'connect its account in /accounts, then refresh catalog' : 'set its credential in the deploy .env, then refresh catalog' }
+    : 'connect its account in /accounts, then refresh catalog' }
   return { tone: 'bad', label: 'failing', error: server.state }
 }
 

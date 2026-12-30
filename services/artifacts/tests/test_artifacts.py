@@ -1,5 +1,6 @@
 import asyncio
 import json
+import random
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
@@ -638,9 +639,10 @@ def test_exclude_drops_a_folder_subtree_from_listings(artifacts):
     gone = create_folder(client, "gone")
     assert client.delete(f"{_FOLDERS}/{gone['id']}").status_code == 200
     for exclude in ("0" * 32, gone["id"]):
-        response = client.get(_FILES, params={"exclude": exclude})
-        assert response.status_code == 404
-        assert response.json() == {"detail": "Folder not found"}
+        for route in (_FILES, f"{_FILES}/feed"):
+            response = client.get(route, params={"exclude": exclude})
+            assert response.status_code == 404
+            assert response.json() == {"detail": "Folder not found"}
 
 
 def test_exclude_page_without_total_keeps_order_and_visibility(artifacts):
@@ -668,6 +670,8 @@ def test_exclude_page_without_total_keeps_order_and_visibility(artifacts):
         assert (counted["items"], counted["total"]) == (items, 2)
         page = client.get(_FILES, params={**params, "include_total": "0"}).json()
         assert page == {**counted, "total": None}
+        feed = client.get(f"{_FILES}/feed", params=params).json()
+        assert feed == {"items": items, "limit": 1, "offset": offset}
 
 
 def test_publishable_search_lists_only_page_sources_everywhere(artifacts):
@@ -1801,3 +1805,222 @@ def test_folder_name_search_everywhere_response_size(artifacts):
     assert len(response.content) < 65_536, (
         f"response size {len(response.content)} bytes"
     )
+
+
+def _feed_store(tmp_path, folders, files):
+    """A Storage over raw (id, parent, trashed) folder and (id, folder, trashed) file rows."""
+    db = sqlite3.connect(tmp_path / "feed.db", check_same_thread=False)
+    store = storage.Storage(db, tmp_path / "blobs")
+    with db:
+        db.executemany(
+            "INSERT INTO folders (id, parent_id, name, created_at, deleted_at)"
+            " VALUES (?, ?, ?, '', ?)",
+            [(id, parent, id, "t" if gone else None) for id, parent, gone in folders],
+        )
+        db.executemany(
+            "INSERT INTO files (id, name, mime, size, sha256, created_at, folder_id, deleted_at)"
+            " VALUES (?, 'a', 'text/plain', 1, '', '', ?, ?)",
+            [(id, folder, "t" if gone else None) for id, folder, gone in files],
+        )
+    return db, store
+
+
+def _feed(store, exclude, limit, offset):
+    """The upload feed's ids; a release without it has only the listing activity used before."""
+    feed = getattr(store, "feed", None)
+    if feed is None:
+        return _listing(store, exclude, limit, offset)
+    return [row["id"] for row in feed(exclude, limit, offset)]
+
+
+def _listing(store, exclude, limit, offset):
+    rows = store.list("", limit, offset, None, False, exclude, False, False)[0]
+    return [row["id"] for row in rows]
+
+
+@contextmanager
+def _vm_steps(db):
+    """Count SQLite VM steps: work that does not depend on the clock."""
+    steps = [0]
+
+    def step():
+        steps[0] += 1
+
+    db.set_progress_handler(step, 1)
+    try:
+        yield steps
+    finally:
+        db.set_progress_handler(None, 1)
+
+
+def _scratch_heavy():
+    """Live's shape: a big synced scratch tree, newer than the few real uploads outside it."""
+    folders = [("scratch", None, False)]
+    folders += [(f"s{i}", "scratch", False) for i in range(400)]
+    folders += [(f"k{i}", None, False) for i in range(6)]
+    folders += [(f"k{i}-{j}", f"k{i}", False) for i in range(6) for j in range(3)]
+    kept = [
+        (f"u{i}", rng, False)
+        for i, rng in enumerate([None, "k1", "k2-1", "k5-2"] * 300)
+    ]
+    synced = [(f"x{i}", f"s{i % 400}", i % 7 == 0) for i in range(40_000)]
+    return folders, kept + synced
+
+
+def test_upload_feed_reads_only_the_kept_side_of_a_scratch_heavy_tree(tmp_path):
+    db, store = _feed_store(tmp_path, *_scratch_heavy())
+    try:
+        for limit, offset in ((50, 0), (200, 0), (200, 1000)):
+            with _vm_steps(db) as steps:
+                got = _feed(store, "scratch", limit, offset)
+            # Tens of steps per kept row plus a few per bucket; the listing scans 40k synced rows.
+            assert steps[0] < 40 * (offset + limit) + 2_000, (limit, offset, steps[0])
+            assert got == _listing(store, "scratch", limit, offset)
+    finally:
+        db.close()
+
+
+def test_upload_feed_skips_trashed_rows_of_a_kept_folder_by_index(tmp_path):
+    folders = [("scratch", None, False), ("trashy", None, False)]
+    files = [(f"t{i}", "trashy", i % 500 != 0) for i in range(30_000)]
+    files += [(f"x{i}", "scratch", False) for i in range(100)]
+    db, store = _feed_store(tmp_path, folders, files)
+    try:
+        with _vm_steps(db) as steps:
+            got = _feed(store, "scratch", 50, 0)
+        assert got == _listing(store, "scratch", 50, 0)
+        assert len(got) == 50
+        assert steps[0] < 5_000, steps[0]
+    finally:
+        db.close()
+
+
+def _wide(n):
+    """n root folders, one with a two-level child chain to exclude."""
+    return [(f"k{i}", None, False) for i in range(n)] + [
+        ("small", "k3", False),
+        ("small-child", "small", False),
+    ]
+
+
+# name: (folder rows, excluded folder, whether the feed merges)
+_FEED_SHAPES = {
+    "scratch-root": (
+        _scratch_heavy()[0][:60] + _scratch_heavy()[0][401:],
+        "scratch",
+        True,
+    ),
+    "nested-exclusion": (
+        [("top", None, False), ("mid", "top", False), ("side", "top", True)]
+        + [(f"m{i}", "mid", i % 3 == 0) for i in range(8)]
+        + [(f"m{i}-c", f"m{i}", False) for i in range(8)],
+        "mid",
+        True,
+    ),
+    "leaf-exclusion": (_wide(40), "small-child", True),
+    "over-bucket-cap": (_wide(300), "small", False),
+}
+
+# (limit, offset): the last three pass FEED_MAX_ROWS or SQLite's signed 64-bit OFFSET.
+_FEED_PAGES = (
+    (1, 0),
+    (7, 3),
+    (50, 0),
+    (200, 40),
+    (200, 1000),
+    (200, 1001),
+    (5, 1 << 70),
+)
+
+
+@pytest.mark.parametrize("index", [True, False])
+@pytest.mark.parametrize("shape", sorted(_FEED_SHAPES))
+def test_upload_feed_pages_match_the_listing(tmp_path, monkeypatch, shape, index):
+    folders, exclude, merges = _FEED_SHAPES[shape]
+    ids = [row[0] for row in folders]
+    trashed = {row[0] for row in folders if row[2]}
+    rng = random.Random(shape)
+    files = []
+    for n in range(1_500):
+        folder = rng.choice([None, *ids])
+        # Trashing a folder trashes its files, as the store does.
+        files.append((f"f{n}", folder, folder in trashed or rng.random() < 0.2))
+    db, store = _feed_store(tmp_path, folders, files)
+    merged = []
+    merge = store._merge_buckets
+    monkeypatch.setattr(
+        store, "_merge_buckets", lambda *a: merged.append(1) or merge(*a)
+    )
+    try:
+        if not index:
+            db.execute("DROP INDEX files_live_folder")
+        for limit, offset in _FEED_PAGES:
+            merged.clear()
+            want = _listing(store, exclude, limit, offset)
+            assert _feed(store, exclude, limit, offset) == want, (limit, offset)
+            assert bool(merged) == (merges and offset + limit <= 1200), (limit, offset)
+        assert (storage.FEED_MAX_BUCKETS, storage.FEED_MAX_ROWS) == (256, 1200)
+    finally:
+        db.close()
+
+
+def test_folder_paths_does_not_scan_all_folders(tmp_path):
+    folders = [
+        ("scratch", None, False),
+        ("root-a", None, False),
+        ("mid-a", "root-a", False),
+        ("leaf-a", "mid-a", False),
+        ("gone-root", None, True),
+        ("orphan-child", "gone-root", False),
+    ] + [(f"s{i}", "scratch", False) for i in range(5_000)]
+    files = [("f0", None, False), ("f1", "leaf-a", False)]
+    db, store = _feed_store(tmp_path, folders, files)
+    try:
+        # Activity's scoped root poll (?folder=&limit=1&include_total=0).
+        with _vm_steps(db) as root_steps:
+            rows, total, listed_folders, path = store.list(
+                "", 1, 0, "", False, None, False, False
+            )
+        assert [r["id"] for r in rows] == ["f0"]
+        assert total is None
+        assert {f["id"] for f in listed_folders} == {"scratch", "root-a"}
+        assert path == []
+        assert root_steps[0] < 2_000, f"root listing took {root_steps[0]} VM steps"
+
+        # Non-empty _folder_paths must also stay O(path depth), not O(total folders).
+        with _vm_steps(db) as nested_steps:
+            rows, total, listed_folders, path = store.list(
+                "", 1, 0, "leaf-a", False, None, False, False
+            )
+        assert [r["id"] for r in rows] == ["f1"]
+        assert total is None
+        assert listed_folders == []
+        assert path == [
+            {"id": "root-a", "name": "root-a"},
+            {"id": "mid-a", "name": "mid-a"},
+            {"id": "leaf-a", "name": "leaf-a"},
+        ]
+        assert nested_steps[0] < 2_000, (
+            f"nested listing took {nested_steps[0]} VM steps"
+        )
+
+        # _folder_paths edge cases: empty/None, nested, trashed ancestor, trashed/missing target.
+        assert store._folder_paths(set()) == {None: []}
+        assert store._folder_paths({None}) == {None: []}
+        assert store._folder_paths({"gone-root", "missing"}) == {None: []}
+        assert store._folder_paths({"leaf-a", "orphan-child", None}) == {
+            None: [],
+            "root-a": [{"id": "root-a", "name": "root-a"}],
+            "mid-a": [
+                {"id": "root-a", "name": "root-a"},
+                {"id": "mid-a", "name": "mid-a"},
+            ],
+            "leaf-a": [
+                {"id": "root-a", "name": "root-a"},
+                {"id": "mid-a", "name": "mid-a"},
+                {"id": "leaf-a", "name": "leaf-a"},
+            ],
+            "orphan-child": [{"id": "orphan-child", "name": "orphan-child"}],
+        }
+    finally:
+        db.close()

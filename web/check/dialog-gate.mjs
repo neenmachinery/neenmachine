@@ -56,7 +56,7 @@ const fixtures = {
   '/activity/api/events': { events: ['image', 'video'].map(uploadEvent), next: null },
   '/activity/api/events/1/detail': { event: uploadEvent('image'), error: null, detail: { type: 'neenmachine', artifact_id: image.id } },
   '/activity/api/events/2/detail': { event: uploadEvent('video'), error: null, detail: { type: 'neenmachine', artifact_id: video.id } },
-  '/activity/api/sources': { sources: [{ name: 'github', status: 'failed', last_polled_at: now, last_success_at: null, error: 'fixture failure' }, ...['linear', 'neenmachine'].map(name => ({ name, status: 'ok', last_polled_at: now }))], kinds: { github: [], linear: [], neenmachine: ['artifact_uploaded'] } },
+  '/activity/api/sources': { sources: [{ name: 'github', status: 'failed', last_polled_at: now, last_success_at: null, error: 'fixture failure' }, ...['linear', 'neenmachine', 'slack', 'email', 'calendar'].map(name => ({ name, status: 'ok', last_polled_at: now }))], kinds: { github: [], linear: [], neenmachine: ['artifact_uploaded'], slack: [], email: [], calendar: [] } },
   '/relay/api/admin/messages': cursorPage,
   '/relay/api/admin/joins': cursorPage,
   '/relay/api/admin/machines': { ...cursorPage, items: [machine] },

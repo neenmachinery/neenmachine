@@ -8,9 +8,19 @@ cron = "20 4 * * *"
 target = "nm_svc_accounts.store:prune_grants"
 
 [[schedule]]
+name = "slack-reconcile"
+cron = "*/15 * * * *"
+target = "nm_svc_accounts.slack_app:reconcile_all"
+
+[[schedule]]
 name = "github-hooks"
 cron = "*/15 * * * *"
 target = "nm_svc_accounts.app:reconcile_github"
+
+[[schedule]]
+name = "linear-hooks"
+cron = "7,22,37,52 * * * *"
+target = "nm_svc_accounts.app:reconcile_linear"
 
 [[schedule]]
 name = "google-reconcile"

@@ -46,6 +46,9 @@ _ARTIFACT_PAGE, _ARTIFACT_BOUND = 200, 1000
 # shortcut: checks only the newest upload events each poll; page through them if
 # uploads ever outgrow this.
 _PRUNE_LIMIT = 500
+# Seconds per request of a local feed: the artifacts listing takes several seconds
+# when artifacts is busy.
+FEED_TIMEOUT = 20
 # The same limit as `bin/nm doctor`'s backup check.
 _BACKUP_STALE = timedelta(hours=36)
 
@@ -215,7 +218,7 @@ def _poll_artifacts() -> list[Event]:
     try:
         manifest = load_manifest(_ARTIFACTS_MANIFEST)
         with closing(
-            http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=5)
+            http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=FEED_TIMEOUT)
         ) as conn:
             # The poll stops on a short page or a known item; it doesn't need a total.
             files = f"{manifest.route}/api/files?limit={limit}&include_total=0"
@@ -227,11 +230,24 @@ def _poll_artifacts() -> list[Event]:
             if response.status != 200:
                 raise ValueError("artifacts is unavailable")
             scratch = _scratch_folder(json.load(response))
+            feed = None
             if scratch:
                 files += f"&exclude={scratch}"
+                # The feed walks only the folders outside scratch; the listing scans past it.
+                feed = (
+                    f"{manifest.route}/api/files/feed?exclude={scratch}&limit={limit}"
+                )
             for offset in range(0, _ARTIFACT_BOUND, limit):
-                conn.request("GET", f"{files}&offset={offset}")
-                response = conn.getresponse()
+                if feed:
+                    conn.request("GET", f"{feed}&offset={offset}")
+                    response = conn.getresponse()
+                    if response.status == 404:
+                        # An artifacts release without the feed: list for the rest of this poll.
+                        response.read()
+                        feed = None
+                if not feed:
+                    conn.request("GET", f"{files}&offset={offset}")
+                    response = conn.getresponse()
                 if response.status != 200:
                     raise ValueError("artifacts is unavailable")
                 body = json.load(response)
@@ -273,7 +289,7 @@ def _artifact_gone(conn: http.client.HTTPConnection, route: str, artifact_id: st
 def prune_artifacts() -> None:
     """Drop upload events whose file is gone; an artifacts outage keeps them all.
 
-    The runner calls it on the slow neenmachine schedule (it makes many requests),
+    The runner calls it on its own 5-minute schedule (it makes many requests),
     under the artifacts feed's lock."""
     prefix, deleted = "artifact_uploaded:", []
     try:
@@ -385,7 +401,7 @@ def _poll_tasks(after: int) -> tuple[list[Event], int]:
     try:
         manifest = load_manifest(_TASKS_MANIFEST)
         with closing(
-            http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=5)
+            http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=FEED_TIMEOUT)
         ) as conn:
             conn.request(
                 "GET", f"{manifest.route}/api/events?after={after}&limit={_TASK_PAGE}"
@@ -736,7 +752,7 @@ def _poll_producer_feed(
     try:
         manifest = load_manifest(manifest_path)
         with closing(
-            http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=5)
+            http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=FEED_TIMEOUT)
         ) as conn:
             for _ in range(_MAX_FEED_PAGES):
                 conn.request(

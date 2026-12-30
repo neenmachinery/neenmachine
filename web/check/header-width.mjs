@@ -21,8 +21,8 @@ const fixtures = {
   '/api/services': { checked_at: file.created_at, revision: 'fixture', error: null, storage: null, services: [] },
   '/artifacts/api/limits': { max_bytes: 1048576 },
   '/activity/api/sources': {
-    sources: ['github', 'linear', 'neenmachine'].map(name => ({ name, status: 'ok', last_polled_at: null })),
-    kinds: { github: [], linear: [], neenmachine: ['artifact_uploaded'] },
+    sources: ['github', 'linear', 'neenmachine', 'slack', 'email', 'calendar'].map(name => ({ name, status: 'ok', last_polled_at: null })),
+    kinds: { github: [], linear: [], neenmachine: ['artifact_uploaded'], slack: [], email: [], calendar: [] },
   },
   '/activity/api/events': { events: [event], next: null },
   '/activity/api/events/1/detail': { event, error: null, detail: { type: 'neenmachine', artifact_id: file.id } },

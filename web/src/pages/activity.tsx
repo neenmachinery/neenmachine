@@ -23,10 +23,8 @@ import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 let preview: typeof import('../ArtifactPreview') | null | undefined
 const loadPreview = () => import('../ArtifactPreview').then((module) => (preview = module))
 
-const sourceNames = ['github', 'linear', 'neenmachine', 'email', 'calendar'] as const
+const sourceNames = ['github', 'linear', 'neenmachine', 'slack', 'email', 'calendar'] as const
 type SourceName = typeof sourceNames[number]
-// Sources every server reports; Google's (email, calendar) arrive with NM-305 S13, so an older server omits them.
-const requiredSources: readonly SourceName[] = ['github', 'linear', 'neenmachine']
 type Source = {
   name: SourceName
   status: 'ok' | 'failed' | 'not_configured' | 'never'
@@ -191,15 +189,14 @@ async function loadSources(signal: AbortSignal) {
   const body = await readJson<Sources>(response, body =>
     Array.isArray(body?.sources) && sourceNames.every(name => {
       const source = body.sources.find((row: unknown) => (row as Source | null)?.name === name)
-      if (!source) return !requiredSources.includes(name) && body.kinds?.[name] === undefined
-      return ['ok', 'failed', 'not_configured', 'never'].includes(source.status) &&
+      return !!source && ['ok', 'failed', 'not_configured', 'never'].includes(source.status) &&
         (source.last_polled_at === null || timestamp(source.last_polled_at)) &&
         Array.isArray(body.kinds?.[name]) && body.kinds[name].every((kind: unknown) => typeof kind === 'string')
     }),
   )
-  // Only the known sources, in the page's order; an omitted optional source has no kinds.
+  // Only the known sources, in the page's order.
   const sources = sourceNames.flatMap(name => body.sources.filter(row => row.name === name))
-  return { ...body, sources, kinds: Object.fromEntries(sourceNames.map(name => [name, body.kinds[name] ?? []])) as Sources['kinds'] }
+  return { ...body, sources }
 }
 
 // Keep a kind under a compatible source, or fall back to key activity.
@@ -229,7 +226,8 @@ export function readFilters(params: URLSearchParams, kinds: Sources['kinds'], de
 
 export async function loader({ request: { signal, url } }: LoaderFunctionArgs) {
   const metadata = await loadSources(signal)
-  const keyKinds = [...new Set(sourceNames.flatMap(name => metadata.kinds[name].filter(kind =>
+  // Slack is every message of every channel: it has its own source filter, not key activity.
+  const keyKinds = [...new Set(sourceNames.filter(name => name !== 'slack').flatMap(name => metadata.kinds[name].filter(kind =>
     name !== 'github' || (kind !== 'push' && kind !== 'create'),
   )))].join(',')
   const defaultQuery = new URLSearchParams({ kind: keyKinds }).toString()

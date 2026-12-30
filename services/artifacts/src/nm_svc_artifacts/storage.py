@@ -1,5 +1,6 @@
 """Own the relationship between SQLite artifacts and content-addressed blobs."""
 
+import heapq
 import json
 import logging
 import os
@@ -7,10 +8,10 @@ import re
 import sqlite3
 import stat
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from itertools import count
+from itertools import count, islice
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Event
@@ -283,6 +284,13 @@ MAX_ACTIVITY_AUTHOR_NAME_BYTES = 400
 MAX_ACTIVITY_AUTHOR_LOGIN_CHARS = 320
 MAX_ACTIVITY_AUTHOR_LOGIN_BYTES = 1280
 MAX_NOTE_BODY_CHARS = 4000
+# The upload feed merges at most this many kept folder buckets (the root counts) and reads at
+# most this many rows; past either it returns the listing query's page. Live keeps 109 (108
+# folders outside synced scratch plus the root); activity reads offset + limit <= 1,200.
+FEED_MAX_BUCKETS = 256
+FEED_MAX_ROWS = 1200
+# Active files by folder, newest last: the feed's per-bucket walk skips trashed rows.
+_FILES_LIVE = "files_live_folder"
 MAX_INT32 = 2**31 - 1
 MAX_INT64 = 2**63 - 1
 ACTIVITY_EVENT_KINDS = (
@@ -870,6 +878,10 @@ class Storage:
             db.execute(
                 "CREATE INDEX IF NOT EXISTS files_trash ON files (deleted_at, trash_batch_id)"
             )
+            # Additive: older releases ignore it; the feed falls back to the listing without it.
+            db.execute(
+                f"CREATE INDEX IF NOT EXISTS {_FILES_LIVE} ON files (folder_id) WHERE deleted_at IS NULL"
+            )
             # Restore and purge look rows up by batch; files_trash leads with deleted_at.
             db.execute(
                 "CREATE INDEX IF NOT EXISTS files_trash_batch ON files (trash_batch_id) WHERE trash_batch_id IS NOT NULL"
@@ -1040,19 +1052,24 @@ class Storage:
 
     def _folder_paths(self, ids: set[str | None]) -> dict[str | None, list[dict]]:
         """The crumbs from the top down to each active folder, from one walk up the tree."""
+        wanted = [id for id in ids if id is not None]
+        paths: dict[str | None, list[dict]] = {None: []}
+        if not wanted:
+            return paths
         # UNION reads each ancestor once, however many of the folders share it.
+        # CROSS JOIN keeps up as the outer loop so SQLite seeks folders by primary key
+        # instead of scanning every active folder via folders_trash.
         rows = self.db.execute(
             """WITH RECURSIVE up(id) AS (
                    SELECT value FROM json_each(?)
                    UNION
                    SELECT f.parent_id FROM folders f JOIN up ON f.id = up.id
                    WHERE f.deleted_at IS NULL AND f.parent_id IS NOT NULL)
-               SELECT f.id, f.parent_id, f.name FROM up JOIN folders f ON f.id = up.id
+               SELECT f.id, f.parent_id, f.name FROM up CROSS JOIN folders f ON f.id = up.id
                WHERE f.deleted_at IS NULL""",
-            (json.dumps([id for id in ids if id is not None]),),
+            (json.dumps(wanted),),
         )
         active = {row["id"]: (row["parent_id"], row["name"]) for row in rows}
-        paths: dict[str | None, list[dict]] = {None: []}
         for id in active:
             chain = []
             while id not in paths and id in active:
@@ -1246,6 +1263,66 @@ class Storage:
             )
         ]
         return rows, total
+
+    def feed(self, exclude: str, limit: int, offset: int) -> list[dict]:
+        """Newest active files outside exclude's tree: the rows of list with exclude and no total.
+
+        Activity's upload poll. It merges the kept folders' newest files and reads about
+        offset + limit rows, never the excluded tree; past the bounds it runs list's query.
+        """
+        self.get_folder(exclude)
+        offset = min(offset, (1 << 63) - 1)
+        if offset + limit <= FEED_MAX_ROWS:
+            buckets = self._kept_buckets(exclude)
+            if buckets is not None:
+                try:
+                    return self._merge_buckets(buckets, limit, offset)
+                except sqlite3.OperationalError as error:
+                    if str(error) != f"no such index: {_FILES_LIVE}":
+                        raise
+        return self._list_files("", limit, offset, None, False, exclude, False, False)[
+            0
+        ]
+
+    def _kept_buckets(self, exclude: str) -> list[str | None] | None:
+        """Root (None) and every folder outside exclude's tree, or None past FEED_MAX_BUCKETS.
+
+        Breadth first from the root, skipping exclude, so the walk never enters its tree and
+        reads at most FEED_MAX_BUCKETS + 1 folder rows. Trashed folders count, as in list.
+        """
+        # INDEXED BY: with ANALYZE stats the planner can turn the root read into SCAN folders.
+        children = (
+            "SELECT id FROM folders INDEXED BY folders_parent_id WHERE parent_id IS ?"
+        )
+        kept: list[str | None] = [None]
+        read = 0
+        for parent in kept:  # grows while it is read
+            with closing(self.db.execute(children, (parent,))) as rows:
+                for (folder_id,) in rows:
+                    read += 1
+                    if read > FEED_MAX_BUCKETS:
+                        return None
+                    if folder_id != exclude:
+                        kept.append(folder_id)
+        return kept
+
+    def _merge_buckets(self, buckets: list[str | None], limit: int, offset: int):
+        """Merge each bucket's newest-first walk of the live index, reading offset + limit rows."""
+        query = (
+            f"SELECT rowid AS _rowid, {_FILE_COLUMNS} FROM files INDEXED BY {_FILES_LIVE}"
+            " WHERE folder_id IS ? AND deleted_at IS NULL ORDER BY rowid DESC"
+        )
+        with ExitStack() as stack:
+            # Each cursor closes on the way out, even when a later one fails to open.
+            cursors = [
+                stack.enter_context(closing(self.db.execute(query, (bucket,))))
+                for bucket in buckets
+            ]
+            merged = heapq.merge(*cursors, key=lambda row: -row["_rowid"])
+            rows = [dict(row) for row in islice(islice(merged, offset, None), limit)]
+        for row in rows:
+            del row["_rowid"]
+        return rows
 
     def list(
         self,

@@ -11,7 +11,7 @@ from nm_core import accounts
 from nm_core.db import connect, transaction
 from nm_core.errors import SafeError
 
-from . import calendar, detail, github, gmail, linear, neenmachine, store
+from . import calendar, detail, github, gmail, linear, neenmachine, slack, store
 from .model import Event, NotConfigured, utc_timestamp
 
 # Events per source whose detail panel is prefetched after each poll: this many of the
@@ -26,7 +26,10 @@ _settled_warmed = False
 # Local feeds are read this often (start to start), so their events reach waiters
 # within this many seconds.
 FEED_SECONDS = 5.0
-STOP_SECONDS = 10.0  # shutdown waits this long for a running feed poll
+# Failed reads in a row before a local feed's row shows `failed`: a busy service
+# answers late now and then, and one late answer is no outage.
+FEED_FAILURES = 3
+STOP_SECONDS = 10.0  # shutdown waits this long for the running feed polls
 _LOG = logging.getLogger("nm_core.activity.runner")
 # One lock per source_state row: a poll reads, then rewrites the row's cursor.
 _locks: dict[str, threading.Lock] = {}
@@ -39,18 +42,24 @@ def _lock(source: str) -> threading.Lock:
 
 
 def run_poll(
-    source: str, poll: Callable[[str | None], tuple[list[Event], str | None]]
+    source: str,
+    poll: Callable[[str | None], tuple[list[Event], str | None]],
+    *,
+    record_failure: bool = True,
 ) -> list[dict] | None:
     """Store one poll's events and return the ones it added, newest stored first (bounded).
 
     Returns None when the source is not configured. Polls of one source never overlap.
+    A failure raises; without `record_failure` the row keeps its status and error.
     """
     with _lock(source):
-        return _run_poll(source, poll)
+        return _run_poll(source, poll, record_failure)
 
 
 def _run_poll(
-    source: str, poll: Callable[[str | None], tuple[list[Event], str | None]]
+    source: str,
+    poll: Callable[[str | None], tuple[list[Event], str | None]],
+    record_failure: bool,
 ) -> list[dict] | None:
     started = utc_timestamp(datetime.now(UTC))
     with closing(connect("activity")) as db:
@@ -85,10 +94,16 @@ def _run_poll(
         except Exception as exc:  # noqa: BLE001 - isolate source callbacks
             error = str(exc) if isinstance(exc, SafeError) else f"{source} poll failed"
             with transaction(db, write=True):
-                db.execute(
-                    "UPDATE source_state SET last_polled_at = ?, status = 'failed', error = ? WHERE name = ?",
-                    (started, error, source),
-                )
+                if record_failure:
+                    db.execute(
+                        "UPDATE source_state SET last_polled_at = ?, status = 'failed', error = ? WHERE name = ?",
+                        (started, error, source),
+                    )
+                else:
+                    db.execute(
+                        "UPDATE source_state SET last_polled_at = ? WHERE name = ?",
+                        (started, source),
+                    )
             # The scheduler records a failed receipt and continues with the other jobs.
             raise SafeError(error) from None
         rows = db.execute(
@@ -138,11 +153,11 @@ def poll_github() -> None:
 
 
 # A webhook wake runs the source's poll this long after the first wake, so a burst
-# of deliveries (a matrix of finished CI runs, a busy minute of CI) is one poll.
-WAKE_SECONDS = 60.0
+# of deliveries (a matrix of finished CI runs, a busy minute of CI, one Linear
+# edit's several hooks) is one poll.
+WAKE_SECONDS = {"github": 60.0, "linear": 2.0}
 _woken: set[str] = set()
 _woken_guard = threading.Lock()
-_WAKES = {"github": poll_github}
 
 
 def wake(source: str) -> None:
@@ -152,7 +167,7 @@ def wake(source: str) -> None:
         if source in _woken:
             return
         _woken.add(source)
-    timer = threading.Timer(WAKE_SECONDS, _run_woken, (source,))
+    timer = threading.Timer(WAKE_SECONDS[source], _run_woken, (source,))
     timer.daemon = True
     timer.start()
 
@@ -168,7 +183,14 @@ def _run_woken(source: str) -> None:
 
 
 def poll_neenmachine() -> None:
+    """Every minute: service health, deploys, run failures, disk, and the stored
+    doctor and backup results (a few loopback reads; doctor itself runs hourly in
+    the dashboard)."""
     run_poll("neenmachine", neenmachine.poll)
+
+
+def prune_artifacts() -> None:
+    """Every 5 minutes: one artifacts request per stored upload event."""
     # Pruning deletes upload events: never beside the artifacts feed's own poll.
     with _lock(feed_source("artifacts")):
         neenmachine.prune_artifacts()
@@ -176,6 +198,14 @@ def poll_neenmachine() -> None:
 
 def poll_linear() -> None:
     _poll_and_warm("linear", linear.poll)
+
+
+def poll_slack() -> None:
+    """The backstop: the Events API stores each message as it comes."""
+    run_poll("slack", slack.poll)
+
+
+_WAKES = {"github": poll_github, "linear": poll_linear}
 
 
 def feed_source(name: str) -> str:
@@ -200,46 +230,53 @@ def initialize_feeds() -> None:
             )
 
 
-def _poll_feed(source: str, poll, failing: set[str]) -> None:
-    try:
-        run_poll(source, poll)
-    except Exception as exc:  # noqa: BLE001 - one feed never stops the others
-        # The row records every failure; log only the change, not every 5 s.
-        if source not in failing:
-            failing.add(source)
-            message = str(exc) if isinstance(exc, SafeError) else f"{source} failed"
-            _LOG.warning("%s", message)
-        return
-    if source in failing:
-        failing.discard(source)
-        _LOG.info("%s recovered", source)
-
-
-def _run_feeds(stop: threading.Event) -> None:
-    failing: set[str] = set()
+def _run_feed(source: str, poll, stop: threading.Event) -> None:
+    """Read one local feed every FEED_SECONDS (start to start) until `stop`. Each
+    feed has its own thread, so a slow one never delays the others. The row shows
+    `failed` from the FEED_FAILURES-th failed read in a row; the log shows only
+    the change, not every 5 s."""
+    failures = 0
     due = time.monotonic()
     while not stop.is_set():
-        for name, (poll, _) in neenmachine.FEEDS.items():
-            if stop.is_set():
-                return
-            _poll_feed(feed_source(name), poll, failing)
+        try:
+            run_poll(source, poll, record_failure=failures + 1 >= FEED_FAILURES)
+        except Exception as exc:  # noqa: BLE001 - a feed thread never ends on a failure
+            failures += 1
+            if failures == FEED_FAILURES:
+                message = str(exc) if isinstance(exc, SafeError) else f"{source} failed"
+                _LOG.warning("%s", message)
+        else:
+            if failures >= FEED_FAILURES:
+                _LOG.info("%s recovered", source)
+            failures = 0
         due = max(due + FEED_SECONDS, time.monotonic())
         stop.wait(due - time.monotonic())
 
 
 def start_feeds() -> Callable[[], None]:
-    """Read the local feeds every FEED_SECONDS on one thread; returns its stop,
-    which waits up to STOP_SECONDS for the running poll to finish."""
+    """Read each local feed on its own thread; returns their stop, which waits up
+    to STOP_SECONDS in all for the running polls to finish."""
     stop = threading.Event()
-    thread = threading.Thread(
-        target=_run_feeds, args=(stop,), name="activity-feeds", daemon=True
-    )
-    thread.start()
+    threads = [
+        threading.Thread(
+            target=_run_feed,
+            args=(feed_source(name), poll, stop),
+            name=f"activity-feed-{name}",
+            daemon=True,
+        )
+        for name, (poll, _) in neenmachine.FEEDS.items()
+    ]
+    for thread in threads:
+        thread.start()
 
     def close() -> None:
         stop.set()
-        thread.join(STOP_SECONDS)
-        if thread.is_alive():  # a daemon: it ends with the process
+        deadline = time.monotonic() + STOP_SECONDS
+        for thread in threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        if any(
+            thread.is_alive() for thread in threads
+        ):  # daemons: end with the process
             _LOG.warning("activity feeds did not stop within %ss", STOP_SECONDS)
 
     return close

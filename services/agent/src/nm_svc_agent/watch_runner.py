@@ -2,6 +2,13 @@
 enabled watcher's filter and judge, and hands each hit to the main thread
 through an injected `Deliver`. It never texts.
 
+Between batches it long-polls the activity wait API after its cursor: activity
+answers as soon as an event is stored, so a watcher reacts within about a
+second. When activity cannot answer (down, or an older release without the wait
+API), the runner reads again after RETRY_SECONDS. When it reports a restored
+stream (its head is below the cursor, so new events get ids the cursor already
+passed), the cursor moves down to the head and the runner goes on from there.
+
 Restart safety: the hits of one event and the cursor move to that event
 commit in one transaction. An event cut off by a crash runs again; a hit
 already recorded is skipped, and a delivery runs again with the same dedupe
@@ -15,10 +22,12 @@ import logging
 import os
 import signal
 from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path
 from typing import Protocol
 
 from nm_core.agent import zeta_environment
+from nm_core.manifest import LOOPBACK
 
 from . import improvements, redaction, watchers
 from .context import ContextError
@@ -27,7 +36,10 @@ from .upstream import request
 _LOG = logging.getLogger("nm_core.agent.watch")
 
 KIND = "watch_hit"
-POLL_SECONDS = 30
+RETRY_SECONDS = 30
+WAIT_SECONDS = 55  # one long-poll; the activity API allows up to 300
+WAIT_SLACK = 10  # the reply's deadline past WAIT_SECONDS
+WAIT_REPLY = 64 * 1024  # bytes: a wait for one event answers far less
 BATCH = 100
 PAGE = 200  # the activity API's largest page
 JUDGE_TIMEOUT = 30.0
@@ -127,6 +139,31 @@ class Activity:
         """The newest `limit` events by `occurred_at` (the dry run's sample)."""
         return await self._get(f"limit={limit}")
 
+    async def wait(self, cursor: int) -> int | None:
+        """Long-poll `GET /events/wait` for any event above `cursor`: None once one
+        may be there (or the wait timed out); the stream's head (the reply's cursor)
+        when activity reports a restored stream (`reset_required`). Asyncio sockets,
+        so a stop cancels it at once (a thread would hold shutdown for the whole
+        wait)."""
+        path = (
+            f"{self._manifest.route}/api/events/wait"
+            f"?after={cursor}&timeout={WAIT_SECONDS}&limit=1"
+        )
+        try:
+            status, body = await asyncio.wait_for(
+                _get_json(self._manifest.port, path), WAIT_SECONDS + WAIT_SLACK
+            )
+        except (OSError, ValueError, HTTPException, TimeoutError) as exc:
+            raise ActivityUnavailable(type(exc).__name__) from None
+        if status != 200 or not isinstance(body, dict):
+            raise ActivityUnavailable(f"HTTP {status}")
+        if body.get("reset_required") is not True:
+            return None
+        try:
+            return int(body["cursor"])
+        except KeyError, TypeError, ValueError:
+            raise ActivityUnavailable("reset without a head cursor") from None
+
     async def after(self, cursor: int, limit: int) -> list[dict]:
         """Events with ids above `cursor`, ascending."""
         events = await self._get(f"after={cursor}&limit={limit}")
@@ -141,6 +178,33 @@ class Activity:
                 raise ActivityUnavailable("event without source or external_id")
             last = event["id"]
         return events
+
+
+async def _get_json(port: int, path: str) -> tuple[int, object]:
+    """One loopback HTTP/1.1 GET; (status, JSON body). The body is read to its
+    Content-Length (at most WAIT_REPLY bytes)."""
+    reader, writer = await asyncio.open_connection(LOOPBACK, port)
+    try:
+        writer.write(
+            f"GET {path} HTTP/1.1\r\nHost: {LOOPBACK}\r\nConnection: close\r\n\r\n".encode()
+        )
+        await writer.drain()
+        head = await reader.readuntil(b"\r\n\r\n")
+        lines = head.decode("latin-1").split("\r\n")
+        status = int(lines[0].split(" ", 2)[1])
+        headers = {
+            name.strip().lower(): value.strip()
+            for name, _, value in (line.partition(":") for line in lines[1:] if line)
+        }
+        length = int(headers.get("content-length", "-1"))
+        if not 0 <= length <= WAIT_REPLY:
+            raise ValueError("reply without a bounded length")
+        raw = await reader.readexactly(length)
+    except asyncio.IncompleteReadError, asyncio.LimitOverrunError:
+        raise ValueError("short reply") from None
+    finally:
+        writer.close()
+    return status, json.loads(raw) if raw else None
 
 
 def judge_input(event) -> str:
@@ -277,10 +341,41 @@ class Runner:
                     pass
             except Exception as exc:  # noqa: BLE001 - keep the runner polling
                 _LOG.warning("watch poll failed: %s", type(exc).__name__)
+            else:
+                if await self._waited(stop):
+                    continue
             try:
-                await asyncio.wait_for(stop.wait(), POLL_SECONDS)
+                await asyncio.wait_for(stop.wait(), RETRY_SECONDS)
             except TimeoutError:
                 pass
+
+    async def _waited(self, stop: asyncio.Event) -> bool:
+        """Wait until an event may follow the cursor, or `stop`. False when the
+        caller should back off instead (activity unavailable)."""
+        cursor = await asyncio.to_thread(watchers.cursor)
+        if cursor is None:
+            return False
+        waiter = asyncio.ensure_future(self._activity.wait(cursor))
+        stopped = asyncio.ensure_future(stop.wait())
+        try:
+            await asyncio.wait({waiter, stopped}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in (waiter, stopped):
+                task.cancel()
+            await asyncio.gather(waiter, stopped, return_exceptions=True)
+        if stop.is_set() or waiter.cancelled():
+            return True
+        if waiter.exception() is not None:
+            _LOG.warning("activity wait failed: %s", type(waiter.exception()).__name__)
+            return False
+        head = waiter.result()
+        if head is not None:
+            # A restored activity.db: events stored from now on get ids at or
+            # below the old cursor. Every event up to the head the reply names was
+            # read before; anything stored after that reply is above it.
+            await asyncio.to_thread(watchers.commit, [], head)
+            _LOG.warning("activity stream restored: cursor moved to its head")
+        return True
 
     async def poll(self, stop: asyncio.Event | None = None) -> int:
         """Run one batch after the cursor; return how many events it finished.

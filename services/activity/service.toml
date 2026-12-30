@@ -9,13 +9,23 @@ target = "nm_svc_activity.runner:poll_github"
 
 [[schedule]]
 name = "neenmachine"
-cron = "*/5 * * * *"
+cron = "* * * * *"
 target = "nm_svc_activity.runner:poll_neenmachine"
+
+[[schedule]]
+name = "prune-artifacts"
+cron = "*/5 * * * *"
+target = "nm_svc_activity.runner:prune_artifacts"
 
 [[schedule]]
 name = "linear"
 cron = "*/5 * * * *"
 target = "nm_svc_activity.runner:poll_linear"
+
+[[schedule]]
+name = "slack"
+cron = "*/5 * * * *"
+target = "nm_svc_activity.runner:poll_slack"
 
 [[schedule]]
 name = "prune-events"
