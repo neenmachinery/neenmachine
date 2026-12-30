@@ -70,8 +70,8 @@ from threading import Event
 from typing import Literal
 from urllib.parse import quote, urlencode, urlsplit
 
-from nm_core.agent import LINQ_WEBHOOK_PATH
 from nm_core.db import connect, transaction
+from nm_core.webhooks import LINQ_WEBHOOK_PATH
 
 from . import inbox, media, tapback
 from .documents_client import DocumentsClient

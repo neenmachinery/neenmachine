@@ -25,8 +25,9 @@ import sys
 from pathlib import Path
 from typing import TextIO
 
+from nm_core.keychain import KeyLifecycleAdapter
+
 from .errors import KeyLifecycleError
-from .keys import KeyLifecycleAdapter
 from .lifecycle import (
     acknowledge_vault_recovery,
     init_vault_key,

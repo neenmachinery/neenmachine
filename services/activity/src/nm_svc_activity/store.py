@@ -1,6 +1,9 @@
+import asyncio
 import json
 import sqlite3
-from contextlib import closing
+import threading
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime, timedelta
 
 from nm_core.db import connect, transaction
@@ -109,9 +112,53 @@ def _row(e: Event, received_at: str) -> tuple:
     )
 
 
+# Check before insert: a conflicting INSERT still advances the AUTOINCREMENT sequence,
+# and a burned id looks like a gap to a watcher cursor. A SELECT that yields no row
+# assigns no id.
+_INSERT_NEW = """
+    INSERT INTO events (
+        source, kind, title, url, scope, actor, occurred_at, external_id, extra, received_at
+    )
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    WHERE NOT EXISTS (SELECT 1 FROM events WHERE source = ?1 AND external_id = ?8)
+"""
+
+
 def upsert_events(db: sqlite3.Connection, events: list[Event]) -> None:
+    """Store the events that are new; call `changed()` after the commit."""
     received_at = utc_timestamp(datetime.now(UTC))
-    db.executemany(_INSERT, [_row(e, received_at) for e in events])
+    db.executemany(_INSERT_NEW, [_row(e, received_at) for e in events])
+
+
+# Waiters on new events. Writers run on scheduler and threadpool threads, waiters
+# on one or more event loops, so each waiter is woken with call_soon_threadsafe.
+_waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
+_waiters_lock = threading.Lock()
+
+
+def changed() -> None:
+    """Wake every waiter. Call after a commit that added events."""
+    with _waiters_lock:
+        waiters = list(_waiters)
+    for loop, event in waiters:
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except RuntimeError:  # the waiter's loop is closed
+            pass
+
+
+@asynccontextmanager
+async def watch() -> AsyncIterator[asyncio.Event]:
+    """An event that `changed()` sets. Clear it before each check, so a commit
+    during the check wakes the next wait."""
+    waiter = (asyncio.get_running_loop(), asyncio.Event())
+    with _waiters_lock:
+        _waiters.add(waiter)
+    try:
+        yield waiter[1]
+    finally:
+        with _waiters_lock:
+            _waiters.discard(waiter)
 
 
 def ingest_event(event: Event) -> tuple[int, bool]:
@@ -130,7 +177,8 @@ def ingest_event(event: Event) -> tuple[int, bool]:
         row = db.execute(
             _INSERT + " RETURNING id", _row(event, utc_timestamp(datetime.now(UTC)))
         ).fetchone()
-        return row[0], True
+    changed()
+    return row[0], True
 
 
 # Retention: rows older than this go, except each source's newest KEEP_PER_SOURCE.
@@ -192,6 +240,56 @@ def get_event(event_id: int) -> dict | None:
     return dict(row, extra=json.loads(row["extra"])) if row is not None else None
 
 
+# A match on `extra[key]` compares its text form: a string as is, other scalars as
+# their JSON text (541, true, false, null). A missing key or a nested value never
+# matches.
+_EXTRA_MATCH = """
+    CASE json_type(extra, ?)
+        WHEN 'text' THEN extra ->> ?
+        WHEN 'object' THEN NULL
+        WHEN 'array' THEN NULL
+        ELSE extra -> ?
+    END = ?
+"""
+
+
+def _filters(
+    db: sqlite3.Connection,
+    *,
+    source: str | None,
+    kinds: set[str],
+    q: str | None,
+    scope: str | None = None,
+    actor: str | None = None,
+    match: tuple[tuple[str, str], ...] = (),
+) -> tuple[list[str], list]:
+    filters, params = [], []
+    for column, value in (("source", source), ("scope", scope), ("actor", actor)):
+        if value:
+            filters.append(f"{column} = ?")
+            params.append(value)
+    if kinds:
+        placeholders = ",".join("?" for _ in kinds)
+        filters.append(f"kind IN ({placeholders})")
+        params.extend(kinds)
+    if q:
+        db.create_function("casefold", 1, str.casefold, deterministic=True)
+        filters.append("instr(casefold(title), ?) > 0")
+        params.append(q.casefold())
+    for key, value in match:
+        path = f'$."{key}"'
+        filters.append(_EXTRA_MATCH)
+        params.extend((path, path, path, value))
+    return filters, params
+
+
+STREAM_COLUMNS = f"{EVENT_COLUMNS}, external_id, extra, received_at"
+
+
+def _stream_events(rows) -> list[dict]:
+    return [dict(row, extra=json.loads(row["extra"])) for row in rows]
+
+
 def list_events(
     *,
     source: str | None,
@@ -200,23 +298,23 @@ def list_events(
     before: int | None,
     limit: int,
     after: int | None = None,
+    scope: str | None = None,
+    actor: str | None = None,
+    match: tuple[tuple[str, str], ...] = (),
 ) -> dict:
     """Newest first from `before`, or, with `after`, the stream in ascending id
     order (ids above `after`) with each event's `external_id`, `extra`, and
     `received_at`."""
-    filters, params = [], []
     with closing(connect("activity")) as db, transaction(db):
-        if source:
-            filters.append("source = ?")
-            params.append(source)
-        if kinds:
-            placeholders = ",".join("?" for _ in kinds)
-            filters.append(f"kind IN ({placeholders})")
-            params.extend(kinds)
-        if q:
-            db.create_function("casefold", 1, str.casefold, deterministic=True)
-            filters.append("instr(casefold(title), ?) > 0")
-            params.append(q.casefold())
+        filters, params = _filters(
+            db,
+            source=source,
+            kinds=kinds,
+            q=q,
+            scope=scope,
+            actor=actor,
+            match=match,
+        )
         if before is not None:
             filters.append(
                 "(occurred_at, id) < (SELECT occurred_at, id FROM events WHERE id = ?)"
@@ -225,8 +323,7 @@ def list_events(
         if after is not None:
             filters.append("id > ?")
             params.append(after)
-            columns = f"{EVENT_COLUMNS}, external_id, extra, received_at"
-            order = "id"
+            columns, order = STREAM_COLUMNS, "id"
         else:
             columns, order = EVENT_COLUMNS, "occurred_at DESC, id DESC"
         where = "WHERE " + " AND ".join(filters) if filters else ""
@@ -234,19 +331,86 @@ def list_events(
             f"SELECT {columns} FROM events {where} ORDER BY {order} LIMIT ?",
             (*params, limit + 1),
         ).fetchall()
-    events = [dict(row) for row in rows[:limit]]
-    if after is not None:
-        for event in events:
-            event["extra"] = json.loads(event["extra"])
+    page = rows[:limit]
+    events = _stream_events(page) if after is not None else [dict(r) for r in page]
     return {
         "events": events,
         "next": str(rows[limit - 1]["id"]) if len(rows) > limit else None,
     }
 
 
+# Rows one wait check reads at most past its cursor. A check that runs out returns
+# at once with the last id it scanned, so the client continues from there.
+SCAN_BUDGET = 5000
+
+
+def wait_check(
+    *,
+    after: int | None,
+    source: str | None,
+    kinds: set[str],
+    q: str | None,
+    scope: str | None,
+    actor: str | None,
+    match: tuple[tuple[str, str], ...],
+    limit: int,
+) -> tuple[dict, bool]:
+    """One read of the stream above `after` (None: the head): (response, done).
+
+    In one read transaction, so every id up to the head it sees is committed:
+    SQLite serializes writers and AUTOINCREMENT assigns ids inside the write. The
+    head is the sequence, not max(id), so deleting the newest row never lowers it.
+    `done` is false only when nothing matched and the scan reached the head.
+    """
+    with closing(connect("activity")) as db, transaction(db):
+        head = db.execute(
+            "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0)"
+        ).fetchone()[0]
+        if after is None:
+            after = head
+        if after > head:
+            return {
+                "events": [],
+                "cursor": str(head),
+                "timed_out": False,
+                "reset_required": True,
+            }, True
+        bound = db.execute(
+            "SELECT id FROM events WHERE id > ? ORDER BY id LIMIT 1 OFFSET ?",
+            (after, SCAN_BUDGET - 1),
+        ).fetchone()
+        upper = bound[0] if bound is not None else head
+        filters, params = _filters(
+            db,
+            source=source,
+            kinds=kinds,
+            q=q,
+            scope=scope,
+            actor=actor,
+            match=match,
+        )
+        where = " AND ".join(["id > ?", "id <= ?", *filters])
+        rows = db.execute(
+            f"SELECT {STREAM_COLUMNS} FROM events WHERE {where} ORDER BY id LIMIT ?",
+            (after, upper, *params, limit),
+        ).fetchall()
+    events = _stream_events(rows)
+    cursor = events[-1]["id"] if events else upper
+    response = {
+        "events": events,
+        "cursor": str(cursor),
+        "timed_out": False,
+        "reset_required": False,
+    }
+    return response, bool(events) or upper < head
+
+
 def list_sources() -> dict:
     with closing(connect("activity")) as db, transaction(db):
+        # Only the sources; per-feed cursor rows ("neenmachine:tasks") stay internal.
         rows = db.execute(
-            "SELECT name, status, last_polled_at, last_success_at, error FROM source_state ORDER BY name"
+            "SELECT name, status, last_polled_at, last_success_at, error FROM source_state"
+            f" WHERE name IN ({','.join('?' * len(KINDS))}) ORDER BY name",
+            tuple(KINDS),
         ).fetchall()
     return {"sources": [dict(row) for row in rows], "kinds": KINDS}

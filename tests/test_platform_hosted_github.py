@@ -16,8 +16,8 @@ from nm_core.agent import zeta_environment
 from nm_platform import cli, doctor, hosted_github
 
 TOKEN = "github_pat_" + "Q7" * 41
+CLASSIC = "ghp_" + "Q7" * 18
 OLD = "github_pat_" + "Z9" * 41
-REPO_PATH = "/repos/neenmachinery/neenmachine"
 
 
 class FakeConnection:
@@ -46,7 +46,6 @@ def github(monkeypatch):
     FakeConnection.requests = []
     FakeConnection.replies = {
         "/user": (200, {"login": "octo-bot", "id": 42}),
-        REPO_PATH: (200, {"permissions": {"push": True, "pull": True}}),
     }
     monkeypatch.setattr(hosted_github.http.client, "HTTPSConnection", FakeConnection)
     return FakeConnection
@@ -89,25 +88,25 @@ def test_the_setter_refuses_argv_without_echoing_it(monkeypatch, capsys, argv):
     assert "Q7Q7" not in out + err, "a rejected argument is never echoed"
 
 
+@pytest.mark.parametrize("token", [TOKEN, CLASSIC], ids=["fine-grained", "classic"])
 def test_the_setter_saves_a_checked_token_with_get_only_calls(
-    monkeypatch, capsys, deploy, github
+    monkeypatch, capsys, deploy, github, token
 ):
     folder = agent_github.directory(deploy)
     folder.mkdir(mode=0o700)
     (folder / "token").write_text(OLD)
     (folder / "token").chmod(0o600)
 
-    assert _run(monkeypatch, ["agent-github-token"], io.StringIO(TOKEN + "\n")) == 0
+    assert _run(monkeypatch, ["agent-github-token"], io.StringIO(token + "\n")) == 0
 
     out, err = capsys.readouterr()
     assert out == "agent: saved the GitHub token; run bin/nm up agent to use it\n"
     assert err == ""
     assert [(h, m, p) for h, m, p, _ in github.requests] == [
         ("api.github.com", "GET", "/user"),
-        ("api.github.com", "GET", REPO_PATH),
     ], "validation is GET-only against the GitHub API"
-    assert all(h["Authorization"] == f"Bearer {TOKEN}" for *_, h in github.requests)
-    assert (folder / "token").read_text() == TOKEN, "an old token is replaced"
+    assert all(h["Authorization"] == f"Bearer {token}" for *_, h in github.requests)
+    assert (folder / "token").read_text() == token, "an old token is replaced"
     assert json.loads((folder / "identity.json").read_text()) == {
         "login": "octo-bot",
         "id": 42,
@@ -135,11 +134,10 @@ def test_the_setter_reads_a_tty_with_a_hidden_prompt(
 @pytest.mark.parametrize(
     ("value", "replies", "message"),
     [
-        ("ghp_" + "Q7" * 18, {}, "fine-grained personal access token"),
-        (TOKEN + " extra", {}, "fine-grained personal access token"),
+        ("gho_" + "Q7" * 18, {}, "personal access token"),
+        (TOKEN + " extra", {}, "personal access token"),
         (TOKEN, {"/user": (401, {"message": "Bad credentials"})}, "HTTP 401"),
-        (TOKEN, {REPO_PATH: (404, {})}, "cannot read"),
-        (TOKEN, {REPO_PATH: (200, {"permissions": {"push": False}})}, "cannot push"),
+        (TOKEN, {"/user": (200, {"login": "octo-bot"})}, "unexpected user"),
     ],
 )
 def test_a_refused_token_is_never_written_or_printed(
@@ -183,49 +181,16 @@ def _saved(tmp_path, token=TOKEN, mode=0o600):
             ["protocol=https", "host=github.com", "path=neenmachinery/neenmachine.git"],
             True,
         ),
-        (["protocol=https", "host=github.com", "path=neenmachinery/neenmachine"], True),
-        (["protocol=https", "host=github.com"], False),
-        (["protocol=https", "host=github.com", "path=neenmachinery/other.git"], False),
-        (["protocol=https", "host=github.com", "path=other/neenmachine.git"], False),
-        (
-            [
-                "protocol=https",
-                "host=github.com",
-                "path=neenmachinery/neenmachine.git/x",
-            ],
-            False,
-        ),
-        (
-            ["protocol=http", "host=github.com", "path=neenmachinery/neenmachine.git"],
-            False,
-        ),
-        (
-            [
-                "protocol=https",
-                "host=gist.github.com",
-                "path=neenmachinery/neenmachine.git",
-            ],
-            False,
-        ),
-        (
-            [
-                "protocol=https",
-                "host=github.com:443",
-                "path=neenmachinery/neenmachine.git",
-            ],
-            False,
-        ),
-        (
-            [
-                "protocol=https",
-                "host=example.com",
-                "path=neenmachinery/neenmachine.git",
-            ],
-            False,
-        ),
+        (["protocol=https", "host=github.com", "path=other/project.git"], True),
+        (["protocol=https", "host=github.com"], True),
+        (["protocol=http", "host=github.com", "path=other/project.git"], False),
+        (["host=github.com"], False),
+        (["protocol=https", "host=gist.github.com"], False),
+        (["protocol=https", "host=github.com:443"], False),
+        (["protocol=https", "host=example.com", "path=other/project.git"], False),
     ],
 )
-def test_the_credential_helper_answers_only_for_the_code_repository(
+def test_the_credential_helper_answers_only_for_github_over_https(
     tmp_path, request_lines, answers
 ):
     data = _saved(tmp_path)
@@ -309,9 +274,9 @@ def test_doctor_reports_the_token_by_name_only(tmp_path, capsys):
     assert "Q7Q7" not in out and str(tmp_path) not in out
 
 
-def test_hosted_git_uses_only_the_token_helper_for_the_code_repository(tmp_path):
+def test_hosted_git_uses_only_the_token_helper_for_github(tmp_path):
     """Real git in the hosted environment: no system or other helper runs, and
-    the provisioned helper answers only for the code repository."""
+    the provisioned helper answers only for github.com over https."""
     data = tmp_path / "data"
     folder = agent_github.directory(data)
     folder.mkdir(parents=True, mode=0o700)
@@ -339,7 +304,8 @@ def test_hosted_git_uses_only_the_token_helper_for_the_code_repository(tmp_path)
     )
     for url, answers in (
         ("https://github.com/neenmachinery/neenmachine.git", True),
-        ("https://github.com/neenmachinery/other.git", False),
+        ("https://github.com/other/project.git", True),
+        ("http://github.com/neenmachinery/neenmachine.git", False),
         ("https://example.com/neenmachinery/neenmachine.git", False),
     ):
         result = git("credential", "fill", stdin=f"url={url}\n\n")

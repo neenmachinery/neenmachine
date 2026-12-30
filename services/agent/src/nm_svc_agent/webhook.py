@@ -1,6 +1,7 @@
 """The Linq webhook ingress (NM-256): a verified webhook is only a wake-up.
 
-A dedicated loopback listener serves exactly `POST LINQ_WEBHOOK_PATH`. It checks
+The agent's loopback listener (`nm_core.webhook_listener`) serves exactly
+`POST LINQ_WEBHOOK_PATH`. It checks
 the Standard Webhooks signature, records the webhook id durably, answers 200, and
 then hands the event to the handler for its `event_type` (a `message.received`
 wakes the iMessage poll, a `message.failed` also the delivery check, and a
@@ -24,73 +25,24 @@ import hmac
 import json
 import logging
 import os
-import re
-from collections import Counter
 from collections.abc import Callable, Mapping
-from contextlib import closing, suppress
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
-from nm_core.agent import LINQ_WEBHOOK_PATH
 from nm_core.db import connect, transaction
+from nm_core.webhook_listener import Headers, Listener, Route
+from nm_core.webhooks import LINQ_WEBHOOK_PATH
 
 SECRET_ENV = "LINQ_WEBHOOK_SECRET"
 MAX_BODY = 64 * 1024
-MAX_HEAD = 16 * 1024  # request line and headers together
 MAX_ID, MAX_TIMESTAMP, MAX_SIGNATURE = 256, 20, 2048
 TOLERANCE_SECONDS = 300
-READ_SECONDS = 5  # the head: a slow client is cut off
-# The body comes over loopback from the Tailscale proxy: 64 KiB needs far less, and
-# a short deadline keeps slow senders from holding the slots.
-BODY_SECONDS = 1
-LINGER_SECONDS = 1
-CONCURRENCY = 8
 KEEP = timedelta(hours=24)
 WAKE_EVENT = "message.received"
 MESSAGE_FAILED = "message.failed"
 REACTION_EVENT = "reaction.added"
-COUNT_CAP = 2**31 - 1
 
 _LOG = logging.getLogger("nm_core.agent.webhook")
-_TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
-_PRINTABLE = re.compile(r"[\x20-\x7e\t]*")
-# A repeat of one of these headers makes the request malformed (smuggling, or two
-# signatures with one id); a repeat of any other header keeps the first value.
-_SINGLE = frozenset(
-    {
-        "content-length",
-        "transfer-encoding",
-        "webhook-id",
-        "webhook-timestamp",
-        "webhook-signature",
-    }
-)
-_PHRASES = {
-    200: "OK",
-    400: "Bad Request",
-    401: "Unauthorized",
-    404: "Not Found",
-    405: "Method Not Allowed",
-    411: "Length Required",
-    413: "Content Too Large",
-    500: "Internal Server Error",
-    503: "Service Unavailable",
-}
-# Each outcome: its status and constant body. The key is also the count name.
-OUTCOMES = {
-    "accepted": (200, "ok"),
-    "replayed": (200, "ok"),
-    "ignored": (200, "ok"),
-    "bad_request": (400, "bad request"),
-    "unauthorized": (401, "unauthorized"),
-    "not_found": (404, "not found"),
-    "method": (405, "method not allowed"),
-    "length_required": (411, "length required"),
-    "too_large": (413, "too large"),
-    "db_error": (500, "error"),
-    "secret_unset": (503, "unavailable"),
-    "busy": (503, "unavailable"),
-    "timeout": (None, None),  # the client was too slow: close without a reply
-}
 
 _SCHEMA = (
     # A hash of the webhook id (a Linq event id, never a person's id); no payload.
@@ -141,10 +93,10 @@ def _record(digest: str, now: datetime) -> bool:
 
 
 class Webhooks:
-    """Decide one webhook request and keep the counts. `handlers` maps an event
-    type to a callable that takes the payload's `data` (a dict, else None) and
-    returns false when it did nothing, for example while the channel is disabled
-    (the webhook is still recorded)."""
+    """The Linq route on its own listener, and its status. `handlers` maps an
+    event type to a callable that takes the payload's `data` (a dict, else None)
+    and returns false when it did nothing, for example while the channel is
+    disabled (the webhook is still recorded)."""
 
     def __init__(
         self,
@@ -156,10 +108,19 @@ class Webhooks:
         self._handlers = dict(handlers)
         self._environ = environ
         self._now = now
-        self._counts = Counter()
         self._last_at = None
-        self._slots = asyncio.Semaphore(CONCURRENCY)
-        self._listener = "starting"
+        self.listener = Listener(
+            "linq",
+            [
+                Route(
+                    LINQ_WEBHOOK_PATH,
+                    MAX_BODY,
+                    self._verify,
+                    self._handle,
+                    check_head=self._check_head,
+                )
+            ],
+        )
 
     def __repr__(self):
         return "Webhooks(<redacted>)"
@@ -171,100 +132,48 @@ class Webhooks:
     def status(self) -> dict:
         return {
             "webhook_secret": self._secret()[0],
-            "webhook_listener": self._listener,
+            "webhook_listener": self.listener.state,
             "webhook_last_at": self._last_at,
-            "webhook_counts": {
-                key: min(value, COUNT_CAP)
-                for key, value in sorted(self._counts.items())
-            },
+            "webhook_counts": self.listener.counts(),
         }
 
     async def serve(self, host: str, port: int) -> asyncio.Server | None:
         """The listener, or None when the port cannot be bound: webhooks are only a
         fast path, so the poll and the web channel keep running without them."""
-        try:
-            server = await asyncio.start_server(
-                self._connection, host, port, limit=MAX_HEAD
-            )
-        except OSError as error:
-            self._listener = "bind_failed"
-            _LOG.error("linq webhook listener bind_failed errno=%s", error.errno)
-            return None
-        self._listener = "listening"
-        return server
+        return await self.listener.serve(host, port)
 
-    async def _connection(self, reader, writer):
-        # One request per connection. A broken or slow client only ends its own.
-        with suppress(Exception):
-            try:
-                if self._slots.locked():
-                    outcome = "busy"
-                else:
-                    async with self._slots:
-                        outcome = await self._handle(reader)
-                self._counts[outcome] += 1
-                status, text = OUTCOMES[outcome]
-                if status is not None:
-                    writer.write(_response(status, text))
-                    await asyncio.wait_for(writer.drain(), READ_SECONDS)
-                if outcome not in ("busy", "timeout"):
-                    # Half-close and drop what the client still sends, so a reply
-                    # sent before its body is not lost to a reset. Bounded.
-                    writer.write_eof()
-                    await asyncio.wait_for(reader.read(MAX_BODY), LINGER_SECONDS)
-            finally:
-                writer.close()
-                await asyncio.wait_for(writer.wait_closed(), READ_SECONDS)
-
-    async def _handle(self, reader) -> str:
-        try:
-            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), READ_SECONDS)
-        except TimeoutError:
-            return "timeout"
-        except asyncio.LimitOverrunError, asyncio.IncompleteReadError:
-            return "bad_request"
-        request = _parse_head(head)
-        if request is None:
-            return "bad_request"
-        method, path, headers = request
-        if path != LINQ_WEBHOOK_PATH:
-            return "not_found"
-        if method != "POST":
-            return "method"
-        if "transfer-encoding" in headers:
-            return "bad_request"
-        length = headers.get("content-length")
-        if length is None:
-            return "length_required"
-        if not (length.isascii() and length.isdecimal() and len(length) <= 9):
-            return "bad_request"
-        if int(length) > MAX_BODY:
-            return "too_large"
-        _, key = self._secret()
-        if key is None:
+    def _check_head(self, headers: Headers) -> bool | str:
+        """Before the body: the secret is set and the signature headers are
+        present, bounded, and inside the timestamp tolerance."""
+        if self._secret()[1] is None:
             return "secret_unset"
         webhook_id = headers.get("webhook-id", "")
         timestamp = headers.get("webhook-timestamp", "")
         signatures = headers.get("webhook-signature", "")
-        now = self._now()
-        if not (
+        return (
             0 < len(webhook_id) <= MAX_ID
             and 0 < len(signatures) <= MAX_SIGNATURE
             and 0 < len(timestamp) <= MAX_TIMESTAMP
             and timestamp.isascii()
             and timestamp.isdecimal()
-            and abs(now.timestamp() - int(timestamp)) <= TOLERANCE_SECONDS
-        ):
-            return "unauthorized"
-        try:
-            body = await asyncio.wait_for(reader.readexactly(int(length)), BODY_SECONDS)
-        except TimeoutError:
-            return "timeout"
-        except asyncio.IncompleteReadError:
-            return "bad_request"
-        if not verify(key, webhook_id, timestamp, signatures, body):
-            return "unauthorized"
-        digest = hashlib.sha256(webhook_id.encode()).hexdigest()
+            and abs(self._now().timestamp() - int(timestamp)) <= TOLERANCE_SECONDS
+        ) or "unauthorized"
+
+    def _verify(self, headers: Headers, body: bytes) -> bool | str:
+        _, key = self._secret()
+        if key is None:
+            return "secret_unset"
+        return verify(
+            key,
+            headers["webhook-id"],
+            headers["webhook-timestamp"],
+            headers["webhook-signature"],
+            body,
+        )
+
+    async def _handle(self, headers: Headers, body: bytes) -> str:
+        now = self._now()
+        digest = hashlib.sha256(headers["webhook-id"].encode()).hexdigest()
         try:
             new = await asyncio.to_thread(_record, digest, now)
         except Exception:  # noqa: BLE001 - Linq retries a 500
@@ -287,33 +196,6 @@ class Webhooks:
         return "accepted"
 
 
-def _parse_head(head: bytes):
-    """Method, path (query dropped), and lower-cased headers; None when malformed."""
-    try:
-        text = head.decode("ascii")
-    except UnicodeDecodeError:
-        return None
-    lines = text[:-4].split("\r\n")
-    parts = lines[0].split(" ")
-    if len(parts) != 3 or not _TOKEN.fullmatch(parts[0]):
-        return None
-    method, target, version = parts
-    if version not in ("HTTP/1.1", "HTTP/1.0") or not target.startswith("/"):
-        return None
-    headers = {}
-    for line in lines[1:]:
-        name, sep, value = line.partition(":")
-        if not sep or not _TOKEN.fullmatch(name) or not _PRINTABLE.fullmatch(value):
-            return None
-        name = name.lower()
-        if name in headers:
-            if name in _SINGLE:
-                return None
-            continue
-        headers[name] = value.strip()
-    return method, target.split("?", 1)[0], headers
-
-
 def _event(body: bytes):
     """The event type and the `data` object (None when either is not as expected)."""
     try:
@@ -327,17 +209,3 @@ def _event(body: bytes):
         event_type if isinstance(event_type, str) else None,
         data if isinstance(data, dict) else None,
     )
-
-
-def _response(status: int, text: str) -> bytes:
-    body = text.encode()
-    head = (
-        f"HTTP/1.1 {status} {_PHRASES[status]}\r\n"
-        "Content-Type: text/plain; charset=utf-8\r\n"
-        f"Content-Length: {len(body)}\r\n"
-        "Cache-Control: no-store\r\n"
-        "Connection: close\r\n"
-    )
-    if status == 405:
-        head += "Allow: POST\r\n"
-    return (head + "\r\n").encode() + body

@@ -362,15 +362,13 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": "/scratch/data/agent/github/gitconfig",
         "GIT_TERMINAL_PROMPT": "0",
-        "GIT_CONFIG_COUNT": "4",
+        "GIT_CONFIG_COUNT": "3",
         "GIT_CONFIG_KEY_0": "credential.helper",
         "GIT_CONFIG_VALUE_0": "",
         "GIT_CONFIG_KEY_1": "credential.helper",
         "GIT_CONFIG_VALUE_1": "!/scratch/data/agent/github/bin/git-credential-nm",
-        "GIT_CONFIG_KEY_2": "credential.useHttpPath",
-        "GIT_CONFIG_VALUE_2": "true",
-        "GIT_CONFIG_KEY_3": "protocol.ssh.allow",
-        "GIT_CONFIG_VALUE_3": "never",
+        "GIT_CONFIG_KEY_2": "protocol.ssh.allow",
+        "GIT_CONFIG_VALUE_2": "never",
     }
 
     def render(provider):
@@ -725,3 +723,17 @@ def test_provisioned_rules_explain_image_generation():
     assert "`generate_image`" in images
     assert "attachments" in images
     assert rendered.index("\n# Images\n") < rendered.index("\n# Relay front door\n")
+
+
+def test_provisioned_rules_reach_other_sessions_by_relay_only():
+    # NM-310: the agent drove other sessions with `tmux send-keys` and read them
+    # with `capture-pane` on the default server, with no provenance.
+    rendered = provision.settings(8107)["AGENTS.md"]
+    front = rendered.split("\n# Relay front door\n", 1)[1].split("\n# ", 1)[0]
+    rules = [line for line in front.splitlines() if "tmux" in line]
+    assert len(rules) == 1, "relay front door has no tmux rule"
+    rule = rules[0]
+    assert "`relay send`" in rule
+    for banned in ("`send-keys`", "`capture-pane`", "`attach`", "default tmux server"):
+        assert banned in rule
+    assert "`tmux -L <name>`" in rule

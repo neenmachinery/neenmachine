@@ -27,17 +27,26 @@ from pathlib import Path
 
 import pytest
 from nm_core.errors import SafeError
+from nm_core.keychain import (
+    ERR_SEC_AUTH_FAILED,
+    ERR_SEC_DUPLICATE_ITEM,
+    ERR_SEC_INTERACTION_NOT_ALLOWED,
+    ERR_SEC_ITEM_NOT_FOUND,
+    ERR_SEC_NO_SUCH_KEYCHAIN,
+    ERR_SEC_SUCCESS,
+    K_SEC_UNLOCK_STATE_STATUS,
+    MASTER_KEY_BYTES,
+    DarwinKeychainAdapter,
+    UnsupportedPlatformKeyAdapter,
+)
 from nm_svc_documents import (
     KEYCHAIN_ACCOUNT,
     KEYCHAIN_SERVICE,
-    MASTER_KEY_BYTES,
     RECOVERY_KEY_LEN,
     RECOVERY_KEY_PREFIX,
-    DarwinKeychainAdapter,
     DocumentStore,
     InMemoryKeyAdapter,
     KeyLifecycleError,
-    UnsupportedPlatformKeyAdapter,
     VaultCorruptionError,
     VaultNotReadyError,
     acknowledge_vault_recovery,
@@ -49,15 +58,6 @@ from nm_svc_documents import (
     inspect_vault,
     parse_recovery_key,
     restore_vault_key,
-)
-from nm_svc_documents.keychain import (
-    ERR_SEC_AUTH_FAILED,
-    ERR_SEC_DUPLICATE_ITEM,
-    ERR_SEC_INTERACTION_NOT_ALLOWED,
-    ERR_SEC_ITEM_NOT_FOUND,
-    ERR_SEC_NO_SUCH_KEYCHAIN,
-    ERR_SEC_SUCCESS,
-    K_SEC_UNLOCK_STATE_STATUS,
 )
 
 WORKTREE_ROOT = Path(__file__).resolve().parents[3]
@@ -305,7 +305,12 @@ class FakeSecurityBindings:
 def test_darwin_adapter_disables_ui_before_open_and_sets_decrypt_acl_only(tmp_path):
     kc_path = tmp_path / "fake.keychain-db"
     fake = FakeSecurityBindings()
-    adapter = DarwinKeychainAdapter(keychain_path=kc_path, bindings=fake)
+    adapter = DarwinKeychainAdapter(
+        service=KEYCHAIN_SERVICE,
+        account=KEYCHAIN_ACCOUNT,
+        keychain_path=kc_path,
+        bindings=fake,
+    )
     key = generate_master_key()
 
     assert adapter.check_presence() == "key_missing"
@@ -349,7 +354,12 @@ def test_darwin_adapter_fails_closed_if_ui_cannot_be_disabled(tmp_path):
         {"ui_stays_allowed": True},
     ):
         fake = FakeSecurityBindings(**kwargs)
-        adapter = DarwinKeychainAdapter(keychain_path=kc_path, bindings=fake)
+        adapter = DarwinKeychainAdapter(
+            service=KEYCHAIN_SERVICE,
+            account=KEYCHAIN_ACCOUNT,
+            keychain_path=kc_path,
+            bindings=fake,
+        )
         assert adapter.load_master_key().status == "keychain_error"
         assert adapter.check_presence() == "keychain_error"
         assert adapter.store_master_key(generate_master_key()) == "keychain_error"
@@ -372,7 +382,12 @@ def test_darwin_adapter_raced_lock_fails_closed_without_prompt(tmp_path, locked_
         unlocked=True,
         locked_error_code=locked_code,
     )
-    adapter = DarwinKeychainAdapter(keychain_path=kc_path, bindings=fake)
+    adapter = DarwinKeychainAdapter(
+        service=KEYCHAIN_SERVICE,
+        account=KEYCHAIN_ACCOUNT,
+        keychain_path=kc_path,
+        bindings=fake,
+    )
     key = generate_master_key()
     assert adapter.store_master_key(key) == "ok"
 
@@ -391,7 +406,12 @@ def test_darwin_adapter_raced_lock_fails_closed_without_prompt(tmp_path, locked_
 
     # Write while locked fails closed with keychain_locked.
     fake_empty = FakeSecurityBindings(unlocked=False, locked_error_code=locked_code)
-    adapter_empty = DarwinKeychainAdapter(keychain_path=kc_path, bindings=fake_empty)
+    adapter_empty = DarwinKeychainAdapter(
+        service=KEYCHAIN_SERVICE,
+        account=KEYCHAIN_ACCOUNT,
+        keychain_path=kc_path,
+        bindings=fake_empty,
+    )
     assert adapter_empty.store_master_key(generate_master_key()) == "keychain_locked"
     assert fake_empty.items == {}
     assert fake_empty.live_handles == set()
@@ -402,7 +422,12 @@ def test_darwin_adapter_error_classifications_and_partial_acl_cleanup(tmp_path):
 
     # Missing keychain file -> keychain_missing everywhere.
     missing = FakeSecurityBindings(keychain_exists=False)
-    adapter_missing = DarwinKeychainAdapter(keychain_path=kc_path, bindings=missing)
+    adapter_missing = DarwinKeychainAdapter(
+        service=KEYCHAIN_SERVICE,
+        account=KEYCHAIN_ACCOUNT,
+        keychain_path=kc_path,
+        bindings=missing,
+    )
     assert adapter_missing.check_presence() == "keychain_missing"
     assert adapter_missing.load_master_key().status == "keychain_missing"
     assert adapter_missing.store_master_key(generate_master_key()) == "keychain_missing"
@@ -410,7 +435,12 @@ def test_darwin_adapter_error_classifications_and_partial_acl_cleanup(tmp_path):
 
     # Unlocked keychain with denied ACL -> keychain_auth_failed.
     denied = FakeSecurityBindings(unlocked=True, acl_allows_read=False)
-    adapter_denied = DarwinKeychainAdapter(keychain_path=kc_path, bindings=denied)
+    adapter_denied = DarwinKeychainAdapter(
+        service=KEYCHAIN_SERVICE,
+        account=KEYCHAIN_ACCOUNT,
+        keychain_path=kc_path,
+        bindings=denied,
+    )
     assert adapter_denied.store_master_key(generate_master_key()) == "ok"
     assert adapter_denied.load_master_key().status == "keychain_auth_failed"
     assert denied.live_handles == set()
@@ -424,7 +454,12 @@ def test_darwin_adapter_error_classifications_and_partial_acl_cleanup(tmp_path):
         {"override_create_status": -50},
     ):
         partial = FakeSecurityBindings(**fail_kwargs)
-        adapter_partial = DarwinKeychainAdapter(keychain_path=kc_path, bindings=partial)
+        adapter_partial = DarwinKeychainAdapter(
+            service=KEYCHAIN_SERVICE,
+            account=KEYCHAIN_ACCOUNT,
+            keychain_path=kc_path,
+            bindings=partial,
+        )
         assert (
             adapter_partial.store_master_key(generate_master_key()) == "keychain_error"
         )
@@ -440,7 +475,10 @@ def test_darwin_adapter_error_classifications_and_partial_acl_cleanup(tmp_path):
             "change_acl_trusted_apps": 0,
         }
         loaded = DarwinKeychainAdapter(
-            keychain_path=kc_path, bindings=bad_len
+            service=KEYCHAIN_SERVICE,
+            account=KEYCHAIN_ACCOUNT,
+            keychain_path=kc_path,
+            bindings=bad_len,
         ).load_master_key()
         assert loaded.status == "keychain_error"
         assert loaded.master_key is None
@@ -448,7 +486,10 @@ def test_darwin_adapter_error_classifications_and_partial_acl_cleanup(tmp_path):
 
     # Invalid path/service containing NUL or surrogate fails closed cleanly.
     bad_path_adapter = DarwinKeychainAdapter(
-        keychain_path=Path("bad\x00path"), bindings=FakeSecurityBindings()
+        service=KEYCHAIN_SERVICE,
+        account=KEYCHAIN_ACCOUNT,
+        keychain_path=Path("bad\x00path"),
+        bindings=FakeSecurityBindings(),
     )
     assert bad_path_adapter.load_master_key().status == "keychain_error"
     assert bad_path_adapter.check_presence() == "keychain_error"
@@ -803,7 +844,10 @@ def test_init_vault_key_delivers_before_store_handles_output_and_store_failures(
     locked_db = tmp_path / "locked" / "documents.db"
     fake_locked = FakeSecurityBindings(unlocked=False)
     locked_adapter = DarwinKeychainAdapter(
-        keychain_path=tmp_path / "locked.keychain-db", bindings=fake_locked
+        service=KEYCHAIN_SERVICE,
+        account=KEYCHAIN_ACCOUNT,
+        keychain_path=tmp_path / "locked.keychain-db",
+        bindings=fake_locked,
     )
     inert_locked: list[str] = []
     with pytest.raises(KeyLifecycleError) as locked_exc:
@@ -821,7 +865,10 @@ def test_init_vault_key_delivers_before_store_handles_output_and_store_failures(
     race_db = tmp_path / "race" / "documents.db"
     fake_race = FakeSecurityBindings(unlocked=True)
     race_adapter = DarwinKeychainAdapter(
-        keychain_path=tmp_path / "race.keychain-db", bindings=fake_race
+        service=KEYCHAIN_SERVICE,
+        account=KEYCHAIN_ACCOUNT,
+        keychain_path=tmp_path / "race.keychain-db",
+        bindings=fake_race,
     )
     competing_key = generate_master_key()
     inert_race: list[str] = []
@@ -999,7 +1046,10 @@ def test_default_key_adapter_platform_selection_and_unsupported_fail_closed(
         docs_app,
         "default_key_adapter",
         lambda: DarwinKeychainAdapter(
-            keychain_path=tmp_path / "app-disposable.keychain-db", bindings=fake
+            service=KEYCHAIN_SERVICE,
+            account=KEYCHAIN_ACCOUNT,
+            keychain_path=tmp_path / "app-disposable.keychain-db",
+            bindings=fake,
         ),
     )
     app = docs_app.create_app(db_path=tmp_path / "app-vault.db")
@@ -1029,6 +1079,7 @@ ctypes.CDLL = _forbid_cdll
 import nm_svc_documents
 import nm_svc_documents.app as docs_app
 import nm_svc_documents.key_cli as docs_key_cli
+import nm_core.keychain as core_keychain
 import nm_svc_documents.keychain as docs_keychain
 import nm_svc_documents.lifecycle as docs_lifecycle
 import nm_platform.cli as nm_cli
@@ -1036,12 +1087,14 @@ import nm_platform.doctor as nm_doctor
 from fastapi.testclient import TestClient
 
 adapter = docs_keychain.default_key_adapter()
-assert isinstance(adapter, nm_svc_documents.UnsupportedPlatformKeyAdapter)
+assert isinstance(adapter, core_keychain.UnsupportedPlatformKeyAdapter)
 assert adapter.load_master_key().status == "key_unavailable"
 assert adapter.check_presence() == "key_unavailable"
 
 # Even explicit DarwinKeychainAdapter fails closed cleanly without calling CDLL.
-darwin_explicit = nm_svc_documents.DarwinKeychainAdapter()
+darwin_explicit = core_keychain.DarwinKeychainAdapter(
+    service=docs_keychain.KEYCHAIN_SERVICE, account=docs_keychain.KEYCHAIN_ACCOUNT
+)
 assert darwin_explicit.load_master_key().status == "key_unavailable"
 assert darwin_explicit.check_presence() == "key_unavailable"
 
