@@ -106,7 +106,7 @@ const routes = [
   { path: '/pages/ux-page', trigger: 'page actions', item: 'replace…', name: 'replace page', style: 'publication', initial: ['radio', 'upload file'] },
   { path: '/pages/ux-page', trigger: 'page actions', item: 'revoke…', name: 'revoke ux route page?', style: 'publication', initial: ['button', 'cancel'] },
   { path: '/tasks?view=projects&id=UX', trigger: 'move to trash', name: 'move project UX to trash?', initial: ['button', 'cancel'] },
-  { path: `/board/${id}`, trigger: 'history', name: 'board history', style: boardHistoryStyle, initial: ['button', 'close'] },
+  { path: `/board/${id}`, trigger: 'board actions', item: 'history…', name: 'board history', style: boardHistoryStyle, initial: ['button', 'close'] },
 ]
 
 // The traversal rows above also use the one-Escape contract. These rows add the
@@ -128,7 +128,7 @@ const escapeRoutes = [
   { path: '/tasks', trigger: 'agent dock', name: 'agent', phone: true },
   { path: '/activity?id=1', trigger: 'view ux image.png larger', name: image.name, initial: ['button', 'close viewer'] },
   { path: '/activity?id=2', trigger: 'open larger', name: video.name, initial: ['button', 'close viewer'] },
-  { path: '/health', trigger: 'retire machine', pointer: true, initial: ['button', 'cancel'], opener: page => button(page.getByRole('article', { name: 'fixture desktop' }), 'retire machine'), name: 'retire machine?' },
+  { path: '/health', setup: page => page.locator('main details > summary').click(), trigger: 'retire machine', pointer: true, initial: ['button', 'cancel'], opener: page => button(page.getByRole('article', { name: 'fixture desktop' }), 'retire machine'), name: 'retire machine?' },
   { path: '/activity', trigger: 'github poll failed', opener: page => page.getByTitle('github poll failed'), name: 'github poll failed', keyboard: true },
   { path: '/activity', trigger: 'keyboard shortcuts', name: 'keyboard shortcuts', keyboard: true },
   { path: '/activity', trigger: 'open menu', name: 'main', phone: true },

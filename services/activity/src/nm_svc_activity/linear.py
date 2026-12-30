@@ -1,10 +1,11 @@
 import json
 import logging
-import os
+import re
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPException, HTTPSConnection
 from itertools import chain
 
+from nm_core import accounts
 from nm_core.detail_limits import (
     CONVERSATION_ITEMS,
     UPSTREAM_BYTES,
@@ -17,6 +18,7 @@ from . import detail_http
 from .model import Event, NotConfigured, utc_timestamp
 
 _LOG = logging.getLogger("nm_core.activity.linear")
+_CLIENT = "activity"
 _PAGE_LIMIT = 5
 _REQUEST_LIMIT = 50
 _OVERLAP = timedelta(minutes=5)
@@ -163,7 +165,7 @@ def _stamp(date):
     return date.isoformat().replace("+00:00", "Z")
 
 
-def _event(issue, kind, action, record, actor, external_id):
+def _event(issue, kind, action, record, actor, external_id, extra=None):
     url = record["url"] if kind == "comment" else issue["url"]
     return Event(
         source="linear",
@@ -174,7 +176,7 @@ def _event(issue, kind, action, record, actor, external_id):
         actor=(actor or {}).get("displayName"),
         occurred_at=utc_timestamp(_date(record["createdAt"])),
         external_id=external_id,
-        extra={},
+        extra={"identifier": issue["identifier"], **(extra or {})},
     )
 
 
@@ -183,6 +185,13 @@ def _assignment_action(assignee_id, assignee):
         return "unassigned"
     name = (assignee or {}).get("displayName")
     return f"assigned to {name}" if name else "assigned"
+
+
+def _assignee_extra(issue, assignee):
+    return {
+        "team": issue["team"]["key"],
+        "assignee": (assignee or {}).get("displayName"),
+    }
 
 
 def _change_events(issue, change, viewer, assignee_id, initial):
@@ -194,7 +203,13 @@ def _change_events(issue, change, viewer, assignee_id, initial):
     ):
         action = _assignment_action(new, change["toAssignee"])
         yield _event(
-            issue, "issue_assigned", action, change, actor, f"assignee:{change['id']}"
+            issue,
+            "issue_assigned",
+            action,
+            change,
+            actor,
+            f"assignee:{change['id']}",
+            _assignee_extra(issue, change["toAssignee"] if new else None),
         )
     if change["toStateId"] and viewer in (
         creator_id,
@@ -211,7 +226,13 @@ def _change_events(issue, change, viewer, assignee_id, initial):
             if closed
             else f"changed state to {state.get('name', 'unknown')} on"
         )
-        yield _event(issue, kind, action, change, actor, f"state:{change['id']}")
+        extra = {
+            "team": issue["team"]["key"],
+            "state": state.get("name"),
+            "state_type": state.get("type"),
+            "issue_id": issue["id"],
+        }
+        yield _event(issue, kind, action, change, actor, f"state:{change['id']}", extra)
 
 
 def _creation_events(issue, viewer, assignee_id, assignee, has_initial_history):
@@ -219,12 +240,24 @@ def _creation_events(issue, viewer, assignee_id, assignee, has_initial_history):
     created = creator.get("id") == viewer
     if created:
         yield _event(
-            issue, "issue_created", "created", issue, creator, f"created:{issue['id']}"
+            issue,
+            "issue_created",
+            "created",
+            issue,
+            creator,
+            f"created:{issue['id']}",
+            {"team": issue["team"]["key"]},
         )
     if not has_initial_history and assignee_id and (assignee_id == viewer or created):
         action = _assignment_action(assignee_id, assignee)
         yield _event(
-            issue, "issue_assigned", action, issue, creator, f"initial:{issue['id']}"
+            issue,
+            "issue_assigned",
+            action,
+            issue,
+            creator,
+            f"initial:{issue['id']}",
+            _assignee_extra(issue, assignee),
         )
 
 
@@ -320,6 +353,7 @@ def _poll(cursor, query):
                         comment,
                         comment["user"],
                         f"comment:{comment['id']}",
+                        {"comment_id": comment["id"]},
                     )
                 )
     except _PollLimit as limit:
@@ -327,23 +361,62 @@ def _poll(cursor, query):
     return events, _stamp(until)
 
 
-def api_key() -> str:
-    return os.environ.get("LINEAR_API_KEY", "").strip()
+def key(workspace: str) -> str:
+    """The workspace's API key from the accounts broker (cached by the client)."""
+    try:
+        return accounts.token(_CLIENT, "linear", account=workspace).access_token
+    except accounts.NotConnected:
+        raise NotConfigured from None
+    except accounts.AccountsError:
+        raise _PollFailure("Linear account unavailable") from None
 
 
-def is_configured() -> bool:
-    return bool(api_key())
+def key_for_url(url: str | None) -> str:
+    """The API key of the workspace a `https://linear.app/<workspace>/...` URL names."""
+    workspace = re.match(r"https://linear\.app/([^/#?]+)/", url or "")
+    if workspace is None:
+        raise NotConfigured
+    return key(workspace[1])
+
+
+# The connected workspaces of the last listing: a change drops every cached key, so a
+# disconnected or replaced workspace's key (cached without expiry) is not used again.
+_listed: tuple[str, ...] = ()
+
+
+def _workspaces() -> list[str]:
+    """Every connected Linear workspace, by its URL key."""
+    global _listed
+    try:
+        listed = accounts.connections(_CLIENT)["connections"]
+        names = sorted(
+            {
+                connection["account"]
+                for connection in listed
+                if connection["provider"] == "linear"
+                and connection["status"] == "connected"
+            }
+        )
+    except accounts.AccountsError, KeyError, TypeError:
+        raise _PollFailure("Linear account unavailable") from None
+    if tuple(names) != _listed:
+        accounts.forget(_CLIENT, "linear")
+        _listed = tuple(names)
+    if not names:
+        raise NotConfigured
+    return names
 
 
 def issue_detail(
-    identifier: str, *, deadline: DetailDeadline | None = None
+    workspace: str, identifier: str, *, deadline: DetailDeadline | None = None
 ) -> dict | None:
     deadline = deadline or DetailDeadline()
-    key = api_key()
-    if not key:
-        raise NotConfigured
+    secret = key(workspace)
     try:
-        return detail_http.run_detail(_issue_detail(identifier, key, deadline))
+        return detail_http.run_detail(_issue_detail(identifier, secret, deadline))
+    except Unavailable:
+        accounts.forget(_CLIENT, "linear")
+        raise
     except (
         detail_http.DetailReadFailed,
         ValueError,
@@ -406,9 +479,35 @@ async def _issue_detail(
 
 
 def poll(cursor: str | None) -> tuple[list[Event], str]:
-    key = api_key()
-    if not key:
-        raise NotConfigured
+    """Poll every connected workspace from the same cursor; the next cursor is the
+    earliest end of their windows. A failing workspace does not stop the others:
+    it keeps the cursor where it was (the store drops the repeats), and only its
+    own key is forgotten when Linear rejects it. All failing fails the poll."""
+    events, stamps, failure, polled = [], [], None, 0
+    for workspace in _workspaces():
+        try:
+            found, stamp = _poll_workspace(cursor, key(workspace))
+        except NotConfigured:
+            continue  # disconnected since the listing
+        except Unavailable as exc:
+            accounts.forget(_CLIENT, "linear", workspace)
+            failure = exc
+        except RuntimeError as exc:
+            failure = exc
+        else:
+            events += found
+            stamps.append(stamp)
+            polled += 1
+            continue
+        _LOG.warning("Linear poll failed for one workspace")
+        if cursor is not None:
+            stamps.append(cursor)
+    if not polled:
+        raise failure or NotConfigured()
+    return events, min(stamps)
+
+
+def _poll_workspace(cursor: str | None, key: str) -> tuple[list[Event], str]:
     conn = HTTPSConnection("api.linear.app", timeout=10)
     remaining = _REQUEST_LIMIT
 

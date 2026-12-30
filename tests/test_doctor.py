@@ -198,15 +198,13 @@ def serve_env(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("mode", "github", "funnel", "bind", "host", "loaded", "message"),
+    ("mode", "funnel", "bind", "host", "loaded", "message"),
     [
-        (0o600, False, False, "127.0.0.1", "127.0.0.1", True, "Funnel off"),
-        (0o600, True, False, "127.0.0.1", "127.0.0.1", True, "github: not logged in"),
-        (0o644, False, False, "127.0.0.1", "127.0.0.1", True, "unsafe mode 0644"),
-        (0o600, False, True, "127.0.0.1", "127.0.0.1", True, "Funnel enabled"),
+        (0o600, False, "127.0.0.1", "127.0.0.1", True, "Funnel off"),
+        (0o644, False, "127.0.0.1", "127.0.0.1", True, "unsafe mode 0644"),
+        (0o600, True, "127.0.0.1", "127.0.0.1", True, "Funnel enabled"),
         (
             0o600,
-            False,
             False,
             "0.0.0.0",
             "127.0.0.1",
@@ -216,31 +214,28 @@ def serve_env(monkeypatch):
         (
             0o600,
             False,
-            False,
             "127.0.0.1",
             "0.0.0.0",
             True,
             "hello listener: unexpected launch arguments",
         ),
-        (0o600, False, False, "127.0.0.1", "127.0.0.1", False, "hello job: not loaded"),
+        (0o600, False, "127.0.0.1", "127.0.0.1", False, "hello job: not loaded"),
     ],
 )
 def test_doctor_reports_problems_without_values(
-    mode, github, funnel, bind, host, loaded, message, monkeypatch, tmp_path, capsys
+    mode, funnel, bind, host, loaded, message, monkeypatch, tmp_path, capsys
 ):
     monkeypatch.setattr(cli, "REPO", tmp_path)
     monkeypatch.setattr(cli.os, "getuid", lambda: 501)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("NM_HOME", str(tmp_path))
-    for key in ("PRESENT_KEY", "OTHER_KEY", "NM_TAILSCALE", "NM_GITHUB_REPOS"):
+    for key in ("PRESENT_KEY", "OTHER_KEY", "NM_TAILSCALE"):
         monkeypatch.setenv(key, "")
         monkeypatch.delenv(key)
     env = tmp_path / ".env"
     env.write_text(
         "PRESENT_KEY=dummy-value-never-printed\nNM_TAILSCALE=/example/Tailscale\n"
-        "OTHER_KEY=other-dummy-value\n"
-        + serve_env(monkeypatch)
-        + ("NM_GITHUB_REPOS=example/dummy-repo\n" if github else "")
+        "OTHER_KEY=other-dummy-value\n" + serve_env(monkeypatch)
     )
     env.chmod(mode)
     service = tmp_path / "services/hello"
@@ -275,25 +270,7 @@ def test_doctor_reports_problems_without_values(
     commands = []
 
     probes = []
-    gh_env = {
-        "PATH": "/example/bin",
-        "HOME": str(tmp_path),
-        "GH_CONFIG_DIR": str(tmp_path / "gh"),
-        "GH_TOKEN": "dummy-gh-token",
-    }
-    for key in (
-        "GH_HOST",
-        "GITHUB_TOKEN",
-        "GH_ENTERPRISE_TOKEN",
-        "GITHUB_ENTERPRISE_TOKEN",
-        "XDG_CONFIG_HOME",
-        "XDG_RUNTIME_DIR",
-        "DBUS_SESSION_BUS_ADDRESS",
-    ):
-        monkeypatch.delenv(key, raising=False)
-    for key, value in gh_env.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.setenv("GH_DEBUG", "api")  # must not reach gh
+    monkeypatch.setenv("GH_TOKEN", "dummy-gh-token")
 
     def auth_required(command, env, *, timeout):
         probes.append((command, env))
@@ -324,22 +301,11 @@ def test_doctor_reports_problems_without_values(
     output = capsys.readouterr()
     assert "PRESENT_KEY" not in os.environ
     assert message in output.out
-    assert f"github: {'not logged in' if github else 'not configured'}" in output.out
     assert "hello secret PRESENT_KEY: present" in output.out
     assert "hello secret OTHER_KEY: present" in output.out
     assert "dummy-" not in output.out + output.err
     assert "host.example.invalid" not in output.out
-    expected = (
-        ("gh", "api", "--method", "GET", "--include", "--", "user"),
-        dict(
-            gh_env,
-            GH_NO_UPDATE_NOTIFIER="1",
-            GH_PROMPT_DISABLED="1",
-            GH_NO_EXTENSION_UPDATE_NOTIFIER="1",
-            GH_TELEMETRY="0",
-        ),
-    )
-    assert probes == ([expected] if github else [])
+    assert probes == [], "doctor never runs gh or takes a token"
     assert commands == [
         ("caddy", "adapt", "--config", str(config), "--adapter", "caddyfile"),
         ("/example/Tailscale", "serve", "status", "--json"),
@@ -383,7 +349,6 @@ def test_doctor_uses_service_environment(
         )
 
     monkeypatch.setattr("nm_platform.doctor._read_json", lambda *_: {})
-    monkeypatch.setenv("NM_GITHUB_REPOS", "")
     cli.doctor(
         tmp_path,
         tmp_path,
@@ -418,7 +383,6 @@ def test_doctor_checks_artifacts_root(
     data.mkdir()
     for key in ("NM_ARTIFACTS_DIR", "NM_DATA_DIR"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("NM_GITHUB_REPOS", "")
     env = tmp_path / ".env"
     configured_root = root / "absent" if root_state == "different" else root
     env.write_text(
@@ -516,14 +480,12 @@ def test_doctor_checks_artifacts_root(
         ("pages origin", "Serve configuration: NM_PAGES_ORIGIN"),
         ("launch origin", "artifacts launch NM_PAGES_ORIGIN: missing or differs"),
         ("Caddy launch", "Caddy launch arguments: do not use checked Caddyfile"),
-        ("github rate limit", "github: rate limited (warning)"),
         ("exposed listener", "TCP listeners: not loopback: pid 4715 caddy *:8181"),
     ],
 )
 def test_doctor_checks_serve_and_launch_agreement(
     drift, diagnostic, monkeypatch, tmp_path, capsys
 ):
-    monkeypatch.setenv("NM_GITHUB_REPOS", "")
     env = tmp_path / ".env"
     env.write_text(serve_env(monkeypatch))
     env.chmod(0o600)
@@ -567,10 +529,6 @@ def test_doctor_checks_serve_and_launch_agreement(
         servers["pages"]["errors"] = {"routes": []}
     elif drift == "pages origin":
         monkeypatch.setenv("NM_PAGES_ORIGIN", f"https://{HOST}:8081")
-    elif drift == "github rate limit":
-        monkeypatch.setattr(
-            "nm_platform.doctor.GitHub.credential_status", lambda _: "rate limited"
-        )
     elif drift == "exposed listener":
         table = NETSTAT_HEADER + netstat_row("tcp4", "*.8181", "caddy:4715")
         monkeypatch.setattr("nm_platform.doctor._listen_table", lambda: table)
@@ -618,11 +576,11 @@ def test_doctor_checks_serve_and_launch_agreement(
         config,
         lambda: lambda name: (tmp_path / f"{name}.plist", "running"),
         failed,
-    ) == (0 if drift in {None, "github rate limit"} else 1)
+    ) == (0 if drift is None else 1)
     output = capsys.readouterr().out
     assert diagnostic in output
     # Exactly the subjects of the failing lines, without their details.
-    assert bool(failed) == (drift not in {None, "github rate limit"})
+    assert bool(failed) == (drift is not None)
     assert all(f"\n{name}: " in f"\n{output}" for name in failed)
     if drift is None:
         assert "(24.0h old)" in output
@@ -662,12 +620,28 @@ def test_agent_doctor_requires_main_features_and_two_controller_cap():
     assert dict(agent_status.checks(status, pin))["required capabilities"] is False
 
 
-def funnel_status():
-    """`serve status --json` after expose with the agent: Funnel with set-path."""
+WEBHOOK_TARGETS = {
+    "/webhooks/linq": "http://127.0.0.1:8082/webhooks/linq",
+    "/webhooks/github": "http://127.0.0.1:8083/webhooks/github",
+    "/webhooks/linear": "http://127.0.0.1:8083/webhooks/linear",
+    "/webhooks/slack": "http://127.0.0.1:8083/webhooks/slack",
+    "/webhooks/google": "http://127.0.0.1:8083/webhooks/google",
+}
+WEBHOOKS = "8443 (webhooks: linq, github, linear, slack, google)"
+
+
+def funnel_status(owners=("agent",)):
+    """`serve status --json` after expose with these webhook owners: one Funnel
+    origin on 8443 with one set-path handler per public webhook they own."""
+    ports = {"agent": "8082", "activity": "8083"}
     status = serve_status()
     status["TCP"]["8443"] = {"HTTPS": True}
     status["Web"][f"{HOST}:8443"] = {
-        "Handlers": {"/webhooks/linq": {"Proxy": "http://127.0.0.1:8082/webhooks/linq"}}
+        "Handlers": {
+            path: {"Proxy": target}
+            for path, target in WEBHOOK_TARGETS.items()
+            if any(f":{ports[owner]}/" in target for owner in owners)
+        }
     }
     status["AllowFunnel"] = {f"{HOST}:8443": True}
     return status
@@ -676,51 +650,59 @@ def funnel_status():
 @pytest.mark.parametrize(
     ("drift", "diagnostic"),
     [
-        (None, "Serve status: Funnel only on HTTPS 8443 (agent webhook)"),
+        (None, f"Serve status: Funnel only on HTTPS {WEBHOOKS}"),
         ("funnel on 443", "Serve status: Funnel missing or not only on HTTPS 8443"),
         ("funnel on 10000", "Serve status: Funnel missing or not only on HTTPS 8443"),
+        ("funnel on 8444", "Serve status: Funnel missing or not only on HTTPS 8443"),
         ("funnel extra key", "Serve status: Funnel missing or not only on HTTPS 8443"),
         ("funnel foreground", "Serve status: Funnel missing or not only on HTTPS 8443"),
         ("missing funnel", "Serve status: Funnel missing or not only on HTTPS 8443"),
-        ("missing mapping", "Serve HTTPS 8443 (agent webhook): missing or unexpected"),
-        ("extra path", "Serve HTTPS 8443 (agent webhook): missing or unexpected"),
-        ("root path", "Serve HTTPS 8443 (agent webhook): missing or unexpected"),
-        ("wrong target", "Serve HTTPS 8443 (agent webhook): missing or unexpected"),
-        ("wrong path", "Serve HTTPS 8443 (agent webhook): missing or unexpected"),
+        ("missing mapping", f"Serve HTTPS {WEBHOOKS}: missing or unexpected"),
+        ("missing handler", f"Serve HTTPS {WEBHOOKS}: missing or unexpected"),
+        ("extra path", f"Serve HTTPS {WEBHOOKS}: missing or unexpected"),
+        ("root path", f"Serve HTTPS {WEBHOOKS}: missing or unexpected"),
+        ("wrong target", f"Serve HTTPS {WEBHOOKS}: missing or unexpected"),
+        ("wrong owner", f"Serve HTTPS {WEBHOOKS}: missing or unexpected"),
+        ("wrong path", f"Serve HTTPS {WEBHOOKS}: missing or unexpected"),
         ("TCP forward", "Serve entries: unexpected: TCP 8443 forward"),
         ("exposed webhook", "TCP listeners: not loopback: pid 6 python3.14 *:8082"),
+        ("exposed activity", "TCP listeners: not loopback: pid 7 python3.14 *:8083"),
     ],
 )
 def test_doctor_allows_only_the_webhook_funnel(
     drift, diagnostic, monkeypatch, tmp_path, capsys
 ):
-    monkeypatch.setenv("NM_GITHUB_REPOS", "")
     monkeypatch.delenv("NM_AGENT_WEBHOOK_PORT", raising=False)
+    monkeypatch.delenv("NM_ACTIVITY_WEBHOOK_PORT", raising=False)
     monkeypatch.delenv("LINQ_WEBHOOK_SECRET", raising=False)
     env = tmp_path / ".env"
     env.write_text(serve_env(monkeypatch) + "LINQ_WEBHOOK_SECRET=dummy-secret\n")
     env.chmod(0o600)
     artifacts = artifacts_fixture(tmp_path)
-    service = tmp_path / "services/agent"
-    service.mkdir(parents=True)
-    (service / "service.toml").write_text(
-        'name = "agent"\nroute = "/agent"\nport = 8107\n'
-    )
-    agent = next(m for m in cli.discover(tmp_path) if m.name == "agent")
+    for name, port in (("agent", 8107), ("activity", 8103)):
+        service = tmp_path / "services" / name
+        service.mkdir(parents=True)
+        (service / "service.toml").write_text(
+            f'name = "{name}"\nroute = "/{name}"\nport = {port}\n'
+        )
+    found = {m.name: m for m in cli.discover(tmp_path)}
+    agent, activity = found["agent"], found["activity"]
     config = tmp_path / "Caddyfile"
     args = ["caddy", "run", "--config", str(config), "--adapter", "caddyfile"]
     (tmp_path / "caddy.plist").write_bytes(plistlib.dumps({"ProgramArguments": args}))
-    for manifest in (artifacts, agent):
+    for manifest in (artifacts, agent, activity):
         (tmp_path / f"{manifest.name}.plist").write_bytes(
             plistlib.dumps({"ProgramArguments": service_args(tmp_path, manifest)})
         )
-    status = funnel_status()
+    status = funnel_status(("agent", "activity"))
     funnel, web = status["AllowFunnel"], status["Web"]
     handlers = web[f"{HOST}:8443"]["Handlers"]
     if drift == "funnel on 443":
         funnel[f"{HOST}:443"] = True
     elif drift == "funnel on 10000":
         funnel[f"{HOST}:10000"] = True
+    elif drift == "funnel on 8444":
+        funnel[f"{HOST}:8444"] = True
     elif drift == "funnel extra key":
         funnel[f"{HOST}:443"] = False
     elif drift == "funnel foreground":
@@ -729,12 +711,16 @@ def test_doctor_allows_only_the_webhook_funnel(
         del status["AllowFunnel"]
     elif drift == "missing mapping":
         del status["TCP"]["8443"], web[f"{HOST}:8443"]
+    elif drift == "missing handler":
+        del handlers["/webhooks/slack"]
     elif drift == "extra path":
-        handlers["/other"] = {"Proxy": "http://127.0.0.1:8082/other"}
+        handlers["/webhooks/other"] = {"Proxy": "http://127.0.0.1:8083/webhooks/other"}
     elif drift == "root path":
         handlers["/"] = {"Proxy": "http://127.0.0.1:8080"}
     elif drift == "wrong target":
         handlers["/webhooks/linq"]["Proxy"] = "http://127.0.0.1:8080/webhooks/linq"
+    elif drift == "wrong owner":
+        handlers["/webhooks/github"]["Proxy"] = "http://127.0.0.1:8082/webhooks/github"
     elif drift == "wrong path":
         handlers["/webhooks/linq"]["Proxy"] = "http://127.0.0.1:8082"
     elif drift == "TCP forward":
@@ -748,6 +734,11 @@ def test_doctor_allows_only_the_webhook_funnel(
                 "tcp4",
                 "*.8082" if drift == "exposed webhook" else "127.0.0.1.8082",
                 "python3.14:6",
+            ),
+            netstat_row(
+                "tcp4",
+                "*.8083" if drift == "exposed activity" else "127.0.0.1.8083",
+                "python3.14:7",
             ),
         )
     )
@@ -763,7 +754,7 @@ def test_doctor_allows_only_the_webhook_funnel(
     result = cli.doctor(
         tmp_path,
         tmp_path,
-        {"artifacts": artifacts, "agent": agent},
+        {"artifacts": artifacts, "agent": agent, "activity": activity},
         config,
         lambda: lambda name: (tmp_path / f"{name}.plist", "running"),
     )
@@ -872,7 +863,6 @@ def test_doctor_reports_documents_vault_states_without_secrets(
         generate_master_key,
     )
 
-    monkeypatch.setenv("NM_GITHUB_REPOS", "")
     data_dir = tmp_path / "private-docs-data"
     data_dir.mkdir()
     monkeypatch.setenv("NM_DATA_DIR", str(data_dir))
@@ -995,7 +985,6 @@ def test_doctor_json_documents_exposes_check_names_only(monkeypatch, tmp_path, c
     monkeypatch.setattr(cli.os, "getuid", lambda: 501)
     monkeypatch.setenv("NM_HOME", str(repo))
     monkeypatch.setenv("NM_DATA_DIR", str(repo / "data"))
-    monkeypatch.setenv("NM_GITHUB_REPOS", "")
     env = repo / ".env"
     env.write_text(serve_env(monkeypatch))
     env.chmod(0o600)
@@ -1279,7 +1268,6 @@ def _setup_documents_doctor_repo(
     monkeypatch.setenv("NM_HOME", str(repo))
     monkeypatch.setenv("NM_DATA_DIR", str(data_dir))
     monkeypatch.setenv("NM_BACKUP_DIR", str(backup_dir))
-    monkeypatch.setenv("NM_GITHUB_REPOS", "")
 
     env = repo / ".env"
     env.write_text(serve_env(monkeypatch))
@@ -1545,7 +1533,6 @@ def _setup_media_doctor_repo(
     monkeypatch.setattr(Path, "home", lambda: repo)
     monkeypatch.setattr(cli.os, "getuid", lambda: 501)
     monkeypatch.setenv("NM_HOME", str(repo))
-    monkeypatch.setenv("NM_GITHUB_REPOS", "")
     for key in (
         "NM_MEDIA_ROOT",
         "NM_MEDIA_VOLUME_UUID",

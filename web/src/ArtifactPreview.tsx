@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { artifactQuery, listingQuery, refreshListings } from './pages/artifactsQuery'
 import { failure } from './pages/artifactCommands'
-import { Fragment, type ReactNode, type Ref, useEffect, useLayoutEffect, useState } from 'react'
+import { Fragment, type ReactNode, type Ref, useEffect, useEffectEvent, useLayoutEffect, useState } from 'react'
 import { Link } from 'react-router'
 import { Code, languageOf } from './Code'
 import type { Table } from './csv'
@@ -11,47 +11,50 @@ import { type Artifact, folderUrl, isTsv, kindLabel, selectIn } from './pages/ar
 import { size } from './size'
 import { textWorker, useTextWorker } from './textWorker'
 import { Time } from './Time'
-import { buttonStyle, Button, Glyph, metaStyle, Note, readingStyle } from './ui'
+import { buttonStyle, Button, Facts, Note } from './ui'
 
-// One file of the artifacts service, shown read-only: its facts and its preview. The artifacts pages
-// add their actions around these; the activity panel shows an uploaded file with ArtifactSummary.
+// One file of the artifacts service, shown read-only: its name, its preview, and its facts folded in one details
+// entry. The artifacts pages add their actions around these; the activity panel shows an uploaded file with ArtifactSummary.
 
 const textCap = 1_000_000
 
 // A file's panel header: the same on the artifacts list and in the activity panel.
 export function ArtifactHead({ artifact }: { artifact: Artifact }) {
-  return (
-    <>
-      <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-2xs font-medium text-muted"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
-      <h2 className="wrap-anywhere">{artifact.name}</h2>
-    </>
-  )
-}
-
-export function ArtifactMeta({ artifact }: { artifact: Artifact }) {
-  return (
-    <p className={`${metaStyle} m-0 font-mono text-2xs [.event-detail_&]:mt-[.35rem]`}>
-      <span>{artifact.mime}</span>
-      <span>{size(artifact.size)}</span>
-      <Time iso={artifact.created_at} />
-      <span>sha256 <code title={artifact.sha256}>{artifact.sha256.slice(0, 12)}</code></span>
-    </p>
-  )
+  return <h2 className="wrap-anywhere">{artifact.name}</h2>
 }
 
 // The folders above a file, with links: from the file itself after a search everywhere, else from its folder's listing.
-export function Where({ artifact }: { artifact: Artifact }) {
+function Where({ artifact }: { artifact: Artifact }) {
   const { folder_id: folder, folder_path: given } = artifact
   const query = useQuery({ ...listingQuery(useQueryClient(), folder ?? '', '', false, 0, 1), enabled: !!folder && !given })
   const path = given ?? (folder ? query.data?.path : [])
-  return (
-    <p className={`${metaStyle} flex [&>span]:min-w-0 [&>span]:wrap-anywhere pointer-coarse:min-h-target-coarse pointer-coarse:items-center pointer-coarse:[&>span]:leading-(--spacing-target-coarse) pointer-coarse:[&_a]:py-[15px] mb-0 mx-0 mt-[2px] pointer-coarse:mt-0 text-(length:--text-2xs) [.event-detail_&]:mt-[.35rem]`}>
-      <span title={path && ['artifacts', ...path.map(({ name }) => name)].join(' / ')}>in <Link to="/artifacts">artifacts</Link>{path?.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}><bdi>{name}</bdi></Link></Fragment>)}</span>
-    </p>
-  )
+  return <span className="wrap-anywhere" title={path && ['artifacts', ...path.map(({ name }) => name)].join(' / ')}>
+    <Link to="/artifacts">artifacts</Link>{path?.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}><bdi>{name}</bdi></Link></Fragment>)}
+  </span>
 }
 
-// An uploaded file in another page's panel: facts, download, a link to it in artifacts, and the preview.
+// A file's actions, its facts folded in one quiet details entry, and its preview. The preview reports the text encoding
+// it read, so the details name it. `more`: extra secondary content for the details (a curl recipe).
+export function ArtifactBody({ artifact, alone, actions, more }: { artifact: Artifact; alone?: boolean; actions: ReactNode; more?: ReactNode }) {
+  const [encoding, setEncoding] = useState<{ id: string; name: string }>()
+  return <>
+    {actions}
+    <details className="artifact-details mt-3 text-(length:--text-2xs) text-muted [&:not([open])>:not(summary)]:hidden [&>summary]:w-fit [&>summary]:cursor-pointer pointer-coarse:[&>summary]:py-[calc((var(--spacing-target-coarse)-1lh)/2)]">
+      <summary>details</summary>
+      <Facts className="my-2 grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] [&_dd]:text-xs" rows={[
+        ['kind', kindLabel(artifact)], ['type', artifact.mime], ['size', size(artifact.size)], ['added', <Time iso={artifact.created_at} />],
+        ['folder', <Where artifact={artifact} />], ['encoding', encoding?.id === artifact.id ? encoding.name : null],
+        ['sha256', <code className="select-all">{artifact.sha256}</code>],
+      ]} />
+      {more}
+    </details>
+    <div className="preview mt-[20px]">
+      <Preview artifact={artifact} alone={alone} onEncoding={name => setEncoding({ id: artifact.id, name })} />
+    </div>
+  </>
+}
+
+// An uploaded file in another page's panel: its name, download, a link to it in artifacts, its details and preview.
 // Moving and deleting stay on the artifacts page.
 // `head` names the file until it loads, and when it cannot.
 export function ArtifactSummary({ id, head }: { id: string; head: ReactNode }) {
@@ -63,24 +66,20 @@ export function ArtifactSummary({ id, head }: { id: string; head: ReactNode }) {
   return (
     <>
       <ArtifactHead artifact={artifact} />
-      <Where artifact={artifact} />
-      <ArtifactMeta artifact={artifact} />
-      <div className="mt-4 flex flex-wrap items-center gap-1.5">
+      <ArtifactBody artifact={artifact} alone actions={<div className="mt-4 flex flex-wrap items-center gap-1.5">
         <a data-primitive="" data-ui="button" className={`${buttonStyle} button primary min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} href={artifact.download_url} download={artifact.name}>download</a>
         <Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={selectIn(artifact.folder_id, artifact.id)}>open in artifacts</Link>
-      </div>
-      <div className="preview mt-[20px]">
-        <Preview artifact={artifact} alone />
-      </div>
+      </div>} />
     </>
   )
 }
 
 // `alone`: the image viewer shows only this file, not its folder (opened from outside the folder's list).
-export function Preview({ artifact, alone }: { artifact: Artifact; alone?: boolean }) {
+// `onEncoding`: a text-like preview names the encoding it read the file in.
+function Preview({ artifact, alone, onEncoding }: { artifact: Artifact; alone?: boolean; onEncoding: (name: string) => void }) {
   const { kind, raw_url: src } = artifact
   const [failed, setFailed] = useState(false)
-  if (kind === 'html') return <HtmlPreview key={artifact.id} artifact={artifact} />
+  if (kind === 'html') return <HtmlPreview key={artifact.id} artifact={artifact} onEncoding={onEncoding} />
   if (artifact.size === 0) return <Note><p>empty file.</p></Note>
   // Only Safari decodes HEIC: elsewhere this is expected, not an error.
   if (failed && kind === 'image' && (/\.hei[cf]$/i.test(artifact.name) || /^image\/hei[cf]$/i.test(artifact.mime))) {
@@ -94,13 +93,13 @@ export function Preview({ artifact, alone }: { artifact: Artifact; alone?: boole
     case 'audio': return <audio className="w-full" src={src} controls preload="metadata" onError={onError} />
     case 'video': return <VideoPreview artifact={artifact} onError={onError} />
     case 'pdf': return <Pdf artifact={artifact} />
-    case 'text': case 'markdown': case 'json': case 'csv': return <TextPreview artifact={artifact} />
+    case 'text': case 'markdown': case 'json': case 'csv': return <TextPreview artifact={artifact} onEncoding={onEncoding} />
     default: return <Note><p>no preview for this type. download it to open.</p></Note>
   }
 }
 
-function HtmlPreview({ artifact }: { artifact: Extract<Artifact, { kind: 'html' }> }) {
-  return <InteractivePagePreview name={artifact.name} src={artifact.preview_url} source={<TextPreview artifact={artifact} />} />
+function HtmlPreview({ artifact, onEncoding }: { artifact: Extract<Artifact, { kind: 'html' }>; onEncoding: (name: string) => void }) {
+  return <InteractivePagePreview name={artifact.name} src={artifact.preview_url} source={<TextPreview artifact={artifact} onEncoding={onEncoding} />} />
 }
 
 function InteractivePagePreview({ name, src, source }: { name: string; src: string; source: ReactNode }) {
@@ -157,12 +156,15 @@ export function FrameLoading({ slow }: { slow: boolean }) {
   </>
 }
 
+// The raw response is CSP-sandboxed; Firefox refuses to show a sandboxed pdf in a frame, and a blank frame cannot be
+// detected: the new-tab action is always there, above the frame.
 function Pdf({ artifact }: { artifact: Artifact }) {
   return (
     <>
+      <div className="mb-[8px] flex justify-end">
+        <a data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} href={artifact.raw_url} target="_blank" rel="noopener">open in new tab</a>
+      </div>
       <iframe className="block w-full h-[70vh] max-w-full border-0 rounded-control outline outline-line-soft -outline-offset-1" src={artifact.raw_url} title={`${artifact.name} preview`} />
-      {/* The raw response is CSP-sandboxed; Firefox refuses to show a sandboxed pdf in a frame. */}
-      <p className={`${readingStyle} text-muted`}>preview blank or blocked? <a href={artifact.raw_url} target="_blank" rel="noopener">open the pdf in a new tab</a>.</p>
     </>
   )
 }
@@ -183,9 +185,12 @@ function decode(bytes: Uint8Array, truncated: boolean) {
 const jsonTreeFrom = 20_000
 
 // Text-like kinds read at most the first megabyte, with a range request.
-function TextPreview({ artifact }: { artifact: Artifact }) {
+function TextPreview({ artifact, onEncoding }: { artifact: Artifact; onEncoding: (name: string) => void }) {
   const client = useQueryClient()
   const [loaded, setLoaded] = useState<Loaded | null>(null)
+  const latin1 = loaded && !('error' in loaded) ? loaded.latin1 : undefined
+  const named = useEffectEvent(onEncoding)
+  useEffect(() => { if (latin1 !== undefined) named(latin1 ? 'Windows-1252 (not UTF-8)' : 'UTF-8') }, [latin1])
   useEffect(() => {
     const controller = new AbortController()
     void (async () => {
@@ -213,10 +218,7 @@ function TextPreview({ artifact }: { artifact: Artifact }) {
 
   if (!loaded) return <p className="text-muted" role="status">loading preview…</p>
   if ('error' in loaded) return <Note tone="danger" role="alert"><p>{loaded.error}</p></Note>
-  const notes = <>
-    {loaded.latin1 && <Note><p>this file is not UTF-8; it is shown as Windows-1252 (Latin-1).</p></Note>}
-    {loaded.truncated && <Note tone="warn"><p>showing the first {size(textCap)} of {size(artifact.size)}. download the file to see all of it.</p></Note>}
-  </>
+  const notes = loaded.truncated && <Note tone="warn"><p>showing the first {size(textCap)} of {size(artifact.size)}. download the file to see all of it.</p></Note>
 
   if (artifact.kind === 'csv' || isTsv(artifact)) return <TablePreview name={artifact.name} text={loaded.text} delimiter={isTsv(artifact) ? '\t' : ','} notes={notes} />
   if (artifact.kind === 'markdown') return <MarkdownPreview name={artifact.name} text={loaded.text} notes={notes} />

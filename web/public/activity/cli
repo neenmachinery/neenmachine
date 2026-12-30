@@ -441,7 +441,13 @@ def follow(client, args, wanted, deadline):
             printed += 1
             after = str(event["id"])
         if events and args.state:
-            write_atomic(state_path(args.state), {"cursor": after})
+            path = state_path(args.state)
+            try:
+                write_atomic(path, {"cursor": after})
+            except OSError:
+                raise Exit(
+                    EXIT_USAGE, f"nm-watch: cannot write state file: {path}"
+                ) from None
         if wanted is not None and printed >= wanted:
             return
         if not events:
@@ -474,10 +480,15 @@ def run(args):
     body = client.get("/sources", [], ONE_SHOT_SECONDS)
     states = {row.get("name"): row for row in body.get("sources") or []}
     extra_keys = body.get("extra_keys") or {}
-    for source, kinds in (body.get("kinds") or {}).items():
+    # Pollers own their sources; ingest sources are written through POST /api/events.
+    polled = [(s, k, False) for s, k in (body.get("kinds") or {}).items()]
+    ingested = [(s, k, True) for s, k in (body.get("ingest_kinds") or {}).items()]
+    for source, kinds, ingest in polled + ingested:
         if args.source is not None and source != args.source:
             continue
         row = {"source": source, "kinds": kinds}
+        if ingest:
+            row["ingest"] = True
         if "status" in states.get(source, {}):
             row["status"] = states[source]["status"]
         if source in extra_keys:

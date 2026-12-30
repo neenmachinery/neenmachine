@@ -1,0 +1,14 @@
+name = "mcp"
+route = "/mcp"
+port = 8110
+secrets = ["NM_ADMIN_LOGIN", "MCP_GITHUB_TOKEN"]
+
+[[schedule]]
+name = "catalog"
+cron = "0 */6 * * *"
+target = "nm_svc_mcp.jobs:refresh_catalog"
+
+[[schedule]]
+name = "prune-audit"
+cron = "20 3 * * *"
+target = "nm_svc_mcp.jobs:prune_audit"

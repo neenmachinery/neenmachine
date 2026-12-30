@@ -113,6 +113,7 @@ type NavPage = { path: string; name: string; observe?: ReturnType<typeof intentP
 
 const navPaths: Record<string, string> = {
   '/': 'm3 10 9-7 9 7v10H3zM9 20v-6h6v6',
+  '/accounts': 'M15 3a6 6 0 1 1-5.2 9L3 18.8V21h3v-2h2v-2h2.2l1.8-1.8A6 6 0 0 1 15 3zm1.5 4.5h.01',
   '/activity': 'M3 12h4l3-7 4 14 3-7h4',
   '/agent': 'M6 6h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM12 3v3m-4 6h1m6 0h1m-7 4h6',
   '/artifacts': 'm12 3 9 5v8l-9 5-9-5V8zm0 9v9m9-13-9 4-9-4',
@@ -153,7 +154,7 @@ function NavItem({ path, name, observe, active, onClick }: NavPage & { active: b
   </Link>
 }
 
-export function AppShell({ pages, revision, children }: { pages: NavPage[]; revision?: string; children: ReactNode }) {
+export function AppShell({ pages, children }: { pages: NavPage[]; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   const [palette, setPalette] = useState(false)
   const [sidebarMin] = useState(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-min')))
@@ -347,7 +348,6 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         <div className="relative mt-auto flex flex-wrap items-center gap-[8px] [@media(max-width:700px)]:hidden">
           <Shortcuts />
           {desktop && agentTrigger}
-          {revision && <small className="revision w-full px-3 wrap-anywhere font-mono text-2xs text-muted tabular-nums [&>code]:text-[length:1em]" title="deployed git revision">deployed <code>{revision}</code></small>}
         </div>
         <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={sidebarMin} max={() => 360} column={() => sidebar.current} />
         </TooltipGroup>

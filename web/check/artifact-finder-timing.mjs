@@ -585,8 +585,6 @@ try {
             await page.locator('.list-column a[data-id="report-alpha"]').waitFor()
             assert.equal(await page.locator('.list-column a[data-id="folder-alpha-report-dir"]').count(), 1, `${engine.name()} local search missing matching folder alpha-report-dir`)
             assert.equal(await page.locator('.list-column a[data-id="folder-empty-folder"]').count(), 0, `${engine.name()} local search included nonmatching folder`)
-            const localOverview = await page.locator('.artifact-overview').innerText()
-            assert.match(localOverview, /1 folder match · 1 file match/, `${engine.name()} local overview count mismatch: ${localOverview}`)
 
             // Everywhere search for "report": finds folders at every depth with path copy.
             await page.goto(`${base}/artifacts?folder=alpha&q=report&everywhere=1`)
@@ -596,8 +594,6 @@ try {
             const rootFolderRow = page.locator('.list-column li.row', { has: page.locator('a[data-id="folder-reports"]') })
             await rootFolderRow.waitFor()
             assert.match(await rootFolderRow.innerText(), /artifacts/, `${engine.name()} everywhere root folder row missing artifacts path copy`)
-            const globalOverview = await page.locator('.artifact-overview').innerText()
-            assert.match(globalOverview, /3 folder matches · 4 file matches/, `${engine.name()} everywhere overview count mismatch: ${globalOverview}`)
 
             if (shotsDir && engine.name() === 'chromium') {
               await page.screenshot({ path: join(shotsDir, 'desktop-folder-search-light.png') })

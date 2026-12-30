@@ -270,8 +270,11 @@ def _artifact_gone(conn: http.client.HTTPConnection, route: str, artifact_id: st
     return None
 
 
-def _prune_artifacts() -> None:
-    """Drop upload events whose file is gone; an artifacts outage keeps them all."""
+def prune_artifacts() -> None:
+    """Drop upload events whose file is gone; an artifacts outage keeps them all.
+
+    The runner calls it on the slow neenmachine schedule (it makes many requests),
+    under the artifacts feed's lock."""
     prefix, deleted = "artifact_uploaded:", []
     try:
         manifest = load_manifest(_ARTIFACTS_MANIFEST)
@@ -336,8 +339,12 @@ def _task_page(body: dict, route: str, after: int) -> tuple[list[Event], int]:
             row["occurred_at"],
             author["name"],
         )
+        before, after_status = row.get("before_status"), row.get("after_status")
         if (
-            not isinstance(title, str)
+            any(
+                v is not None and not isinstance(v, str) for v in (before, after_status)
+            )
+            or not isinstance(title, str)
             or not title.strip()
             or not isinstance(actor, str)
             or not actor
@@ -359,7 +366,12 @@ def _task_page(body: dict, route: str, after: int) -> tuple[list[Event], int]:
                 actor,
                 at,
                 f"task_event:{seq}",
-                {},
+                {
+                    "ticket": ticket,
+                    "project": project,
+                    "from_status": before,
+                    "to_status": after_status,
+                },
             )
         )
         last = seq
@@ -889,9 +901,6 @@ def poll(cursor: str | None) -> tuple[list[Event], str | None]:
     next_cursor |= {
         key: value for key, value in check_state.items() if value is not None
     }
-    # Uploads are read by the fast feed loop; pruning makes many requests, so it
-    # stays on this schedule.
-    _prune_artifacts()
     return events, json.dumps(next_cursor, separators=(",", ":"))
 
 

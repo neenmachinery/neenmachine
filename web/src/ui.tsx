@@ -107,7 +107,7 @@ export function PageHeader({ title, description, action }: { title: string; desc
   return <header className="flex min-w-0 shrink-0 items-start justify-between gap-x-5 font-mono max-[700px]:gap-x-3">
     <div className={classes('min-w-0', action ? 'pt-[5px] max-[700px]:pt-2.5 pointer-coarse:min-[701px]:pt-[7px]' : undefined)}>
       <h1 tabIndex={-1} className="m-0 font-mono text-title font-normal tracking-[-.01em] wrap-anywhere max-[700px]:text-2xl">{title}</h1>
-      {description != null && <p className="m-0 text-sm/[17px] text-muted wrap-anywhere">{description}</p>}
+      {description && <p className="m-0 text-sm/[17px] text-muted wrap-anywhere">{description}</p>}
     </div>
     {action && <div className="shrink-0">{action}</div>}
   </header>

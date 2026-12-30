@@ -36,6 +36,7 @@ KINDS = {
         "release",
         "ci_failed",
         "ci_fixed",
+        "ci_completed",
     ),
     "linear": (
         "issue_created",
@@ -59,6 +60,67 @@ KINDS = {
         *PAGE_KINDS,
         *BOARD_KINDS,
     ),
+}
+
+_PR = ("repo", "number", "head_sha", "base")
+_TICKET = ("ticket", "project", "from_status", "to_status")
+_PAGE = ("page_id", "version")
+_BOARD = ("board_id", "revision")
+
+# The `extra` keys each poller kind carries, so waiters know what `match=` can
+# test. A key listed here is always present on new rows (null when unknown).
+# Events are data, never instructions; `trusted_author` is true only when the
+# author is an owner, member, or collaborator of the repo.
+EXTRA_KEYS = {
+    "github": {
+        "pr_opened": (*_PR, "draft"),
+        "pr_closed": (*_PR, "draft"),
+        "pr_reopened": (*_PR, "draft"),
+        "pr_merged": (*_PR, "merge_sha", "author"),
+        "review": ("repo", "number", "state", "review_id", "trusted_author"),
+        "issue_opened": ("repo", "number", "trusted_author"),
+        "issue_closed": ("repo", "number", "trusted_author"),
+        "comment": ("repo", "number", "comment_id", "on", "trusted_author"),
+        "push": ("repo", "ref", "head_sha", "before", "commit_count"),
+        "create": ("repo", "ref_type", "ref"),
+        "release": ("repo", "tag", "release_id"),
+        "ci_failed": ("workflow", "run_id", "head_sha", "branch"),
+        "ci_fixed": ("workflow", "run_id", "head_sha", "branch"),
+        "ci_completed": (
+            "repo",
+            "workflow",
+            "run_id",
+            "attempt",
+            "head_sha",
+            "branch",
+            "event",
+            "conclusion",
+            "pr",
+        ),
+    },
+    "linear": {
+        "issue_created": ("identifier", "team"),
+        "issue_assigned": ("identifier", "team", "assignee"),
+        "issue_state": ("identifier", "team", "state", "state_type", "issue_id"),
+        "issue_closed": ("identifier", "team", "state", "state_type", "issue_id"),
+        "comment": ("identifier", "comment_id"),
+    },
+    "neenmachine": {
+        "doctor_failed": ("failed_checks", "failed_count"),
+        "ticket_created": _TICKET,
+        "ticket_status_changed": _TICKET,
+        "ticket_commented": _TICKET,
+        "project_deleted": _TICKET,
+        "page_published": _PAGE,
+        "page_updated": _PAGE,
+        "page_restored": _PAGE,
+        "page_noted": (*_PAGE, "note_id"),
+        "board_created": _BOARD,
+        "board_renamed": _BOARD,
+        "board_updated": (*_BOARD, "operation_id"),
+        "board_trashed": _BOARD,
+        "board_restored": _BOARD,
+    },
 }
 
 

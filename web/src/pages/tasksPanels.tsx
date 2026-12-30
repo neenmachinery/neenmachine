@@ -233,7 +233,7 @@ export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { proje
           <span>{plural(project.arc_count, 'arc')}</span>
           <Link to={`/tasks?view=docs&project=${encodeURIComponent(project.key)}`}>{plural(project.doc_count, 'doc')}</Link>
         </p>
-        {project.description ? <Markdown text={project.description} /> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">no description.</p>}
+        {project.description && <Markdown text={project.description} />}
         <ProjectOverview project={project} reload={arcsRead} focus={focusAfterLoad} onArcCount={syncArcCount} />
         <Audit value={project} />
         <Actions>
@@ -388,7 +388,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
     </> : <>
       <h2>{arc.title}</h2>
       <p className={`${metaStyle} m-0 text-[.9em]`}><span>{statusName(arc.status)}</span><span>{arc.progress.done} of {arc.progress.total} done</span></p>
-      {arc.description ? <Markdown text={arc.description} /> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">no description.</p>}
+      {arc.description && <Markdown text={arc.description} />}
       <Audit value={arc} />
       <div className="tasks-section-heading mt-[1.75rem] flex items-center justify-between gap-[12px] border-b border-line-soft [&>h3]:my-0!"><h3>tickets</h3><Link data-primitive="" className={`${buttonStyle} button primary h-control`} to={ticketUrl(NEW)}>new ticket</Link></div>
       {!tickets ? <p className="text-muted mt-[1.25rem] mb-0 mx-0" role="status">loading tickets…</p>

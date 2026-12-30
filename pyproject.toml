@@ -5,11 +5,13 @@ requires-python = ">=3.14"
 dependencies = [
     "neenmachine-core",
     "neenmachine-platform",
+    "neenmachine-service-accounts",
     "neenmachine-service-activity",
     "neenmachine-service-agent",
     "neenmachine-service-artifacts",
     "neenmachine-service-board",
     "neenmachine-service-documents",
+    "neenmachine-service-mcp",
     "neenmachine-service-media",
     "neenmachine-service-relay",
     "neenmachine-service-tasks",
@@ -41,16 +43,21 @@ neenmachine-service-tasks = { workspace = true }
 neenmachine-service-documents = { workspace = true }
 neenmachine-service-timeline = { workspace = true }
 neenmachine-service-media = { workspace = true }
+neenmachine-service-accounts = { workspace = true }
+neenmachine-service-mcp = { workspace = true }
 
 [tool.uv.workspace]
 members = ["core", "platform", "services/*"]
 
 [tool.ruff]
 target-version = "py314"
-# The served stdlib CLIs have no .py suffix and run on the client's Python 3.11+.
+# The served stdlib CLIs have no .py suffix and run on the client's Python.
 extend-include = ["web/public/*/cli"]
 
 [tool.ruff.per-file-target-version]
-"web/public/*/cli" = "py311"
+# Every CLI but mcp (ruff does not let a later, narrower glob override a wider one).
+"web/public/[!m]*/cli" = "py311"
+# nm-mcp runs on the stock macOS /usr/bin/python3 (3.9), like the node kit.
+"web/public/mcp/cli" = "py39"
 # The node kit runs on the stock macOS /usr/bin/python3 (3.9).
 "services/agent/node/*.py" = "py39"

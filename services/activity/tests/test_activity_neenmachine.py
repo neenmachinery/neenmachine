@@ -156,7 +156,7 @@ def test_upload_events_of_deleted_artifacts_are_pruned(
             pass
 
     monkeypatch.setattr(neenmachine.http.client, "HTTPConnection", Connection)
-    neenmachine._prune_artifacts()
+    neenmachine.prune_artifacts()
     remaining = store.external_ids("neenmachine", "artifact_uploaded", 10)
     assert remaining == [
         f"artifact_uploaded:{ids[name]}" for name in "ba" if name in kept
@@ -370,7 +370,12 @@ def test_task_events_migrate_cursor_map_and_deduplicate_on_retry(task_feed):
             "Ada",
             _TASK_AT,
             f"task_event:{row['id']}",
-            {},
+            {
+                "ticket": row["ticket_key"],
+                "project": row["project_key"],
+                "from_status": None,
+                "to_status": None,
+            },
         )
         for row in rows
     ]

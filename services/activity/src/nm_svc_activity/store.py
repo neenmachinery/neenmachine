@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 from nm_core.db import connect, transaction
 
-from .model import KINDS, Event, utc_timestamp
+from .model import EXTRA_KEYS, INGEST_KINDS, KINDS, Event, utc_timestamp
 
 # Ids are an insertion sequence a watcher cursors through: AUTOINCREMENT never
 # reuses the id of a deleted newest row. `received_at` is the ingest time (NULL for
@@ -77,9 +77,16 @@ def initialize() -> None:
                     repo TEXT NOT NULL,
                     number INTEGER NOT NULL,
                     title TEXT NOT NULL,
+                    merge_sha TEXT,
+                    author TEXT,
                     PRIMARY KEY (repo, number)
                 );
             """)
+            # Additive: older code writes title only and leaves these null.
+            columns = {row[1] for row in db.execute("PRAGMA table_info(pr_titles)")}
+            for column in ("merge_sha", "author"):
+                if column not in columns:
+                    db.execute(f"ALTER TABLE pr_titles ADD COLUMN {column} TEXT")
             db.executemany(
                 "INSERT INTO source_state (name, status) VALUES (?, ?) ON CONFLICT(name) DO NOTHING",
                 [
@@ -413,4 +420,22 @@ def list_sources() -> dict:
             f" WHERE name IN ({','.join('?' * len(KINDS))}) ORDER BY name",
             tuple(KINDS),
         ).fetchall()
-    return {"sources": [dict(row) for row in rows], "kinds": KINDS}
+        # ...but a failing feed is a neenmachine failure the operator must see.
+        failed_feed = db.execute(
+            "SELECT error FROM source_state WHERE name LIKE 'neenmachine:%'"
+            " AND status = 'failed' ORDER BY name LIMIT 1"
+        ).fetchone()
+    sources = [dict(row) for row in rows]
+    for source in sources:
+        if (
+            source["name"] == "neenmachine"
+            and failed_feed
+            and source["status"] != "failed"
+        ):
+            source.update(status="failed", error=failed_feed["error"])
+    return {
+        "sources": sources,
+        "kinds": KINDS,
+        "ingest_kinds": INGEST_KINDS,
+        "extra_keys": EXTRA_KEYS,
+    }

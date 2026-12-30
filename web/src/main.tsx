@@ -1,11 +1,10 @@
 import './app.css'
-import { focusManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createBrowserRouter, type DataStrategyFunction, isRouteErrorResponse, type LoaderFunction, type LoaderFunctionArgs, Link, matchPath, Outlet, useLocation, useRouteError } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
 import { AppShell, Caps } from './AppShell'
-import { dashboardQuery } from './pages/dashboardQuery'
 import { lazyRoute } from './intentPrefetch'
 import { createPopCacheController } from './popCache'
 import { attachRouter, useNavigationIntent } from './urlParams'
@@ -21,6 +20,7 @@ type Page = { path: string; name: string; lazy: () => Promise<object>; data?: ()
 // Each page module exports `Component` and an optional `loader` that does not read. `bin/nm new` appends here.
 const home: Page = { path: '/', name: 'home', shape: 'home', lazy: () => import('./pages/dashboard') }
 const pages: Page[] = [
+  { path: '/accounts', name: 'accounts', lazy: () => import('./pages/accounts') },
   { path: '/activity', name: 'activity', lazy: () => import('./pages/activity') },
   { path: '/agent', name: 'agent', shape: 'chat', lazy: () => import('./pages/AgentMain'), data: () => import('./pages/agentLoader').then((module) => module.loadAgent) },
   { path: '/artifacts', name: 'artifacts', shape: 'finder', lazy: () => import('./pages/artifacts') },
@@ -124,7 +124,6 @@ function Layout() {
   const intent = useNavigationIntent()
   // Keep the pending target until RouterProvider's transition commits the matching Outlet.
   const next = intent.pending || intent.destination.pathname !== pathname ? intent.destination : undefined
-  const home = pathname === '/'
   const target = next && next.pathname !== pathname ? routes.find(({ path }) => matchPath(path, next.pathname)) : undefined
   // A fast or cached hop keeps the current page until the next one is ready; a slow one shows its skeleton after a beat.
   // The beat starts once per pending stretch: a newer navigation keeps the shown skeleton until the router is idle.
@@ -143,9 +142,7 @@ function Layout() {
     const frame = requestAnimationFrame(() => painted(performance.now()))
     return () => { cancelAnimationFrame(frame); painted(0); skeletonShown = undefined }
   }, [late])
-  // Share Home's snapshot without keeping its request alive on other routes.
-  const { data } = useQuery({ ...dashboardQuery, subscribed: home, select: (snapshot) => snapshot.revision })
-  return <AppShell pages={destinations} revision={home ? data : undefined}>
+  return <AppShell pages={destinations}>
     <Outlet />
     {late && next && target && <SkeletonPage pending name={target.name} shape={target.shape} search={next.search} />}
   </AppShell>

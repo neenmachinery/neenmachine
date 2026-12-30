@@ -1,11 +1,11 @@
-"""The hosted agent's own GitHub credential (NM-300).
+"""The hosted agent's git and gh access as the operator's GitHub account (NM-300, NM-305).
 
-`bin/nm agent-github-token` checks one personal access token (classic `ghp_`
-or fine-grained `github_pat_`) with one GET-only call and saves it, with its
-non-secret identity, in the owner-only `$NM_DATA_DIR/agent/github/`. Provisioning (`bin/nm up agent`) writes the
-hosted git and gh configuration next to it. Nothing puts the token in an
-environment variable of the engine, a config file, a prompt, or a log: two
-small programs read the file only when git or gh needs it.
+The token lives only in accounts (`bin/nm accounts-import github`). Provisioning
+(`bin/nm up agent`) writes the hosted git and gh configuration into the owner-only
+`$NM_DATA_DIR/agent/github/`; two small programs ask the accounts broker for the
+token (client `agent`, purpose `write`) each time git or gh needs it. Nothing puts
+the token in an environment variable of the engine, a config file, a prompt, or a
+log.
 
 - `git-credential-nm`: the only git credential helper of the hosted engine
   (`zeta_environment` turns off the system config and resets every other
@@ -14,26 +14,26 @@ small programs read the file only when git or gh needs it.
 - `gh`: earlier in the hosted PATH than the real gh. It sets GH_TOKEN in the
   real gh's process only and refuses `gh auth`, which could print the token.
 
-The token itself is owned by `nm_core.agent_github`; this module only uses it.
-
 Run the two as `python -I -m nm_platform.hosted_github {credential,gh} <data> ...`.
 """
 
-import http.client
-import json
 import os
-import re
 import shlex
+import stat
 import sys
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
-from nm_core import agent_github
-from nm_core.agent import GITHUB_BIN, GITHUB_GH_CONFIG, GITHUB_GITCONFIG
+from nm_core import accounts
+from nm_core.agent import (
+    GITHUB_BIN,
+    GITHUB_CLIENT,
+    GITHUB_GH_CONFIG,
+    GITHUB_GITCONFIG,
+    github_directory,
+    github_identity,
+)
 
-# A classic (ghp_) or fine-grained (github_pat_) personal access token.
-_TOKEN = re.compile(r"ghp_[A-Za-z0-9]{20,251}|github_pat_[A-Za-z0-9_]{20,240}")
-API = "api.github.com"
-_MAX_RESPONSE = 1024 * 1024
 # gh reads a token from its config before the keychain. This placeholder makes
 # a direct call of the real gh fail to authenticate instead of falling back to
 # another login; the wrapper's GH_TOKEN wins over it.
@@ -46,70 +46,45 @@ _TOKEN_ENV = (
 )
 
 
-class TokenError(ValueError):
-    """A safe message: it never holds the token."""
+def _ensure_directory(data) -> Path:
+    """Create the directory owner-only (0700) or refuse one that is not."""
+    path = github_directory(data)
+    if not path.parent.is_dir():
+        raise ValueError("the agent is not provisioned; run bin/nm up agent first")
+    path.mkdir(mode=0o700, exist_ok=True)
+    info = path.lstat()
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) != 0o700
+    ):
+        raise ValueError("the agent github directory must be owner-only (0700)")
+    return path
 
 
-def check_shape(token):
-    if not _TOKEN.fullmatch(token):
-        raise TokenError(
-            "expected one personal access token (ghp_... or github_pat_...)"
-        )
+def _replace_file(path: Path, content: bytes, mode: int = 0o600) -> None:
+    """Atomic replace: a temp file in the same directory, fsync, rename."""
+    with NamedTemporaryFile(
+        dir=path.parent, prefix=f".{path.name}.", delete=False
+    ) as file:
+        tmp = Path(file.name)
+        try:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+            file.close()
+            tmp.chmod(mode)
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
-def _get(path, token):
-    """(status, JSON) of one GET to the GitHub API; never follows a redirect."""
-    connection = http.client.HTTPSConnection(API, timeout=15)
-    try:
-        connection.request(
-            "GET",
-            path,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-                "User-Agent": "neenmachine-agent-github-token",
-            },
-        )
-        response = connection.getresponse()
-        body = response.read(_MAX_RESPONSE + 1)
-        status = response.status
-    except OSError, http.client.HTTPException:
-        raise TokenError("could not reach GitHub") from None
-    finally:
-        connection.close()
-    try:
-        value = json.loads(body) if len(body) <= _MAX_RESPONSE else None
-    except ValueError:
-        value = None
-    return status, value
-
-
-def validate(token):
-    """The token's (login, id) when GitHub accepts it. GET only."""
-    check_shape(token)
-    status, user = _get("/user", token)
-    if status != 200 or not isinstance(user, dict):
-        raise TokenError(f"GitHub refused the token (HTTP {status})")
-    login, number = user.get("login"), user.get("id")
-    if not isinstance(login, str) or type(number) is not int or number <= 0:
-        raise TokenError("GitHub returned an unexpected user")
-    return login, number
-
-
-def save(data, token):
-    """Validate the token, then save it with its identity."""
-    login, number = validate(token)
-    agent_github.save(data, token, login, number)
-
-
-def gitconfig(data):
-    """The hosted global git config: the token's identity as the author, and
+def gitconfig(identity):
+    """The hosted global git config: the connected account as the author, and
     no author at all (commits fail) without one."""
     text = "[user]\n\tuseConfigOnly = true\n"
-    saved = agent_github.identity(data)
-    if saved:
-        login, number = saved
+    if identity:
+        login, number = identity
         text += (
             f"\tname = {login}\n\temail = {number}+{login}@users.noreply.github.com\n"
         )
@@ -117,8 +92,9 @@ def gitconfig(data):
 
 
 def provision(data, python):
-    """Write the hosted git and gh files beside the token."""
-    directory = agent_github.ensure_directory(data)
+    """Write the hosted git and gh files. The commit author comes from the GitHub
+    connection in accounts; without one (or without the broker) commits fail."""
+    directory = _ensure_directory(data)
     for name in (GITHUB_BIN, GITHUB_GH_CONFIG):
         path = directory / name
         if path.is_symlink():
@@ -131,13 +107,9 @@ def provision(data, python):
             f"exec {shlex.quote(str(python))} -I -m nm_platform.hosted_github "
             f'{mode} {shlex.quote(str(data))} "$@"\n'
         )
-        agent_github.replace_file(
-            directory / GITHUB_BIN / program, launcher.encode(), 0o700
-        )
-    agent_github.replace_file(
-        directory / GITHUB_GH_CONFIG / "config.yml", b'version: "1"\n'
-    )
-    agent_github.replace_file(
+        _replace_file(directory / GITHUB_BIN / program, launcher.encode(), 0o700)
+    _replace_file(directory / GITHUB_GH_CONFIG / "config.yml", b'version: "1"\n')
+    _replace_file(
         directory / GITHUB_GH_CONFIG / "hosts.yml",
         (
             "github.com:\n"
@@ -148,7 +120,24 @@ def provision(data, python):
             "    user: nm-hosted\n"
         ).encode(),
     )
-    agent_github.replace_file(directory / GITHUB_GITCONFIG, gitconfig(data).encode())
+    try:
+        identity = github_identity(data)
+    except accounts.Unavailable:
+        identity = None
+    _replace_file(directory / GITHUB_GITCONFIG, gitconfig(identity).encode())
+
+
+def _token(data):
+    """The operator's GitHub token from the broker, or None (fail closed)."""
+    try:
+        return accounts.token(
+            GITHUB_CLIENT,
+            "github",
+            "write",
+            at=data / "accounts" / accounts.SOCKET_NAME,
+        ).access_token
+    except accounts.AccountsError:
+        return None
 
 
 def credential(data, operation, stream):
@@ -166,14 +155,14 @@ def credential(data, operation, stream):
             request[key] = value
     if request.get("protocol") != "https" or request.get("host") != "github.com":
         return ""
-    token = agent_github.read(data)
+    token = _token(data)
     if token is None:
         return ""
     return f"username=x-access-token\npassword={token}\n"
 
 
 def _real_gh(data):
-    own = (agent_github.directory(data) / GITHUB_BIN).resolve()
+    own = (github_directory(data) / GITHUB_BIN).resolve()
     for entry in os.environ.get("PATH", "").split(os.pathsep):
         if not entry or Path(entry).resolve() == own:
             continue
@@ -184,24 +173,24 @@ def _real_gh(data):
 
 
 def gh(data, args):
-    """Run the real gh with the saved token in its environment only."""
+    """Run the real gh with the broker's token in its environment only."""
     if args and args[0] == "auth":
         print(
             "gh auth is not available here: the host manages this GitHub login",
             file=sys.stderr,
         )
         return 2
-    token = agent_github.read(data)
-    if token is None:
-        print(
-            "gh: no GitHub token is set up for the agent; the operator runs "
-            "bin/nm agent-github-token",
-            file=sys.stderr,
-        )
-        return 1
     program = _real_gh(data)
     if program is None:
         print("gh: the GitHub CLI is not installed", file=sys.stderr)
+        return 1
+    token = _token(data)
+    if token is None:
+        print(
+            "gh: no GitHub account is available from accounts; the operator runs "
+            "bin/nm accounts-import github (and bin/nm up accounts)",
+            file=sys.stderr,
+        )
         return 1
     env = {k: v for k, v in os.environ.items() if k not in _TOKEN_ENV}
     env.update(GH_TOKEN=token, GH_PROMPT_DISABLED="1")

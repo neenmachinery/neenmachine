@@ -7,7 +7,7 @@ from typing import NamedTuple
 
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_core.pages import pages_origins
-from nm_core.webhooks import LINQ_WEBHOOK_PATH, WEBHOOK_HTTPS
+from nm_core.webhooks import WEBHOOK_HTTPS
 
 from .ports import GATEWAY_HTTPS, PAGES_HTTPS, gateway_port, listener_ports
 
@@ -22,15 +22,22 @@ class ServeMapping(NamedTuple):
     funnel: bool
 
 
+def webhook_name(path: str) -> str:
+    """The short name of a public webhook path: `/webhooks/linq` is `linq`."""
+    return path.rsplit("/", 1)[-1]
+
+
 @dataclass(frozen=True)
 class ServePlan:
     pages_origin: str
     gateway: int
     pages: int
-    webhook: int | None
+    # Each public webhook path (nm_core.webhooks) whose owner exists, and the
+    # port of the owner's loopback listener.
+    webhooks: tuple[tuple[str, int], ...]
 
     def mappings(self) -> tuple[ServeMapping, ...]:
-        """Tailnet gateway and pages, then the one public Funnel mapping if any."""
+        """Tailnet gateway and pages, then one public Funnel mapping per webhook."""
         tailnet = tuple(
             ServeMapping(name, https, "/", f"http://{LOOPBACK}:{local}", False)
             for name, https, local in (
@@ -38,16 +45,20 @@ class ServePlan:
                 ("pages", PAGES_HTTPS, self.pages),
             )
         )
-        if self.webhook is None:
-            return tailnet
         # Serve strips the mount from the request path and appends the rest to
         # the target's path, so the target names the path again: the listener
-        # receives exactly LINQ_WEBHOOK_PATH.
-        target = f"http://{LOOPBACK}:{self.webhook}{LINQ_WEBHOOK_PATH}"
-        webhook = ServeMapping(
-            "agent webhook", WEBHOOK_HTTPS, LINQ_WEBHOOK_PATH, target, True
+        # receives exactly the public path.
+        public = tuple(
+            ServeMapping(
+                f"{webhook_name(path)} webhook",
+                WEBHOOK_HTTPS,
+                path,
+                f"http://{LOOPBACK}:{port}{path}",
+                True,
+            )
+            for path, port in self.webhooks
         )
-        return (*tailnet, webhook)
+        return (*tailnet, *public)
 
 
 def serve_plan(manifests: Mapping[str, Manifest], env: Mapping[str, str]) -> ServePlan:
@@ -56,7 +67,7 @@ def serve_plan(manifests: Mapping[str, Manifest], env: Mapping[str, str]) -> Ser
     if ports.pages is None:
         raise ValueError("Serve requires the artifacts service for the pages listener")
     origin, _ = pages_origins(env.get("NM_PAGES_ORIGIN", ""))
-    return ServePlan(origin, gateway, ports.pages, ports.webhook)
+    return ServePlan(origin, gateway, ports.pages, ports.webhooks)
 
 
 def gateway_origin(env: Mapping[str, str]) -> str:
@@ -109,17 +120,15 @@ def expose(manifests: Mapping[str, Manifest], env: Mapping[str, str]) -> None:
                 "check Serve status before retrying"
             ) from exc
     print("Serve configured on the tailnet: gateway (443), pages (10000)")
-    if plan.webhook is not None:
-        print(
-            f"Funnel configured publicly: agent webhook ({WEBHOOK_HTTPS}, "
-            f"{LINQ_WEBHOOK_PATH} only)"
-        )
+    if plan.webhooks:
+        paths = ", ".join(path for path, _ in plan.webhooks)
+        print(f"Funnel configured publicly on {WEBHOOK_HTTPS}: {paths}")
 
 
 def unexpose(env: Mapping[str, str]) -> None:
     subprocess.run(serve_command(env, "reset"), check=True)
     print(
         "Host-wide Serve reset removed all mappings together, including gateway (443), "
-        f"pages (10000), and the public agent webhook Funnel ({WEBHOOK_HTTPS}). "
+        f"pages (10000), and the public webhook Funnel ({WEBHOOK_HTTPS}). "
         "bin/nm expose restores them."
     )

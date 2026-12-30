@@ -1,0 +1,6 @@
+# Linear's vendor-hosted remote MCP server; it takes a workspace API key as a bearer
+# token from the accounts broker, one gateway server per connected workspace.
+transport = "http"
+url = "https://mcp.linear.app/mcp"
+call_timeout_s = 60
+credential = { provider = "linear" }
