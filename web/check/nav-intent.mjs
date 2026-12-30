@@ -72,7 +72,6 @@ const fixtures = {
   '/artifacts/api/limits': { max_bytes: 1048576 },
   '/artifacts/api/pages': [published],
   '/artifacts/api/page-notes': { notes: [], next_after: 0, has_more: false, reset_required: false },
-  '/documents/healthz': { status: 'ok', readiness: 'ready' },
   '/documents/api/documents': { items: [documentItem], limit: 50, has_more: false, next_cursor: null, candidates_truncated: false },
   '/tasks/api/projects': { items: [project], total: 1, limit: 50, offset: 0 },
   '/tasks/api/tickets': { items: tickets, next_cursor: null, has_more: false },
@@ -183,7 +182,7 @@ async function installRoutes(context, options = {}) {
   await context.route('**/*', async (route) => {
     const url = new URL(route.request().url())
     const { pathname } = url
-    if (!pathname.includes('/api/') && pathname !== '/documents/healthz') return route.continue()
+    if (!pathname.includes('/api/')) return route.continue()
     if (route.request().method() !== 'GET') return route.abort()
     if (options.onRequest) await options.onRequest(pathname)
     return route.fulfill({ json: fixtures[pathname] ?? empty })

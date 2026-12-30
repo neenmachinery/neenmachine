@@ -148,7 +148,7 @@ function TaxExportPanel({
         <Checkbox
           checked={acknowledged}
           disabled={!canAcknowledge}
-          label={`Export only the confirmed documents (${counts.needs_review.toLocaleString('en-US')} need review, ${counts.unassigned.toLocaleString('en-US')} unassigned)`}
+          label={`Export only the confirmed documents (${counts.needs_review.toLocaleString('en-US')} ${counts.needs_review === 1 ? 'needs' : 'need'} review, ${counts.unassigned.toLocaleString('en-US')} unassigned)`}
           onCheckedChange={onAcknowledgedChange}
         />
       )}

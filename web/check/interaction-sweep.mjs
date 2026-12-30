@@ -73,8 +73,19 @@ const fixtures = [
     },
   },
   {
-    label: 'documents', path: '/documents', sentinel: (page) => page.getByRole('heading', { name: 'Documents', exact: true }),
-    responses: {},
+    label: 'documents', path: '/documents', sentinel: (page) => page.getByText('ux route document', { exact: true }),
+    responses: {
+      '/documents/api/documents': {
+        items: [{
+          id: 'doc_'.padEnd(36, '0'), state: 'ready', review_state: 'reviewed', version: 1, source_kind: 'web', mime: 'application/pdf',
+          ciphertext_size: 128, created_at: now, updated_at: now, deleted_at: null, last_error_code: null, has_text: true,
+          display_name: 'ux route document', category: 'other', tags: [], issue_date: null, expiry_date: null, tax_year: null,
+          confirmations: { category: true, issue_date: false, expiry_date: false, tax_year: false }, reminders_enabled: false,
+          needs_review: false, confidence: 0.9, page_count: 1, snippet: null,
+        }],
+        limit: 50, has_more: false, next_cursor: null, candidates_truncated: false,
+      },
+    },
   },
   {
     label: 'health', path: '/health', sentinel: (page) => page.getByRole('article', { name: 'fixture desktop' }),
