@@ -41,7 +41,6 @@ from .uploads import (
     UploadAuthority,
     UploadError,
     UploadView,
-    incomplete_names,
     validate_client_id,
     validate_upload_id,
     validate_upload_name,
@@ -167,9 +166,28 @@ def _issue(detail: CandidateDetailRecord) -> str | None:
     return None
 
 
+def incomplete_row(row: storage.IncompleteUpload) -> dict:
+    """A held or aborted upload file in `incoming/`: never imported, no actions here."""
+    return {
+        "id": row.id,
+        "title": row.name,
+        "year": None,
+        "state": "incomplete",
+        "issue": None,
+        "version": 0,
+        "can_manual_import": False,
+        "link_state": None,
+        "jellyfin_url": None,
+    }
+
+
 def library_row(
-    detail: CandidateDetailRecord, item_id: str | None, cfg: MediaConfig
+    row: tuple[CandidateDetailRecord, str | None] | storage.IncompleteUpload,
+    cfg: MediaConfig,
 ) -> dict:
+    if isinstance(row, storage.IncompleteUpload):
+        return incomplete_row(row)
+    detail, item_id = row
     cand = detail.candidate
     imported = detail.import_record
     if cand.state == "imported":
@@ -294,6 +312,15 @@ def build_upload_router(
         await to_thread(uploads.mutate, "cancel", clean)
         return Response(status_code=204)
 
+    @api.delete("/uploads/by-client/{client_id}")
+    async def delete_upload_by_client(client_id: str, request: Request) -> Response:
+        """Abort whatever this client UUID admitted, without admitting or finishing it."""
+        clean = validate_client_id(client_id)
+        if await _read_bounded(request, 0):
+            raise _bad()
+        await to_thread(uploads.mutate, "cancel_client", clean)
+        return Response(status_code=204)
+
     @api.get("/library")
     async def library(
         review_after: str | None = None,
@@ -311,6 +338,7 @@ def build_upload_router(
                 storage.REVIEW_SECTION_STATES,
                 after=r_after,
                 limit=limit,
+                with_incomplete=True,
                 database=database,
             )
             lib = storage.list_library_section(
@@ -319,24 +347,22 @@ def build_upload_router(
                 limit=limit,
                 database=database,
             )
-            return review, lib, incomplete_names(database=database)
+            return review, lib
 
-        (r_rows, r_next), (l_rows, l_next), incomplete = await to_thread(_read)
+        (r_rows, r_next), (l_rows, l_next) = await to_thread(_read)
         home = (
             cfg.jellyfin_web_url if cfg.jellyfin_web_url_state == "configured" else None
         )
         return JSONResponse(
             {
                 "review": {
-                    "items": [library_row(d, i, cfg) for d, i in r_rows],
+                    "items": [library_row(r, cfg) for r in r_rows],
                     "next_after": _encode_cursor(r_next),
                 },
                 "library": {
-                    "items": [library_row(d, i, cfg) for d, i in l_rows],
+                    "items": [library_row(r, cfg) for r in l_rows],
                     "next_after": _encode_cursor(l_next),
                 },
-                # Aborted upload partials seen in incoming/: never imported.
-                "incomplete": [{"name": n} for n in incomplete],
                 "jellyfin_home_url": home,
             }
         )

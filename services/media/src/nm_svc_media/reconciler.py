@@ -1005,7 +1005,7 @@ def reconcile_once(
             # Phase 2: direct scan of `incoming/` and active candidate reconciliation.
             # Candidates with a held member are not revalidated, released, or planned.
             incoming_scan = scan_incoming(mount, holds=holds)
-            authority.observe_intake(incoming_scan)
+            authority.observe_intake(incoming_scan, holds)
             obs_by_relpath, group_by_relpath = _index_incoming_groups(
                 incoming_scan.groups
             )

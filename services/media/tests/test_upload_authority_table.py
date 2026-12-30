@@ -715,7 +715,9 @@ def test_partial_moved_between_listings_after_abort_intent_is_never_a_drop(
         assert ino not in _admitted_inos(env), "aborted partial admitted as a drop"
         assert target.read_bytes() == b"abc"
         lib = rig.c.get(f"{API}/library").json()
-        assert lib["incomplete"] == [{"name": target.name}]
+        assert [(i["state"], i["title"]) for i in lib["review"]["items"]] == [
+            ("incomplete", target.name)
+        ]
     finally:
         rig.close()
 
@@ -1121,3 +1123,32 @@ def test_abort_by_client_uuid_tombstones_a_received_partial(rig: Rig):
     assert rig.patch(uid, 0, b"abc").status_code == 200
     assert rig.c.delete(f"{API}/uploads/by-client/{cid}").status_code == 204
     _aborted(rig, uid)
+
+
+def test_held_partial_seen_in_intake_shows_as_incomplete_and_pages_with_review(
+    rig: Rig,
+):
+    """A partial someone moved out of the private stage into incoming/ keeps its hold
+    and shows in the review section, paged with the review keyset."""
+    uid = rig.create(size=6).json()["id"]
+    assert rig.patch(uid, 0, b"abc").status_code == 200
+    moved = rig.env.incoming / "Moved (2020).mkv"
+    _slot(rig.env, uid).rename(moved)
+    (rig.env.incoming / "Drop (1999).mkv").write_bytes(b"drop")
+    t0 = _past_stable_window(rig)
+    rig.reconcile(t0 + timedelta(seconds=600))
+    assert [c["current_relpath"] for c in _cands(rig.env)] == [
+        "incoming/Drop (1999).mkv"
+    ]
+    seen: list[tuple[str, str]] = []
+    after = None
+    for _ in range(4):
+        q = f"{API}/library?limit=1" + (f"&review_after={after}" if after else "")
+        page = rig.c.get(q).json()["review"]
+        seen += [(i["state"], i["title"]) for i in page["items"]]
+        after = page["next_after"]
+        if after is None:
+            break
+    assert ("incomplete", moved.name) in seen
+    assert len(seen) == len(set(seen))
+    assert _row(rig.env, uid) is not None, "the hold was weakened"
