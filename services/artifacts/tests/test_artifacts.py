@@ -2,15 +2,17 @@ import asyncio
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
-from threading import Barrier, Event
+from threading import Barrier, Event, get_ident
 from zipfile import ZipFile
 
+import nm_svc_artifacts.app as artifacts_app
 import pytest
 from fastapi.testclient import TestClient
+from nm_svc_artifacts import storage
 from nm_svc_artifacts.app import app
 from nm_svc_artifacts.page_manifest import SNIFF_BYTES, raster_type
 from nm_svc_artifacts.pages import EMPTY_INDEX, PagePublisher
@@ -210,6 +212,49 @@ def test_shared_blob_is_deleted_after_last_record(artifacts):
         assert db.execute("SELECT id FROM artifact_trash_batches").fetchall() == []
 
 
+def test_ready_and_storage_respond_while_recovery_scans(blob_root, monkeypatch):
+    started = Event()
+    release = Event()
+    scan = storage._scan_blobs
+
+    def pause(*args):
+        started.set()
+        assert release.wait(10)
+        return scan(*args)
+
+    def probe():
+        with TestClient(app) as client:
+            assert client.get("/artifacts/healthz").status_code == 200
+            assert client.get("/artifacts/api/files").status_code == 200
+            responded.set()
+            assert release.wait(10)
+
+    responded = Event()
+    monkeypatch.setattr(storage, "_scan_blobs", pause)
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        result = workers.submit(probe)
+        try:
+            assert started.wait(5)
+            assert responded.wait(3), (
+                "health and storage must respond before the scan finishes"
+            )
+        finally:
+            release.set()
+        result.result(timeout=10)
+
+
+def watch_recovery(monkeypatch):
+    finished = Event()
+    recover = storage.Storage.recover
+
+    def notify(*args):
+        recover(*args)
+        finished.set()
+
+    monkeypatch.setattr(storage.Storage, "recover", notify)
+    return finished
+
+
 def test_startup_recovery(blob_root, caplog, monkeypatch):
     with TestClient(app) as client:
         kept = upload(client, "kept.txt", b"keep me")
@@ -220,10 +265,11 @@ def test_startup_recovery(blob_root, caplog, monkeypatch):
     missing_sha = missing["sha256"]
     (blob_root / missing_sha[:2] / missing_sha).unlink()
     temp = blob_root / ".upload-abcdefgh"
+    old_stage = blob_root / (".upload-" + "0" * 32 + "-abcdefgh")
     orphan = retained.with_name(sha[:2] + "0" * 62)
     blocked = retained.with_name(sha[:2] + "1" * 62)
     unrelated = retained.with_name("notes.txt")
-    for path in (temp, orphan, blocked, unrelated):
+    for path in (temp, old_stage, orphan, blocked, unrelated):
         path.write_bytes(b"test data")
 
     unlink = Path.unlink
@@ -234,15 +280,260 @@ def test_startup_recovery(blob_root, caplog, monkeypatch):
         return unlink(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "unlink", deny_one_unlink)
+    finished = watch_recovery(monkeypatch)
     with TestClient(app) as client:
+        assert finished.wait(5)
         assert not temp.exists()
+        assert not old_stage.exists()
         assert not orphan.exists()
         assert client.get(kept["raw_url"]).content == b"keep me"
         assert unrelated.read_bytes() == b"test data"
         response = client.get(f"{_FILES}/{missing['id']}")
         assert response.status_code == 200
         assert response.json() == missing
-        assert f"Missing blob {missing_sha} for artifact {missing['id']}" in caplog.text
+        message = f"Missing blob {missing_sha} for artifact {missing['id']}"
+        assert [r.message for r in caplog.records].count(message) == 1
+
+
+@pytest.mark.parametrize("scan_sees_publish", [True, False])
+def test_uploads_survive_recovery(blob_root, monkeypatch, caplog, scan_sees_publish):
+    started, finish_scan = Event(), Event()
+    staged, finish_upload = Event(), Event()
+    real_scan = storage._scan_blobs
+    read_upload = artifacts_app.read_upload
+    recovered = watch_recovery(monkeypatch)
+
+    def pause_scan(*args):
+        # Either include the new blob in physical or model its shard having
+        # been visited before publication, so it must not log a missing blob.
+        if scan_sees_publish:
+            started.set()
+            assert finish_scan.wait(10)
+        scan = real_scan(*args)
+        if not scan_sees_publish:
+            started.set()
+            assert finish_scan.wait(10)
+        return scan
+
+    async def pause_staged_upload(request, *args, **kwargs):
+        if request.headers.get("x-hold-upload"):
+            staged.set()
+            assert await asyncio.to_thread(finish_upload.wait, 10)
+        return await read_upload(request, *args, **kwargs)
+
+    monkeypatch.setattr(storage, "_scan_blobs", pause_scan)
+    monkeypatch.setattr(artifacts_app, "read_upload", pause_staged_upload)
+    with TestClient(app) as client, ThreadPoolExecutor(max_workers=1) as workers:
+        try:
+            assert started.wait(5)
+            published = upload(client, "committed.txt", b"committed")
+            pending = workers.submit(
+                client.post,
+                _FILES,
+                files={"file": ("pending.txt", b"pending")},
+                headers={"x-hold-upload": "1"},
+            )
+            assert staged.wait(5)
+            (stage,) = blob_root.glob(".upload-*")
+            finish_scan.set()
+            assert recovered.wait(5)
+            assert stage.is_file()
+            assert client.get(published["raw_url"]).content == b"committed"
+            assert not any(r.message.startswith("Missing blob") for r in caplog.records)
+        finally:
+            finish_scan.set()
+            finish_upload.set()
+        response = pending.result(timeout=5)
+        assert response.status_code == 201
+        assert client.get(response.json()["raw_url"]).content == b"pending"
+        assert not stage.exists()
+
+
+def test_recovery_queues_behind_uncommitted_upload(blob_root, monkeypatch):
+    start_scan, installed, finish_upload, queued = (Event() for _ in range(4))
+    digest = sha256(b"pending").hexdigest()
+    blob = blob_root / digest[:2] / digest
+    scan_blobs = storage._scan_blobs
+    install_blob = storage.Storage.install_blob
+    recovered = watch_recovery(monkeypatch)
+    submit = ThreadPoolExecutor.submit
+
+    def scan_after_install(*args):
+        assert start_scan.wait(10)
+        scan = scan_blobs(*args)
+        physical, _, _ = scan
+        assert digest in physical
+        return scan
+
+    def pause_install(self, file, sha):
+        install_blob(self, file, sha)
+        installed.set()
+        assert finish_upload.wait(10)
+
+    def watch_submit(self, fn, *args, **kwargs):
+        future = submit(self, fn, *args, **kwargs)
+        if getattr(fn, "__func__", None) is storage.Storage.recover:
+            queued.set()
+        return future
+
+    monkeypatch.setattr(storage, "_scan_blobs", scan_after_install)
+    monkeypatch.setattr(storage.Storage, "install_blob", pause_install)
+    monkeypatch.setattr(ThreadPoolExecutor, "submit", watch_submit)
+    with TestClient(app) as client, ThreadPoolExecutor(max_workers=1) as workers:
+        pending = workers.submit(upload, client, "pending.txt", b"pending")
+        try:
+            assert installed.wait(5)
+            assert blob.is_file()
+            start_scan.set()
+            assert queued.wait(5)
+            # The scan saw the uncommitted blob, but the reference read and
+            # cleanup cannot run until publication frees the storage worker.
+            assert not recovered.is_set()
+        finally:
+            finish_upload.set()
+            start_scan.set()
+        published = pending.result(timeout=5)
+        assert recovered.wait(5)
+        response = client.get(published["raw_url"])
+        assert response.status_code == 200
+        assert response.content == b"pending"
+
+
+def test_recovery_reports_missing_blob_after_failed_repair(
+    blob_root, monkeypatch, caplog
+):
+    with TestClient(app) as client:
+        original = upload(client, "original.txt", b"missing")
+    digest = original["sha256"]
+    blob = blob_root / digest[:2] / digest
+    blob.unlink()
+    installed, scanned = Event(), Event()
+    scan_blobs = storage._scan_blobs
+    sync_dir = storage._sync_dir
+    recovered = watch_recovery(monkeypatch)
+
+    def scan_during_repair(*args):
+        assert installed.wait(10)
+        scan = scan_blobs(*args)
+        assert digest in scan[0]
+        scanned.set()
+        return scan
+
+    def fail_repair(path):
+        if path == blob.parent:
+            installed.set()
+            assert scanned.wait(10)
+            raise OSError("repair directory sync failed")
+        sync_dir(path)
+
+    monkeypatch.setattr(storage, "_scan_blobs", scan_during_repair)
+    monkeypatch.setattr(storage, "_sync_dir", fail_repair)
+    with TestClient(app) as client:
+        try:
+            with pytest.raises(OSError, match="repair directory sync failed"):
+                upload(client, "repair.txt", b"missing")
+            assert recovered.wait(5)
+            assert not blob.exists()
+            assert client.get(f"{_FILES}/{original['id']}").json() == original
+            message = f"Missing blob {digest} for artifact {original['id']}"
+            assert message in caplog.messages
+        finally:
+            installed.set()
+            scanned.set()
+
+
+def test_shutdown_stops_recovery_before_cleanup(blob_root, monkeypatch, caplog):
+    blob_root.mkdir(parents=True)
+    abandoned = blob_root / ".upload-abcdefgh"
+    abandoned.touch()
+    scanned, stopped = Event(), Event()
+    real_scan = storage._scan_blobs
+
+    def pause_scan(root, prefix, stop):
+        scan = real_scan(root, prefix, stop)
+        scanned.set()
+        assert stop.wait(10), "shutdown must signal recovery to stop"
+        stopped.set()
+        return scan
+
+    monkeypatch.setattr(storage, "_scan_blobs", pause_scan)
+    with TestClient(app) as client:
+        assert client.get("/artifacts/healthz").status_code == 200
+        assert scanned.wait(5)
+    assert stopped.is_set()
+    assert abandoned.is_file()
+    assert not any(r.levelname == "ERROR" for r in caplog.records)
+
+
+def test_cancelling_lifespan_during_recovery_drains_storage_before_close(
+    blob_root, monkeypatch, caplog
+):
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        retiring, close_queued, exiting = (asyncio.Event() for _ in range(3))
+        release, retired = Event(), Event()
+        order = []
+        recover = storage.Storage.recover
+        submit = ThreadPoolExecutor.submit
+
+        def pause_recovery(store, scan, stop):
+            loop.call_soon_threadsafe(retiring.set)
+            try:
+                assert release.wait(10)
+                assert stop.is_set()
+                recover(store, scan, stop)
+                order.append(("recovery exited", get_ident()))
+            finally:
+                retired.set()
+
+        def watch_submit(executor, fn, *args, **kwargs):
+            future = submit(executor, fn, *args, **kwargs)
+            if getattr(fn, "__func__", None) is ExitStack.close:
+                loop.call_soon_threadsafe(close_queued.set)
+            return future
+
+        @contextmanager
+        def watch_close(db):
+            order.append(("opened", get_ident()))
+            with closing(db):
+                yield db
+            order.append(("closed", get_ident()))
+
+        async def serve():
+            async with artifacts_app.lifespan(artifacts_app.api):
+                await asyncio.wait_for(exiting.wait(), 10)
+
+        monkeypatch.setattr(storage.Storage, "recover", pause_recovery)
+        monkeypatch.setattr(ThreadPoolExecutor, "submit", watch_submit)
+        monkeypatch.setattr(artifacts_app, "closing", watch_close)
+        task = asyncio.create_task(serve())
+        try:
+            await asyncio.wait_for(retiring.wait(), 5)
+            exiting.set()
+            task.cancel()
+            await asyncio.wait_for(close_queued.wait(), 5)
+            # Cancel again with close queued behind the gated recovery job.
+            task.cancel()
+            responsive = asyncio.Event()
+            loop.call_soon(responsive.set)
+            await asyncio.wait_for(responsive.wait(), 5)
+            assert not retired.is_set(), "cancellation blocked the loop on the worker"
+            assert not task.done(), "lifespan returned before storage closed"
+        finally:
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 10)
+
+        worker = order[0][1]
+        assert worker != get_ident()
+        assert order == [
+            ("opened", worker),
+            ("recovery exited", worker),
+            ("closed", worker),
+        ]
+
+    asyncio.run(exercise())
+    assert not any(r.levelname == "ERROR" for r in caplog.records)
 
 
 def create_folder(client, name, parent_id=None):
