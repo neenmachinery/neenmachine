@@ -342,7 +342,7 @@ test('watch activity renews the deadline; a silent stream aborts once and a new 
     expect(requests.filter(r => r === 'GET /watch?after=10&presence_id=before')).toHaveLength(2)
     await tick(400)
     expect(watches).toHaveLength(3)
-    expect(requests.slice(-3)).toEqual(['POST /presence', 'GET /watch?after=20&presence_id=after', 'GET /scene'])
+    expect(requests.filter(r => !r.startsWith('GET /history')).slice(-3)).toEqual(['POST /presence', 'GET /watch?after=20&presence_id=after', 'GET /scene'])
     expect(session.getSnapshot()).toMatchObject({ transport: 'live', revision: 3, dirty: true, conflict: [] })
     expect(displayed.map(e => [e.id, e.x])).toEqual([['a', 140], ['b', 450]])
     session.stop()

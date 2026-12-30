@@ -4,15 +4,15 @@ import { MainThreadOwner } from './pages/MainThreadOwner'
 import { useQuery } from '@tanstack/react-query'
 import { Dialog, openDialog } from './Dialog'
 import { createPortal } from 'react-dom'
-import { Fragment, type MouseEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Link, matchPath, useLocation, useMatch, useNavigate, useNavigationType } from 'react-router'
+import { type MouseEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Link, matchPath, useLocation, useNavigate, useNavigationType } from 'react-router'
 import { type intentPrefetch, useIntent } from './intentPrefetch'
-import { type NavigationIntent, useNavigationIntent, useUrlParams } from './urlParams'
+import { type NavigationIntent, useNavigationIntent } from './urlParams'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Notices } from './notice'
 import { store, stored } from './storage'
 import { TooltipGroup } from './choices'
-import { closePopups, Combobox, composing, type ChoiceOption, expandedTrigger, focusLanding, Glyph, handledKey, holdsFocus, Icon, IconButton, focusStyle, ignoreHotkey, LinkButton, popupsOpen, Popover, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
+import { closePopups, Combobox, composing, type ChoiceOption, expandedTrigger, focusLanding, Glyph, holdsFocus, Icon, IconButton, iconButtonStyle, focusStyle, ignoreHotkey, LinkButton, popupsOpen, Tooltip, underModal, useDesktop } from './ui'
 
 // Where focus lands on a page: the first focusable element in the part the page marks `data-landing` once it is
 // ready (the board's canvas editor), else its heading, made focusable; null while the page has neither. Never a
@@ -163,6 +163,7 @@ export function AppShell({ pages, children }: { pages: NavPage[]; children: Reac
   const sidebar = useRef<HTMLElement>(null)
   const intent = useNavigationIntent()
   const { pathname, key } = useLocation()
+  const navigate = useNavigate()
   const menuOpened = useRef<MenuOpenToken | null>(null)
   const setMenuOpen = (next: boolean) => {
     menuOpened.current = next ? { token: intent.token, pathname: intent.destination.pathname } : null
@@ -267,16 +268,13 @@ export function AppShell({ pages, children }: { pages: NavPage[]; children: Reac
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const trigger = document.querySelector<HTMLElement>('[data-shortcuts-trigger]')
-      // From inside its own open popover, `?` closes it; other popups keep their keys.
-      const own = trigger?.getAttribute('aria-expanded') === 'true'
-      if (event.key !== shortcuts.everywhere.help.keys[0] || (own ? handledKey(event) : ignoreHotkey(event))) return
+      if (event.key !== shortcuts.everywhere.help.keys[0] || ignoreHotkey(event)) return
       event.preventDefault()
-      trigger?.click()
+      void navigate('/shortcuts')
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+  }, [navigate])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -372,38 +370,11 @@ export function Caps({ shortcut }: { shortcut: Shortcut }) {
   return <>{caps(shortcut).map((cap) => <kbd key={cap}>{cap}</kbd>)}</>
 }
 
-// The `?` help adds artifact shortcuts only where they apply.
+// The `?` help: a link to the shortcuts page.
 function Shortcuts() {
-  const artifacts = useMatch('/artifacts')
-  const file = useMatch('/artifacts/:id')
-  const columns = useFinderColumns(useUrlParams().get('q') ?? '') && artifacts
-  return (
-    <Popover label="keyboard shortcuts" side="top" trigger={(props) => <Tooltip content="keyboard shortcuts" shortcut={<kbd>?</kbd>}>
-      <IconButton {...props} data-shortcuts-trigger="" aria-label="keyboard shortcuts" aria-keyshortcuts={shortcuts.everywhere.help.keys[0]}><Glyph name="help" /></IconButton>
-    </Tooltip>}>
-      {() => <>
-        <h2 className="shortcuts-title m-0 mb-0.5 text-inherit">keyboard shortcuts</h2>
-        {Object.entries(shortcuts).map(([group, rows]) => {
-          if (group === 'finder columns' && !columns) return null
-          if (group === 'lists' && columns) return null
-          const visible: Shortcut[] = group === 'artifacts'
-            ? file ? [shortcuts.artifacts.file, shortcuts.artifacts.back] : artifacts && !columns ? [shortcuts.artifacts.up] : []
-            : Object.values(rows)
-          if (!visible.length) return null
-          return (
-            <Fragment key={group}>
-              <h3 className="shortcuts-group mt-3 mb-1.5 text-(length:--text-2xs) font-medium text-muted">{group}</h3>
-              <dl className="shortcuts m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 [&_div]:contents [&_dt]:flex [&_dt]:flex-wrap [&_dt]:gap-1 [&_dd]:text-fg">
-                {visible.map((shortcut) => (
-                  <div key={shortcut.what}><dt><Caps shortcut={shortcut} /></dt><dd>{shortcut.what}</dd></div>
-                ))}
-              </dl>
-            </Fragment>
-          )
-        })}
-      </>}
-    </Popover>
-  )
+  return <Tooltip content="keyboard shortcuts" shortcut={<kbd>?</kbd>}>
+    <Link data-primitive="" data-ui="icon-button" className={`${iconButtonStyle} icon-button`} to="/shortcuts" aria-label="keyboard shortcuts" aria-keyshortcuts={shortcuts.everywhere.help.keys[0]}><Glyph name="help" /></Link>
+  </Tooltip>
 }
 
 // A cut-off row title, breadcrumb or choice value shows its full text on hover. Checked on hover, so only the

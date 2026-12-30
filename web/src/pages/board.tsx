@@ -7,7 +7,6 @@ import { createPortal } from 'react-dom'
 import { Link, useNavigate, useParams } from 'react-router'
 import { boardBlockedChords, shortcuts } from '../shortcuts'
 import { classifyScene, elbowNotice, imageNotice, invalidSceneNotice, linkNotice } from '../boardScene'
-import { Dialog } from '../Dialog'
 import { ListMore, ListRows } from '../ListDetail'
 import { NameField, buttonStyle, composing, Button, Glyph, Icon, IconButton, Menu, Note, PageState, StatusBadge } from '../ui'
 import { BoardFailure, renderPng, type Change } from './boardApi'
@@ -181,7 +180,6 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
   const editable = view.transport === 'live'
   useAgentContextRef('board', view.ready && view.transport !== 'trashed' ? id : null, view.title)
   const dark = useDark()
-  const [panel, setPanel] = useState<'history' | 'image' | null>(null)
   const [notices, setNotices] = useState<HTMLElement | null>(null)
   const editor = useRef<ExcalidrawImperativeAPI>(null)
   const dismissButton = useRef<HTMLButtonElement>(null)
@@ -204,7 +202,6 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
   const [marks, setMarks] = useState<readonly ExcalidrawElement[]>([])
   const [zoom, setZoom] = useState(1)
   const [trashing, setTrashing] = useState(false)
-  const actionsMenu = useRef<HTMLButtonElement>(null)
   const navigate = useNavigate()
   const fitted = useRef(false)
   const attach = useCallback((api: ExcalidrawImperativeAPI) => { editor.current = api; session.attach({ getSceneElementsIncludingDeleted: api.getSceneElementsIncludingDeleted, replace: elements => api.updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER }) }) }, [session])
@@ -256,7 +253,6 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
   if (!view.ready) return view.transport === 'error' || view.transport === 'resync' || view.transport === 'disconnected'
     ? <main className="grid h-full w-full max-w-data mx-auto place-content-center justify-items-start p-0"><title>board · neenmachine</title><h1>board unavailable</h1><p role="alert">{view.issue ?? 'the board could not connect'}</p><Button className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" onClick={session.openEditor}>retry</Button></main>
     : <main className="board-loading [.content:has(>&)]:overflow-hidden grid h-full w-full max-w-data mx-auto grid-rows-[52px_minmax(0,1fr)] gap-px bg-line-soft p-0" aria-label="loading board" aria-busy="true"><title>board · neenmachine</title><div className="bg-canvas bg-[linear-gradient(90deg,transparent,var(--color-hover),transparent)] bg-size-[35%_100%]" /><div className="bg-canvas" /></main>
-  const close = () => { setPanel(null); session.showHistory(false) }
   // An open edit conflict holds unsaved edits that a save cannot send; trash waits until it is resolved.
   const conflicted = view.conflict.length > 0
   const moveToTrash = async () => {
@@ -267,7 +263,7 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
     if (!saved) notice.error('your changes could not be saved, so the board was not moved to trash.')
     if (!saved || !await moveBoardToTrash({ id, title: view.title }, () => navigate('/board'), () => { reopen(); navigate(`/board/${encodeURIComponent(id)}`) })) setTrashing(false)
   }
-  const scene = panel === 'history' ? sceneIndex(marks) : null
+  const scene = sceneIndex(marks)
   const olderMore = view.historyNext === null ? 'done' : view.historyLoading ? 'loading' : view.historyError?.older ? view.historyError.message : 'idle'
   return <main className="board-editor [.content:has(>&)]:overflow-hidden flex h-full w-full max-w-data mx-auto flex-col bg-canvas p-0 motion-reduce:[&_*]:duration-[0s]! motion-reduce:[&_*]:[animation-duration:0s]!" onKeyDownCapture={event => {
     if (!blockedNotice || event.key !== 'Escape' || (event.target !== dismissButton.current &&
@@ -280,20 +276,12 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
     <header className="z-[5] flex min-h-[52px] min-w-0 flex-none items-center gap-2 bg-toolbar pr-3 pl-[8px] [@media(width<=700px)]:p-[8px]">
       <Link data-primitive="" data-ui="button" className={`${buttonStyle} button ghost min-h-target-pointer min-w-target-pointer flex-none [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse`} to="/board" aria-label="back to boards"><span aria-hidden="true">←</span><span className="[@media(width<=700px)]:hidden">boards</span></Link>
       <div className="board-title flex min-w-0 flex-1 flex-wrap items-center gap-x-[8px]" data-revision={view.revision}><BoardTitle title={view.title} rename={session.rename} notices={notices} editable={editable} /><p className={editable ? 'sr-only' : 'm-0 flex min-w-0 max-w-full flex-wrap gap-x-[8px] font-mono text-2xs tabular-nums text-muted pointer-coarse:[.board-title:has(.board-title-input)_>_&]:hidden'} role="status"><span className={`board-connection ${view.transport} wrap-anywhere before:mr-[5px] before:mb-px before:inline-block before:size-[6px] before:rounded-[50%] ${view.transport === 'disconnected' ? 'before:bg-muted' : 'before:bg-warning'}`}>{view.transport === 'resync' ? 'refresh required' : view.transport}</span>{!editable && <span>read only</span>}{(view.saving || view.dirty) && <span>{view.saving ? 'saving…' : 'draft unsaved'}</span>}</p></div>
-      <Menu label="board actions" trigger={<IconButton ref={actionsMenu} className="min-h-target-pointer min-w-target-pointer flex-none [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" aria-label="board actions" title="board actions" aria-busy={trashing || undefined}><Glyph name="more" /></IconButton>}
-        note={<span className="grid max-w-[16rem] gap-[2px] wrap-anywhere">
-          <span>revision {view.revision}</span>
-          {view.peers.length > 0 && <span className="grid gap-[2px] border-t border-line-soft pt-1"><span>here now</span>
-            {view.peers.map(peer => <span key={peer.presence_id} className="text-fg">{peer.actor.name} · {peer.presence_id.slice(-4)} · {peer.connected ? peer.status : 'reconnecting'}</span>)}</span>}
-          {conflicted && <span>resolve the conflict to move to trash</span>}
-        </span>}>
-        <button type="button" onClick={() => { actionsMenu.current?.focus(); setPanel('history'); void session.showHistory(true) }}>history…</button>
-        <button type="button" onClick={() => { actionsMenu.current?.focus(); setPanel('image') }}>view board image…</button>
+      <Menu label="board actions" trigger={<IconButton className="min-h-target-pointer min-w-target-pointer flex-none [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" aria-label="board actions" title="board actions" aria-busy={trashing || undefined}><Glyph name="more" /></IconButton>}>
         <button type="button" className="danger" disabled={!editable || conflicted || trashing} onClick={() => void moveToTrash()}>move to trash</button>
       </Menu>
     </header>
     {view.conflict.length > 0 ? <section className="flex flex-none items-center justify-between gap-[8px] border-b [border-bottom-style:solid] border-line-soft bg-canvas px-[12px] py-[8px] font-mono text-2xs [@media(width<=700px)]:flex-col [@media(width<=700px)]:items-start" aria-label="edit conflict">
-      <div role="alert"><strong>changes overlap. your draft is kept.</strong><Revisions changes={view.conflict} /></div>
+      <div role="alert"><strong>changes overlap. your draft is kept.</strong> resolve this to move the board to trash.<Revisions changes={view.conflict} /></div>
       <div className="flex items-center gap-[8px] [@media(width<=700px)]:flex-wrap [@media(width<=700px)]:justify-end">
         {view.deletedConflict && <p className="m-0 wrap-anywhere"><code>{view.deletedConflict}</code> was deleted</p>}
         <Button className="[@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" busy={view.saving} onClick={() => session.recover('current')}>use current board</Button>
@@ -303,7 +291,10 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
     </section> : (view.issue || view.transport === 'resync' || view.transport === 'disconnected') && <section className="flex flex-none items-center justify-between gap-[8px] border-b [border-bottom-style:solid] border-line-soft bg-canvas px-[12px] py-[8px] font-mono text-2xs [@media(width<=700px)]:flex-col [@media(width<=700px)]:items-start"><p className="m-0 wrap-anywhere" role="alert">{view.issue ?? 'live updates disconnected; draft stays here'}</p><div className="flex items-center gap-[8px] [@media(width<=700px)]:flex-wrap [@media(width<=700px)]:justify-end">{!editable || view.transport === 'resync' || view.transport === 'disconnected' ? <Button className="min-h-target-pointer min-w-target-pointer [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" onClick={session.reconnect}>reconnect</Button> : view.dirty ? <Button className="min-h-target-pointer min-w-target-pointer [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" onClick={session.retry}>retry</Button> : <Button className="min-h-target-pointer min-w-target-pointer [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" data-prevent-outside-click={blockedNotice ? true : undefined} ref={blockedNotice ? dismissButton : undefined} tabIndex={blockedNotice ? 0 : undefined} onClick={blockedNotice ? dismissBlockedNotice : session.dismiss}>dismiss</Button>}</div></section>}
     <div className="relative z-[6] h-0 flex-none" ref={setNotices} />
     {/* The page's landing: the shell focuses the editor in it once it mounts, so single-key tools work at once. */}
-    <section className="board-canvas relative isolate min-h-0 flex-1 overflow-hidden bg-canvas" aria-label="board canvas" data-landing onPointerUpCapture={() => session.setGesture(false)} onPointerCancelCapture={() => session.setGesture(false)} onPointerLeave={() => session.point(null)} onClickCapture={event => {
+    {/* Wide: the history beside the canvas. Phone: below it, the canvas leaving the history's heading in view, so a swipe
+        there scrolls to it. */}
+    <div className="board-body grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_320px] [@media(width<=700px)]:grid-cols-[minmax(0,1fr)] [@media(width<=700px)]:grid-rows-[calc(100%-3rem)_auto] [@media(width<=700px)]:overflow-y-auto">
+    <section className="board-canvas relative isolate min-h-0 overflow-hidden bg-canvas" aria-label="board canvas" data-landing onPointerUpCapture={() => session.setGesture(false)} onPointerCancelCapture={() => session.setGesture(false)} onPointerLeave={() => session.point(null)} onClickCapture={event => {
       if (!(event.target instanceof Element)) return
       // Excalidraw 0.18.1 does not offer a public action veto for these controls.
       const linkMenu = event.target.closest('.context-menu [data-testid="hyperlink"]')
@@ -356,15 +347,16 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
       </div>
       <MiniMap elements={marks} />
     </section>
-    <Dialog open={panel === 'history'} onOpenChange={open => { if (!open) close() }} title="board history" closeLabel="close" className="board-history-sheet [@media(width>700px)]:inset-[0_0_0_auto] [@media(width>700px)]:m-0 [@media(width>700px)]:h-dvh [@media(width>700px)]:max-h-none [@media(width>700px)]:w-[320px] [@media(width>700px)]:border-y-0 [@media(width>700px)]:border-r-0 [@media(width>700px)]:border-l [&_.list-note]:px-0 [&_.list-note]:pt-[10px] [&_.list-note]:pb-0 motion-reduce:[&_*]:duration-[0s]! motion-reduce:[&_*]:[animation-duration:0s]!">
-      {closeButton => <>
-      {closeButton}
+    <aside className="board-history-rail min-h-0 overflow-y-auto overscroll-contain border-l border-line-soft px-[12px] pb-[12px] [@media(width<=700px)]:overflow-visible [@media(width<=700px)]:border-l-0 [@media(width<=700px)]:border-t [&_.list-note]:px-0 [&_.list-note]:pt-[10px] [&_.list-note]:pb-0" aria-labelledby="board-history-title">
+      <h2 id="board-history-title" className="m-0 flex min-h-[3rem] flex-wrap items-center gap-x-2 text-xs">history <span className="font-normal text-muted tabular-nums">revision {view.revision}</span></h2>
+      {view.peers.length > 0 && <p className="m-0 mb-[8px] text-muted">here now: {view.peers.map((peer, i) => <span key={peer.presence_id}>{i > 0 && ', '}<span className="text-fg">{peer.actor.name} · {peer.presence_id.slice(-4)}</span> {peer.connected ? peer.status : 'reconnecting'}</span>)}</p>}
+      <BoardImage key={id} id={id} revision={view.revision} live={view.transport === 'live'} />
       {view.historyLoading && !view.history.length && <p role="status">loading operations…</p>}
       {view.historyError && !view.historyError.older && <Note tone="danger" role="alert">{view.historyError.message} <Button className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" onClick={() => void session.loadHistory()}>retry</Button></Note>}
-      {!view.historyLoading && !view.historyError && !view.history.length && <Note>no operations yet</Note>}
+      {!view.historyLoading && !view.historyError && !view.history.length && <p className="text-muted">no operations yet</p>}
       <ol ref={historyList} className="board-history my-3 ms-1 list-none border-s border-line-strong p-0">{view.history.map(item => <li className="relative min-w-0 ps-4 pb-4 last:pb-0 before:absolute before:-start-1 before:top-2 before:size-[7px] before:bg-fg wrap-anywhere [scroll-margin:var(--focus-space)] [&_p:not(:has(.text-action))]:mt-[4px] [&_p:not(:has(.text-action))]:mb-[8px] [&_p]:text-muted" key={item.operation_id} tabIndex={-1}>
         <p className="m-0 flex flex-wrap items-center gap-2"><strong className="text-fg">{item.summary}</strong><StatusBadge>revision {item.board_revision}</StatusBadge></p><p>{item.actor.name} · <time dateTime={item.occurred_at}>{new Date(item.occurred_at).toLocaleString()}</time></p>
-        {scene && item.touched_ids.length > 0 && <Touched ids={item.touched_ids} scene={scene} show={touched => showElements([touched])} />}
+        {item.touched_ids.length > 0 && <Touched ids={item.touched_ids} scene={scene} show={touched => showElements([touched])} />}
         {item.can_undo
           ? <Button busy={view.saving} disabled={view.dirty || view.transport !== 'live'} onClick={() => void session.undoOperation(item.operation_id)}>undo operation</Button>
           : <p>this operation can't be undone</p>}
@@ -374,20 +366,18 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
         <ListMore label="older operations" onLoad={() => void session.loadHistory(true)}
           more={olderMore} />
       </ListRows>
-      </>}
-    </Dialog>
-    <Dialog open={panel === 'image'} onOpenChange={open => { if (!open) close() }} title="board image" closeLabel="close" className="motion-reduce:[&_*]:duration-[0s]! motion-reduce:[&_*]:[animation-duration:0s]!">
-      {closeButton => <>{closeButton}{panel === 'image' && <BoardImage id={id} revision={view.revision} live={view.transport === 'live'} />}</>}
-    </Dialog>
+    </aside>
+    </div>
   </main>
 }
+// The board as a PNG, rendered on request (the server renders it). A rendered image stays until the board changes, then
+// names its revision and offers the current one.
 function BoardImage({ id, revision, live }: { id: string; revision: number; live: boolean }) {
-  const [requested, setRequested] = useState(revision)
+  const [requested, setRequested] = useState<number>()
   const [image, setImage] = useState<{ revision: number; url: string }>()
   const [failure, setFailure] = useState('')
-  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
-    if (requested !== revision || !live) return
+    if (requested === undefined) return
     const load = new AbortController()
     let url: string | undefined
     void renderPng(id, requested, load.signal).then(result => {
@@ -396,12 +386,19 @@ function BoardImage({ id, revision, live }: { id: string; revision: number; live
       setImage({ revision: result.board_revision, url })
     }).catch(error => { if (!load.signal.aborted) setFailure(error instanceof Error ? error.message : 'could not render board image') })
     return () => { load.abort(); if (url) URL.revokeObjectURL(url) }
-  }, [id, requested, revision, live, attempt])
-  const stale = requested !== revision || !live
-  const retry = () => { setRequested(revision); setImage(undefined); setFailure(''); setAttempt(a => a + 1) }
-  if (stale || failure) return <><p role="alert">{stale ? 'board image is stale. load the current revision to continue.' : failure}</p><Button className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" disabled={!live} onClick={retry}>load current image</Button></>
-  if (!image || image.revision !== revision) return <p role="status">rendering revision {revision}…</p>
-  return <><p>revision {revision}</p><img className="mb-[12px] block max-h-[65dvh] max-w-full object-contain" src={image.url} alt={`board at revision ${revision}`} /><a data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} href={image.url} download={`${id}-r${revision}.png`}>download PNG</a></>
+  }, [id, requested])
+  const render = () => { setImage(undefined); setFailure(''); setRequested(revision) }
+  const rendering = requested !== undefined && !image && !failure
+  const current = image?.revision === revision
+  return <section className="board-image mb-[8px] grid justify-items-start gap-[6px]" aria-label="board image">
+    {image && <img className="block max-h-[12rem] max-w-full border border-line-soft object-contain" src={image.url} alt={`board at revision ${image.revision}`} />}
+    {failure && <p className="m-0" role="alert">{failure}</p>}
+    {rendering && <p className="m-0" role="status">rendering revision {requested}…</p>}
+    <div className="flex flex-wrap items-center gap-[6px]">
+      {image && <a data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} href={image.url} download={`${id}-r${image.revision}.png`}>download PNG of revision {image.revision}</a>}
+      {!current && !rendering && <Button className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" disabled={!live} onClick={render}>{image ? `render revision ${revision}` : 'render board image'}</Button>}
+    </div>
+  </section>
 }
 function MiniMap({ elements }: { elements: readonly ExcalidrawElement[] }) {
   const visible = elements.filter(e => !e.isDeleted)

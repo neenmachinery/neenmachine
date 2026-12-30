@@ -18,7 +18,7 @@ import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { ArtifactHead } from '../ArtifactPreview'
 import { ArtifactView, FolderPicker, useMoveFile } from './artifact'
 import { Columns, type FinderFocusIntent, type FolderCommand, type Row, fileRow, folderRow } from './artifactsColumns'
-import { type Artifact, type Crumb, type Folder, type Listing, api, folderUrl, kindLabel, selectIn, trashUrl } from './artifactsApi'
+import { type Artifact, type Crumb, type Folder, type Listing, api, folderUrl, kindLabel, trashUrl } from './artifactsApi'
 import { Trash } from './artifactsTrash'
 
 // The route sets geometry on the existing ContentHeader and ListDetail seams.
@@ -379,10 +379,12 @@ function Browser() {
     {browser.loadingMore && online && <p className="list-note m-0 px-gutter py-3" role="status">loading more files…</p>}
     <div ref={browser.edge} className="artifact-page-edge h-px [@media(max-width:700px)]:[main[data-detail]_&]:hidden" aria-hidden="true" />
   </>
-  const recent = q ? [] : items.slice(0, 3)
   const actionsLabel = current ? `${current.name} folder actions` : 'artifacts actions'
+  // Upload from another machine: beside the list on a wide screen, under it on a phone (the overview does not show there).
+  const curlUpload = <CurlRecipe copy={`curl -F file=@path ${shellQuote(uploadUrl)}`}>curl -F file=@<var>path</var> {shellQuote(uploadUrl)}</CurlRecipe>
   const overview = () => <aside className="artifact-overview flex-1 min-w-0 overflow-auto px-7 py-6 border-l border-line-soft [.finder-main>&]:border-l-0 [@media(max-width:700px)]:hidden" aria-label="folder overview">
     <h2 className="m-0 text-lg wrap-anywhere">{current?.name ?? 'artifacts'}</h2>
+    <div className="curl-help mt-4 max-w-reading text-(length:--text-xs)"><p className="m-0 text-muted">upload here with curl</p>{curlUpload}</div>
   </aside>
   if (listing === null) return <ArtifactRouteError message="this folder does not exist. it was deleted, or the link is wrong." />
 
@@ -398,16 +400,11 @@ function Browser() {
         <div className="flex min-w-0 flex-[1_1_14rem] items-center gap-2 max-[700px]:basis-full">
           {current && <Link data-primitive="" data-ui="button" className={`${buttonStyle} button artifact-parent hidden [@media(max-width:700px)]:inline-flex [@media(max-width:700px)]:min-h-[44px] min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={folderUrl(path.at(-2)?.id)} state={{ artifactRow: `folder-${current.id}` }} aria-label={`back to ${path.at(-2)?.name ?? 'artifacts'}`}>← back</Link>}
           <Crumbs path={path} />
-          {(current || recent.length > 0) && (
+          {current && (
             // The key resets the menu when the folder changes: it must not stay open, mid-confirm, on the parent.
             <Menu key={current?.id ?? ''} label={actionsLabel} trigger={<IconButton aria-label={actionsLabel} title={actionsLabel}><Glyph name="more" /></IconButton>}>
-              {current && <>
-                <button type="button" disabled={!online} onClick={() => setPublishFolder(current)}>publish folder</button>
-                {folderButtons((mode) => onFolderCommand({ folder: current, mode, source: 'menu' }), !online)}
-              </>}
-              {recent.length > 0 && <Menu.Submenu label="recent uploads" trigger="recent uploads">
-                {recent.map((file) => <Menu.Item key={file.id} onClick={() => void navigate(selectIn(folder, file.id))}>{file.name}</Menu.Item>)}
-              </Menu.Submenu>}
+              <button type="button" disabled={!online} onClick={() => setPublishFolder(current)}>publish folder</button>
+              {folderButtons((mode) => onFolderCommand({ folder: current, mode, source: 'menu' }), !online)}
             </Menu>
           )}
         </div>
@@ -423,12 +420,6 @@ function Browser() {
             </label>)}
           </fieldset>
         </FilterDisclosure>
-        <Popover label="upload with curl" initialFocusId="copy-upload-command" trigger={<IconButton className="[@media(max-width:700px)]:min-h-target-coarse [@media(max-width:700px)]:min-w-target-coarse" aria-label="upload with curl" title="upload with curl"><Glyph name="terminal" /></IconButton>}>
-          {() => <div className="curl-help [&>.button.copy]:mt-1">
-            <p>upload into {current ? <strong>{current.name}</strong> : 'artifacts'} from another machine:</p>
-            <CurlRecipe copyId="copy-upload-command" copy={`curl -F file=@path ${shellQuote(uploadUrl)}`}>curl -F file=@<var>path</var> {shellQuote(uploadUrl)}</CurlRecipe>
-          </div>}
-        </Popover>
         <Popover key={data.folder} label="new folder" initialFocusId="new-folder-name" trigger={<Button className="ghost [@container_artifacts_(max-width:999px)]:w-[var(--spacing-control)] [@container_artifacts_(max-width:999px)]:p-0 [@container_artifacts_(max-width:999px)]:[&>.label]:hidden pointer-coarse:[@container_artifacts_(max-width:1247px)]:w-[var(--spacing-control)] pointer-coarse:[@container_artifacts_(max-width:1247px)]:p-0 pointer-coarse:[@container_artifacts_(max-width:1247px)]:[&>.label]:hidden" title="new folder"><Glyph name="folder-plus" /><span className="label">new folder</span></Button>}>
           {(close) => <NewFolder disabled={!online || !shown} parent={data.folder} onCreated={(folder) => {
             // Focus goes to the new row (the list, or the folder's Finder column, until the row renders), not back to
@@ -514,6 +505,7 @@ function Browser() {
               : <Button disabled={!canUpload} onClick={() => picker.current?.click()}>upload files</Button>}
           </div>}
           {moreRows}
+          <div className="curl-help hidden px-gutter py-4 text-(length:--text-xs) [@media(max-width:700px)]:block"><p className="m-0 text-muted">upload here with curl</p>{curlUpload}</div>
         </ListDetail>
         {!selected && !selecting && overview()}
       </div>}

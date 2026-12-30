@@ -419,7 +419,7 @@ const fixtures = [
   { label: 'artifact-image-viewer', path: `/artifacts/${artifacts[3].id}`, responses: artifactResponses, sentinel: 'main .preview img', setup: page => page.locator('.preview-open').press('Enter'), settled: '[role=dialog] .viewer-stage' },
   { label: 'board-empty', path: '/board', responses: { '/board/api/boards': collection([]) }, sentinel: 'main :text-is("no boards yet.")', setup: page => page.locator('#board-title').fill(board.title) },
   { label: 'board-editor', path: boardPath, responses: editor, sentinel: '.board-connection.live', content: [board.title], wideShot: true, boardPresence: true },
-  { label: 'board-history', path: boardPath, responses: editor, sentinel: '.board-canvas .excalidraw', setup: async page => { await click('button', 'board actions')(page); await click('menuitem', 'history…')(page) }, settled: '[role=dialog] .board-history li', boardPresence: true },
+  { label: 'board-history', path: boardPath, responses: editor, sentinel: '.board-canvas .excalidraw', settled: '.board-history li', boardPresence: true },
   { label: 'board-loading', path: boardPath, responses: editor, hold: `${boardApi}/scene`, boardPresence: true, sentinel: '.board-loading' },
   { label: 'board-error', path: boardPath, responses: { [`${boardApi}/scene`]: failed }, boardPresence: true, sentinel: 'h1:text-is("board unavailable")' },
   { label: 'board-trashed', path: boardPath, responses: { [`${boardApi}/scene`]: { status: 410, json: { code: 'board_trashed', detail: 'board is in trash' } } }, boardPresence: true, sentinel: 'main :text("restore it from trash to keep working")' },

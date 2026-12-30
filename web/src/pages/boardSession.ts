@@ -197,7 +197,6 @@ export class BoardSession {
   private sentPresence = ''
   private saveTimer?: ReturnType<typeof setTimeout>
   private lastError?: string
-  private historyOpen = false
   private initialScene: readonly ExcalidrawElement[] = []
 
   constructor(readonly board: string, private readonly restore: typeof restoreElements) {}
@@ -355,6 +354,7 @@ export class BoardSession {
   private loadInitialScene(scene: Baseline) {
     this.initialScene = hydrate(this.restore, scene.elements, scene.revisions)
     this.base = scene; this.draft = scene.elements
+    void this.loadHistory()
   }
   private drain() {
     if (!this.base || this.reading || this.busy || this.gesture || this.localWrite?.waiting) return
@@ -397,7 +397,7 @@ export class BoardSession {
       this.publish({ revision: next.revision, empty: !this.draft.size, dirty: dirty(next.elements, this.draft) })
       this.schedule()
     }
-    if (this.historyOpen) void this.loadHistory()
+    void this.loadHistory()
   }
   private paint() {
     if (!this.editor || !this.base || !this.draft || this.gesture || this.busy) return
@@ -550,7 +550,6 @@ export class BoardSession {
     if (action === 'reload') { this.stop(); this.lastError = undefined; this.deferred = false; this.publish({ transport: 'reconnecting' }); this.start(true) }
     else this.retry()
   }
-  showHistory = (open: boolean) => { this.historyOpen = open; if (open) return this.loadHistory() }
   loadHistory = async (more = false) => {
     const signal = this.life?.signal
     if (!signal || this.state.historyLoading) return
