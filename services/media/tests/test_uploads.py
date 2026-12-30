@@ -136,7 +136,8 @@ def test_create_rejects_unsafe_or_non_video_names(client, env, name, status):
 
 
 def test_lone_surrogate_name_gets_the_fixed_invalid_name_reply(client, env):
-    body = '{"client_id": "%s", "name": "a\\ud800.mkv", "size": 3}' % uuid.uuid4()
+    cid = uuid.uuid4()
+    body = f'{{"client_id": "{cid}", "name": "a\\ud800.mkv", "size": 3}}'
     r = client.post(
         f"{API}/uploads", content=body, headers={"content-type": "application/json"}
     )
