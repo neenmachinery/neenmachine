@@ -8,8 +8,9 @@ left out are `admin.*`, `auditlogs:read`, `slackbot.metrics:read`, and
 `email`, `profile`, `identity.*`, which cannot be mixed with others), configuration
 and legacy scopes. The `search:read.*` scopes are the ones Slack's MCP server
 (`https://mcp.slack.com/mcp`) searches with, so the app turns on MCP
-(`settings.is_mcp_enabled`). A scope `apps.manifest.validate` refuses is dropped and
-recorded on the connection (`slack_app._validated`).
+(`settings.is_mcp_enabled`). A `DROPPABLE` scope `apps.manifest.validate` refuses
+is dropped and recorded on the connection (`slack_app._validated`); any other
+refused scope fails the app, so a core scope is never dropped.
 
 Addresses come from `NM_PAGES_ORIGIN` (the host's tailnet origin): the OAuth
 redirect is the gateway (443) callback, the request URL the Funnel webhook path.
@@ -97,6 +98,11 @@ USER_SCOPES = (
     "dnd:read",
     "dnd:write",
 )
+# The newer scopes a workspace may not offer yet: only these are dropped when Slack
+# refuses them.
+DROPPABLE = frozenset(
+    scope for scope in USER_SCOPES if scope.startswith("search:read.")
+)
 
 USER_EVENTS = (
     "message.channels",
@@ -167,7 +173,9 @@ def manifest(*, events: bool, dropped: list[str] | tuple[str, ...] = ()) -> dict
 
 def drifted(exported: dict, wanted: dict) -> bool:
     """True when the exported manifest differs from the wanted one in a field this
-    module owns (redirects, user scopes, rotation, MCP, events)."""
+    module owns (redirects, user scopes, rotation, MCP, events). MCP is compared only
+    when the export names it, so an export that omits it never drifts."""
+    mcp = "is_mcp_enabled" in (exported.get("settings") or {})
 
     def owned(found: dict) -> tuple:
         oauth = found.get("oauth_config") or {}
@@ -177,7 +185,7 @@ def drifted(exported: dict, wanted: dict) -> bool:
             frozenset(oauth.get("redirect_urls") or ()),
             frozenset((oauth.get("scopes") or {}).get("user") or ()),
             bool(settings.get("token_rotation_enabled")),
-            bool(settings.get("is_mcp_enabled")),
+            bool(settings.get("is_mcp_enabled")) if mcp else None,
             events.get("request_url"),
             frozenset(events.get("user_events") or ()),
         )

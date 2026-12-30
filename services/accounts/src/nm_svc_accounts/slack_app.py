@@ -285,8 +285,9 @@ def import_config(key: bytes, value: str) -> dict:
 
 
 def _validated(token: str, dropped) -> list[str]:
-    """`dropped` plus the user scopes `apps.manifest.validate` refuses: a scope Slack
-    does not accept is dropped once (one more round), and the caller records it."""
+    """`dropped` plus the user scopes `apps.manifest.validate` refuses: a
+    `DROPPABLE` scope Slack does not accept is dropped once (one more round), and
+    the caller records it; any other refused scope raises."""
     dropped = sorted(dropped)
     retried = False
     while True:
@@ -304,8 +305,16 @@ def _validated(token: str, dropped) -> list[str]:
                 if (match := _SCOPE_POINTER.fullmatch(pointer))
                 and int(match[1]) < len(user)
             ]
-            if retried or not refused or len(refused) != len(failed.pointers):
+            if (
+                retried
+                or not refused
+                or len(refused) != len(failed.pointers)
+                or not set(refused) <= slack_manifest.DROPPABLE
+            ):
                 raise
+            _LOG.warning(
+                "accounts slack: scopes refused by Slack: %s", ", ".join(refused)
+            )
             retried = True
             dropped = sorted({*dropped, *refused})
 

@@ -15,6 +15,8 @@ type Connection = {
     user?: string; workspace?: string; admin?: boolean; login?: string; id?: number; email?: string
     // slack: the workspace's app and its event subscription
     team_name?: string; app_id?: string; events?: 'pending' | 'on' | 'failing'; error?: string | null
+    // slack: the scopes Slack refused, left out of the app
+    dropped_scopes?: string[]
   }
   status: string
   scopes: string[]
@@ -188,6 +190,8 @@ function Status({ connection, subdued, expired, linearVerified }: { connection: 
     <Expires iso={connection.expires_at} />
     {connection.missing_scopes?.length ? <div className="text-2xs text-muted">not granted: {connection.missing_scopes.map(scopeName).join(', ')}.
       {connection.provider === 'slack' ? ' press reconnect.' : ' press connect google again and allow every box.'}</div> : null}
+    {connection.provider === 'slack' && connection.identity.dropped_scopes?.length
+      ? <div className="text-2xs text-muted"><span className="text-warning">slack refused:</span> {connection.identity.dropped_scopes.join(', ')}</div> : null}
     <div className="text-2xs">{connection.provider === 'slack' ? <Events connection={connection} />
       : connection.webhooks
         ? <WebhookState hooks={connection.webhooks} lastDelivery={connection.provider === 'linear' ? linearVerified : connection.webhooks.last_delivery_at} />

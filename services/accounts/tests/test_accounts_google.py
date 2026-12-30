@@ -426,12 +426,55 @@ def test_consent_without_every_scope_is_saved_as_missing_scopes(stand_in):
         [listed] = client.get("/accounts/api/connections").json()["connections"]
         assert listed["status"] == "missing_scopes"
         assert listed["missing_scopes"] == [
-            scope
-            for scope in google.GRANTS
-            if scope != "https://www.googleapis.com/auth/calendar"
+            "https://mail.google.com/",
+            "https://www.googleapis.com/auth/gmail.settings.basic",
+            "https://www.googleapis.com/auth/drive",
         ]
         with pytest.raises(store.NotConnected):  # no caller gets its token
             store.select_connection("google", None)
+
+
+def test_a_consent_with_only_the_broad_scopes_is_connected(stand_in):
+    """Google may leave out the narrow scopes a broad one covers (`drive.file`
+    under `drive`): they add no access, so the account connects and keeps its
+    token, and a reconnect of a working account never loses it."""
+    fake, _ = stand_in
+    fake.granted = (
+        "openid https://www.googleapis.com/auth/userinfo.email"
+        " https://mail.google.com/"
+        " https://www.googleapis.com/auth/gmail.settings.basic"
+        " https://www.googleapis.com/auth/calendar"
+        " https://www.googleapis.com/auth/drive"
+    )
+    with TestClient(accounts_app.app) as client:
+        assert _import_client()[0] == 0
+        query, _, value = _start(client)
+        assert query["scope"][0].split() == list(google.SCOPES)  # still asks all
+        answer = _callback(client, query["state"][0], value)
+        assert answer.headers["location"] == "/accounts?connected=google"
+        [listed] = client.get("/accounts/api/connections").json()["connections"]
+        assert listed["status"] == "connected"
+        assert "missing_scopes" not in listed
+        assert store.select_connection("google", None).account == EMAIL
+
+
+def test_a_consent_without_drive_is_saved_as_missing_scopes(stand_in):
+    fake, _ = stand_in
+    fake.granted = (
+        "openid https://www.googleapis.com/auth/userinfo.email"
+        " https://mail.google.com/"
+        " https://www.googleapis.com/auth/gmail.settings.basic"
+        " https://www.googleapis.com/auth/calendar"
+        " https://www.googleapis.com/auth/drive.file"
+    )
+    with TestClient(accounts_app.app) as client:
+        assert _import_client()[0] == 0
+        query, _, value = _start(client)
+        answer = _callback(client, query["state"][0], value)
+        assert answer.headers["location"] == "/accounts?error=google_missing_scopes"
+        [listed] = client.get("/accounts/api/connections").json()["connections"]
+        assert listed["status"] == "missing_scopes"
+        assert listed["missing_scopes"] == ["https://www.googleapis.com/auth/drive"]
 
 
 def test_a_grant_from_before_drive_keeps_its_token_and_asks_for_a_reconnect(
@@ -459,5 +502,5 @@ def test_a_grant_from_before_drive_keeps_its_token_and_asks_for_a_reconnect(
         [listed] = client.get("/accounts/api/connections").json()["connections"]
         assert listed["status"] == "connected"
         assert "https://www.googleapis.com/auth/drive" in listed["missing_scopes"]
-        assert set(listed["missing_scopes"]) == set(google.GRANTS) - set(old)
+        assert listed["missing_scopes"] == ["https://www.googleapis.com/auth/drive"]
         assert store.select_connection("google", None).account == EMAIL

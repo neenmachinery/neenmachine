@@ -287,7 +287,9 @@ def test_a_disconnect_whose_app_delete_fails_tells_the_operator(slack):
     assert client.get("/accounts/api/connections").json()["connections"] == []
 
 
-def test_an_app_without_mcp_is_updated_and_a_refused_new_scope_is_dropped(slack):
+def test_an_app_without_mcp_is_updated_and_a_refused_new_scope_is_dropped(
+    slack, caplog
+):
     """An app made before MCP drifts, so the reconcile updates it; a newly added
     scope Slack refuses is dropped and recorded instead of failing every update."""
     api, client, monkeypatch = slack
@@ -296,9 +298,12 @@ def test_an_app_without_mcp_is_updated_and_a_refused_new_scope_is_dropped(slack)
     [row] = client.get("/accounts/api/connections").json()["connections"]
     wanted = slack_manifest.manifest(events=True)
     old = json.loads(json.dumps(wanted))
-    del old["settings"]["is_mcp_enabled"]
+    old["settings"]["is_mcp_enabled"] = False
     assert slack_manifest.drifted(old, wanted)
     assert not slack_manifest.drifted(wanted, wanted)
+    omitted = json.loads(json.dumps(wanted))
+    del omitted["settings"]["is_mcp_enabled"]  # an export without the key
+    assert not slack_manifest.drifted(omitted, wanted)
 
     refused = slack_manifest.USER_SCOPES.index("search:read.users")
     stand_in = api.__call__
@@ -331,3 +336,22 @@ def test_an_app_without_mcp_is_updated_and_a_refused_new_scope_is_dropped(slack)
     [row] = client.get("/accounts/api/connections").json()["connections"]
     assert row["identity"]["dropped_scopes"] == ["search:read.users"]
     assert row["identity"]["events"] == "on"
+    assert "accounts slack: scopes refused by Slack: search:read.users" in caplog.text
+
+
+def test_a_refused_core_scope_is_never_dropped(monkeypatch):
+    """Only the `search:read.*` scopes may be dropped: a refused core scope such as
+    `chat:write` fails validation instead of making an app that cannot write."""
+    refused = slack_manifest.USER_SCOPES.index("chat:write")
+
+    def answer(method, params, *, token=None):
+        raise slack_app.SlackError(
+            "invalid_manifest", (f"/oauth_config/scopes/user/{refused}",)
+        )
+
+    monkeypatch.setenv("NM_PAGES_ORIGIN", "https://machine.example.ts.net:10000")
+    monkeypatch.setattr(slack_app, "call", answer)
+    with pytest.raises(slack_app.SlackError):
+        slack_app._validated("xoxe-token", ())
+    assert "chat:write" not in slack_manifest.DROPPABLE
+    assert "search:read.users" in slack_manifest.DROPPABLE
