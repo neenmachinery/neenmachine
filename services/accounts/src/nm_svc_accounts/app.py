@@ -88,7 +88,7 @@ install_guard(app, manifest.name)
 @app.get(f"{manifest.route}/api/connections")
 async def connections(response: Response):
     response.headers["Cache-Control"] = "no-store"
-    listed = await to_thread(store.list_connections)
+    listed = slack_app.with_missing_scopes(await to_thread(store.list_connections))
     return {
         "key": vault.state,
         "connections": await to_thread(google.with_push, listed),

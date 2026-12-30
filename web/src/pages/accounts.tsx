@@ -24,7 +24,7 @@ type Connection = {
   webhooks: Webhooks | null
   // Google only: the Calendar push channels accounts keeps for the account.
   push?: { state: 'ok' | 'failed' | 'pending'; error: string | null; calendars: number; poll_only?: string[]; renew_at: string | null }
-  // Google only, status missing_scopes: the scopes the consent left out.
+  // Google and Slack: the scopes the app asks for that this grant lacks (a partial consent, or scopes added later).
   missing_scopes?: string[]
 }
 // GitHub reports orgs, repos, and polled repos; Linear the public-teams hook and its private teams.
@@ -34,14 +34,17 @@ type Webhooks = {
   ok: number; failing: number; last_delivery_at: string | null
 }
 type Setup = { provider: string; command: string; revoke: string }
-type Google = { client: boolean; redirect_uri: string | null }
+type Google = { client: boolean; redirect_uri: string | null; scopes: string[] }
 type Snapshot = { key: 'ok' | 'key_unavailable'; connections: Connection[]; setup: Setup[]; google?: Google }
 
 const statusTone: Record<string, 'good' | 'warn' | 'bad' | 'neutral'> = {
   connected: 'good', revoked: 'bad', refresh_failed: 'bad', failing: 'bad', needs_admin: 'warn', app_ready: 'warn', missing_scopes: 'warn',
 }
+// A connected grant that lacks scopes added since it was made still works; it needs a reconnect for the new ones.
+const needsReconnect = (connection: Connection) => connection.status === 'connected' && !!connection.missing_scopes?.length
 const statusLabel = (connection: Connection) =>
-  connection.provider === 'slack' && connection.status === 'needs_admin' ? 'needs admin approval' : connection.status.replaceAll('_', ' ')
+  needsReconnect(connection) ? 'reconnect for new scopes'
+    : connection.provider === 'slack' && connection.status === 'needs_admin' ? 'needs admin approval' : connection.status.replaceAll('_', ' ')
 // A Slack workspace whose app exists but has no user token yet: consent on Slack connects it.
 const canConnect = (connection: Connection) => connection.provider === 'slack' && !!connection.identity.app_id
 const slackNotice: Record<string, string> = {
@@ -166,8 +169,9 @@ const scopeName = (scope: string) => scope === 'https://mail.google.com/' ? 'gma
 function Status({ connection, subdued, expired }: { connection: Connection; subdued: boolean; expired: boolean }) {
   // The badge never breaks inside a word; the lines under it break a word only when it is longer than the column.
   return <div className="min-w-0 wrap-break-word [&>span]:wrap-normal">
-    <StatusBadge subdued={subdued} tone={expired ? 'bad' : statusTone[connection.status] ?? 'neutral'}>{expired ? 'expired' : statusLabel(connection)}</StatusBadge>
-    {connection.missing_scopes?.length ? <div className="text-2xs text-muted">not granted: {connection.missing_scopes.map(scopeName).join(', ')}. press connect google again and allow every box.</div> : null}
+    <StatusBadge subdued={subdued} tone={expired ? 'bad' : needsReconnect(connection) ? 'warn' : statusTone[connection.status] ?? 'neutral'}>{expired ? 'expired' : statusLabel(connection)}</StatusBadge>
+    {connection.missing_scopes?.length ? <div className="text-2xs text-muted">not granted: {connection.missing_scopes.map(scopeName).join(', ')}.
+      {connection.provider === 'slack' ? ' press reconnect.' : ' press connect google again and allow every box.'}</div> : null}
     {connection.push && <Push push={connection.push} />}
   </div>
 }
@@ -232,6 +236,12 @@ export function Component() {
   const redirect = google?.redirect_uri
     ? <>register <code className="wrap-anywhere">{google.redirect_uri}</code> as the client's authorized redirect URI.</>
     : <>set <code>NM_PAGES_ORIGIN</code> in the deploy .env first: the redirect URI comes from it.</>
+  // The Cloud console steps no API can do; the scope list is the one the consent asks for.
+  const cloud = google && <ol className="m-0 mt-1 ps-5 text-2xs text-muted">
+    <li>in the client's Google Cloud project, enable the Gmail API, Google Calendar API, and Google Drive API, and the MCP services <code>gmailmcp.googleapis.com</code>, <code>calendarmcp.googleapis.com</code>, and <code>drivemcp.googleapis.com</code>.</li>
+    <li>in Google Auth Platform &gt; Clients, open the client and select "Use this client for an AI-powered agent".</li>
+    <li>in Google Auth Platform &gt; Data Access &gt; Add or Remove Scopes, add: <span className="wrap-anywhere">{google.scopes.join(' ')}</span></li>
+  </ol>
   const connectButton = <Button className="mt-2" busy={googleConnect.isPending} onClick={() => googleConnect.mutate()}>{googleConnect.isPending ? 'opening google…' : 'connect google'}</Button>
 
   // Loading and error keep the loaded page's header, so nothing moves when the data arrives.
@@ -271,14 +281,15 @@ export function Component() {
           <h2 className="mx-0 mt-0 mb-2 font-mono text-sm font-semibold">not connected</h2>
           <ul className="m-0 list-none p-0 font-mono text-sm">{missing.map((item) => <li key={item.provider} className="border-b border-line-soft py-2">
             {item.provider === 'google' && google?.client
-              ? <><strong className="font-medium">google</strong>: the client is stored. {redirect}<div>{connectButton}</div></>
+              ? <><strong className="font-medium">google</strong>: the client is stored. {redirect}{cloud}<div>{connectButton}</div></>
               : <><strong className="font-medium">{item.provider}</strong>: from the deploy checkout run <code>{item.command}</code> and paste the value at the hidden prompt.
-                {item.provider === 'google' && <> before that, {redirect}</>}</>}
+                {item.provider === 'google' && <> before that, {redirect}{cloud}</>}</>}
           </li>)}</ul>
         </section>}
         {google?.client && connections.some((connection) => connection.provider === 'google') && <section className="mt-8 font-mono text-sm">
           <h2 className="mx-0 mt-0 mb-2 text-sm font-semibold">google</h2>
           <p className="m-0">connect another Google account, or reconnect one. {redirect}</p>
+          {cloud}
           {connectButton}
         </section>}
       </>}

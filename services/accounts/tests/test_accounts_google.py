@@ -176,6 +176,7 @@ def test_oauth_state_is_one_use_bound_to_its_cookie_and_never_leaks(stand_in, ca
         assert page == {
             "client": True,
             "redirect_uri": f"{ORIGIN}/accounts/api/oauth/google/callback",
+            "scopes": list(google.GRANTS),
         }
 
         query, cookie, value = _start(client)
@@ -425,8 +426,38 @@ def test_consent_without_every_scope_is_saved_as_missing_scopes(stand_in):
         [listed] = client.get("/accounts/api/connections").json()["connections"]
         assert listed["status"] == "missing_scopes"
         assert listed["missing_scopes"] == [
-            "https://mail.google.com/",
-            "https://www.googleapis.com/auth/gmail.settings.basic",
+            scope
+            for scope in google.GRANTS
+            if scope != "https://www.googleapis.com/auth/calendar"
         ]
         with pytest.raises(store.NotConnected):  # no caller gets its token
             store.select_connection("google", None)
+
+
+def test_a_grant_from_before_drive_keeps_its_token_and_asks_for_a_reconnect(
+    stand_in,
+):
+    """A connection made before Drive joined the grants is listed with the scopes
+    it lacks (the page offers a reconnect) and still serves Gmail and Calendar."""
+    with TestClient(accounts_app.app) as client:
+        assert _import_client()[0] == 0
+        old = [
+            "https://mail.google.com/",
+            "https://www.googleapis.com/auth/gmail.settings.basic",
+            "https://www.googleapis.com/auth/calendar",
+        ]
+        store.save_connection(
+            accounts_app.vault.key,
+            provider="google",
+            account=EMAIL,
+            account_id="1077",
+            identity={"email": EMAIL},
+            scopes=old,
+            secrets_by_kind={"access": ACCESS, "refresh": REFRESH},
+            expires_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+        )
+        [listed] = client.get("/accounts/api/connections").json()["connections"]
+        assert listed["status"] == "connected"
+        assert "https://www.googleapis.com/auth/drive" in listed["missing_scopes"]
+        assert set(listed["missing_scopes"]) == set(google.GRANTS) - set(old)
+        assert store.select_connection("google", None).account == EMAIL

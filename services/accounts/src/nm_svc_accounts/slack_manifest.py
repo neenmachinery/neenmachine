@@ -6,9 +6,10 @@ can grant to a user token (checked against Slack's scope reference on 2026-12-30
 left out are `admin.*`, `auditlogs:read`, `slackbot.metrics:read`, and
 `managed_apps:install` (org owners only), the Sign in with Slack scopes (`openid`,
 `email`, `profile`, `identity.*`, which cannot be mixed with others), configuration
-and legacy scopes, and the AI-app search scopes (`search:read.*`, which need an AI
-app; `search:read` covers search). A scope `apps.manifest.validate` refuses at build
-time is dropped and recorded on the connection (`slack_app.create`).
+and legacy scopes. The `search:read.*` scopes are the ones Slack's MCP server
+(`https://mcp.slack.com/mcp`) searches with, so the app turns on MCP
+(`settings.is_mcp_enabled`). A scope `apps.manifest.validate` refuses is dropped and
+recorded on the connection (`slack_app._validated`).
 
 Addresses come from `NM_PAGES_ORIGIN` (the host's tailnet origin): the OAuth
 redirect is the gateway (443) callback, the request URL the Funnel webhook path.
@@ -82,6 +83,12 @@ USER_SCOPES = (
     "remote_files:read",
     "remote_files:share",
     "search:read",
+    "search:read.public",
+    "search:read.private",
+    "search:read.im",
+    "search:read.mpim",
+    "search:read.files",
+    "search:read.users",
     "stars:read",
     "stars:write",
     "todos:read",
@@ -137,6 +144,7 @@ def manifest(*, events: bool, dropped: list[str] | tuple[str, ...] = ()) -> dict
         "org_deploy_enabled": False,
         "socket_mode_enabled": False,
         "token_rotation_enabled": True,
+        "is_mcp_enabled": True,
     }
     if events:
         settings["event_subscriptions"] = {
@@ -159,7 +167,7 @@ def manifest(*, events: bool, dropped: list[str] | tuple[str, ...] = ()) -> dict
 
 def drifted(exported: dict, wanted: dict) -> bool:
     """True when the exported manifest differs from the wanted one in a field this
-    module owns (redirects, user scopes, rotation, events)."""
+    module owns (redirects, user scopes, rotation, MCP, events)."""
 
     def owned(found: dict) -> tuple:
         oauth = found.get("oauth_config") or {}
@@ -169,6 +177,7 @@ def drifted(exported: dict, wanted: dict) -> bool:
             frozenset(oauth.get("redirect_urls") or ()),
             frozenset((oauth.get("scopes") or {}).get("user") or ()),
             bool(settings.get("token_rotation_enabled")),
+            bool(settings.get("is_mcp_enabled")),
             events.get("request_url"),
             frozenset(events.get("user_events") or ()),
         )
