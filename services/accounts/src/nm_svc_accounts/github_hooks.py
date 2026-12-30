@@ -26,7 +26,6 @@ import logging
 import os
 import re
 import threading
-from datetime import datetime
 
 from nm_core.webhooks import public_url
 
@@ -50,9 +49,8 @@ EVENTS = (
     "workflow_run",
 )
 DELIVERY_PAGES = 5
-REDELIVERIES = (
-    3  # per delivery (GUID): a delivery activity refuses is not asked forever
-)
+# Redeliveries per delivery (GUID), so a delivery activity refuses is not asked forever.
+REDELIVERIES = 3
 _NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 _REPO = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}")
 
@@ -65,13 +63,6 @@ def _base(target: str) -> str:
     if kind == "repo" and _REPO.fullmatch(name) and not name.endswith(("/.", "/..")):
         return f"/repos/{name}"
     raise ValueError("invalid hook target")
-
-
-def _time(value: object) -> datetime | None:
-    try:
-        return datetime.fromisoformat(value) if isinstance(value, str) else None
-    except ValueError:
-        return None
 
 
 def _config(hook: dict) -> dict:
