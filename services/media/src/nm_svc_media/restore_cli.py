@@ -1,4 +1,4 @@
-"""Offline upload part of the media DB-only restore (run with media stopped).
+"""Offline media DB-only restore step for uploads and removals (run with media stopped).
 
 `python -m nm_svc_media.restore_cli --working WORKING.db [--current CURRENT.db]
 [--apply] [--quarantine-unresolved]`
@@ -15,6 +15,12 @@ would take it as a fresh drop. This step compares both journals with the actual 
 - when the current DB is unreadable, every `incoming/` file the snapshot does not
   own is unresolved: exit 2 (keep media stopped) unless `--quarantine-unresolved`
   moves them out of intake too (bytes kept; copy back the ones that were drops);
+- removal intents are replay authority for deletes: a snapshot intent would act on
+  bytes the backup no longer describes. `--apply` strips every removal intent from
+  the working copy and marks the library dirty (one Jellyfin rescan). Capture slots
+  under `.staging/.web-removals/` (from either DB) stay as they are: they sit outside
+  every scan, nothing replays against them, and their bytes are never deleted here;
+  the count is printed for the operator.
 - `--apply` removes every upload row and derived link from the working copy, then
   checks integrity and foreign keys. Private partials are left inert, never swept.
 
@@ -33,12 +39,15 @@ import sys
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TextIO
 
 from .config import MediaConfig, load_config
 from .fs import PosixMediaFilesystem
 from .mount import MountGuard, VerifiedMount
+from .removals import PRIVATE_DIR as REMOVAL_DIR
+from .removals import mark_library_dirty
 from .uploads import PRIVATE_DIR
 
 HELD_DIR = "restore-held"
@@ -52,6 +61,8 @@ class Inventory:
     held_in_intake: list[str] = field(default_factory=list)
     unresolved: list[str] = field(default_factory=list)
     working_upload_rows: int = 0
+    working_removal_rows: int = 0
+    removal_slots: int = 0
 
 
 def _has_table(db: sqlite3.Connection, name: str) -> bool:
@@ -109,6 +120,17 @@ def _incoming(mount: VerifiedMount) -> list[tuple[str, os.stat_result]]:
     return out
 
 
+def _removal_slots(mount: VerifiedMount) -> int:
+    try:
+        fd = os.open(REMOVAL_DIR, _O_DIR, dir_fd=mount.child_fds[".staging"])
+    except FileNotFoundError:
+        return 0
+    try:
+        return len(os.listdir(fd))
+    finally:
+        os.close(fd)
+
+
 def take_inventory(
     mount: VerifiedMount, working: sqlite3.Connection, current: Path | None
 ) -> Inventory:
@@ -119,6 +141,11 @@ def take_inventory(
         inv.working_upload_rows = working.execute(
             "SELECT count(*) FROM web_uploads"
         ).fetchone()[0]
+    if _has_table(working, "media_removals"):
+        inv.working_removal_rows = working.execute(
+            "SELECT count(*) FROM media_removals"
+        ).fetchone()[0]
+    inv.removal_slots = _removal_slots(mount)
     owned = _snapshot_owned(working)
     for name, st in _incoming(mount):
         if (st.st_dev, st.st_ino) in inv.pending_identities:
@@ -200,6 +227,8 @@ def run_cli(
             )
             print(f"unresolved intake entries: {len(inv.unresolved)}", file=out)
             print(f"upload rows to strip: {inv.working_upload_rows}", file=out)
+            print(f"removal intents to strip: {inv.working_removal_rows}", file=out)
+            print(f"removal slots kept: {inv.removal_slots}", file=out)
             if inv.unresolved and not args.quarantine_unresolved:
                 print(
                     "keep media stopped: intake cannot be classified safely", file=out
@@ -209,13 +238,22 @@ def run_cli(
                 inv.unresolved if args.quarantine_unresolved else []
             )
             if not args.apply:
-                pending = bool(to_move or inv.working_upload_rows)
+                pending = bool(
+                    to_move or inv.working_upload_rows or inv.working_removal_rows
+                )
                 return 1 if pending else 0
             _move_out_of_intake(mount, to_move)
         with working:
-            for table in ("web_uploads", "media_links"):
+            for table in ("web_uploads", "media_links", "media_removals"):
                 if _has_table(working, table):
                     working.execute(f"DELETE FROM {table}")
+            if _has_table(working, "library_dirty"):
+                mark_library_dirty(
+                    working,
+                    datetime.now(UTC)
+                    .isoformat(timespec="microseconds")
+                    .replace("+00:00", "Z"),
+                )
         if working.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             print("error: working copy integrity check failed", file=out)
             return 3

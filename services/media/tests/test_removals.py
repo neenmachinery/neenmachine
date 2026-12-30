@@ -9,9 +9,11 @@ from __future__ import annotations
 import io
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -19,7 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 from media_upload_env import TEST_UUID, Env, make_env
 from nm_svc_media import app as media_app
-from nm_svc_media import links, rebind_cli, removals, storage
+from nm_svc_media import links, rebind_cli, removals, restore_cli, storage
 from nm_svc_media.app import create_app
 from nm_svc_media.fs import PosixMediaFilesystem
 from nm_svc_media.jellyfin import (
@@ -616,3 +618,49 @@ def test_rebind_refuses_changed_copies_and_unsettled_work(env, lock, tmp_path):
             (movie, "e" * 32),
         )
     assert run("--trust-recorded-hashes")[0] == 2
+
+
+# --- DB-only restore: no replay of removal authority --------------------------------
+
+
+def _install(env: Env, working: Path) -> None:
+    for suffix in ("-wal", "-shm"):
+        Path(f"{env.db}{suffix}").unlink(missing_ok=True)
+    shutil.copy2(working, env.db)
+
+
+def test_restore_strips_removal_intents_and_keeps_slot_bytes(env, lock, tmp_path):
+    movie, _clip = _place(env, lock)
+    before = tmp_path / "before.db"
+    shutil.copy2(env.db, before)  # a backup older than the removal
+    _killed(env, movie, _version(env, movie), KILL_AFTER_MOVE)
+    (slot,) = os.listdir(_private(env))
+    kept = {p.name: p.read_bytes() for p in (_private(env) / slot).iterdir()}
+    during = tmp_path / "during.db"
+    with (
+        closing(sqlite3.connect(env.db)) as src,
+        closing(sqlite3.connect(during)) as dst,
+    ):
+        src.backup(dst)  # a backup that holds the claimed intent
+
+    def restore(working: Path, *args: str) -> tuple[int, str]:
+        out = io.StringIO()
+        code = restore_cli.run_cli(
+            ["--working", str(working), "--current", str(env.db), *args],
+            config_loader=lambda: env.cfg,
+            guard_factory=env.guard,
+            stdout=out,
+        )
+        return code, out.getvalue()
+
+    code, out = restore(before)
+    assert code == 0 and "removal slots kept: 1" in out
+    code, out = restore(during)
+    assert code == 1 and "removal intents to strip: 1" in out
+    assert restore(during, "--apply")[0] == 0
+    _install(env, during)
+    assert _rows(env, "media_removals") == [] and _dirty(env)[1] == 1
+    _reconcile(env, lock, T0 + timedelta(seconds=200))
+    # Nothing replays against the slot: its bytes stay, the record stays.
+    assert {p.name: p.read_bytes() for p in (_private(env) / slot).iterdir()} == kept
+    assert not _gone(env, movie)
