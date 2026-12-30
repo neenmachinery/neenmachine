@@ -219,17 +219,27 @@ const focusName = (page) => page.evaluate(() => {
   return `${el?.localName} ${el?.getAttribute('aria-label') ?? el?.textContent?.trim().slice(0, 40) ?? ''}`
 })
 
-// NM-251: Ioskeley Mono is the only font. Every element that shows its own text, and every native control that shows text, uses it.
+// Ordinary transcript, controls and tool labels use the UI sans stack; code and tool results retain the technical mono face.
 const fonts = (page) => page.evaluate(() => {
   const found = new Set()
-  for (const el of document.querySelectorAll('body *')) {
-    if (!el.getClientRects().length || el.closest('svg')) continue
-    const own = [...el.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim())
-    // A native control sets its own UA font; one that shows no text (an icon button) shows no font either.
-    if (!own && !el.matches('input, textarea, select') && !(el.matches('button, summary') && el.textContent.trim())) continue
-    const family = getComputedStyle(el).fontFamily
-    if (!/^"?Ioskeley Mono/.test(family)) found.add(`${el.localName}.${[...el.classList].slice(0, 2).join('.')} "${(el.getAttribute('aria-label') ?? el.textContent).trim().slice(0, 30)}": ${family.split(',')[0]}`)
+  for (const [selector, family] of [
+    ['.agent-main', 'system-ui'],
+    ['.agent-main h1', 'system-ui'],
+    ['.agent-main textarea', 'system-ui'],
+    ['.agent-main .agent-user-text', 'system-ui'],
+    ['.agent-main .agent-assistant .markdown', 'system-ui'],
+    ['.agent-main .agent-tool-group summary', 'system-ui'],
+    ['.agent-main .agent-step summary', 'system-ui'],
+    ['.agent-main pre', 'Ioskeley Mono'],
+    ['.agent-main code', 'Ioskeley Mono'],
+  ]) {
+    for (const el of document.querySelectorAll(selector)) {
+      if (!el.getClientRects().length) continue
+      const actual = getComputedStyle(el).fontFamily.split(',')[0].replaceAll('"', '').replaceAll("'", '')
+      if (actual !== family) found.add(`${selector}: expected ${family}, got ${actual}`)
+    }
   }
+  if (!document.querySelector('.agent-main')) found.add('missing agent main typography root')
   return [...found]
 })
 
@@ -323,7 +333,7 @@ async function scenarios(browser, origin, viewport) {
     try {
       await run(page)
       assert.deepEqual(await overflow(page), [], `${label(name)}: horizontal overflow`)
-      assert.deepEqual(await fonts(page), [], `${label(name)}: a font other than Ioskeley Mono`)
+      assert.deepEqual(await fonts(page), [], `${label(name)}: sans UI and mono technical text`)
       assert.deepEqual(errors, [], `${label(name)}: page errors`)
       console.log(`  pass ${label(name)}`)
     } finally { await context.close() }
@@ -456,7 +466,7 @@ async function scenarios(browser, origin, viewport) {
       const code = getComputedStyle(el.querySelector('pre[tabindex="0"]'))
       return { label: `${partLabel.fontSize}/${partLabel.lineHeight}`, code: `${code.fontSize}/${code.lineHeight}` }
     })
-    assert.deepEqual(stepSizes, { label: '12px/18px', code: '13px/19px' }, 'step part labels 12/18 and output 13/19')
+    assert.deepEqual(stepSizes, { label: '13px/19px', code: '14px/20px' }, 'step part labels 13/19 and output 14/20')
     await page.keyboard.press(' ')
     await page.keyboard.press(' ')
     await steps.nth(0).locator('pre[tabindex="0"]').first().waitFor()
@@ -507,7 +517,7 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await claude.getByText('full reasoning').count(), 0, 'no full reasoning toggle')
     assert.equal(await text.textContent(), claudeThought, 'the whole text, plain')
     assert.equal(await text.evaluate((el) => getComputedStyle(el).maxHeight), 'none', 'no inner max-height cap on reasoning')
-    assert.equal(await text.evaluate((el) => `${getComputedStyle(el).fontSize}/${getComputedStyle(el).lineHeight}`), '13px/19px', 'reasoning body is 13/19')
+    assert.equal(await text.evaluate((el) => `${getComputedStyle(el).fontSize}/${getComputedStyle(el).lineHeight}`), '14px/20px', 'reasoning body is 14/20')
     assert.equal(await claude.locator('strong, b, a').count(), 0, 'never Markdown or HTML')
     await page.keyboard.press('Enter')
     await page.keyboard.press('Enter')

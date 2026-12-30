@@ -8,9 +8,9 @@ import { type SignIn, SignInPanel, useMcpSignIn } from './AgentToolsSignIn'
 import { usePanelLanding } from './agentPanels'
 
 const errorText = 'm-0 wrap-anywhere text-(length:--text-2xs) text-danger'
-const field = 'grid gap-[6px] font-mono text-xs'
-const fieldLabel = 'font-mono text-xs'
-const checkRow = '[&_label]:inline-flex [&_label]:gap-1.5 [&_label]:font-mono [&_label]:text-xs [&_.choice-box]:w-auto [&_.choice-box]:min-w-0'
+const field = 'grid gap-[6px] font-sans text-xs'
+const fieldLabel = 'font-sans text-xs'
+const checkRow = '[&_label]:inline-flex [&_label]:gap-1.5 [&_label]:font-sans [&_label]:text-xs [&_.choice-box]:w-auto [&_.choice-box]:min-w-0'
 const box = 'w-full bg-toolbar!'
 const areaBase = `input ${box} box-border field-sizing-content max-h-[160px] resize-none rounded-control border-0 p-[8px] font-mono text-base text-fg placeholder:text-muted outline-none focus-visible:focus-indicator [@media(max-width:700px)]:text-input-touch`
 const area = `${areaBase} min-h-target-pointer pointer-coarse:min-h-target-coarse`
@@ -202,7 +202,7 @@ function AddForm({ servers, locked, busy, onAdd, onStart, onCancel, onReload }: 
       <textarea id={`${id}-env`} className={area} name="env" rows={1} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="API_KEY=${LINEAR_API_KEY}" aria-invalid={invalid('env')} aria-describedby={described('env')} />
       {fieldError('env')}
     </div>
-    <p className="m-0 font-mono text-2xs text-muted wrap-anywhere">secret values never go in this form, and no tokens in arguments or the url. set a secret on the host with <code>bin/nm agent-mcp-secret NAME</code>, then name it here as <code>{'${NAME}'}</code>.</p>
+    <p className="m-0 font-sans text-2xs text-muted wrap-anywhere">secret values never go in this form, and no tokens in arguments or the url. set a secret on the host with <code>bin/nm agent-mcp-secret NAME</code>, then name it here as <code>{'${NAME}'}</code>.</p>
     <div className={checkRow}><Checkbox checked={enabled} onCheckedChange={setEnabled} label="enabled" /></div>
     {error && !error.field && <div ref={formAlert} role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <p className={error.stale ? 'm-0 wrap-anywhere text-(length:--text-2xs) text-orange' : errorText}>{error.text}</p>
@@ -234,13 +234,13 @@ function Row({ server, busy, locked, testing, tested, confirming, signIn, onTest
   const own = signIn.attempt?.name === server.name
   return <li className="grid min-w-0 gap-1 px-gutter py-2 odd:bg-stripe outline-none focus-visible:focus-indicator" data-server={server.name} tabIndex={-1}>
     <span className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3">
-      <strong className="min-w-0 font-mono text-base/[21px] font-normal wrap-anywhere">{server.name}</strong>
-      <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 font-mono text-2xs text-muted tabular-nums wrap-anywhere"><Status server={server} />{facts(server)}</span>
+      <strong className="min-w-0 font-sans text-base/[24px] font-normal wrap-anywhere">{server.name}</strong>
+      <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 font-sans text-2xs text-muted tabular-nums wrap-anywhere"><Status server={server} />{facts(server)}</span>
     </span>
-    {(server.env.length > 0 || server.headers.length > 0) && <span className="font-mono text-2xs text-muted wrap-anywhere">
+    {(server.env.length > 0 || server.headers.length > 0) && <span className="font-sans text-2xs text-muted wrap-anywhere">
       {server.env.length > 0 && `env: ${server.env.join(', ')}`}{server.env.length > 0 && server.headers.length > 0 && ' · '}{server.headers.length > 0 && `headers: ${server.headers.join(', ')}`}
     </span>}
-    {!server.reserved && <span role="status" className={`font-mono text-2xs wrap-anywhere empty:hidden ${tested?.tone === 'danger' ? 'text-danger' : testing ? 'text-muted' : ''}`}>
+    {!server.reserved && <span role="status" className={`font-sans text-2xs wrap-anywhere empty:hidden ${tested?.tone === 'danger' ? 'text-danger' : testing ? 'text-muted' : ''}`}>
       {testing ? `testing “${server.name}”…` : tested?.text}</span>}
     {!server.reserved && <div className="flex flex-wrap items-center gap-1">
       <Button disabled={confirming} busy={testing || busy} aria-label={`test ${label}`} onClick={onTest}>test</Button>
@@ -380,7 +380,7 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
   const signIn = useMcpSignIn(() => setAttempt((n) => n + 1))
   return <section ref={section} className="flex min-h-0 flex-1 flex-col" aria-labelledby="agent-tools-title">
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-gutter py-2">
-      <h2 id="agent-tools-title" ref={heading} tabIndex={-1} className="m-0 font-mono text-base/[21px] font-normal outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
+      <h2 id="agent-tools-title" ref={heading} tabIndex={-1} className="m-0 font-sans text-base/[24px] font-normal outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
         tools <span className="text-(length:--text-2xs) text-muted">mcp servers</span>
       </h2>
       <div className="flex flex-wrap items-center gap-1">
@@ -412,7 +412,7 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
     </div>
     {/* Below the list, so a report never moves the rows; it clears when the next change starts. */}
     <p ref={line} tabIndex={-1} role={outcome?.tone === 'danger' ? 'alert' : 'status'}
-      className={`m-0 flex min-h-target-pointer flex-wrap items-center gap-x-3 gap-y-1 border-t border-line-soft px-gutter py-1 font-mono text-xs outline-none focus-visible:focus-indicator empty:hidden ${
+      className={`m-0 flex min-h-target-pointer flex-wrap items-center gap-x-3 gap-y-1 border-t border-line-soft px-gutter py-1 font-sans text-xs outline-none focus-visible:focus-indicator empty:hidden ${
         outcome?.tone === 'danger' ? 'text-danger' : outcome?.tone === 'warn' ? 'text-orange' : 'text-muted'}`}>
       {writing ? <span id={lockId} className="min-w-0 wrap-anywhere">{writing.about}: saving… other changes wait until it ends.</span>
         : outcome && <span className="min-w-0 wrap-anywhere">{outcome.about}: {outcome.text}</span>}

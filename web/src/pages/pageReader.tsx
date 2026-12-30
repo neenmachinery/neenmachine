@@ -136,7 +136,7 @@ export function Component() {
   return <main className="page-reader relative flex h-full w-full max-w-data mx-auto flex-col p-0 [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)]">
     <title>{`${page.title} · neenmachine`}</title>
     <ReaderBar title={page.title} onBack={goBack} backRef={backButton} cue={<FrameLoading slow={slow} />}
-      label={series && <span className="wrap-anywhere font-mono text-2xs text-muted tabular-nums" title={series.title}>part {series.at + 1} of {series.parts.length} · {series.title}</span>}>
+      label={series && <span className="wrap-anywhere font-sans text-2xs text-muted tabular-nums" title={series.title}>part {series.at + 1} of {series.parts.length} · {series.title}</span>}>
       {series && <SeriesNav {...series} reader={reader} navRef={steps} onStep={(step, to) => { stepped.current = { step, to }; recordStep(reader, to) }} />}
       {/* A sandboxed iframe can fire load for a blank or blocked document. Keep a way out even after load. */}
       {published && <a data-primitive="" data-ui="button" className={`${buttonStyle} button flex-none min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-[700px]:min-h-target-coarse max-[700px]:px-2`} href={page.url} target="_blank" rel="noopener noreferrer"><span className="max-[700px]:grid max-[700px]:text-start"><span className="text-muted">page blank?</span>{' '}<span>open live page</span></span></a>}
@@ -267,7 +267,7 @@ function ReaderBar({ title, label, onBack, backRef, loading, cue, children }: {
   return <header className="page-reader-bar relative box-border flex min-h-[52px] min-w-0 flex-none flex-wrap items-center gap-1 border-b border-line-soft bg-toolbar px-3 py-1 [&>.frame-loading]:inset-x-0 [&>.frame-loading]:-bottom-px [&_.icon-button]:flex-none max-[700px]:pt-[max(4px,env(safe-area-inset-top))] max-[700px]:ps-[max(12px,env(safe-area-inset-left))] max-[700px]:pe-[max(12px,env(safe-area-inset-right))] max-[700px]:[&_button]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse">
     <Button ref={backRef}  tabIndex={0} data-landing className="ghost flex-none whitespace-nowrap [@media(max-width:700px)]:text-(length:--text-sm)" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</Button>
     <div className="mx-1.5 flex min-w-0 flex-1 flex-col justify-center max-[700px]:order-first max-[700px]:basis-full">
-      {loading ? <p className="text-muted m-0 wrap-anywhere font-mono text-md font-normal" role="status">{title}</p> : <h1 className="m-0 wrap-anywhere font-mono text-md font-normal" title={title}>{title}</h1>}{label}</div>
+      {loading ? <p className="text-muted m-0 wrap-anywhere font-sans text-md font-normal" role="status">{title}</p> : <h1 className="m-0 wrap-anywhere font-sans text-md font-normal" title={title}>{title}</h1>}{label}</div>
     {children}
     {cue}
   </header>

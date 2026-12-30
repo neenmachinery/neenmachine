@@ -107,7 +107,7 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
       <div className="flex items-end gap-[8px]">
         {/* Blocked: read-only, not disabled, so a kept draft can still be selected and copied. */}
         <textarea id={id} ref={field} data-primitive="" rows={1} aria-describedby={hint} aria-disabled={blocked || undefined}
-          className="input box-border field-sizing-content min-w-0 flex-1 min-h-target-pointer max-h-[200px] resize-none overflow-auto rounded-control border-0 bg-transparent p-[8px] font-mono text-base focus-visible:outline-none aria-disabled:text-muted pointer-coarse:min-h-target-coarse [@media(max-width:700px)]:text-input-touch"
+          className="input box-border field-sizing-content min-w-0 flex-1 min-h-target-pointer max-h-[200px] resize-none overflow-auto rounded-control border-0 bg-transparent p-[8px] font-sans text-base focus-visible:outline-none aria-disabled:text-muted pointer-coarse:min-h-target-coarse [@media(max-width:700px)]:text-input-touch"
           placeholder={blocked ? 'sending is off' : 'write a message'} readOnly={blocked || !!outgoing}
           value={outgoing?.text ?? delivery.text} onChange={(event) => delivery.edit(event.target.value)}
           onKeyDown={(event) => {
@@ -131,7 +131,7 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
           aria-label="send message" title="send message" busy={!!outgoing && !outgoing.retrying}
           disabled={blocked || !!outgoing || !delivery.text.trim()} failed={!!delivery.error}><Glyph name="up" /></Button>
       </div>
-      <div id={hint} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-2 font-mono text-2xs text-muted empty:hidden">
+      <div id={hint} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-2 font-sans text-2xs text-muted empty:hidden">
         {line !== undefined && <span className="min-w-0 wrap-anywhere" aria-live="polite">{line}</span>}
         {!outgoing && delivery.error && <span className="min-w-0 text-danger wrap-anywhere" role="alert">{delivery.error}</span>}
         {outgoing?.retryAt && <Button onClick={() => { delivery.stopRetrying(); field.current?.focus() }}>stop retrying</Button>}
@@ -140,7 +140,7 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
     {!compact && <div className="grid grid-cols-[minmax(0,1fr)] gap-1 [&_.search-field]:w-full [&_.search-field]:bg-toolbar max-[700px]:[&_.search-field_input]:h-target-coarse [&_.search-clear]:right-0! [&_.search-clear]:[--spacing-target-pointer:40px]! [&_.search-clear]:justify-items-center! [&_.search-clear]:pr-0! max-[700px]:[&_.search-clear]:size-target-coarse! [&_.search-field:has(.search-clear)_input]:pr-10! pointer-coarse:[&_.search-field:has(.search-clear)_input]:pr-11! max-[700px]:[&_.search-field:has(.search-clear)_input]:pr-11!">
       <SearchField label="search the main thread" placeholder="search the main thread" value={query} onChange={(value) => onQueryChange(value.slice(0, 200))}
         onEscape={() => { if (query) return false; field.current?.focus(); return true }} describedBy={showOlderDesc ? searchDesc : undefined} />
-      {showOlderDesc && <p id={searchDesc} className="m-0 px-2 font-mono text-2xs text-muted">showing the newest 200 messages. search to find older ones.</p>}
+      {showOlderDesc && <p id={searchDesc} className="m-0 px-2 font-sans text-2xs text-muted">showing the newest 200 messages. search to find older ones.</p>}
     </div>}
   </div>
 }
@@ -183,9 +183,9 @@ function Search({ query }: { query: string }) {
     <div className="mx-auto box-border grid w-full max-w-[46rem] flex-none gap-1 px-gutter pt-3 pb-2">
       <div className="flex items-center justify-between gap-3">
         <Button className="ghost" onClick={() => { returnTo.current = selected; setSelected(null) }}>back to results</Button>
-        <span className="font-mono text-2xs text-muted">message in context</span>
+        <span className="font-sans text-2xs text-muted">message in context</span>
       </div>
-      {shown?.value && <p className="m-0 font-mono text-2xs text-muted">showing nearby messages{shown.value.has_before || shown.value.has_after
+      {shown?.value && <p className="m-0 font-sans text-2xs text-muted">showing nearby messages{shown.value.has_before || shown.value.has_after
         ? ` · more ${shown.value.has_before && shown.value.has_after ? 'before and after' : shown.value.has_before ? 'before' : 'after'}` : ''}</p>}
     </div>
     {shown?.error ? <div className={stateColumn}><StateMessage role="alert" message="cannot load the matching message." />
@@ -199,14 +199,14 @@ function Search({ query }: { query: string }) {
         : !current?.hits ? <StateMessage message="searching…" />
         : !current.hits.length ? <StateMessage message="no matching messages." />
         : <>
-          <p className="m-0 pt-4 pb-2 font-mono text-2xs text-muted tabular-nums" role="status">{current.hits.length === 1 ? '1 message' : `${current.hits.length} messages`}</p>
+          <p className="m-0 pt-4 pb-2 font-sans text-2xs text-muted tabular-nums" role="status">{current.hits.length === 1 ? '1 message' : `${current.hits.length} messages`}</p>
           <ol className="my-0 box-border grid w-full list-none gap-0 p-0 pb-3">{current.hits.map((hit) =>
             <li key={hit.message_id} className="odd:bg-stripe">
               <button type="button" className="grid w-full gap-1 px-3 py-2 text-start hover:bg-hover focus-visible:focus-indicator"
                 ref={(node) => { if (node) hitButtons.current.set(hit.message_id, node); else hitButtons.current.delete(hit.message_id) }}
                 onClick={() => setSelected(hit.message_id)}>
-                <span className="font-mono text-2xs text-muted">{hit.role === 'user' ? 'you' : hit.role} · show in context</span>
-                <span className="whitespace-pre-wrap font-mono text-base wrap-anywhere">{hit.snippet.map(({ text, hit: match }, i) =>
+                <span className="font-sans text-2xs text-muted">{hit.role === 'user' ? 'you' : hit.role} · show in context</span>
+                <span className="whitespace-pre-wrap font-sans text-base wrap-anywhere">{hit.snippet.map(({ text, hit: match }, i) =>
                   match ? <mark className="bg-picked text-fg" key={i}>{text}</mark> : text)}</span>
               </button>
             </li>)}</ol>
@@ -313,7 +313,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const badge = <span className="[&>span]:leading-(--text-2xs--line-height)!"><StatusBadge tone={shown.tone} role="status" aria-live="polite">{shown.text}</StatusBadge></span>
   return <Surface onKeyDownCapture={ignoreHeldKeys} className={`agent-main mx-auto box-border flex min-h-0 h-full w-full max-w-data flex-col ${compact ? '' : 'px-12 pt-6 max-[900px]:px-5 max-[700px]:px-0 max-[700px]:pt-2 max-[700px]:[&_button]:min-h-target-coarse'}`}>
     {compact ? <header className="flex min-w-0 items-center gap-2 bg-toolbar px-gutter">
-      <span className="me-auto font-mono text-base font-normal">main agent</span>
+      <span className="me-auto font-sans text-base font-normal">main agent</span>
       <span className="[&>span]:leading-(--text-2xs--line-height)!"><StatusBadge tone={shown.tone}>{shown.text}</StatusBadge></span>
       {dockControls}
     </header> : panel === 'memory' ? null : <><title>main agent · neenmachine</title>
@@ -345,7 +345,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
         <aside className={!showQueueAside && !queueColumn ? 'sr-only' : 'grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain pb-3 max-h-[28dvh] [main_&]:min-[1100px]:max-h-none [main_&]:min-[1100px]:col-start-2 [main_&]:min-[1100px]:row-span-2 [main_&]:min-[1100px]:row-start-1 [main_&]:min-[1100px]:border-s [main_&]:min-[1100px]:border-line-soft [main_&]:min-[1100px]:pt-2 max-[700px]:pb-1'} aria-label="queue">
           {summarySlot && <div className="px-gutter">
             {idle
-              ? <p ref={summaryRef} tabIndex={-1} className="m-0! box-border flex min-h-target-pointer items-center px-2 font-mono text-xs text-muted tabular-nums outline-none focus-visible:focus-indicator pointer-coarse:min-h-target-coarse max-[700px]:min-h-target-coarse">queue · idle</p>
+              ? <p ref={summaryRef} tabIndex={-1} className="m-0! box-border flex min-h-target-pointer items-center px-2 font-sans text-xs text-muted tabular-nums outline-none focus-visible:focus-indicator pointer-coarse:min-h-target-coarse max-[700px]:min-h-target-coarse">queue · idle</p>
               : <Button ref={summaryRef} className="w-full justify-between! px-2! no-underline! max-[700px]:min-h-target-coarse" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
                 <span className="min-w-0 text-start wrap-anywhere tabular-nums">queue · {counts}</span>
                 <span className={`shrink-0 transition-transform duration-150 motion-reduce:transition-none ${expanded ? 'rotate-90' : ''}`} aria-hidden="true"><Glyph name="chevron" /></span>

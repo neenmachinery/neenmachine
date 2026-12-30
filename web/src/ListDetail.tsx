@@ -121,7 +121,7 @@ const sameFields = (a: object, b: object) => {
 // redraws two rows, not the list. `title` and `meta` must therefore render from the item alone: they
 // are new functions on every page render and are not compared. Rows are plain links (the list follows clicks),
 // because a router link redraws on every URL change.
-const rowTarget = 'flex min-h-row min-w-row items-center gap-[10px] pl-gutter pr-3 text-fg font-mono text-(length:--text-base) no-underline [scroll-margin:var(--group-label-height)_0_calc(var(--spacing-row)*1.5)] after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:focus-indicator focus-visible:after:-outline-offset-(--focus-ring-width) [&>.glyph:last-child:not(:first-child)]:ml-auto'
+const rowTarget = 'flex min-h-row min-w-row items-center gap-[10px] pl-gutter pr-3 text-fg font-sans text-(length:--text-base) no-underline [scroll-margin:var(--group-label-height)_0_calc(var(--spacing-row)*1.5)] after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:focus-indicator focus-visible:after:-outline-offset-(--focus-ring-width) [&>.glyph:last-child:not(:first-child)]:ml-auto'
 const Row = memo(function Row({ item, href, selected, current, picked, tabbable, title, meta, prefetchItem }: RowProps<{ id: string }>) {
   const observe = useMemo(() => prefetchItem && intentPrefetch(() => prefetchItem(item.id)), [prefetchItem, item.id])
   const intent = useIntent(observe)
@@ -373,7 +373,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
         {!multiple?.openOnClick && bulk.bar}
         {(renderGroupHeader && !groups.length ? [['', []] as [string, T[]]] : groups).map(([name, rows], index) => (
           <section key={index} className={group && index > 0 ? 'mt-2' : undefined}>
-            {renderGroupHeader ? renderGroupHeader(name, rows, index === 0) : group && <h2 className="group-label sticky top-0 z-[2] m-0 box-border flex h-(--group-label-height) items-center gap-2 bg-canvas px-gutter font-mono text-2xs font-normal text-muted">{name}</h2>}
+            {renderGroupHeader ? renderGroupHeader(name, rows, index === 0) : group && <h2 className="group-label sticky top-0 z-[2] m-0 box-border flex h-(--group-label-height) items-center gap-2 bg-canvas px-gutter font-sans text-2xs font-normal text-muted">{name}</h2>}
             {/* While busy the rows take no pointer events, so a press lands here: keep focus where it was. */}
             <ul className="rows m-0 list-none p-0" onMouseDown={busy ? (event) => event.preventDefault() : undefined}>
               {rows.map((item) => (

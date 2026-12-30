@@ -148,7 +148,7 @@ function sendRefusalText(cause: unknown): string {
 }
 
 function StaleBanner({ what, onRetry }: { what: string; onRetry: () => void }) {
-  return <div role="alert" className="mx-gutter my-2 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border border-orange bg-stripe px-3 py-2 font-mono text-xs text-orange">
+  return <div role="alert" className="mx-gutter my-2 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border border-orange bg-stripe px-3 py-2 font-sans text-xs text-orange">
     <span className="min-w-0 flex-1 wrap-anywhere">showing last loaded {what} — refresh failed.</span>
     <Button onClick={onRetry}>retry</Button>
   </div>
@@ -156,7 +156,7 @@ function StaleBanner({ what, onRetry }: { what: string; onRetry: () => void }) {
 
 // Each line hangs: a wrapped continuation indents past the +/- column, so long diff lines never overflow horizontally.
 function WrappedDiff({ text }: { text: string }) {
-  return <pre className="m-0 whitespace-pre-wrap border border-line-soft bg-canvas p-2.5 font-mono text-xs/[18px] wrap-anywhere [font-variant-ligatures:none]">
+  return <pre className="m-0 whitespace-pre-wrap border border-line-soft bg-canvas p-2.5 font-mono text-xs/[20px] wrap-anywhere [font-variant-ligatures:none]">
     {text.split('\n').map((line, index) => <span key={index}
       className={`block ps-[2ch] -indent-[2ch] ${line.startsWith('+') && !line.startsWith('+++') ? 'text-positive'
         : line.startsWith('-') && !line.startsWith('---') ? 'text-danger' : line.startsWith('@@') ? 'text-muted' : ''}`}>
@@ -176,13 +176,13 @@ function PlainDocument({ label: heading, text, truncated, defaultOpen = false }:
         <span className={`inline-flex size-3.5 items-center justify-center ${open ? 'rotate-90' : ''}`} aria-hidden="true"><Glyph name="chevron" /></span>
         {open ? `hide ${heading}` : `show ${heading}`}
       </Button>
-      {truncated && <span className="font-mono text-2xs text-muted">shortened to 16 KiB</span>}
+      {truncated && <span className="font-sans text-2xs text-muted">shortened to 16 KiB</span>}
     </div>
     {open && <div id={panelId} className="grid min-w-0 gap-1">
-      <pre className="m-0 whitespace-pre-wrap border border-line-soft bg-canvas p-2.5 font-mono text-xs/[18px] text-fg wrap-anywhere [font-variant-ligatures:none]">
+      <pre className="m-0 whitespace-pre-wrap border border-line-soft bg-canvas p-2.5 font-mono text-xs/[20px] text-fg wrap-anywhere [font-variant-ligatures:none]">
         {text || '(empty)'}
       </pre>
-      {truncated && <p className="m-0 font-mono text-2xs text-muted">document shortened to 16 KiB for review.</p>}
+      {truncated && <p className="m-0 font-sans text-2xs text-muted">document shortened to 16 KiB for review.</p>}
     </div>}
   </div>
 }
@@ -224,10 +224,10 @@ function ApprovalCommandBox({ command, onOpenThread }: { command: string; onOpen
 
   return <section aria-label="exact approval command" className="grid min-w-0 gap-2 border border-line-strong bg-stripe p-3">
     <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-      <h4 className="m-0 font-mono text-xs font-medium text-fg">exact approval command</h4>
-      <span className="font-mono text-2xs text-muted">server-provided · sends as a normal web message</span>
+      <h4 className="m-0 font-sans text-xs font-medium text-fg">exact approval command</h4>
+      <span className="font-sans text-2xs text-muted">server-provided · sends as a normal web message</span>
     </div>
-    <pre className="m-0 whitespace-pre-wrap border border-line-soft bg-canvas px-2.5 py-2 font-mono text-xs/[18px] text-fg wrap-anywhere [font-variant-ligatures:none]">
+    <pre className="m-0 whitespace-pre-wrap border border-line-soft bg-canvas px-2.5 py-2 font-mono text-xs/[20px] text-fg wrap-anywhere [font-variant-ligatures:none]">
       {command}
     </pre>
     <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -237,12 +237,12 @@ function ApprovalCommandBox({ command, onOpenThread }: { command: string; onOpen
       <Button onClick={() => void copy()}>copy command</Button>
       {sentNotice && <Button className="ghost" onClick={onOpenThread}>open main thread</Button>}
     </div>
-    <p className="m-0 font-mono text-2xs text-muted wrap-anywhere">
+    <p className="m-0 font-sans text-2xs text-muted wrap-anywhere">
       {blocked ? blockReason : 'submits this exact line through the main web message path as a visible operator event; it does not change proposal state directly.'}
     </p>
-    {copyStatus && <p className="m-0 font-mono text-2xs text-muted wrap-anywhere" role="status" aria-live="polite">{copyStatus}</p>}
-    {sentNotice && <p className="m-0 font-mono text-2xs text-positive wrap-anywhere" role="status" aria-live="polite">{sentNotice}</p>}
-    {sendError && <p className="m-0 font-mono text-2xs text-danger wrap-anywhere" role="alert">{sendError}</p>}
+    {copyStatus && <p className="m-0 font-sans text-2xs text-muted wrap-anywhere" role="status" aria-live="polite">{copyStatus}</p>}
+    {sentNotice && <p className="m-0 font-sans text-2xs text-positive wrap-anywhere" role="status" aria-live="polite">{sentNotice}</p>}
+    {sendError && <p className="m-0 font-sans text-2xs text-danger wrap-anywhere" role="alert">{sendError}</p>}
   </section>
 }
 
@@ -296,8 +296,8 @@ function RollbackBox({ id, revision, target, onDone }: {
   }
 
   return <section aria-label="roll back" className="grid min-w-0 gap-2 border border-line-strong bg-stripe p-3">
-    <h4 className="m-0 font-mono text-xs font-medium text-fg">roll back</h4>
-    <p className="m-0 font-mono text-2xs text-muted wrap-anywhere">
+    <h4 className="m-0 font-sans text-xs font-medium text-fg">roll back</h4>
+    <p className="m-0 font-sans text-2xs text-muted wrap-anywhere">
       restores {target} to its exact state before r{revision}, only while the installed revision is the one this proposal applied.
     </p>
     {/* Escape leaves the confirm step the way `keep it` does, and clears an alert left after it disarmed. */}
@@ -314,8 +314,8 @@ function RollbackBox({ id, revision, target, onDone }: {
       </> : <Button ref={start} className="danger" aria-label={`roll back ${id} r${revision}`}
         onClick={() => { setError(''); setConfirming(true) }}>roll back r{revision}</Button>}
     </div>
-    {busy && <p className="m-0 font-mono text-2xs text-muted wrap-anywhere">waiting for the engine; a sent rollback cannot be canceled.</p>}
-    {error && <p className="m-0 font-mono text-2xs text-danger wrap-anywhere" role="alert">{error}</p>}
+    {busy && <p className="m-0 font-sans text-2xs text-muted wrap-anywhere">waiting for the engine; a sent rollback cannot be canceled.</p>}
+    {error && <p className="m-0 font-sans text-2xs text-danger wrap-anywhere" role="alert">{error}</p>}
   </section>
 }
 
@@ -325,7 +325,7 @@ function CorrectionRow({ item, detailUrl, onOpenProposal }: {
   onOpenProposal?: (id: string) => void
 }) {
   return <li data-seq={item.seq} className="grid min-w-0 gap-1.5 px-gutter py-2.5 odd:bg-stripe">
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-sans text-2xs text-muted">
       <span className="font-medium text-fg">{item.id}</span>
       <StatusBadge tone={item.confirmed ? 'good' : 'warn'}>{item.confirmed ? 'confirmed' : 'unconfirmed'}</StatusBadge>
       <StatusBadge tone="neutral">{label(item.source)}</StatusBadge>
@@ -335,11 +335,11 @@ function CorrectionRow({ item, detailUrl, onOpenProposal }: {
       <span className="min-w-0 wrap-anywhere">{item.channel}</span>
       <Ago iso={item.event_at} />
     </div>
-    <p className="m-0 font-mono text-sm/[20px] text-fg wrap-anywhere">{item.summary}</p>
-    <p className="m-0 font-mono text-xs/[18px] text-muted wrap-anywhere">
+    <p className="m-0 font-sans text-sm/[21px] text-fg wrap-anywhere">{item.summary}</p>
+    <p className="m-0 font-sans text-xs/[20px] text-muted wrap-anywhere">
       <span className="text-fg">expected:</span> {item.expected}
     </p>
-    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 font-mono text-2xs text-muted">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 font-sans text-2xs text-muted">
       <span className="min-w-0 wrap-anywhere">class {item.class_key}</span>
       <span className="min-w-0 wrap-anywhere">event {item.event_id}</span>
       {item.linked_proposals.length > 0 && <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -359,7 +359,7 @@ function TransitionRow({ row, facts }: { row: ImprovementTransition; facts: Impr
     ? `${row.target_revision_before ?? 'none'} → ${row.target_revision_after ?? 'none'}`
     : null
   return <li className="grid min-w-0 gap-1 border-b border-line-soft px-gutter py-2 last:border-b-0 odd:bg-stripe">
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-sans text-2xs text-muted">
       <span className="font-medium text-fg">
         {row.from_state ? `${label(row.from_state)} → ${label(row.to_state)}` : label(row.to_state)}
       </span>
@@ -369,8 +369,8 @@ function TransitionRow({ row, facts }: { row: ImprovementTransition; facts: Impr
       <Ago iso={row.created_at} />
       {row.rollback_of_id != null && <span>rollback of #{row.rollback_of_id}</span>}
     </div>
-    {row.detail && <p className="m-0 font-mono text-xs/[18px] text-fg wrap-anywhere">{transitionText(row.detail, facts)}</p>}
-    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-2xs text-muted">
+    {row.detail && <p className="m-0 font-sans text-xs/[20px] text-fg wrap-anywhere">{transitionText(row.detail, facts)}</p>}
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 font-sans text-2xs text-muted">
       {row.operator_event_id && <span className="min-w-0 wrap-anywhere">operator event {row.operator_event_id}</span>}
       {row.activation_scope && <span>activates: {label(row.activation_scope)}</span>}
       {revChange && <span className="min-w-0 wrap-anywhere">target rev {revChange}</span>}
@@ -389,7 +389,7 @@ function DetailSection({ title, count, children }: { title: string; count?: numb
   const headingId = useId()
   return <section aria-labelledby={headingId} className="grid min-w-0 gap-2">
     <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 bg-toolbar px-gutter py-1.5">
-      <h4 id={headingId} className="m-0 font-mono text-sm font-medium text-fg">
+      <h4 id={headingId} className="m-0 font-sans text-sm font-medium text-fg">
         {title}{count !== undefined && <> <span className="font-normal text-muted tabular-nums">{count}</span></>}
       </h4>
     </div>
@@ -432,7 +432,7 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
   const bar = <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 bg-toolbar px-gutter py-2">
     <Button onClick={onBack}>back to improvements</Button>
     <h3 id="improvement-detail-title" ref={heading} tabIndex={-1}
-      className="m-0 min-w-0 flex-1 font-mono text-base/[21px] font-normal wrap-anywhere outline-none focus-visible:focus-indicator focus-visible:outline-offset-3 max-[700px]:order-last max-[700px]:basis-full">
+      className="m-0 min-w-0 flex-1 font-sans text-base/[24px] font-normal wrap-anywhere outline-none focus-visible:focus-indicator focus-visible:outline-offset-3 max-[700px]:order-last max-[700px]:basis-full">
       {shown ? `${shown.id} r${shown.revision} · ${shown.title}` : id}
     </h3>
     <div className="ms-auto flex shrink-0 flex-wrap items-center gap-1">
@@ -474,11 +474,11 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
     <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-busy={refreshing} aria-label={`proposal ${shown.id}`} tabIndex={0}>
       {staleError && <StaleBanner what={`proposal ${shown.id}`} onRetry={() => { home(); retry() }} />}
       <p ref={noticeLine} tabIndex={-1} role="status"
-        className="m-0 flex min-h-target-pointer items-center px-gutter font-mono text-xs text-positive outline-none wrap-anywhere focus-visible:focus-indicator empty:hidden">
+        className="m-0 flex min-h-target-pointer items-center px-gutter font-sans text-xs text-positive outline-none wrap-anywhere focus-visible:focus-indicator empty:hidden">
         {notice}</p>
       <div className={`grid min-w-0 gap-4 pb-6 ${refreshing ? 'opacity-60' : ''}`}>
         <div className="grid min-w-0 gap-3 px-gutter pt-3">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-sans text-2xs text-muted">
             <StatusBadge tone={proposalStateTone[shown.state]}>{label(shown.state)}</StatusBadge>
             <StatusBadge tone="neutral">{`${shown.target_kind}: ${shown.target_name}`}</StatusBadge>
             <StatusBadge tone={riskTone[shown.risk]}>{`risk: ${shown.risk}`}</StatusBadge>
@@ -500,7 +500,7 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
             <p className="m-0">the pull request head changed after review. a fresh review and green checks on the current head are required before merge.</p>
           </Note>}
 
-          <dl className="m-0 grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-2 font-mono text-xs max-[700px]:grid-cols-[minmax(0,1fr)] [&_dt]:text-muted max-[700px]:[&_dd+dt]:mt-1.5">
+          <dl className="m-0 grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-2 font-sans text-xs max-[700px]:grid-cols-[minmax(0,1fr)] [&_dt]:text-muted max-[700px]:[&_dd+dt]:mt-1.5">
             <dt>rationale</dt>
             <dd className="m-0 whitespace-pre-wrap text-fg wrap-anywhere">{shown.rationale}</dd>
             {shown.expected_benefit && <>
@@ -582,7 +582,7 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
             <p className="m-0">blocked: {blockedReason}{gateClosed ? '' : ' send the approval again to retry once.'}</p>
           </Note>}
           {approvable.has(shown.state) && shown.approval_command && (gateClosed
-            ? <p className="m-0 border border-line-strong bg-stripe p-3 font-mono text-xs text-fg wrap-anywhere">
+            ? <p className="m-0 border border-line-strong bg-stripe p-3 font-sans text-xs text-fg wrap-anywhere">
               code changes cannot run yet: the agent engine is too old or the GitHub token is missing.</p>
             : <ApprovalCommandBox command={shown.approval_command} onOpenThread={onOpenThread} />)}
           {shown.state === 'applied' && shown.library?.rollback_command && <RollbackBox id={shown.id} revision={shown.revision}
@@ -597,7 +597,7 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
         </div>
 
         {shown.pr && <DetailSection title="pull request & checks">
-          <dl className="m-0 grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 px-gutter font-mono text-xs max-[700px]:grid-cols-[minmax(0,1fr)] [&_dt]:text-muted max-[700px]:[&_dd+dt]:mt-1.5">
+          <dl className="m-0 grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 px-gutter font-sans text-xs max-[700px]:grid-cols-[minmax(0,1fr)] [&_dt]:text-muted max-[700px]:[&_dd+dt]:mt-1.5">
             {shown.pr.number != null && <><dt>pr</dt><dd className="m-0 text-fg">#{shown.pr.number}</dd></>}
             {shown.pr.url && <>
               <dt className={PR_URL_RE.test(shown.pr.url) ? 'min-[701px]:leading-target-pointer pointer-coarse:min-[701px]:leading-target-coarse' : undefined}>url</dt>
@@ -620,7 +620,7 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
         </DetailSection>}
 
         {facts && <DetailSection title="code change">
-          <dl className="m-0 grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 px-gutter font-mono text-xs max-[700px]:grid-cols-[minmax(0,1fr)] [&_dt]:text-muted max-[700px]:[&_dd+dt]:mt-1.5">
+          <dl className="m-0 grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 px-gutter font-sans text-xs max-[700px]:grid-cols-[minmax(0,1fr)] [&_dt]:text-muted max-[700px]:[&_dd+dt]:mt-1.5">
             <dt>branch</dt><dd className="m-0 text-fg wrap-anywhere">{facts.branch}</dd>
             {facts.base_sha && <><dt>base</dt><dd className="m-0 text-fg wrap-anywhere">{facts.base_sha}</dd></>}
             <dt>worker</dt><dd className="m-0 text-fg">{childLine(facts.worker, prEnd)}</dd>
@@ -628,17 +628,17 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
               {childLine(facts.reviewer, prEnd)}{facts.reviewer.head_sha && ` · head ${facts.reviewer.head_sha}`}
             </dd></>}
           </dl>
-          {shown.state === 'approved' && shown.pr?.ci_state === 'red' && <p className="m-0 px-gutter font-mono text-xs text-fg">
+          {shown.state === 'approved' && shown.pr?.ci_state === 'red' && <p className="m-0 px-gutter font-sans text-xs text-fg">
             ci is failing on the current head; push a fix to the PR branch.
           </p>}
-          <p className="m-0 mt-2 px-gutter font-mono text-2xs text-muted">{shown.state === 'review_ready' ? 'merge on GitHub; ' : ''}{facts.merge_policy}</p>
+          <p className="m-0 mt-2 px-gutter font-sans text-2xs text-muted">{shown.state === 'review_ready' ? 'merge on GitHub; ' : ''}{facts.merge_policy}</p>
         </DetailSection>}
 
         {(hasDiff || hasBefore || hasAfter) && <DetailSection title={shown.target_kind === 'code' && !hasDiff ? 'code brief' : 'diff & documents'}>
           <div className="grid min-w-0 gap-3 px-gutter">
             {hasDiff && <div className="grid min-w-0 gap-1">
               <WrappedDiff text={shown.diff!} />
-              {shown.diff_truncated && <p className="m-0 font-mono text-2xs text-muted">diff shortened to 16 KiB for review.</p>}
+              {shown.diff_truncated && <p className="m-0 font-sans text-2xs text-muted">diff shortened to 16 KiB for review.</p>}
             </div>}
             {hasAfter && <PlainDocument
               label={shown.target_kind === 'code' ? 'code brief' : 'proposed document'}
@@ -658,22 +658,22 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
               <ol className="m-0 list-none p-0">
                 {shown.evidence.map((ev) => <CorrectionRow key={ev.id} item={ev} detailUrl={detailUrl} />)}
               </ol>
-              {shown.evidence_truncated && <p className="m-0 px-gutter font-mono text-2xs text-muted">showing newest {shown.evidence.length} linked corrections.</p>}
+              {shown.evidence_truncated && <p className="m-0 px-gutter font-sans text-2xs text-muted">showing newest {shown.evidence.length} linked corrections.</p>}
             </>
-            : <p className="m-0 px-gutter py-1 font-mono text-xs text-muted">no linked corrections for revision r{shown.revision}.</p>}
+            : <p className="m-0 px-gutter py-1 font-sans text-xs text-muted">no linked corrections for revision r{shown.revision}.</p>}
         </DetailSection>
 
         <DetailSection title="transitions" count={shown.transitions.length}>
           {shown.transitions.length
             ? <>
-              {shown.transitions_truncated && <p className="m-0 px-gutter font-mono text-2xs text-muted">
+              {shown.transitions_truncated && <p className="m-0 px-gutter font-sans text-2xs text-muted">
                 showing newest {shown.transitions.length} transitions (chronological){shown.transitions_next_before != null ? `; older transitions exist before #${shown.transitions_next_before}` : ''}.
               </p>}
               <ol className="m-0 list-none p-0">
                 {shown.transitions.map((row) => <TransitionRow key={row.id} row={row} facts={shown.code} />)}
               </ol>
             </>
-            : <p className="m-0 px-gutter py-1 font-mono text-xs text-muted">no state transitions recorded yet.</p>}
+            : <p className="m-0 px-gutter py-1 font-sans text-xs text-muted">no state transitions recorded yet.</p>}
         </DetailSection>
       </div>
     </div>
@@ -749,7 +749,7 @@ function ProposalsTab({ filter, attempt, onFilterChange, onOpenProposal, detailU
         <ol ref={listRef} className="m-0 list-none p-0">
           {list.items.map((row) => <li key={row.id} data-seq={row.seq} className="odd:bg-stripe">
             <Link to={detailUrl(row.id)} data-proposal={row.id} className={rowLink} onClick={() => onOpenProposal(row.id)}>
-              <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
+              <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-sans text-2xs text-muted">
                 <span className="font-medium text-fg">{row.id}</span>
                 <span>r{row.revision}</span>
                 <StatusBadge tone={proposalStateTone[row.state]}>{label(row.state)}</StatusBadge>
@@ -760,8 +760,8 @@ function ProposalsTab({ filter, attempt, onFilterChange, onOpenProposal, detailU
                 <span className="tabular-nums">{row.evidence_count} {row.evidence_count === 1 ? 'correction' : 'corrections'}</span>
                 <Ago iso={row.updated_at} />
               </span>
-              <span className="min-w-0 font-mono text-sm/[20px] text-fg wrap-anywhere">{row.title}</span>
-              <span className="min-w-0 font-mono text-xs/[18px] text-muted wrap-anywhere">{row.rationale}</span>
+              <span className="min-w-0 font-sans text-sm/[21px] text-fg wrap-anywhere">{row.title}</span>
+              <span className="min-w-0 font-sans text-xs/[20px] text-muted wrap-anywhere">{row.rationale}</span>
             </Link>
           </li>)}
         </ol>
@@ -813,7 +813,7 @@ function BatchesTab({ attempt, onOpenProposal, detailUrl, returnTo, home }: {
         <ol ref={listRef} className="m-0 list-none p-0">
           {list.items.map((batch) => <li key={batch.id} data-seq={batch.seq} tabIndex={-1}
             className="grid min-w-0 gap-2 border-b border-line-soft px-gutter py-3 outline-none focus-visible:focus-indicator focus-visible:-outline-offset-2 odd:bg-stripe">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-sans text-2xs text-muted">
               <span className="font-medium text-fg">{batch.id}</span>
               <span>slot {batch.slot}</span>
               <StatusBadge tone="neutral">{label(batch.trigger_kind)}</StatusBadge>
@@ -825,25 +825,25 @@ function BatchesTab({ attempt, onOpenProposal, detailUrl, returnTo, home }: {
               </Link>}
               {batch.main_event_id && <span className="min-w-0 wrap-anywhere">event {batch.main_event_id}</span>}
             </div>
-            {batch.summary && <p className="m-0 font-mono text-xs/[18px] text-fg wrap-anywhere">{batch.summary}</p>}
+            {batch.summary && <p className="m-0 font-sans text-xs/[20px] text-fg wrap-anywhere">{batch.summary}</p>}
             {batch.items.length > 0
               ? <ol className="m-0 grid list-none gap-1 border-s border-line-strong p-0 ps-3">
                 {batch.items.map((item) => <li key={`${item.position}-${item.proposal_id}`} className="min-w-0">
                   <Link to={detailUrl(item.proposal_id)} data-proposal={item.proposal_id}
                     onClick={() => onOpenProposal(item.proposal_id)}
                     className="grid min-h-target-pointer min-w-0 content-center gap-0.5 py-1 text-fg no-underline outline-none hover:bg-hover focus-visible:focus-indicator pointer-coarse:min-h-target-coarse max-[700px]:min-h-target-coarse">
-                    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-2xs text-muted">
+                    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-sans text-2xs text-muted">
                       <span className="tabular-nums">#{item.position}</span>
                       <span className="font-medium text-fg">{item.proposal_id} r{item.proposal_revision}</span>
                       <StatusBadge tone={proposalStateTone[item.state]}>{label(item.state)}</StatusBadge>
                       <StatusBadge tone="neutral">{`${item.target_kind}: ${item.target_name}`}</StatusBadge>
                       <StatusBadge tone={riskTone[item.risk]}>{`risk: ${item.risk}`}</StatusBadge>
                     </span>
-                    <span className="font-mono text-xs/[18px] text-fg wrap-anywhere">{item.title}</span>
+                    <span className="font-sans text-xs/[20px] text-fg wrap-anywhere">{item.title}</span>
                   </Link>
                 </li>)}
               </ol>
-              : <p className="m-0 font-mono text-2xs text-muted">no proposals in this batch.</p>}
+              : <p className="m-0 font-sans text-2xs text-muted">no proposals in this batch.</p>}
           </li>)}
         </ol>
         {list.nextBefore && <div className="px-gutter py-3">
@@ -975,7 +975,7 @@ export function AgentImprovements({ onClose }: { onClose: () => void }) {
   return <section className="flex min-h-0 flex-1 flex-col" aria-labelledby="agent-improvements-title">
     <div className={`flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-gutter py-2 ${openProposal ? 'hidden' : ''}`}>
       <h2 id="agent-improvements-title" ref={heading} tabIndex={-1}
-        className="m-0 font-mono text-base/[21px] font-normal outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
+        className="m-0 font-sans text-base/[24px] font-normal outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
         improvements <span className="text-(length:--text-2xs) text-muted">read-only review</span>
       </h2>
       <div className="flex flex-wrap items-center gap-1">

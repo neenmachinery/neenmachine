@@ -225,7 +225,7 @@ export function Component() {
       <main className="documents mx-auto box-border flex w-full max-w-data flex-col px-12 pt-6 pb-12 max-[900px]:px-5 max-[700px]:pt-3">
         <title>documents · neenmachine</title>
         <PageHeader title="Documents" description="Encrypted personal document vault." />
-        <p className="mt-4 font-mono text-xs text-muted" role="status">
+        <p className="mt-4 font-sans text-xs text-muted" role="status">
           Checking vault readiness…
         </p>
       </main>
@@ -371,7 +371,7 @@ export function Component() {
           />
         </div>
         <div className="flex flex-col gap-1">
-          <label htmlFor={taxYearInputId} className="font-mono text-2xs text-muted">
+          <label htmlFor={taxYearInputId} className="font-sans text-2xs text-muted">
             Tax year
           </label>
           <div className="flex items-center gap-1.5">
@@ -430,7 +430,7 @@ export function Component() {
         </div>
       </div>
       {(activeFilterCount > 0 || hasSearch) && (
-        <div className="flex flex-wrap items-center gap-1.5 border-t border-line-soft bg-canvas px-gutter py-1.5 font-mono text-2xs text-muted">
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-line-soft bg-canvas px-gutter py-1.5 font-sans text-2xs text-muted">
           <span>Active:</span>
           {hasSearch && <StatusBadge>all words: “{filters.q.trim()}”</StatusBadge>}
           {filters.category && <StatusBadge>category: {categoryLabel(filters.category)}</StatusBadge>}
@@ -541,12 +541,12 @@ export function Component() {
           return (
             <div className="flex min-w-0 flex-1 flex-col gap-1">
               <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <span className="min-w-0 wrap-anywhere font-mono text-sm/[1.4] text-fg">
+                <span className="min-w-0 wrap-anywhere font-sans text-sm/[1.4] text-fg">
                   {documentTitle(item)}
                 </span>
                 <StatusBadge tone={stateTone(item.state)}>{stateLabel(item.state)}</StatusBadge>
               </div>
-              <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-2xs text-muted">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 font-sans text-2xs text-muted">
                 <span>{categoryLabel(item.category)}</span>
                 {dateHint && <span className="tabular-nums">{dateHint}</span>}
                 <span>{mimeLabel(item.mime)}</span>
@@ -554,7 +554,7 @@ export function Component() {
                 <Ago iso={item.updated_at} />
               </div>
               {item.snippet && (
-                <p className="m-0 font-mono text-2xs/[1.45] text-muted wrap-anywhere">
+                <p className="m-0 font-sans text-2xs/[1.45] text-muted wrap-anywhere">
                   {item.snippet.truncated_start ? '…' : ''}
                   {item.snippet.text}
                   {item.snippet.truncated_end ? '…' : ''}
@@ -579,7 +579,7 @@ export function Component() {
         )}
       >
         {list.isLoading && list.items.length === 0 && (
-          <p className="list-note m-0 px-gutter py-4 font-mono text-xs text-muted" role="status">
+          <p className="list-note m-0 px-gutter py-4 font-sans text-xs text-muted" role="status">
             Loading documents…
           </p>
         )}
@@ -601,23 +601,23 @@ export function Component() {
           <div className="px-gutter py-6">
             {hasAnyQueryOrFilter(filters) ? (
               <div className="flex max-w-reading flex-col items-start gap-2.5">
-                <p className="m-0 font-mono text-sm text-fg">No documents match these filters.</p>
+                <p className="m-0 font-sans text-sm text-fg">No documents match these filters.</p>
                 {hasSearch && (
-                  <p className="m-0 font-mono text-xs text-muted">
+                  <p className="m-0 font-sans text-xs text-muted">
                     Search matches exact normalized words (all words required). Try fewer words or clear filters.
                   </p>
                 )}
                 <Button onClick={clearAllFilters}>Clear filters</Button>
               </div>
             ) : filters.trash ? (
-              <p className="m-0 max-w-reading font-mono text-sm text-muted">
+              <p className="m-0 max-w-reading font-sans text-sm text-muted">
                 Trash is empty. Trashed documents stay encrypted here for {TRASH_RETENTION_DAYS} days before automatic
                 purge.
               </p>
             ) : (
               <div className="flex max-w-reading flex-col items-start gap-2.5">
-                <p className="m-0 font-mono text-sm text-fg">No documents in the vault yet.</p>
-                <p className="m-0 font-mono text-xs text-muted">
+                <p className="m-0 font-sans text-sm text-fg">No documents in the vault yet.</p>
+                <p className="m-0 font-sans text-xs text-muted">
                   Upload a PDF or photo (JPEG, PNG, WebP, HEIC up to 25 MiB) to encrypt and index it locally.
                 </p>
                 <Button className="primary" onClick={() => fileInputRef.current?.click()}>
@@ -635,7 +635,7 @@ export function Component() {
             loading="Loading more…"
             onLoad={() => void list.loadMore()}
           >
-            <span className="font-mono text-2xs text-muted tabular-nums">
+            <span className="font-sans text-2xs text-muted tabular-nums">
               {list.items.length.toLocaleString('en-US')} shown
             </span>
           </ListMore>

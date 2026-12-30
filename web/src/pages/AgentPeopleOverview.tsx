@@ -69,12 +69,12 @@ function PersonRow({ person, hostToday, onOpen, registerLink }: {
       }}>
       <span className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <span className="font-mono text-base/[22px] font-medium text-fg wrap-anywhere">{person.display_name}</span>
-          {person.aliases.length > 0 && <span className="font-mono text-xs text-muted wrap-anywhere">
+          <span className="font-sans text-base/[24px] font-medium text-fg wrap-anywhere">{person.display_name}</span>
+          {person.aliases.length > 0 && <span className="font-sans text-xs text-muted wrap-anywhere">
             aka {person.aliases.join(', ')}
           </span>}
         </span>
-        <span className="flex shrink-0 flex-wrap items-center gap-1.5 font-mono text-2xs text-muted tabular-nums">
+        <span className="flex shrink-0 flex-wrap items-center gap-1.5 font-sans text-2xs text-muted tabular-nums">
           {person.active_commitments > 0 && <StatusBadge tone="neutral">
             {person.active_commitments} active {person.active_commitments === 1 ? 'commitment' : 'commitments'}
           </StatusBadge>}
@@ -83,7 +83,7 @@ function PersonRow({ person, hostToday, onOpen, registerLink }: {
         </span>
       </span>
 
-      <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-2xs text-muted [&_time]:text-2xs">
+      <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 font-sans text-2xs text-muted [&_time]:text-2xs">
         {bday && <span>birthday: {bday}</span>}
         <span>
           last contact: {person.last_contact_date
@@ -175,10 +175,10 @@ function DueSoonSection({
 
   return <section aria-labelledby={headingId} className="min-w-0">
     <div className={sectionHeaderStyle}>
-      <h2 id={headingId} className="m-0 font-mono text-sm font-medium text-fg">
+      <h2 id={headingId} className="m-0 font-sans text-sm font-medium text-fg">
         due soon {due.data && <span className="font-normal text-muted tabular-nums">{dueTotal}</span>}
       </h2>
-      <span className="min-w-0 font-mono text-xs text-muted wrap-anywhere">
+      <span className="min-w-0 font-sans text-xs text-muted wrap-anywhere">
         upcoming deadlines, reviews, birthdays within 14 days, and opted-in check-ins.
       </span>
     </div>
@@ -199,8 +199,8 @@ function DueSoonSection({
                 }}>
                 <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                   <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>
-                  <span className="font-mono text-sm font-medium text-fg wrap-anywhere">{alert.display_name}</span>
-                  {alert.alias && <span className="font-mono text-2xs text-muted wrap-anywhere">
+                  <span className="font-sans text-sm font-medium text-fg wrap-anywhere">{alert.display_name}</span>
+                  {alert.alias && <span className="font-sans text-2xs text-muted wrap-anywhere">
                     ({alert.alias})
                   </span>}
                 </span>
@@ -272,10 +272,10 @@ function PeopleListSection({
   return <section aria-labelledby={headingId} className="min-w-0">
     <div className={sectionHeaderStyle}>
       <h2 id={headingId} ref={headingRef} tabIndex={-1}
-        className="m-0 font-mono text-sm font-medium text-fg outline-none focus-visible:focus-indicator">
+        className="m-0 font-sans text-sm font-medium text-fg outline-none focus-visible:focus-indicator">
         people {people.shown && <span className="font-normal text-muted tabular-nums">{people.shown.total}</span>}
       </h2>
-      <span className="min-w-0 font-mono text-xs text-muted wrap-anywhere max-[700px]:hidden">
+      <span className="min-w-0 font-sans text-xs text-muted wrap-anywhere max-[700px]:hidden">
         select a person to edit dates, cadence, and commitments.
       </span>
     </div>
@@ -357,7 +357,7 @@ function CommitmentsListSection({
 
   return <section aria-labelledby={headingId} className="min-w-0">
     <div className={sectionHeaderStyle}>
-      <h2 id={headingId} className="m-0 font-mono text-sm font-medium text-fg">
+      <h2 id={headingId} className="m-0 font-sans text-sm font-medium text-fg">
         commitments {commitments.shown && <span className="font-normal text-muted tabular-nums">{commitments.shown.total}</span>}
       </h2>
       <div className="flex min-w-0 flex-wrap items-center gap-1" role="group" aria-label="commitment status">
@@ -613,7 +613,7 @@ export function PeopleOverview({
             value={searchText} onChange={(val) => setSearchText(val.slice(0, MAX_SEARCH_CHARS))} />
         </div>
         {people.shown && <span role="status" aria-live="polite"
-          className="font-mono text-xs text-muted tabular-nums whitespace-nowrap">
+          className="font-sans text-xs text-muted tabular-nums whitespace-nowrap">
           {committedQuery
             ? `${people.shown.total} matching ${people.shown.total === 1 ? 'person' : 'people'}`
             : `${people.shown.total} ${people.shown.total === 1 ? 'person' : 'people'}`}

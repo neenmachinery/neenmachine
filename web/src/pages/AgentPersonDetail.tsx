@@ -161,7 +161,7 @@ function PersonCommitmentsSection({
 
   return <section aria-labelledby={headingId} className="min-w-0">
     <div className={sectionHeaderStyle}>
-      <h3 id={headingId} className="m-0 font-mono text-sm font-medium text-fg">
+      <h3 id={headingId} className="m-0 font-sans text-sm font-medium text-fg">
         commitments {commitments.shown && <span className="font-normal text-muted tabular-nums">{commitments.shown.total}</span>}
       </h3>
       <div className="flex min-w-0 flex-wrap items-center gap-1" role="group" aria-label="filter person commitments">
@@ -371,7 +371,7 @@ export function PersonDetail({
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         <Button className={peopleActionStyle} onClick={onBack}>back to people</Button>
         <h2 id="agent-person-detail-title" ref={headingRef} tabIndex={-1}
-          className="m-0 min-w-0 font-mono text-base/[22px] font-medium text-fg outline-none wrap-anywhere focus-visible:focus-indicator">
+          className="m-0 min-w-0 font-sans text-base/[24px] font-medium text-fg outline-none wrap-anywhere focus-visible:focus-indicator">
           {person ? person.display_name : 'person record'}
         </h2>
         {person && <span className="font-mono text-2xs text-muted tabular-nums">v{person.version}</span>}

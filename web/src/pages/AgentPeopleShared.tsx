@@ -28,7 +28,7 @@ import {
 
 export const PAGE_LIMIT = 100
 export const sectionHeaderStyle = 'sticky top-0 z-[2] flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-y border-line-strong bg-toolbar px-gutter py-2 max-[700px]:py-1.5'
-export const inlineLinkStyle = 'inline-flex min-h-target-pointer min-w-target-pointer touch-manipulation items-center font-mono text-xs text-fg underline decoration-line-strong underline-offset-[.2em] outline-none hover:decoration-current focus-visible:focus-indicator pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse'
+export const inlineLinkStyle = 'inline-flex min-h-target-pointer min-w-target-pointer touch-manipulation items-center font-sans text-xs text-fg underline decoration-line-strong underline-offset-[.2em] outline-none hover:decoration-current focus-visible:focus-indicator pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse'
 export const filterButtonStyle = 'ghost h-target-pointer min-h-target-pointer min-w-target-pointer max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse'
 export const rowLinkStyle = 'grid min-w-0 grid-cols-[minmax(0,1fr)] min-h-[47px] gap-1 border-b border-line-soft bg-canvas px-gutter py-2.5 text-fg no-underline outline-none focus-visible:z-[1] focus-visible:focus-indicator focus-visible:-outline-offset-2 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover pointer-coarse:min-h-target-coarse'
 
@@ -66,7 +66,7 @@ export function commitmentSavedMessage(updated: CommitmentRecord, action: 'edit'
 
 export function StaleBanner({ what, detail, onRetry }: { what: string; detail: string; onRetry: () => void }) {
   return <div role="alert"
-    className="mx-gutter my-2 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border border-orange bg-stripe px-3 py-2 font-mono text-xs text-orange">
+    className="mx-gutter my-2 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border border-orange bg-stripe px-3 py-2 font-sans text-xs text-orange">
     <span className="min-w-0 flex-1 wrap-anywhere">showing last loaded {what} — {detail}</span>
     <Button className={peopleActionStyle} onClick={onRetry}>retry</Button>
   </div>
@@ -76,7 +76,7 @@ export function StoreSeparationBar({ onOpenSavedGroup, compact = false }: {
   onOpenSavedGroup: (group: 'people' | 'commitments') => void
   compact?: boolean
 }) {
-  return <div className="flex min-w-0 flex-col gap-x-4 gap-y-1 border-b border-line-soft bg-stripe px-gutter py-2 font-mono text-xs min-[701px]:flex-row min-[701px]:flex-wrap min-[701px]:items-center min-[701px]:justify-between">
+  return <div className="flex min-w-0 flex-col gap-x-4 gap-y-1 border-b border-line-soft bg-stripe px-gutter py-2 font-sans text-xs min-[701px]:flex-row min-[701px]:flex-wrap min-[701px]:items-center min-[701px]:justify-between">
     <p className="m-0 min-w-0 text-muted wrap-anywhere min-[701px]:flex-1">
       <span className="font-medium text-fg">reminders and dates</span>
       {' · '}
@@ -117,7 +117,7 @@ export function LoadMoreRow({
     <Button className={peopleActionStyle} busy={loading} failed={moreState === 'failed'} onClick={onLoadMore}>
       {loading ? 'loading more…' : `load more ${label} (${loadedCount} of ${total})`}
     </Button>
-    {moreError && <span role="alert" className="font-mono text-xs text-danger wrap-anywhere">{moreError}</span>}
+    {moreError && <span role="alert" className="font-sans text-xs text-danger wrap-anywhere">{moreError}</span>}
   </div>
 }
 
@@ -218,7 +218,7 @@ export function CommitmentRow({
 
   return <li ref={(el) => registerRow?.(commitment.id, el)} tabIndex={-1} data-commitment={commitment.id}
     className="grid min-w-0 gap-2 border-b border-line-soft bg-canvas px-gutter py-2.5 outline-none focus-visible:focus-indicator focus-visible:-outline-offset-2 odd:bg-stripe">
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-sans text-2xs text-muted">
       <StatusBadge tone={schedule.tone}>{schedule.label}</StatusBadge>
       <StatusBadge tone="neutral">{directionLabel(commitment.direction)}</StatusBadge>
       {schedule.secondary && <span className="wrap-anywhere">{schedule.secondary}</span>}
@@ -229,10 +229,10 @@ export function CommitmentRow({
       </Link>}
     </div>
 
-    <p className="m-0 font-mono text-base/[22px] text-fg wrap-anywhere">{commitment.summary}</p>
+    <p className="m-0 font-sans text-base/[24px] text-fg wrap-anywhere">{commitment.summary}</p>
 
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
-      <span className="min-w-0 font-mono text-2xs text-muted wrap-anywhere [&_time]:text-2xs">
+      <span className="min-w-0 font-sans text-2xs text-muted wrap-anywhere [&_time]:text-2xs">
         source: {sourceChannelLabel(commitment.source_channel)}
         {commitment.source_event_id && <> · event {commitment.source_event_id}</>}
         {commitment.completed_at && <> · completed <Ago iso={commitment.completed_at} /></>}

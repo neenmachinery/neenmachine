@@ -55,7 +55,7 @@ function AttachedFile({ file }: { file: Attachment }) {
     {inline.includes(file.mime) && <Link to={`/artifacts/${id}`} className="block max-w-full">
       <img className="block h-auto max-h-[480px] max-w-full rounded-control" src={`/artifacts/api/files/${id}/raw`} alt={file.name} loading="lazy" />
     </Link>}
-    <figcaption className="font-mono text-xs text-muted wrap-anywhere">
+    <figcaption className="font-sans text-xs text-muted wrap-anywhere">
       <Link to={`/artifacts/${id}`}>{file.name}</Link> · {size(file.size)}
     </figcaption>
   </figure>
@@ -122,7 +122,7 @@ export function AgentTranscript({ view, sending, read, targetId }: { view: Trans
         const target = { tabIndex: selected ? -1 : undefined, 'data-search-target': selected || undefined }
         const targetStyle = selected ? 'outline-2 outline-picked outline-offset-4' : ''
         // state 'sent': the agent texted it to the operator with message().
-        const texted = message.state === 'sent' && <span className="inline-flex items-center gap-1 font-mono text-2xs text-muted [&_.icon]:size-3" aria-hidden="true"><Icon name="agent" />imessage</span>
+        const texted = message.state === 'sent' && <span className="inline-flex items-center gap-1 font-sans text-2xs text-muted [&_.icon]:size-3" aria-hidden="true"><Icon name="agent" />imessage</span>
         if (message.role === 'assistant' && message.attachment) return <li className={`agent-assistant grid min-w-0 gap-[4px] ${targetStyle}`} key={message.id} data-row={message.id} {...target}>
           <span className="sr-only">{texted ? 'Assistant attached via imessage' : 'Assistant attached'}</span>
           {texted}
@@ -144,11 +144,11 @@ export function AgentTranscript({ view, sending, read, targetId }: { view: Trans
         </li>
         return <li className={`agent-user grid min-w-0 max-w-[min(82%,38rem)] justify-items-end gap-[4px] self-end wrap-anywhere ${targetStyle}`} key={message.id} data-row={message.id} {...target}>
           <span className="sr-only">You</span>
-          {message.context && <span className="m-0 inline-flex items-center gap-1 font-mono text-2xs text-muted">context: {message.context.label}</span>}
-          {message.text && <p className="agent-user-text m-0 whitespace-pre-wrap bg-selected px-4 py-2.5 font-mono text-base wrap-anywhere">{message.text}</p>}
+          {message.context && <span className="m-0 inline-flex items-center gap-1 font-sans text-2xs text-muted">context: {message.context.label}</span>}
+          {message.text && <p className="agent-user-text m-0 whitespace-pre-wrap bg-selected px-4 py-2.5 font-sans text-base wrap-anywhere">{message.text}</p>}
         </li>
       })}
-      {thinking && <li className="-mt-[14px] min-w-0 font-mono text-xs text-muted [&>div]:flex [&>div]:min-h-[30px] [&>div]:items-center [&>div]:gap-[6px]"><div role="status"><span className="agent-spinner size-[13px] flex-none rounded-[50%] border border-(--color-line-control) border-t-fg motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-fg" aria-hidden="true" />thinking…</div></li>}
+      {thinking && <li className="-mt-[14px] min-w-0 font-sans text-xs text-muted [&>div]:flex [&>div]:min-h-[30px] [&>div]:items-center [&>div]:gap-[6px]"><div role="status"><span className="agent-spinner size-[13px] flex-none rounded-[50%] border border-(--color-line-control) border-t-fg motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-fg" aria-hidden="true" />thinking…</div></li>}
     </ol> : !loaded && <div className="mx-auto box-border w-full max-w-[46rem] [&_.page-state]:max-w-none [&_.page-state_p]:leading-(--text-base--line-height)!"><StateMessage message="loading…" /></div>}
   </div>{showJump && <div className="flex shrink-0 justify-center pt-[4px] pb-[8px]"><IconButton className="bg-toolbar! [&>.glyph]:rotate-180" aria-label="Jump to bottom" title="Jump to bottom" onClick={jumpToBottom}><Glyph name="up" /></IconButton></div>}</div>
 }

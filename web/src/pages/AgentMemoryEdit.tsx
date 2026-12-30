@@ -95,7 +95,7 @@ export function scrollRowIntoView(el: HTMLElement | null) {
   el.scrollIntoView({ block: el.getBoundingClientRect().height > available ? 'start' : 'nearest' })
 }
 
-const editorTextareaStyle = 'box-border block w-full min-w-0 max-h-64 overflow-y-auto resize-y border border-line-strong bg-canvas px-2.5 py-2 font-mono text-base/[22px] text-fg outline-none placeholder:text-muted focus-visible:border-fg focus-visible:focus-indicator max-[700px]:text-input-touch pointer-coarse:text-input-touch'
+const editorTextareaStyle = 'box-border block w-full min-w-0 max-h-64 overflow-y-auto resize-y border border-line-strong bg-canvas px-2.5 py-2 font-mono text-base/[24px] text-fg outline-none placeholder:text-muted focus-visible:border-fg focus-visible:focus-indicator max-[700px]:text-input-touch pointer-coarse:text-input-touch'
 
 function fitTextarea(el: HTMLTextAreaElement | null) {
   if (!el) return
@@ -266,7 +266,7 @@ const isAddDirty = (state: AddingState | undefined) =>
 function ByteHint({ text }: { text: string }) {
   const bytes = utf8Bytes(normalizeContent(text))
   if (bytes < 3000) return null
-  return <span className={`font-mono text-xs tabular-nums ${bytes > MAX_CONTENT_BYTES ? 'text-danger' : 'text-muted'}`}>
+  return <span className={`font-sans text-xs tabular-nums ${bytes > MAX_CONTENT_BYTES ? 'text-danger' : 'text-muted'}`}>
     {bytes.toLocaleString()} / {MAX_CONTENT_BYTES.toLocaleString()} bytes
   </span>
 }
@@ -340,10 +340,10 @@ export function InlineEditForm({
   return <form ref={formRef} className="grid scroll-mt-[60px] max-[700px]:scroll-mt-[68px] gap-2.5 border border-line-strong bg-canvas p-3" onKeyDown={onKeyDown}
     onSubmit={(event) => { event.preventDefault(); if (!saveBlocked) onSave(pending && editing.conflict?.wantAccept === true) }}>
     <div className="flex flex-wrap items-baseline justify-between gap-2">
-      <label htmlFor={fieldId} className="font-mono text-xs font-medium text-muted">edit memory text</label>
+      <label htmlFor={fieldId} className="font-sans text-xs font-medium text-muted">edit memory text</label>
       <ByteHint text={editing.draft} />
     </div>
-    {editing.restoredDraft && <div className="flex flex-wrap items-center justify-between gap-2 bg-stripe px-2 py-1 font-mono text-sm text-muted wrap-anywhere">
+    {editing.restoredDraft && <div className="flex flex-wrap items-center justify-between gap-2 bg-stripe px-2 py-1 font-sans text-sm text-muted wrap-anywhere">
       <span>restored your unsaved draft</span>
       <Button className={actionButtonStyle} disabled={busy} onClick={() => {
         onUseSavedText()
@@ -352,37 +352,37 @@ export function InlineEditForm({
         use saved text
       </Button>
     </div>}
-    {editing.notice && <p role="alert" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
+    {editing.notice && <p role="alert" className="m-0 px-2 py-1 font-sans text-sm text-orange wrap-anywhere">
       {editing.notice}
     </p>}
-    {editing.info && <p role="status" className="m-0 px-2 py-1 font-mono text-sm text-muted wrap-anywhere">
+    {editing.info && <p role="status" className="m-0 px-2 py-1 font-sans text-sm text-muted wrap-anywhere">
       {editing.info}
     </p>}
-    {reloading && <p role="status" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
+    {reloading && <p role="status" className="m-0 px-2 py-1 font-sans text-sm text-orange wrap-anywhere">
       {editing.conflict?.rereadOnly
         ? 'reloading current memory…'
         : 'memory changed since you opened it. reloading current memory…'}
     </p>}
     {stale && <p ref={alertRef} tabIndex={-1} role="alert"
-      className="m-0 scroll-mt-[60px] max-[700px]:scroll-mt-[68px] pointer-coarse:scroll-mt-[68px] px-2 py-1 font-mono text-sm text-orange outline-none wrap-anywhere focus:focus-indicator">
+      className="m-0 scroll-mt-[60px] max-[700px]:scroll-mt-[68px] pointer-coarse:scroll-mt-[68px] px-2 py-1 font-sans text-sm text-orange outline-none wrap-anywhere focus:focus-indicator">
       {currentText.trim()
         ? `memory changed since you opened it. now: ${conflictQuote(currentText)}`
         : 'memory changed since you opened it.'}
     </p>}
-    {editing.reloadError && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 font-mono text-sm text-danger wrap-anywhere">
+    {editing.reloadError && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 font-sans text-sm text-danger wrap-anywhere">
       <span>{editing.reloadError.message}</span>
       <Button className={actionButtonStyle} disabled={busy} onClick={onRetryReload}>retry</Button>
     </div>}
     <textarea ref={textareaRef} id={fieldId} rows={3} className={editorTextareaStyle}
       value={editing.draft} disabled={busy}
       onChange={(event) => onDraftChange(event.target.value)} />
-    {detailTruncated && <p role="alert" className="m-0 font-mono text-sm text-muted wrap-anywhere">
+    {detailTruncated && <p role="alert" className="m-0 font-sans text-sm text-muted wrap-anywhere">
       this entry is too long to edit here.
     </p>}
     {pending && <p className="m-0 text-sm text-muted wrap-anywhere">
       this entry was saved automatically. editing keeps it pending, so a later automatic update can still replace it. use “save and accept” to keep your edit.
     </p>}
-    {editing.error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 font-mono text-sm text-danger wrap-anywhere">
+    {editing.error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 font-sans text-sm text-danger wrap-anywhere">
       <span>{editing.error}</span>
       {editing.errorReread && <Button className={actionButtonStyle} disabled={busy || reloading} onClick={() => {
         onReadAgain()
@@ -463,39 +463,39 @@ export function ConflictGoneRow({ editing, addableKinds, onMountChange, onDraftC
   return <li className="min-w-0">
     <div ref={panelRef} tabIndex={-1} onKeyDown={onKeyDown}
       className="relative z-[1] -mt-px grid scroll-mt-[60px] max-[700px]:scroll-mt-20 gap-2.5 border border-line-strong bg-stripe px-gutter py-3 outline-none focus:focus-indicator focus:-outline-offset-2">
-      {editing.notice && <p role="alert" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
+      {editing.notice && <p role="alert" className="m-0 px-2 py-1 font-sans text-sm text-orange wrap-anywhere">
         {editing.notice}
       </p>}
-      {editing.info && <p role="status" className="m-0 px-2 py-1 font-mono text-sm text-muted wrap-anywhere">
+      {editing.info && <p role="status" className="m-0 px-2 py-1 font-sans text-sm text-muted wrap-anywhere">
         {editing.info}
       </p>}
-      <p role="alert" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
+      <p role="alert" className="m-0 px-2 py-1 font-sans text-sm text-orange wrap-anywhere">
         {reloading
           ? (editing.conflict?.rereadOnly
             ? 'reloading current memory…'
             : 'memory changed since you opened it. reloading current memory…')
           : 'memory changed since you opened it — this entry was changed or removed in the meantime. your text is kept below.'}
       </p>
-      {editing.reloadError && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 font-mono text-sm text-danger wrap-anywhere">
+      {editing.reloadError && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 font-sans text-sm text-danger wrap-anywhere">
         <span>{editing.reloadError.message}</span>
         <Button className={actionButtonStyle} disabled={busy} onClick={onRetryReload}>retry</Button>
       </div>}
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <label htmlFor={fieldId} className="font-mono text-xs font-medium text-muted">your edited text</label>
+        <label htmlFor={fieldId} className="font-sans text-xs font-medium text-muted">your edited text</label>
         <ByteHint text={editing.draft} />
       </div>
       <textarea ref={textareaRef} id={fieldId} rows={3} className={editorTextareaStyle}
         value={editing.draft} disabled={busy}
         onChange={(event) => onDraftChange(event.target.value)} />
       {canPickKind && <div className="flex flex-wrap items-center gap-2">
-        <label htmlFor={kindId} className="font-mono text-xs text-muted">add to kind</label>
+        <label htmlFor={kindId} className="font-sans text-xs text-muted">add to kind</label>
         <select id={kindId} value={targetKind} disabled={busy}
-          className="h-target-pointer border border-line-strong bg-canvas px-2 font-mono text-sm text-fg outline-none focus-visible:border-fg focus-visible:focus-indicator max-[700px]:h-target-coarse"
+          className="h-target-pointer border border-line-strong bg-canvas px-2 font-sans text-sm text-fg outline-none focus-visible:border-fg focus-visible:focus-indicator max-[700px]:h-target-coarse"
           onChange={(event) => setTargetKind(event.target.value)}>
           {addableKinds.map((kind) => <option key={kind.key} value={kind.key}>{kind.name}</option>)}
         </select>
       </div>}
-      {editing.error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 font-mono text-sm text-danger wrap-anywhere">
+      {editing.error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 font-sans text-sm text-danger wrap-anywhere">
         <span>{editing.error}</span>
         {editing.errorReread && <Button className={actionButtonStyle} disabled={busy || reloading} onClick={() => {
           onReadAgain()
@@ -559,24 +559,24 @@ export function AddEntryForm({ adding, onMountChange, onDraftChange, onSubmit, o
     className="grid scroll-mt-[60px] max-[700px]:scroll-mt-[68px] gap-2.5 border-b border-line-strong bg-stripe px-gutter py-3"
     onSubmit={(event) => { event.preventDefault(); onSubmit() }}>
     <div className="flex flex-wrap items-baseline justify-between gap-2">
-      <label htmlFor={fieldId} className="font-mono text-xs font-medium text-fg">add to {adding.kindName}</label>
+      <label htmlFor={fieldId} className="font-sans text-xs font-medium text-fg">add to {adding.kindName}</label>
       <ByteHint text={adding.draft} />
     </div>
-    {adding.notice && <p role="alert" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
+    {adding.notice && <p role="alert" className="m-0 px-2 py-1 font-sans text-sm text-orange wrap-anywhere">
       {adding.notice}
     </p>}
-    {adding.info && <p role="status" className="m-0 px-2 py-1 font-mono text-sm text-muted wrap-anywhere">
+    {adding.info && <p role="status" className="m-0 px-2 py-1 font-sans text-sm text-muted wrap-anywhere">
       {adding.info}
     </p>}
-    {reloading && <p role="status" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
+    {reloading && <p role="status" className="m-0 px-2 py-1 font-sans text-sm text-orange wrap-anywhere">
       {adding.rereadOnly
         ? 'reloading current memory…'
         : 'memory changed since you opened it. reloading current memory…'}
     </p>}
-    {stale && <p role="alert" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
+    {stale && <p role="alert" className="m-0 px-2 py-1 font-sans text-sm text-orange wrap-anywhere">
       memory changed since you opened it. your text is kept below — try adding again.
     </p>}
-    {adding.reloadError && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 font-mono text-sm text-danger wrap-anywhere">
+    {adding.reloadError && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 font-sans text-sm text-danger wrap-anywhere">
       <span>{adding.reloadError}</span>
       <Button className={actionButtonStyle} disabled={adding.busy} onClick={onRetryReload}>retry</Button>
     </div>}
@@ -585,7 +585,7 @@ export function AddEntryForm({ adding, onMountChange, onDraftChange, onSubmit, o
       value={adding.draft} disabled={adding.busy}
       onChange={(event) => onDraftChange(event.target.value)} />
     <p className="m-0 text-sm text-muted">saved manually as accepted.</p>
-    {adding.error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 font-mono text-sm text-danger wrap-anywhere">
+    {adding.error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 font-sans text-sm text-danger wrap-anywhere">
       <span>{adding.error}</span>
       {adding.errorReread && <Button className={actionButtonStyle} disabled={adding.busy || reloading} onClick={() => {
         onReadAgain()

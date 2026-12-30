@@ -112,12 +112,12 @@ const probes = `
   <p class="agent-user-text text-base/[1.6]">Check service health.</p>
   <div class="agent-assistant"><div class="markdown text-base/[1.6]"><p>The agent is ready.</p><div class="agent-markdown-plain">All checks passed.</div></div></div>
   <pre id="syntax"><code class="hljs">${Object.keys(syntax).map(name => `<span class="hljs-${name}">${name}</span>`).join(' ')}</code></pre>
-  <p class="page-note-text text-base/[1.6]">The proof skips a step.</p><p class="lede font-mono text-base">Review the active services.</p>
-  <label for="visual-input">search</label><input class="input rounded-control font-mono text-base [@media(max-width:700px)]:text-input-touch" id="visual-input" value="service">
-  <textarea class="input rounded-control font-mono text-base [@media(max-width:700px)]:text-input-touch">follow-up checklist</textarea>
-  <div class="agent-compose"><textarea class="input rounded-control font-mono text-base [@media(max-width:700px)]:text-input-touch">check the backup</textarea></div>
-  <div class="page-notes-compose"><textarea class="input rounded-control font-mono text-base [@media(max-width:700px)]:text-input-touch">add a note</textarea></div>
-  <input class="board-title-input input rounded-control font-mono text-base [@media(max-width:700px)]:text-input-touch" value="ux board">
+  <p class="page-note-text text-base/[1.6]">The proof skips a step.</p><p class="lede text-base">Review the active services.</p>
+  <label for="visual-input">search</label><input class="input rounded-control font-sans text-base [@media(max-width:700px)]:text-input-touch" id="visual-input" value="service">
+  <textarea class="input rounded-control font-sans text-base [@media(max-width:700px)]:text-input-touch">follow-up checklist</textarea>
+  <div class="agent-compose"><textarea class="input rounded-control font-sans text-base [@media(max-width:700px)]:text-input-touch">check the backup</textarea></div>
+  <div class="page-notes-compose"><textarea class="input rounded-control font-sans text-base [@media(max-width:700px)]:text-input-touch">add a note</textarea></div>
+  <input class="board-title-input input rounded-control font-sans text-base [@media(max-width:700px)]:text-input-touch" value="ux board">
   <span id="visual-primary"></span><span class="font-mono text-2xs text-muted" id="visual-key">UX-1</span><time>${now}</time>
   <i class="agent-spinner rounded-[50%]"></i><span class="board-connection before:mr-[5px] before:mb-px before:inline-block before:size-[6px] before:rounded-[50%] before:bg-positive">live</span>
   <button class="viewer-nav">next</button>
@@ -213,18 +213,21 @@ async function check(page, colorScheme, phone) {
   console.log(`${colorScheme} rendered kit code contrast: ${kitContrast.toFixed(2)}:1`)
   console.log(`${colorScheme} rendered code contrast: ${JSON.stringify(codeRatios)}`)
   for (const selector of ['.markdown p', '.markdown li', '.agent-assistant > .markdown', '.agent-markdown-plain', '.agent-user-text', '.page-note-text'])
-    await addProbe(`#visual ${selector}`, ['Ioskeley Mono', '14px', '22.4px'])
-  await addProbe('#visual .lede', ['Ioskeley Mono', '14px', '22px'])
-  await addProbe('#visual :is(.input, .choice-input)', ['Ioskeley Mono', phone ? '16px' : '14px', phone ? '24px' : '22px'])
-  for (const [selector, size, leading] of [['#visual > h1', 19, 25], ['#visual > h2', 17, 23], ['#visual .content-header h1', 19, 25]])
+    await addProbe(`#visual ${selector}`, ['system-ui', '16px', '25.6px'])
+  await addProbe('#visual .lede', ['system-ui', '16px', '24px'])
+  await addProbe('#visual :is(.input, .choice-input)', ['system-ui', '16px', '24px'])
+  for (const [selector, size, leading] of [['#visual > h1', 21, 28], ['#visual > h2', 18, 26], ['#visual .content-header h1', 21, 28]])
+    await addProbe(selector, ['system-ui', `${size}px`, `${leading}px`])
+  for (const [selector, size, leading] of [['.sidebar nav a', 14, 20], ['#visual .button', 14, 20], ['#visual label, #visual th', 13, 19], ['#visual time, .revision', 13, 19]])
+    await addProbe(selector, ['system-ui', `${size}px`, `${leading}px`])
+  for (const [selector, size, leading] of [['#visual code', 14, 20], ['#visual-key', 13, 19]])
     await addProbe(selector, ['Ioskeley Mono', `${size}px`, `${leading}px`])
-  for (const [selector, size, leading] of [['.sidebar nav a', 13, 19], ['#visual .button', 13, 19], ['#visual label, #visual th', 12, 18], ['#visual code', 13, 19], ['.revision, #visual-key, #visual time', 12, 18]])
-    await addProbe(selector, ['Ioskeley Mono', `${size}px`, `${leading}px`])
+  assert.match(await page.locator('.revision code').evaluate(el => getComputedStyle(el).fontFamily), /Ioskeley Mono/)
   const numerals = await page.locator('.revision, #visual :is(time, code, #visual-key)').evaluateAll(els => els.map(el => getComputedStyle(el).fontVariantNumeric))
   assert(numerals.every(value => value === 'tabular-nums'), 'tabular numerals in keys and metadata')
   for (const heading of await page.locator('#visual :is(h1,h2,h3,h4,h5,h6)').all()) {
     const [family, weight] = await heading.evaluate(el => { const s = getComputedStyle(el); return [s.fontFamily, s.fontWeight] })
-    assert.match(family, /Ioskeley Mono/)
+    assert.match(family, /^system-ui(?:,|$)/)
     assert.equal(weight, '400')
   }
   const button = page.locator('#visual .primary')
@@ -573,7 +576,7 @@ async function marker(locator, expected) {
     }))
   assert.equal(result.length, 1)
   assert.equal(result[0][0], expected)
-  assert.match(result[0][1], /Ioskeley Mono/)
+  assert.match(result[0][1], /^system-ui(?:,|$)/)
   assert.deepEqual(result[0].slice(2), ['0px', 'none'])
   return result[0]
 }
@@ -782,7 +785,7 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
         await page.getByRole('link', { name: /Relay typography proof/ }).click()
         const relayBody = page.getByRole('region', { name: 'message history' }).getByText(relayMessage.body, { exact: true })
         await relayBody.waitFor()
-        await assertTypography(relayBody, ['Ioskeley Mono', '14px', '22.4px'])
+        await assertTypography(relayBody, ['system-ui', '16px', '25.6px'])
         // Load route-owned styles through Vite's route chunks rather than copying CSS into the probes.
         const lazySheets = []
         for (const [path, sheet] of [['/board/fixture', 'board']]) {
@@ -801,15 +804,16 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
           document.body.prepend(fixture)
         }, { html: probes, primary })
         const loaded = await page.evaluate(async () => {
-          const faces = ['400 15px "Ioskeley Mono"', '500 15px "Ioskeley Mono"']
+          const faces = ['400 15px "Ioskeley Mono"', '500 15px "Ioskeley Mono"', '400 16px "Noto Sans"']
           const matches = await Promise.all(faces.map(face => document.fonts.load(face, 'Neenmachine 123')))
           await document.fonts.ready
           return matches.map(([face]) => face?.status === 'loaded')
         })
-        assert.deepEqual(loaded, [true, true])
+        assert.deepEqual(loaded, [true, true, true])
         const fontResponses = [...fonts].sort()
         assert.deepEqual(fontResponses.map(path => path.replace(/-[\w-]{8}\.woff2$/, '')),
-          ['/assets/IoskeleyMono-Medium-ui', '/assets/IoskeleyMono-Regular-ui'], 'two hashed local first-use subset responses')
+          ['/assets/IoskeleyMono-Medium-ui', '/assets/IoskeleyMono-Regular-ui', '/assets/NotoSans-Regular-v2.015'],
+          'local mono subsets and sans fallback load without a CDN')
         for (const url of lazySheets) await page.addStyleTag({ url })
         const minimum = await check(page, colorScheme, phone)
         organizeProof.push({ engine: engine.name(), colorScheme, phone, organize: await checkOrganize(page, phone), shell: await checkShellNav(page, phone) })

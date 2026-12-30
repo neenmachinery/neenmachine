@@ -124,7 +124,7 @@ async function round(browser, width, colorScheme, gap, label) {
       return !sheet || !sheet.hasAttribute('data-starting-style') && sheet.getAnimations().length === 0
     })
     const metaFontSize = await rows.locator('.page-note-meta').evaluateAll(items => [...new Set(items.map(item => getComputedStyle(item).fontSize))])
-    await page.addStyleTag({ content: '.page-note .page-note-meta { font-size: 14px; }' }) // A little larger than the default 12px.
+    await page.addStyleTag({ content: '.page-note .page-note-meta { font-size: 14px; }' }) // A little larger than the default 13px.
     const timeLabels = () => rows.locator('.page-note-meta time').allTextContents()
     assert.deepEqual(await timeLabels(), ['just now', '58 min ago', '58 min ago', 'just now'])
     const before = await geometry(rows)
@@ -237,8 +237,8 @@ async function round(browser, width, colorScheme, gap, label) {
     }
     console.log(`${label}: meta ${metaFontSize}, resolution ${resolutionFontSize}, short author fits ${shortAuthorFits}, clipped resolve scrollTop ${touch ? 'desktop only' : `${scrollBefore} -> ${scrollAfter}`}`)
     assert.deepEqual({ metaFontSize, resolutionFontSize, shortAuthorFits, scrollAfter },
-      { metaFontSize: ['12px'], resolutionFontSize: ['12px'], shortAuthorFits: true, scrollAfter: scrollBefore },
-      'match the 12px meta type, keep the full short author, and do not scroll on a clipped resolve')
+      { metaFontSize: ['13px'], resolutionFontSize: ['13px'], shortAuthorFits: true, scrollAfter: scrollBefore },
+      'match the 13px meta type, keep the full short author, and do not scroll on a clipped resolve')
     const firstTime = rows.first().locator('time')
     assert.equal(await firstTime.getAttribute('aria-label'), `${await firstTime.textContent()}; ${await firstTime.getAttribute('title')}`,
       'touch and screen reader users can inspect the exact time')

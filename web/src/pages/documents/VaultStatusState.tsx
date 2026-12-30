@@ -32,7 +32,7 @@ export function VaultStatusState({
           </p>
         </Note>
         <section className="max-w-reading" aria-label="Host setup commands">
-          <p className="m-0 mb-2 font-mono text-xs text-muted">Run from the deploy checkout on the host:</p>
+          <p className="m-0 mb-2 font-sans text-xs text-muted">Run from the deploy checkout on the host:</p>
           <pre className="m-0 border border-line-strong bg-stripe px-3 py-2.5 font-mono text-xs/[1.6] whitespace-pre-wrap wrap-anywhere">
             <code>{`bin/nm documents-key init\nbin/nm documents-key acknowledge-recovery\nbin/nm up documents`}</code>
           </pre>
@@ -75,7 +75,7 @@ export function VaultStatusState({
           </p>
         </Note>
         <section className="max-w-reading" aria-label="Host recovery commands">
-          <p className="m-0 mb-2 font-mono text-xs text-muted">Inspect or restore on the host:</p>
+          <p className="m-0 mb-2 font-sans text-xs text-muted">Inspect or restore on the host:</p>
           <pre className="m-0 border border-line-strong bg-stripe px-3 py-2.5 font-mono text-xs/[1.6] whitespace-pre-wrap wrap-anywhere">
             <code>{`bin/nm documents-key status\nbin/nm documents-key restore\nbin/nm up documents`}</code>
           </pre>

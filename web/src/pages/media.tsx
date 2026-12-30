@@ -115,7 +115,7 @@ function CapacityMeter({ capacity }: { capacity: MediaStatus['capacity'] }) {
           />
         )}
       </div>
-      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 font-mono text-2xs text-muted tabular-nums">
+      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 font-sans text-2xs text-muted tabular-nums">
         <span>Reserve floor {formatBinaryBytes(reserve)}</span>
         <span>
           {warning > 0
@@ -160,7 +160,7 @@ function CapacityOverview({ status }: { status: MediaStatus }) {
     >
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line-strong bg-toolbar px-4 py-2.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h2 id="media-capacity-heading" className="m-0 font-mono text-sm font-semibold text-fg">
+          <h2 id="media-capacity-heading" className="m-0 font-sans text-sm font-semibold text-fg">
             Volume capacity &amp; status
           </h2>
           <StatusBadge tone={readinessTone(status.readiness)}>{readinessLabel(status.readiness)}</StatusBadge>
@@ -168,7 +168,7 @@ function CapacityOverview({ status }: { status: MediaStatus }) {
             <StatusBadge tone={capacityTone(capacity.state)}>capacity {capacity.state}</StatusBadge>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-2xs text-muted tabular-nums">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-sans text-2xs text-muted tabular-nums">
           <span>
             Root:{' '}
             <strong className={`font-medium ${root.readiness === 'ready' ? 'text-fg' : 'text-danger'}`}>
@@ -194,7 +194,7 @@ function CapacityOverview({ status }: { status: MediaStatus }) {
       </div>
 
       <div className="px-4 py-3.5">
-        <dl className="m-0 grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-3 font-mono wrap-anywhere">
+        <dl className="m-0 grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-3 font-sans wrap-anywhere">
           <div className="flex min-w-0 flex-col border-l-2 border-fg bg-stripe px-3 py-2">
             <dt className="order-last text-2xs/[1.4] text-muted">Free space</dt>
             <dd className="m-0 text-xl/[1.25] tabular-nums text-fg">
@@ -254,7 +254,7 @@ function CapacityOverview({ status }: { status: MediaStatus }) {
         )}
 
         {!jellyfinLink && (
-          <p className="mt-3 mb-0 font-mono text-2xs text-muted">
+          <p className="mt-3 mb-0 font-sans text-2xs text-muted">
             Private Jellyfin link:{' '}
             {jellyfin.web_url_state === 'invalid'
               ? 'configured URL is invalid; fix NM_JELLYFIN_WEB_URL in private host config to enable direct launch.'
@@ -263,7 +263,7 @@ function CapacityOverview({ status }: { status: MediaStatus }) {
         )}
       </div>
 
-      <div className="border-t border-line-soft bg-stripe px-4 py-2.5 font-mono text-xs text-fg">
+      <div className="border-t border-line-soft bg-stripe px-4 py-2.5 font-sans text-xs text-fg">
         <strong className="font-medium">Disk limit notice:</strong> {noticeText}
       </div>
     </section>
@@ -472,7 +472,7 @@ function CandidateDetailPane({
     return (
       <article className="min-w-0 wrap-anywhere">
         <h2>{listItem ? candidateHeadline(listItem) : 'Candidate'}</h2>
-        <p className="font-mono text-xs text-muted" role="status">
+        <p className="font-sans text-xs text-muted" role="status">
           Loading candidate details…
         </p>
       </article>
@@ -505,10 +505,10 @@ function CandidateDetailPane({
   return (
     <article className="media-detail min-w-0 wrap-anywhere">
       <header className="mb-4">
-        <h2 className="m-0 mb-2 wrap-anywhere font-mono text-lg font-normal text-fg">
+        <h2 className="m-0 mb-2 wrap-anywhere font-sans text-lg font-normal text-fg">
           {candidateHeadline(detail)}
         </h2>
-        <div className="flex flex-wrap items-center gap-1.5 font-mono text-2xs text-muted tabular-nums">
+        <div className="flex flex-wrap items-center gap-1.5 font-sans text-2xs text-muted tabular-nums">
           <StatusBadge tone={candidateStateTone(detail.state)}>{candidateStateLabel(detail.state)}</StatusBadge>
           <StatusBadge tone="neutral">{locationLabel(detail.location)}</StatusBadge>
           <span>v{detail.version}</span>
@@ -522,7 +522,7 @@ function CandidateDetailPane({
           </span>
         </div>
         {detail.display_name !== candidateHeadline(detail) && (
-          <p className="mt-1.5 mb-0 font-mono text-xs text-muted wrap-anywhere">{detail.display_name}</p>
+          <p className="mt-1.5 mb-0 font-sans text-xs text-muted wrap-anywhere">{detail.display_name}</p>
         )}
       </header>
 
@@ -603,16 +603,16 @@ function CandidateDetailPane({
           className="mt-4 border-t border-line-soft pt-4"
         >
           <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-            <h3 id={`manual-import-heading-${candidateId}`} className="m-0 font-mono text-sm font-medium text-fg">
+            <h3 id={`manual-import-heading-${candidateId}`} className="m-0 font-sans text-sm font-medium text-fg">
               Queue manual import
             </h3>
-            {activeDraft.dirty && <span className="font-mono text-2xs text-orange">unsaved draft</span>}
+            {activeDraft.dirty && <span className="font-sans text-2xs text-orange">unsaved draft</span>}
           </div>
 
           <form ref={formRef} className="flex flex-col gap-3" onSubmit={handleFormSubmit} noValidate>
             <fieldset className="m-0 flex flex-col gap-3 border-0 p-0" disabled={submitting}>
               <div className="flex flex-col gap-1">
-                <label htmlFor={`${formId}-title`} className="font-mono text-2xs text-muted">
+                <label htmlFor={`${formId}-title`} className="font-sans text-2xs text-muted">
                   Movie title
                 </label>
                 <Input
@@ -633,7 +633,7 @@ function CandidateDetailPane({
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-[9rem_minmax(0,1fr)] sm:items-end">
                 <div className="flex flex-col gap-1">
-                  <label htmlFor={`${formId}-year`} className="font-mono text-2xs text-muted">
+                  <label htmlFor={`${formId}-year`} className="font-sans text-2xs text-muted">
                     Release year
                   </label>
                   <Input
@@ -652,7 +652,7 @@ function CandidateDetailPane({
                     onChange={(event) => updateDraft({ year: event.target.value })}
                   />
                 </div>
-                <p id={`${formId}-year-hint`} className="m-0 pb-2 font-mono text-2xs text-muted">
+                <p id={`${formId}-year-hint`} className="m-0 pb-2 font-sans text-2xs text-muted">
                   Four-digit year ({MIN_MOVIE_YEAR}–{maxMovieYear()}).
                 </p>
               </div>
@@ -686,7 +686,7 @@ function CandidateDetailPane({
               </div>
 
               {volumeBlocked && (
-                <p className="m-0 font-mono text-2xs text-orange">
+                <p className="m-0 font-sans text-2xs text-orange">
                   Media volume is currently blocked; queueing saves the plan now, and the reconciler will wait until
                   mount and reserve checks pass.
                 </p>
@@ -696,7 +696,7 @@ function CandidateDetailPane({
         </section>
       ) : (
         <section className="mt-4 border-t border-line-soft pt-3">
-          <p className="m-0 font-mono text-xs text-muted">
+          <p className="m-0 font-sans text-xs text-muted">
             {detail.state === 'queued'
               ? 'Manual import is already queued for this item.'
               : detail.state === 'imported'
@@ -710,19 +710,19 @@ function CandidateDetailPane({
 
       <section aria-labelledby={`files-heading-${candidateId}`} className="mt-5 border-t border-line-soft pt-4">
         <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-          <h3 id={`files-heading-${candidateId}`} className="m-0 font-mono text-sm font-medium text-fg">
+          <h3 id={`files-heading-${candidateId}`} className="m-0 font-sans text-sm font-medium text-fg">
             Files ({detail.file_count})
           </h3>
-          <span className="font-mono text-2xs text-muted tabular-nums">{formatBinaryBytes(detail.total_bytes)}</span>
+          <span className="font-sans text-2xs text-muted tabular-nums">{formatBinaryBytes(detail.total_bytes)}</span>
         </div>
         {detail.files.length === 0 ? (
-          <p className="m-0 font-mono text-xs text-muted">No files recorded.</p>
+          <p className="m-0 font-sans text-xs text-muted">No files recorded.</p>
         ) : (
           <ul className="m-0 list-none border border-line-strong p-0">
             {detail.files.map((file, index) => (
               <li
                 key={`${file.kind}-${file.name}-${index}`}
-                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 font-mono text-xs odd:bg-stripe"
+                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 font-sans text-xs odd:bg-stripe"
               >
                 <span className="inline-flex min-w-0 items-center gap-2 wrap-anywhere text-fg">
                   <StatusBadge tone="neutral">{file.kind}</StatusBadge>
@@ -736,14 +736,14 @@ function CandidateDetailPane({
           </ul>
         )}
         {detail.files_truncated && (
-          <p className="mt-1.5 mb-0 font-mono text-2xs text-muted">
+          <p className="mt-1.5 mb-0 font-sans text-2xs text-muted">
             Showing first {detail.files.length} of {detail.file_count} files.
           </p>
         )}
       </section>
 
       <section aria-labelledby={`metadata-heading-${candidateId}`} className="mt-5 border-t border-line-soft pt-4">
-        <h3 id={`metadata-heading-${candidateId}`} className="m-0 mb-2 font-mono text-sm font-medium text-fg">
+        <h3 id={`metadata-heading-${candidateId}`} className="m-0 mb-2 font-sans text-sm font-medium text-fg">
           Metadata &amp; history
         </h3>
         <Facts
@@ -764,14 +764,14 @@ function CandidateDetailPane({
 
       {detail.deliveries.length > 0 && (
         <section aria-labelledby={`delivery-heading-${candidateId}`} className="mt-5 border-t border-line-soft pt-4">
-          <h3 id={`delivery-heading-${candidateId}`} className="m-0 mb-2 font-mono text-sm font-medium text-fg">
+          <h3 id={`delivery-heading-${candidateId}`} className="m-0 mb-2 font-sans text-sm font-medium text-fg">
             Post-import delivery
           </h3>
           <ul className="m-0 list-none border border-line-strong p-0">
             {detail.deliveries.map((item) => (
               <li
                 key={item.kind}
-                className="flex flex-col gap-1 px-3 py-2.5 font-mono text-xs odd:bg-stripe"
+                className="flex flex-col gap-1 px-3 py-2.5 font-sans text-xs odd:bg-stripe"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-medium text-fg">{outboxKindLabel(item.kind)}</span>
@@ -925,7 +925,7 @@ export function Component() {
       <PageHeader title="Media" description={headerDescription} action={headerActions} />
 
       {isPaused && (
-        <p className="my-2 font-mono text-xs text-muted" role="status">
+        <p className="my-2 font-sans text-xs text-muted" role="status">
           {status ? 'Offline. Showing the last loaded status.' : 'Offline. Waiting for a connection.'}
         </p>
       )}
@@ -945,7 +945,7 @@ export function Component() {
           aria-label="Loading volume capacity"
           className="mt-3 border border-line-strong bg-canvas"
         >
-          <div className="bg-toolbar px-4 py-2.5 font-mono text-sm font-semibold">
+          <div className="bg-toolbar px-4 py-2.5 font-sans text-sm font-semibold">
             Volume capacity &amp; status
           </div>
           <div className="px-4 py-4">
@@ -958,7 +958,7 @@ export function Component() {
               ))}
             </div>
           </div>
-          <div className="border-t border-line-soft bg-stripe px-4 py-2.5 font-mono text-xs text-fg">
+          <div className="border-t border-line-soft bg-stripe px-4 py-2.5 font-sans text-xs text-fg">
             <strong className="font-medium">Disk limit notice:</strong> {DEFAULT_EXTERNAL_COPY_NOTICE}
           </div>
         </section>
@@ -966,7 +966,7 @@ export function Component() {
 
       <section aria-labelledby="media-queue-heading" className="mt-5 flex min-h-0 flex-1 flex-col">
         <div className="flex flex-wrap items-center justify-between gap-2 border border-line-strong border-b-0 bg-toolbar px-4 py-2">
-          <h2 id="media-queue-heading" className="m-0 font-mono text-sm font-semibold text-fg">
+          <h2 id="media-queue-heading" className="m-0 font-sans text-sm font-semibold text-fg">
             Review queue{' '}
             <span className="font-normal text-2xs text-muted tabular-nums">({total})</span>
           </h2>
@@ -1025,7 +1025,7 @@ export function Component() {
                 const headline = candidateHeadline(item)
                 const shortReason = reviewReasonShort(item.review_reason)
                 return (
-                  <span className="flex min-w-0 flex-col gap-0.5 py-2 font-mono">
+                  <span className="flex min-w-0 flex-col gap-0.5 py-2 font-sans">
                     <span className="row-title min-w-0 font-semibold text-sm text-fg wrap-anywhere">
                       {headline}
                       {(item.proposed_year ?? item.parsed_year) !== null && (
@@ -1034,7 +1034,7 @@ export function Component() {
                         </span>
                       )}
                     </span>
-                    <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs/[15px] text-muted wrap-anywhere">
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs/[19px] text-muted wrap-anywhere">
                       {headline !== item.display_name && <span>{item.display_name}</span>}
                       {shortReason && item.state !== 'queued' && item.state !== 'imported' && (
                         <span>{shortReason}</span>
@@ -1051,7 +1051,7 @@ export function Component() {
                 )
               }}
               meta={(item) => (
-                <span className="flex shrink-0 flex-col items-end gap-1 py-2 font-mono text-2xs tabular-nums">
+                <span className="flex shrink-0 flex-col items-end gap-1 py-2 font-sans text-2xs tabular-nums">
                   <StatusBadge tone={candidateStateTone(item.state)}>{candidateStateLabel(item.state)}</StatusBadge>
                   <span className="text-muted">
                     <Ago iso={item.updated_at} />
@@ -1069,7 +1069,7 @@ export function Component() {
               )}
             >
               {items.length === 0 && !candidatesQuery.isError && (
-                <p className="list-note m-0 px-4 py-6 font-mono text-xs text-muted">{emptyMessage}</p>
+                <p className="list-note m-0 px-4 py-6 font-sans text-xs text-muted">{emptyMessage}</p>
               )}
               <ListMore
                 more={listMoreState}
@@ -1077,7 +1077,7 @@ export function Component() {
                 loading="Loading…"
                 onLoad={() => void candidatesQuery.fetchNextPage()}
               >
-                <span className="font-mono text-2xs text-muted tabular-nums">
+                <span className="font-sans text-2xs text-muted tabular-nums">
                   {items.length} of {total}
                 </span>
               </ListMore>

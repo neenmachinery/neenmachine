@@ -185,7 +185,7 @@ export function SignInPanel({ signIn }: { signIn: SignIn }) {
   const { provider, submitted } = attempt
   const failure = ended[attempt.state]
   const alert = error && <p role="alert" className="m-0 wrap-anywhere text-danger">{error}</p>
-  return <div className="grid min-w-0 gap-2 border-l-[3px] border-line-soft bg-toolbar p-[8px] font-mono text-xs">
+  return <div className="grid min-w-0 gap-2 border-l-[3px] border-line-soft bg-toolbar p-[8px] font-sans text-xs">
     {state === 'starting' && <p role="status" className="m-0">opening sign-in…</p>}
     {state === 'pending' && (submitted
       ? <p role="status" className="m-0">finishing sign-in…</p>

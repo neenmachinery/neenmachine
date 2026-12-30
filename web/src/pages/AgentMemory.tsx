@@ -33,7 +33,7 @@ const views: { value: MemoryView; label: string }[] = [
 const DIFF_PREFETCH_LIMIT = 6
 const kib = (bytes: number) => `${(bytes / 1024).toFixed(1)} KiB`
 
-const rowToggleStyle = `relative -mt-px flex min-h-target-pointer w-full scroll-mt-[60px] max-[700px]:scroll-mt-[68px] pointer-coarse:scroll-mt-[68px] cursor-pointer items-start gap-2.5 border-line-soft bg-canvas px-gutter py-2.5 text-start font-mono text-fg outline-none touch-manipulation max-[700px]:min-h-target-coarse pointer-coarse:min-h-target-coarse [@media(hover:hover)_and_(pointer:fine)]:hover:z-[1] [@media(hover:hover)_and_(pointer:fine)]:hover:border-muted [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover focus-visible:z-[1] focus-visible:border-fg focus-visible:focus-indicator focus-visible:-outline-offset-2 aria-expanded:z-[1] aria-expanded:border-line-strong aria-expanded:bg-selected`
+const rowToggleStyle = `relative -mt-px flex min-h-target-pointer w-full scroll-mt-[60px] max-[700px]:scroll-mt-[68px] pointer-coarse:scroll-mt-[68px] cursor-pointer items-start gap-2.5 border-line-soft bg-canvas px-gutter py-2.5 text-start font-sans text-fg outline-none touch-manipulation max-[700px]:min-h-target-coarse pointer-coarse:min-h-target-coarse [@media(hover:hover)_and_(pointer:fine)]:hover:z-[1] [@media(hover:hover)_and_(pointer:fine)]:hover:border-muted [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover focus-visible:z-[1] focus-visible:border-fg focus-visible:focus-indicator focus-visible:-outline-offset-2 aria-expanded:z-[1] aria-expanded:border-line-strong aria-expanded:bg-selected`
 
 const sectionHeaderStyle = 'sticky top-0 z-[2] flex min-w-0 items-center gap-x-3 gap-y-1 border-y border-line-strong bg-toolbar px-gutter py-2 max-[700px]:py-1.5'
 
@@ -306,27 +306,27 @@ function ExpandedEntry({
   }, [value, isEditing, editing?.busy, entry, onDetailBodyLoaded])
 
   return <div id={detailId} className="grid gap-3 border-x border-b border-line-strong bg-stripe px-gutter py-3 ps-[calc(var(--spacing-gutter)+24px)]">
-    {keptForEdit && <p className="m-0 font-mono text-xs text-muted wrap-anywhere">
+    {keptForEdit && <p className="m-0 font-sans text-xs text-muted wrap-anywhere">
       shown because you are editing it
     </p>}
-    <p className="m-0 font-mono text-sm text-muted wrap-anywhere [&_time]:text-sm">
+    <p className="m-0 font-sans text-sm text-muted wrap-anywhere [&_time]:text-sm">
       {stateLabel}{entry.updated_at && <> · updated <Ago iso={entry.updated_at} /></>}
     </p>
     {error ? <ReadFailure error={cause} what="entry details" retry={retry} focus={() => toggleRef.current?.focus()} />
       : !shown ? <p className="m-0 text-sm text-muted">loading details…</p>
       : <div aria-busy={refreshing || undefined} className={`grid gap-3${refreshing ? ' opacity-60' : ''}`}>
         {hasExtraBody && <div className="grid gap-1">
-          <h4 className="m-0 font-mono text-xs font-medium text-muted">full text</h4>
-          <p className="m-0 whitespace-pre-wrap font-mono text-base/[22px] text-fg wrap-anywhere">
+          <h4 className="m-0 font-sans text-xs font-medium text-muted">full text</h4>
+          <p className="m-0 whitespace-pre-wrap font-sans text-base/[24px] text-fg wrap-anywhere">
             {shown.body}{shown.truncated && <span className="text-muted"> (shortened by engine)</span>}
           </p>
         </div>}
         <div className="grid gap-1">
-          <h4 className="m-0 font-mono text-xs font-medium text-muted">source</h4>
+          <h4 className="m-0 font-sans text-xs font-medium text-muted">source</h4>
           <Sources sources={shown.sources} />
         </div>
         {!!shown.versions.length && <div className="grid gap-1">
-          <h4 className="m-0 font-mono text-xs font-medium text-muted">history</h4>
+          <h4 className="m-0 font-sans text-xs font-medium text-muted">history</h4>
           <ol className="m-0 grid list-none gap-1 p-0 text-sm text-muted [&_time]:text-sm">
             {shown.versions.map((version) => <li key={version.version} className="wrap-anywhere">
               <span className="text-fg">{versionHeadline(version)}</span>
@@ -416,10 +416,10 @@ function EntryRow({
       <span className={`mt-[4px] flex size-[14px] shrink-0 items-center justify-center text-muted ${open ? 'rotate-90 text-fg' : ''}`} aria-hidden="true">
         <Glyph name="chevron" />
       </span>
-      <span className="min-w-0 flex-1 whitespace-pre-wrap text-base/[22px] text-fg wrap-anywhere">
+      <span className="min-w-0 flex-1 whitespace-pre-wrap text-base/[24px] text-fg wrap-anywhere">
         {entry.summary || <span className="text-muted">(no text)</span>}
       </span>
-      {entry.automatic && !entry.accepted && <span className="mt-[1px] shrink-0 border border-line-strong px-2 py-0 font-mono text-sm/[19px] font-medium text-muted">
+      {entry.automatic && !entry.accepted && <span className="mt-[1px] shrink-0 border border-line-strong px-2 py-0 font-sans text-sm/[21px] font-medium text-muted">
         new
       </span>}
     </button>
@@ -441,7 +441,7 @@ function InlineDeletedRow({ item, resultRef, onUndo, onDismiss, onReadAgain }: {
 }) {
   return <li className="min-w-0">
     <div ref={resultRef} tabIndex={-1} role={item.error ? 'alert' : 'status'}
-      className="relative z-[1] -mt-px flex min-h-target-pointer scroll-mt-[60px] max-[700px]:scroll-mt-16 flex-wrap items-center justify-between gap-x-3 gap-y-2 border border-line-strong bg-stripe px-gutter py-2 font-mono text-sm outline-none focus:focus-indicator focus:-outline-offset-2 max-[700px]:min-h-target-coarse">
+      className="relative z-[1] -mt-px flex min-h-target-pointer scroll-mt-[60px] max-[700px]:scroll-mt-16 flex-wrap items-center justify-between gap-x-3 gap-y-2 border border-line-strong bg-stripe px-gutter py-2 font-sans text-sm outline-none focus:focus-indicator focus:-outline-offset-2 max-[700px]:min-h-target-coarse">
       <span className={`min-w-0 flex-1 wrap-anywhere ${item.error ? (item.error.stale ? 'text-orange' : 'text-danger') : 'text-fg'}`}>
         {item.error ? item.error.text : <>deleted {endSentence(fullQuote(item.summary))}</>}
       </span>
@@ -458,7 +458,7 @@ function InlineDeletedRow({ item, resultRef, onUndo, onDismiss, onReadAgain }: {
 
 // Each line hangs: a wrapped continuation indents past the +/- column, so one line's end stays visible.
 function Diff({ text }: { text: string }) {
-  return <pre className="m-0 whitespace-pre-wrap border border-line-soft bg-canvas p-2.5 font-mono text-xs/[18px] wrap-anywhere [font-variant-ligatures:none]">
+  return <pre className="m-0 whitespace-pre-wrap border border-line-soft bg-canvas p-2.5 font-mono text-xs/[20px] wrap-anywhere [font-variant-ligatures:none]">
     {text.split('\n').map((line, n) => <span key={n}
       className={`block ps-[2ch] -indent-[2ch] ${line.startsWith('+') && !line.startsWith('+++') ? 'text-positive'
         : line.startsWith('-') && !line.startsWith('---') ? 'text-danger' : line.startsWith('@@') ? 'text-muted' : ''}`}>
@@ -486,7 +486,7 @@ function VersionDetail({ version, pending, onRequestUndo, onDiffLoaded, focus }:
   if (!value) return <p className="m-0 text-sm text-muted">loading update details…</p>
   return <div className="grid gap-3">
     <div className="grid gap-1">
-      <h4 className="m-0 font-mono text-xs font-medium text-muted">source</h4>
+      <h4 className="m-0 font-sans text-xs font-medium text-muted">source</h4>
       <Sources sources={value.sources} emptyText="manual change (no conversation source)." />
     </div>
     <div className="flex flex-wrap items-center gap-2">
@@ -573,7 +573,7 @@ function PromptBody({ value, showBlock, onToggleBlock, blockId, refresh }: {
       <div>{refresh}</div>
     </> : <>
       <div className="grid max-w-reading gap-1.5">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 font-mono text-sm tabular-nums">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 font-sans text-sm tabular-nums">
           <span>{kib(value.bytes ?? 0)} of {kib(value.cap)} ({percent}%)</span>
           <span className="text-xs text-muted [&_time]:text-xs">
             {value.last_resume_at ? <>refreshed <Ago iso={value.last_resume_at} /></> : 'not refreshed since restart'}
@@ -589,7 +589,7 @@ function PromptBody({ value, showBlock, onToggleBlock, blockId, refresh }: {
       </div>
       {showBlock && <div id={blockId} className="grid gap-1.5">
         <p className="m-0 font-mono text-xs text-muted wrap-anywhere">session {value.session_id}</p>
-        <pre className="m-0 whitespace-pre-wrap border border-line-soft bg-stripe p-3 font-mono text-xs/[18px] wrap-anywhere [font-variant-ligatures:none]">{value.block}</pre>
+        <pre className="m-0 whitespace-pre-wrap border border-line-soft bg-stripe p-3 font-mono text-xs/[20px] wrap-anywhere [font-variant-ligatures:none]">{value.block}</pre>
       </div>}
     </>}
   </div>
@@ -634,7 +634,7 @@ function PromptSection({ initialOpen, focusReady, home }: { initialOpen: boolean
   return <section aria-labelledby={headingId} className="pb-6">
     <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 border-y border-line-strong bg-toolbar px-gutter py-2">
       <h2 id={headingId} ref={headingRef} tabIndex={-1}
-        className="m-0 font-mono text-sm font-medium text-fg outline-none focus-visible:focus-indicator">
+        className="m-0 font-sans text-sm font-medium text-fg outline-none focus-visible:focus-indicator">
         what the agent sees
       </h2>
     </div>
@@ -690,7 +690,7 @@ function UpdatesSection({ attempt, entriesById, pending, onRequestUndo, onSettle
 
   return <section aria-labelledby={headingId} className="pb-4">
     <div className="sticky top-0 z-[2] flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 border-y border-line-strong bg-toolbar px-gutter py-2">
-      <h2 id={headingId} className="m-0 font-mono text-sm font-medium text-fg">
+      <h2 id={headingId} className="m-0 font-sans text-sm font-medium text-fg">
         updates {versions && <span className="font-normal text-muted tabular-nums">{versions.length}</span>}
       </h2>
       <span className="min-w-0 text-xs text-muted wrap-anywhere max-[700px]:hidden">newest first. undoing reverses one update and records a new undo entry.</span>
@@ -1080,7 +1080,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
   } else {
     body = <div className="grid gap-0 pb-6">
       {total > 0 && !trimmed && <p role="status" aria-live="polite"
-        className="m-0 hidden px-gutter py-1.5 font-mono text-xs text-muted tabular-nums max-[700px]:block">
+        className="m-0 hidden px-gutter py-1.5 font-sans text-xs text-muted tabular-nums max-[700px]:block">
         {`${total} saved ${total === 1 ? 'entry' : 'entries'}`}
       </p>}
       {overview.automatic === false && <Note className="mx-gutter! my-3! max-w-none! text-sm!">
@@ -1135,7 +1135,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
           return <section key={kind.key} aria-labelledby={`memory-kind-${kind.key}`}>
             <div className={sectionHeaderStyle}>
               <h2 id={`memory-kind-${kind.key}`} ref={(el) => registerKindHeading(kind.key, el)} tabIndex={-1}
-                className="m-0 shrink-0 font-mono text-sm font-medium text-fg outline-none scroll-mt-[60px] max-[700px]:scroll-mt-16 focus-visible:focus-indicator">
+                className="m-0 shrink-0 font-sans text-sm font-medium text-fg outline-none scroll-mt-[60px] max-[700px]:scroll-mt-16 focus-visible:focus-indicator">
                 {kind.name} <span className="font-normal text-muted tabular-nums">{kind.matchCount}</span>
               </h2>
               {kind.description && <span className="min-w-0 text-xs text-muted wrap-anywhere max-[700px]:hidden">{kind.description}</span>}
@@ -1177,21 +1177,21 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
         <div className="min-w-0 w-64 max-w-full max-[700px]:w-full [&_.search-field]:w-full">
           <SearchField label="search saved memory" placeholder="search" value={query} onChange={setQuery} />
         </div>
-        <span role="status" aria-live="polite" className="font-mono text-xs text-muted tabular-nums whitespace-nowrap max-[700px]:hidden">
+        <span role="status" aria-live="polite" className="font-sans text-xs text-muted tabular-nums whitespace-nowrap max-[700px]:hidden">
           {trimmed ? `${matched} of ${total} ${total === 1 ? 'entry' : 'entries'}` : `${total} saved ${total === 1 ? 'entry' : 'entries'}`}
         </span>
       </div>}
-      {showSearch && trimmed && <span role="status" aria-live="polite" className="hidden basis-full font-mono text-xs text-muted tabular-nums max-[700px]:block">
+      {showSearch && trimmed && <span role="status" aria-live="polite" className="hidden basis-full font-sans text-xs text-muted tabular-nums max-[700px]:block">
         {`${matched} of ${total} ${total === 1 ? 'entry' : 'entries'}`}
       </span>}
     </div>
     {overviewReadError && <p role="alert"
-      className="m-0 flex min-h-target-pointer shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line-soft bg-stripe px-gutter py-1.5 font-mono text-sm text-danger">
+      className="m-0 flex min-h-target-pointer shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line-soft bg-stripe px-gutter py-1.5 font-sans text-sm text-danger">
       <span className="min-w-0 wrap-anywhere">{overviewReadError.message}</span>
       {overviewReadError.retryable && <Button className={actionButtonStyle} onClick={reread}>retry</Button>}
     </p>}
     {view !== 'people' && status && <p ref={statusRef} tabIndex={-1} role={status.tone === 'danger' ? 'alert' : 'status'}
-      className={`m-0 flex min-h-target-pointer shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line-soft bg-stripe px-gutter py-1.5 font-mono text-sm outline-none focus:focus-indicator focus:-outline-offset-2 ${
+      className={`m-0 flex min-h-target-pointer shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line-soft bg-stripe px-gutter py-1.5 font-sans text-sm outline-none focus:focus-indicator focus:-outline-offset-2 ${
         status.tone === 'danger' ? 'text-danger' : status.tone === 'warn' ? 'text-orange' : 'text-fg'}`}>
       <span className="min-w-0 wrap-anywhere">{status.text}</span>
       <span className="flex shrink-0 items-center gap-2">

@@ -324,7 +324,7 @@ export function ActivityGroup({ steps, streaming, read, cache, disclosures }: {
   // A closed running group still shows how long its oldest running step has run.
   const since = steps.find((step): step is Extract<StepRow, { kind: 'tool' }> => step.kind === 'tool' && step.tool.status === 'running'
     && !!step.tool.started_at && Number.isFinite(Date.parse(step.tool.started_at)))?.tool.started_at
-  return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-xs text-muted"><details open={open} onToggle={(event) => disclosures.setGroupOpen(members, event.currentTarget.open)}>
+  return <li className="agent-tool-group -mt-[14px] min-w-0 font-sans text-xs text-muted"><details open={open} onToggle={(event) => disclosures.setGroupOpen(members, event.currentTarget.open)}>
     <summary className={summaryStyle} data-disclosure={disclosureId.group(members)}>
       <Mark status={status} />
       <span className="min-w-0 flex-1 wrap-anywhere tabular-nums">{head}{since && <span aria-hidden="true"> · <Elapsed since={since} /></span>}{tail.length > 0 && ` · ${tail.join(' · ')}`}</span>

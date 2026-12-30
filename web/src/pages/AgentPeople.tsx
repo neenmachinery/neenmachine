@@ -118,7 +118,7 @@ export function AgentPeople({
 
   const statusBanner = notice && <div ref={noticeRef} tabIndex={-1}
     role={notice.tone === 'danger' ? 'alert' : 'status'}
-    className={`flex min-h-target-pointer shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-line-soft bg-stripe px-gutter py-2 font-mono text-xs outline-none focus:focus-indicator focus:-outline-offset-2 ${
+    className={`flex min-h-target-pointer shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-line-soft bg-stripe px-gutter py-2 font-sans text-xs outline-none focus:focus-indicator focus:-outline-offset-2 ${
       notice.tone === 'danger' ? 'text-danger' : notice.tone === 'warn' ? 'text-orange' : 'text-fg'
     }`}>
     <span className="min-w-0 flex-1 wrap-anywhere">{notice.text}</span>

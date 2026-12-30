@@ -17,13 +17,13 @@ const disabled = 'disabled:cursor-default aria-disabled:cursor-default forced-co
 
 // Base Dialog.Close uses these same native control treatments without changing its Base UI render path.
 export const buttonStyle = classes(transparent, focusStyle, press, disabled,
-  'inline-flex items-center justify-center gap-[6px] px-[10px] py-0 font-mono text-xs font-medium text-fg no-underline select-none cursor-pointer',
+  'inline-flex items-center justify-center gap-[6px] px-[10px] py-0 font-sans text-xs font-medium text-fg no-underline select-none cursor-pointer',
   'disabled:opacity-55 aria-disabled:opacity-55 aria-pressed:underline aria-selected:underline [&.ghost]:text-muted [&.ghost]:aria-pressed:text-fg [&.ghost]:aria-selected:text-fg [&.danger]:text-danger data-[failed]:text-danger [&.primary:not(.agent-compose_>_*)]:bg-fg [&.primary:not(.agent-compose_>_*)]:text-canvas [&.primary_.glyph]:text-current [.agent-compose_>&]:text-muted [.agent-compose_>&]:bg-transparent [.agent-compose_>&]:disabled:opacity-55 [.agent-account-remove&]:enabled:not-aria-disabled:text-danger [&.filter-clear]:px-[6px] [&.filter-clear]:font-normal [&_.glyph]:-ml-[2px]',
   '[.poll-status_>&]:px-0 [.poll-status_>&]:h-auto [.poll-status_>&]:[font:inherit] [.poll-status_>&:not([data-failed])]:text-inherit [.agent-compose_>&]:px-0')
 export const iconButtonStyle = classes(transparent, focusStyle, press, disabled, target,
   'inline-grid size-target-pointer pointer-coarse:size-target-coarse place-items-center p-0 text-muted cursor-pointer disabled:opacity-35 aria-disabled:opacity-35 data-[failed]:text-danger')
 const fieldStyle = classes(transparent, 'border-0', focusStyle, target,
-  'px-[10px] font-mono text-base [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch text-fg placeholder:text-muted')
+  'px-[10px] font-sans text-base [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch text-fg placeholder:text-muted')
 const inputStyle = classes(fieldStyle, 'h-target-pointer pointer-coarse:h-target-coarse py-0')
 
 // `busy`: the button is working (loading, refreshing, retrying). It stays focusable, sets `aria-disabled` and
@@ -104,10 +104,10 @@ const pageActions = 'page-actions flex min-w-0 items-center gap-2'
 // Place inside the route's main; the route supplies its primary control and owns its behavior.
 // The title's top inset centers its first line on the action target, even when the text wraps.
 export function PageHeader({ title, description, action }: { title: string; description: ReactNode; action?: ReactNode }) {
-  return <header className="flex min-w-0 shrink-0 items-start justify-between gap-x-5 font-mono max-[700px]:gap-x-3">
-    <div className={classes('min-w-0', action ? 'pt-[5px] max-[700px]:pt-2.5 pointer-coarse:min-[701px]:pt-[7px]' : undefined)}>
-      <h1 tabIndex={-1} className="m-0 font-mono text-title font-normal tracking-[-.01em] wrap-anywhere max-[700px]:text-2xl">{title}</h1>
-      <p className="m-0 text-sm/[17px] text-muted wrap-anywhere">{description}</p>
+  return <header className="flex min-w-0 shrink-0 items-start justify-between gap-x-5 font-sans max-[700px]:gap-x-3">
+    <div className={classes('min-w-0', action ? 'pt-[3px] max-[700px]:pt-[7px] pointer-coarse:min-[701px]:pt-[5px]' : undefined)}>
+      <h1 tabIndex={-1} className="m-0 font-sans text-title font-normal tracking-[-.01em] wrap-anywhere max-[700px]:text-2xl">{title}</h1>
+      <p className="m-0 text-sm/[21px] text-muted wrap-anywhere">{description}</p>
     </div>
     {action && <div className="shrink-0">{action}</div>}
   </header>
@@ -136,7 +136,7 @@ export function Segmented<T extends string>({ label, name, value, options, onCha
 }) {
   return <fieldset className="segmented m-0 inline-flex min-w-0 flex-none gap-[2px] border-0 p-[2px] pointer-coarse:p-0">
     <legend className="sr-only">{label}</legend>
-    {options.map((option) => <label key={option.value} title={option.title} data-primitive="" className={classes(target, 'relative inline-flex items-center gap-[6px] whitespace-nowrap px-2 font-mono text-(length:--text-xs) font-medium text-muted select-none cursor-pointer touch-manipulation pointer-coarse:px-[10px] pointer-coarse:text-(length:--text-base) has-checked:text-fg has-checked:underline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-fg -outline-offset-2 forced-colors:has-[:focus-visible]:outline-[Highlight] [@media(hover:hover)_and_(pointer:fine)]:hover:underline')}>
+    {options.map((option) => <label key={option.value} title={option.title} data-primitive="" className={classes(target, 'relative inline-flex items-center gap-[6px] whitespace-nowrap px-2 font-sans text-(length:--text-xs) font-medium text-muted select-none cursor-pointer touch-manipulation pointer-coarse:px-[10px] pointer-coarse:text-(length:--text-base) has-checked:text-fg has-checked:underline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-fg -outline-offset-2 forced-colors:has-[:focus-visible]:outline-[Highlight] [@media(hover:hover)_and_(pointer:fine)]:hover:underline')}>
       <span aria-hidden="true" className="w-[3ch] shrink-0 whitespace-pre [[data-primitive]:not(:has(:checked))>&]:hidden">(*)</span><span aria-hidden="true" className="w-[3ch] shrink-0 whitespace-pre [[data-primitive]:has(:checked)>&]:hidden">( )</span>
       <input data-primitive="" className="absolute inset-0 size-full m-0 opacity-0 cursor-inherit" type="radio" name={name} value={option.value} checked={value === option.value} onChange={() => onChange(option.value)} />{option.label}
     </label>)}
@@ -339,10 +339,10 @@ export function StateMessage({ role, message, action }: { role?: 'alert' | 'stat
 export const metaStyle = 'meta flex flex-wrap gap-x-[1.5ch] text-muted'
 // Reading markers are visual, not part of the accessible heading name.
 export function ReadingHeading({ as: Heading = 'h2', children, className = '', ...props }: ComponentProps<'h2'> & { as?: 'h2' | 'h3' | 'h4' | 'h5' | 'h6' }) {
-  return <Heading {...props} className={`mt-5 mb-1.5 max-w-reading wrap-anywhere font-mono text-[1.1rem]/[1.4] font-medium ${className}`}><span aria-hidden="true" className="text-muted">{'## '}</span>{children}</Heading>
+  return <Heading {...props} className={`mt-5 mb-1.5 max-w-reading wrap-anywhere font-sans text-[1.1rem]/[1.4] font-medium ${className}`}><span aria-hidden="true" className="text-muted">{'## '}</span>{children}</Heading>
 }
 
-export const readingStyle = 'font-mono text-base/[1.6] wrap-anywhere'
+export const readingStyle = 'font-sans text-base/[1.6] wrap-anywhere'
 
 const statusTone = {
   neutral: 'border-line-strong text-muted',
@@ -355,7 +355,7 @@ export function StatusBadge({ tone = 'neutral', subdued, children, ...semantics 
   tone?: keyof typeof statusTone; subdued?: boolean; children: ReactNode
 }) {
   if (children == null || children === '') return null
-  return <span {...semantics} className={`inline-block box-border min-w-0 max-w-full wrap-anywhere whitespace-normal border px-2 py-[.05rem] font-mono text-2xs/[1.5] font-medium ${statusTone[subdued ? 'neutral' : tone]}`}>{children}</span>
+  return <span {...semantics} className={`inline-block box-border min-w-0 max-w-full wrap-anywhere whitespace-normal border px-2 py-[.05rem] font-sans text-2xs/[1.5] font-medium ${statusTone[subdued ? 'neutral' : tone]}`}>{children}</span>
 }
 
 type FactRows = readonly (readonly [label: string, value: ReactNode])[]
@@ -363,7 +363,7 @@ type FactRows = readonly (readonly [label: string, value: ReactNode])[]
 export function Facts({ rows, className = '' }: { rows: FactRows; className?: string }) {
   const shown = rows.filter(([, value]) => value != null)
   if (!shown.length) return null
-  return <dl className={`facts grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-px p-px my-5 font-mono wrap-anywhere ${className}`}>
+  return <dl className={`facts grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-px p-px my-5 font-sans wrap-anywhere ${className}`}>
     {shown.map(([label, value]) => <div key={label} className="min-w-0 px-[.8rem] py-[.55rem] outline outline-line-strong">
       <dt className="text-2xs/[1.4] text-muted">{label}</dt><dd className="mt-[.15rem] text-sm/[1.4]">{value}</dd>
     </div>)}
@@ -389,7 +389,7 @@ export function Note({ tone = 'neutral', label, children, className = '', ...sem
 
 export function StatGrid({ rows }: { rows: FactRows }) {
   if (!rows.length) return null
-  return <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-3 font-mono wrap-anywhere">
+  return <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-3 font-sans wrap-anywhere">
     {rows.map(([label, value]) => <div key={label} className="flex min-w-0 flex-col border-l-2 border-fg bg-stripe px-3 py-2">
       <dt className="order-last text-2xs/[1.4] text-muted">{label}</dt><dd className="text-[1.5rem]/[1.25] tabular-nums">{value}</dd>
     </div>)}

@@ -148,7 +148,7 @@ export function shouldCloseSiteMenu(
 
 function NavItem({ path, name, observe, active, onClick }: NavPage & { active: boolean; onClick?: (event: MouseEvent<HTMLAnchorElement>) => void }) {
   return <Link {...useIntent(observe)} to={path} data-primitive="" data-ui="list-row" aria-current={active ? 'page' : undefined} viewTransition onClick={onClick}
-    className={`${focusStyle} flex min-h-[42px] min-w-target-pointer touch-manipulation items-center gap-[11px] px-3 font-mono text-xs text-muted no-underline aria-[current=page]:bg-selected aria-[current=page]:font-medium aria-[current=page]:text-fg forced-colors:aria-[current=page]:underline [@media(hover:hover)_and_(pointer:fine)]:hover:not-aria-[current=page]:bg-hover [@media(max-width:700px)]:min-h-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`}>
+    className={`${focusStyle} flex min-h-[42px] min-w-target-pointer touch-manipulation items-center gap-[11px] px-3 font-sans text-xs text-muted no-underline aria-[current=page]:bg-selected aria-[current=page]:font-medium aria-[current=page]:text-fg forced-colors:aria-[current=page]:underline [@media(hover:hover)_and_(pointer:fine)]:hover:not-aria-[current=page]:bg-hover [@media(max-width:700px)]:min-h-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`}>
     <ShellIcon path={navPaths[path]} />{name}
   </Link>
 }
@@ -332,7 +332,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         [@media(max-width:700px)]:z-(--layer-top-bar) [@media(max-width:700px)]:pt-[env(safe-area-inset-top)]">
         <TooltipGroup>
         <div className="sidebar-top flex min-h-target-pointer shrink-0 items-center [@media(width>700px)]:mr-[-8px] [@media(width>700px)]:pl-2 [@media(max-width:700px)]:h-[60px] [@media(max-width:700px)]:pr-[max(10px,env(safe-area-inset-right))] [@media(max-width:700px)]:pl-[max(20px,env(safe-area-inset-left))]">
-          <LinkButton {...brandIntent} to="/" aria-label="neenmachine" end aria-current={false} className="brand flex shrink-0 items-center gap-[11px] px-0! font-mono text-base/[19px] font-medium tracking-[-.035em] no-underline [@media(max-width:700px)]:min-h-target-coarse" viewTransition>
+          <LinkButton {...brandIntent} to="/" aria-label="neenmachine" end aria-current={false} className="brand flex shrink-0 items-center gap-[11px] px-0! font-sans text-base/[19px] font-medium tracking-[-.035em] no-underline [@media(max-width:700px)]:min-h-target-coarse" viewTransition>
             <span className="grid size-[30px] shrink-0 place-items-center bg-fg text-canvas"><ShellIcon path="M5 17V7l7 7V7m7 0v10" /></span>
             neenmachine
           </LinkButton>
@@ -355,7 +355,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         <div className="relative mt-auto flex flex-wrap items-center gap-[8px] [@media(max-width:700px)]:hidden">
           <Shortcuts />
           {desktop && agentTrigger}
-          {revision && <small className="revision w-full px-3 wrap-anywhere font-mono text-2xs text-muted tabular-nums [&>code]:text-[length:1em]" title="deployed git revision">deployed <code>{revision}</code></small>}
+          {revision && <small className="revision w-full px-3 wrap-anywhere font-sans text-2xs text-muted tabular-nums [&>code]:text-[length:1em]" title="deployed git revision">deployed <code>{revision}</code></small>}
         </div>
         <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={sidebarMin} max={() => 360} column={() => sidebar.current} />
         </TooltipGroup>

@@ -22,7 +22,7 @@ const textCap = 1_000_000
 export function ArtifactHead({ artifact }: { artifact: Artifact }) {
   return (
     <>
-      <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-2xs font-medium text-muted"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
+      <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-sans text-2xs font-medium text-muted"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
       <h2 className="wrap-anywhere">{artifact.name}</h2>
     </>
   )
@@ -30,7 +30,7 @@ export function ArtifactHead({ artifact }: { artifact: Artifact }) {
 
 export function ArtifactMeta({ artifact }: { artifact: Artifact }) {
   return (
-    <p className={`${metaStyle} m-0 font-mono text-2xs [.event-detail_&]:mt-[.35rem]`}>
+    <p className={`${metaStyle} m-0 font-sans text-2xs [.event-detail_&]:mt-[.35rem]`}>
       <span>{artifact.mime}</span>
       <span>{size(artifact.size)}</span>
       <Time iso={artifact.created_at} />

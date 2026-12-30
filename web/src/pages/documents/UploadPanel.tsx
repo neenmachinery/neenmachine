@@ -47,7 +47,7 @@ export function UploadPanel({
       aria-live="polite"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="m-0 font-mono text-xs text-fg">
+        <p className="m-0 font-sans text-xs text-fg">
           <strong>Uploads</strong>
           {' · '}
           <span className="text-muted tabular-nums">
@@ -78,7 +78,7 @@ export function UploadPanel({
           {items.map((item) => (
             <li
               key={item.clientId}
-              className="flex flex-wrap items-center justify-between gap-2 border border-line-strong bg-canvas px-2.5 py-2 font-mono text-xs"
+              className="flex flex-wrap items-center justify-between gap-2 border border-line-strong bg-canvas px-2.5 py-2 font-sans text-xs"
             >
               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
