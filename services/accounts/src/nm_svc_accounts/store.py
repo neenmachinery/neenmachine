@@ -201,9 +201,7 @@ def list_connections() -> list[dict]:
         used.setdefault(row["connection_id"], []).append(
             {"client": row["client"], "last_used_at": row["at"]}
         )
-    return [
-        _metadata(row) | {"clients": used.get(row["id"], [])} for row in rows
-    ]
+    return [_metadata(row) | {"clients": used.get(row["id"], [])} for row in rows]
 
 
 class Ambiguous(Exception):
@@ -256,7 +254,9 @@ def open_secret(key: bytes, connection: Connection, kind: str) -> str:
 def delete_connection(connection_id: str) -> bool:
     with closing(connect(SERVICE)) as db, transaction(db, write=True):
         return (
-            db.execute("DELETE FROM connections WHERE id = ?", (connection_id,)).rowcount
+            db.execute(
+                "DELETE FROM connections WHERE id = ?", (connection_id,)
+            ).rowcount
             > 0
         )
 

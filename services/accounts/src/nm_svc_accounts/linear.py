@@ -51,7 +51,7 @@ def identify(key: str) -> dict:
         if not all(isinstance(field, str) and field for field in fields):
             raise ValueError
         if not isinstance(viewer["admin"], bool):
-            raise ValueError
+            raise TypeError
     except ValueError, KeyError, TypeError, RecursionError:
         raise ImportRefused("verify_failed") from None
     return {

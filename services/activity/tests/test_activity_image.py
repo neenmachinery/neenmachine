@@ -82,7 +82,9 @@ def proxy(tmp_path, monkeypatch, linear_broker):
             pass
 
     monkeypatch.setattr(github, "_get", gh_get)
-    monkeypatch.setattr(linear, "issue_detail", lambda workspace, identifier, *, deadline: data)
+    monkeypatch.setattr(
+        linear, "issue_detail", lambda workspace, identifier, *, deadline: data
+    )
     monkeypatch.setattr(image, "HTTPSConnection", Connection)
     store.initialize()
     with closing(connect("activity")) as db, db:

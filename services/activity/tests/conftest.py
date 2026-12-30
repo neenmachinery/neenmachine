@@ -60,7 +60,11 @@ class StandInBroker:
                     {
                         "key": "ok",
                         "connections": [
-                            {"provider": "linear", "account": name, "status": "connected"}
+                            {
+                                "provider": "linear",
+                                "account": name,
+                                "status": "connected",
+                            }
                             for name in broker.keys
                         ],
                     },

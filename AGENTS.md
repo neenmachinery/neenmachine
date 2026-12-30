@@ -505,6 +505,16 @@ nm-sync run --only upload && nm-sync run --dry-run          # upload, then revie
 nm-sync install "$o"                                        # add the LaunchAgent; state is kept
 ```
 
+## accounts
+
+the `accounts` service (`/accounts`, loopback port `8110`) owns every connection to an outside provider and its secrets. `$NM_DATA_DIR/accounts/` (mode 0700) holds `accounts.db` (mode 0600; in the normal SQLite backup, ciphertext only) and the broker socket `broker.sock`. each secret is sealed with AES-256-GCM (`nm_core.sealed`) under a master key in `login.keychain-db` (`dev.neenmachine.accounts` / `token-store-key`, `nm_core.keychain`), created at first start; the key is never backed up, so a new host re-imports. a locked Keychain gives `key_unavailable`: the broker answers 503, callers fail closed, doctor fails `accounts key`; unlock it and run `bin/nm up accounts`.
+
+- secrets enter only through `bin/nm accounts-import <kind>` from deploy (a hidden prompt or exactly one stdin line; an argument is refused with exit 2 and never echoed; the value is never printed). kinds: `linear` (a personal API key, `lin_api_...`; checked with one `viewer`/`organization` query; repeat per workspace). a deploy agent imports an existing value by pipe, for example `grep '^LINEAR_API_KEY=' .env | cut -d= -f2- | bin/nm accounts-import linear`.
+- token broker (HTTP/1.1 on the unix socket, never a TCP port or Caddy): `POST /v1/token {client, provider, purpose, account?}` gives `{access_token, expires_at, scopes, account}` (`expires_at` null for keys that do not expire; several connections and no `account`: `409 ambiguous_account`); `GET /v1/webhook-secrets/{provider}` (activity); `GET /v1/connections` (`{key, connections}`, metadata only); `POST /v1/import` (the CLI). who gets what is the reviewed constant `nm_svc_accounts.policy` (a new consumer is a PR). every grant and refusal is a `grants` row (client, peer pid and executable, purpose, outcome, token fingerprint: the first 8 hex of its SHA-256, never the token), pruned after 90 days. services call it through `nm_core.accounts`, which caches a token until 5 minutes before `expires_at`, or until `forget` after a provider 401.
+- activity's Linear poll, detail, and images take each workspace's key from the broker (client `activity`, purpose `read`), poll every connected workspace, and pick the workspace of an event from its `linear.app/<workspace>/` URL.
+- `/accounts` lists connections (provider, account, status, scopes, expiry, last use per client) and disconnects with a confirm; it never shows or takes a secret. disconnect deletes the connection and its sealed secret; a Linear key stays valid until revoked in Linear settings.
+- rollback below this release: put `LINEAR_API_KEY` back in the deploy `.env` before `bin/nm up` (older activity reads only that). `accounts.db` stays and older code ignores it. not a floor.
+
 ## read-only github integration
 
 use `nm_core.github` for pull requests, workflow runs, and events. services authenticate with `GH_TOKEN` from the gitignored `.env`; `gh` login is only a fallback for local development. `bin/nm doctor` reports whether the manifest's required token is present. every request uses `gh api` with GET only, even if the token has write scopes.

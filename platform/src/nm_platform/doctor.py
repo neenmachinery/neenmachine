@@ -26,7 +26,7 @@ from nm_core.storage_encryption import (
 )
 from nm_core.webhooks import WEBHOOK_HTTPS
 
-from . import agent_status, documents_key, mcp_env, media_doctor
+from . import accounts_cli, agent_status, documents_key, mcp_env, media_doctor
 from .ports import GATEWAY_HTTPS, PAGES_HTTPS, gateway_port, listener_ports
 from .render import service_args
 from .serve import ServeMapping, ServePlan, serve_command, serve_plan
@@ -274,6 +274,12 @@ def _check_service_diagnostics(
             report("agent mcp.env", False, "", str(exc))
         _check_agent_github_token(agent_data, report)
         _check_agent_storage_encryption(agent_data, env.get("NM_BACKUP_DIR"), report)
+
+    if "accounts" in manifests:
+        for subject, good, success, failure in accounts_cli.doctor_checks(
+            repo / service_data_dir(environ=env)
+        ):
+            report(subject, good, success, failure)
 
     if "media" in manifests:
         media_doctor.run_doctor_checks(env, report)

@@ -458,6 +458,13 @@ const fixtures = [
   { label: 'tasks-create', path: '/tasks?view=tickets&project=ARC&id=new', responses: tasks, sentinel: '#ticket-title:visible' },
   { label: 'tasks-history', path: '/tasks?view=history&project=ARC', responses: { ...tasks, '/tasks/api/tickets': { ...tasks['/tasks/api/tickets'], items: [{ ...ticket, status: 'done' }] } }, sentinel: '.list-column .row' },
   { label: 'tasks-ticket-detail', path: '/tasks?view=tickets&project=ARC&id=ARC-247', responses: tasks, sentinel: '.detail-panel .markdown table', content: [...cells, line], split: 'ordinary', wideShot: true },
+  { label: 'accounts', path: '/accounts', sentinel: 'main button:text-is("disconnect")', responses: { '/accounts/api/connections': {
+    key: 'ok', setup: [{ provider: 'linear', command: 'bin/nm accounts-import linear', revoke: 'Linear settings' }],
+    connections: [{ id: 'con_0123456789abcdef', provider: 'linear', account: 'route-width-workspace-with-a-long-name', account_id: 'org-1',
+      identity: { user: 'Sam Example', workspace: 'Route Width', admin: true }, status: 'connected', scopes: [], expires_at: null,
+      created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:00:00Z', last_used_at: '2026-12-01T10:00:00Z',
+      clients: [{ client: 'activity', last_used_at: '2026-12-01T10:00:00Z' }] }],
+  } } },
   { label: 'timeline-feed', path: '/timeline', responses: timelineResponses, sentinel: 'main h1:text-is("timeline")' },
   { label: 'timeline-profile', path: '/timeline/profile/alpha', responses: timelineResponses, sentinel: 'main h1:text-is("Alpha Agent")' },
   { label: 'timeline-post', path: `/timeline/post/${timelinePostId}`, responses: timelineResponses, sentinel: 'main h2:text-is("replies")' },

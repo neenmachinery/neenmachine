@@ -101,10 +101,15 @@ class _UnixConnection(HTTPConnection):
 
 
 def request(
-    method: str, path: str, client: str, body: dict | None = None
+    method: str,
+    path: str,
+    client: str,
+    body: dict | None = None,
+    *,
+    at: Path | None = None,
 ) -> dict:
     """One broker call; return the JSON object or raise an `AccountsError`."""
-    conn = _UnixConnection(socket_path(), TIMEOUT)
+    conn = _UnixConnection(at or socket_path(), TIMEOUT)
     headers = {CLIENT_HEADER: client}
     data = None
     if body is not None:
@@ -115,7 +120,7 @@ def request(
         with conn.getresponse() as response:
             status = response.status
             raw = response.read(RESPONSE_BYTES + 1)
-    except (OSError, HTTPException):
+    except OSError, HTTPException:
         raise Unavailable("unavailable") from None
     finally:
         conn.close()
@@ -128,7 +133,11 @@ def request(
     if status == 200:
         return payload
     code = payload.get("error")
-    code = code if isinstance(code, str) and code.isascii() and len(code) < 64 else "refused"
+    code = (
+        code
+        if isinstance(code, str) and code.isascii() and len(code) < 64
+        else "refused"
+    )
     raise _ERRORS.get(status, Refused)(code)
 
 
@@ -188,9 +197,9 @@ def cached_tokens() -> tuple[str, ...]:
         return tuple(grant.access_token for grant in _cache.values())
 
 
-def connections(client: str) -> dict:
+def connections(client: str, *, at: Path | None = None) -> dict:
     """Metadata only: `{key, connections: [...]}`."""
-    return request("GET", "/v1/connections", client)
+    return request("GET", "/v1/connections", client, at=at)
 
 
 def import_secret(provider: str, kind: str, value: str) -> dict:

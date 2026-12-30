@@ -112,7 +112,7 @@ class _Handler(BaseHTTPRequestHandler):
     timeout = 10
     server: _Server
 
-    def log_message(self, format, *args) -> None:  # noqa: A002 - stdlib signature
+    def log_message(self, format, *args) -> None:
         pass
 
     def do_GET(self) -> None:
@@ -160,7 +160,10 @@ class _Handler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/v1/connections":
             if client not in policy.CLIENTS:
                 raise _Refusal(403, "forbidden")
-            return 200, {"key": self.server.vault.state, "connections": store.list_connections()}
+            return 200, {
+                "key": self.server.vault.state,
+                "connections": store.list_connections(),
+            }
         prefix = "/v1/webhook-secrets/"
         if method == "GET" and path.startswith(prefix):
             return self._webhook_secrets(client, unquote(path.removeprefix(prefix)))
@@ -213,7 +216,11 @@ class _Handler(BaseHTTPRequestHandler):
         }
 
     def _webhook_secrets(self, client: str, provider: str) -> tuple[int, dict]:
-        audit = {"client": client or "-", "provider": provider[:64], "purpose": "webhook_secrets"}
+        audit = {
+            "client": client or "-",
+            "provider": provider[:64],
+            "purpose": "webhook_secrets",
+        }
         try:
             if client not in policy.WEBHOOK_SECRETS or provider not in policy.PROVIDERS:
                 raise _Refusal(403, "forbidden")
@@ -256,7 +263,9 @@ class _Handler(BaseHTTPRequestHandler):
         except _Refusal as refusal:
             self._audit(**audit, outcome=refusal.code)
             raise
-        saved = store.save_connection(key, provider=provider, kind=kind, value=value, **found)
+        saved = store.save_connection(
+            key, provider=provider, kind=kind, value=value, **found
+        )
         self._audit(
             **audit | {"account": saved["account"]},
             connection_id=saved["id"],
