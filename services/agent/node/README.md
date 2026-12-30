@@ -16,6 +16,11 @@ preflight -> install -> init --roots <dirs> -> login -> enroll -> setup --sender
 stop (bootout + disable)   upgrade (new zeta.rev)   uninstall [--purge]
 ```
 
+`senders` needs the node job stopped first (`stop`). Its `resume` can start an
+inbox turn on the root, so it polls the root for about 300 s until it is idle
+before it changes the sender. On that timeout (exit 5) or a pending approval
+(exit 4, never approved) it changes nothing; run it again later.
+
 ## steps (in Terminal, in the GUI session of the personal Mac)
 
 | # | step | check line |

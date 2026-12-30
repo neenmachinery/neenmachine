@@ -26,9 +26,9 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from nm_core.keychain import MASTER_KEY_BYTES
 
 from .errors import InvalidIntakeError, VaultCorruptionError
-from .keys import MASTER_KEY_BYTES
 
 SCHEMA_VERSION = "nm-doc-v1"
 KEY_BYTES = MASTER_KEY_BYTES

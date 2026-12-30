@@ -14,6 +14,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from nm_core.keychain import (
+    KeyLifecycleAdapter,
+    KeyPresenceStatus,
+    KeyStatus,
+    KeyWriteStatus,
+)
+
 from .errors import KeyLifecycleError, VaultCorruptionError, VaultNotReadyError
 from .keychain import (
     default_key_adapter,
@@ -21,13 +28,7 @@ from .keychain import (
     generate_master_key,
     parse_recovery_key,
 )
-from .keys import (
-    KeyLifecycleAdapter,
-    KeyPresenceStatus,
-    KeyStatus,
-    KeyWriteStatus,
-    Readiness,
-)
+from .keys import Readiness
 from .store import (
     DbVaultState,
     DocumentStore,

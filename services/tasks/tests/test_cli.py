@@ -1077,7 +1077,7 @@ class TestCLI(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("caddy"), "requires the Caddy binary")
-@pytest.mark.parametrize("route", ["tasks", "sync"])
+@pytest.mark.parametrize("route", ["tasks", "sync", "activity"])
 def test_exact_cli_file_path_beats_spa_fallback(tmp_path, route):
     dist = tmp_path / "web/dist"
     (dist / route).mkdir(parents=True)

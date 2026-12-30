@@ -54,6 +54,7 @@ STRUCTURAL_EXITS = range(65, 71)
 TIMEOUT = 120
 SERVE_TIMEOUT = 60  # seconds per serve call
 JOIN_TIMEOUT = 300
+IDLE_TIMEOUT = 300  # resume can start an inbox turn on the root first
 
 
 class Fail(Exception):
@@ -526,6 +527,30 @@ def join(conn, sid, deadline_s=None):
             raise Fail(5, "join turn timed out")
 
 
+def wait_idle(conn, sid, deadline_s=IDLE_TIMEOUT):
+    """Wait for any running turn on the root to end; never approve anything.
+
+    The deadline bounds when a poll may start: an idle reply to a poll started
+    before it is accepted (zeta also refuses set_settings unless idle).
+    """
+    deadline = time.monotonic() + deadline_s
+    while True:
+        status = conn.call("status", {"session_id": sid})
+        if status.get("pending_approvals"):
+            raise Fail(4, "root turn asked for approval; not approving")
+        if status.get("state") == "idle":
+            return status
+        left = deadline - time.monotonic()
+        if left > 0:
+            conn.wait(min(2, left))
+        if time.monotonic() >= deadline:  # no poll starts at or after the bound
+            raise Fail(
+                5,
+                f"root did not become idle within {deadline_s} s;"
+                " a turn is still running; run senders again later",
+            )
+
+
 def wait_live(conn, sid, deadline_s=60):
     deadline = time.monotonic() + deadline_s
     while True:
@@ -636,9 +661,7 @@ def cmd_senders(args):
 
     def work(conn):
         conn.call("resume", {"session_id": sid})  # no budget fields on resume
-        status = conn.call("status", {"session_id": sid})
-        if status.get("state") != "idle":
-            raise Fail(2, "root is not idle")
+        status = wait_idle(conn, sid)
         check_no_ceiling(status)
         set_one_sender(conn, sid, args.sender)
         wait_live(conn, sid)
