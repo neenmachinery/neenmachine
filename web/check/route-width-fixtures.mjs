@@ -248,8 +248,11 @@ const mediaLibrary = {
   jellyfin_home_url: 'https://jellyfin.example.invalid/web/',
 }
 const mediaReady = { root: { readiness: 'ready', reason: null }, capacity: { state: 'ready', free_bytes: 1e12, reserve_bytes: 2e11 }, jellyfin: { state: 'reachable', web_url_state: 'configured' } }
+// Served fresh: the scene asserts "Imported just now", and a long sweep outlives a fixed time.
+const mediaLibraryNow = () => ({ json: { ...mediaLibrary, library: { ...mediaLibrary.library,
+  items: mediaLibrary.library.items.map(item => item.imported_at ? { ...item, imported_at: new Date().toISOString() } : item) } } })
 const mediaResponses = {
-  '/media/api/library': mediaLibrary,
+  '/media/api/library': mediaLibraryNow,
   '/media/api/status': mediaReady,
   [`/media/api/candidates/${mediaCandidateId}`]: mediaDetail,
 }
