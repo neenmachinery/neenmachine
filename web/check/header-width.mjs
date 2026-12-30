@@ -63,7 +63,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           await page.goto(base)
           const header = page.locator('main header').filter({ has: page.getByRole('heading', { name: 'Home', exact: true }) })
           const title = header.getByRole('heading')
-          const action = header.locator('button.primary')
+          const action = header.getByRole('button', { name: 'Refresh', exact: true })
           await action.waitFor({ timeout: 5000 })
           await page.evaluate(() => document.fonts.ready)
           const type = await title.evaluate(el => {

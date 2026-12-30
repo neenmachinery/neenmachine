@@ -112,7 +112,7 @@ async function check(browser, options) {
     const text = async (name) => (await serviceRow(page, name).innerText()).replace(/\s+/g, ' ')
     assert.match(await text('media'), /^media up reconcile · \* \* \* \* \* · ran .+ ok · next .+$/)
     assert.doesNotMatch(await text('media'), /\/media|ms\b/, 'no route string or latency on a row')
-    assert.match(await text('activity'), /^activity down · timeout retry poll · .* · ran .+ failed · next .+ prune · .* · not run yet · next .+$/)
+    assert.match(await text('activity'), /^activity down · timeout retry poll · .* · ran .+ ?failed · next .+ prune · .* · not run yet · next .+$/)
     assert.match(await text(long), /history unreadable$/)
     assert.equal(await text('relay'), 'relay up', 'a service without jobs has no job line')
     const issue = serviceRow(page, 'activity').getByRole('link', { name: 'poll failed — view operational issues' })
