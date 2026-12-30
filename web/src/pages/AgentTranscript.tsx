@@ -24,9 +24,10 @@ function stepOf(message: Message): Step | undefined {
 }
 
 // Message rows, each turn's steps folded into the turn's details row after its last message. A turn is keyed by its
-// operator message, else (the window starts inside a turn) by its first step; `useTranscriptDisclosures` keeps openness
-// and focus by its member ids, so a turn keeps them when older rows load or its live steps commit. The live reply streams
-// above its turn's details.
+// operator message, else (the window starts inside a turn, or its message is not committed yet) by its first step. Its
+// members are its step ids, then its key: `useTranscriptDisclosures` keeps openness and focus by members and finds a
+// group by its first one, so a turn keeps both when older rows load or its live steps commit with its message. The live
+// reply streams above its turn's details.
 function groupRows(messages: Message[], live: Step[], partial?: Message) {
   const rows: Row[] = []
   let turn: Turn = { type: 'turn', key: '', steps: [], replies: [] }
@@ -44,7 +45,13 @@ function groupRows(messages: Message[], live: Step[], partial?: Message) {
     } else if (message.role === 'assistant') turn.replies.push(message)
     rows.push({ type: 'message', message })
   }
-  // A live step can outlast the arrival of a later committed step.
+  // Live steps belong to the running turn: the last one, unless it already ended with a reply or notice (the running
+  // turn's message commits with its steps at the end). A live step can outlast the arrival of a later committed step.
+  const tail = messages.at(-1)
+  if (live.length && (tail?.role === 'assistant' || tail?.role === 'notice')) {
+    end()
+    turn = { type: 'turn', key: '', steps: [], replies: [] }
+  }
   for (const step of live) {
     turn.key ||= `turn:${step.id}`
     turn.steps.push(step)
@@ -113,7 +120,7 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
   const streaming = running && !partial && latest?.kind === 'reasoning' && latest.reasoning.live ? latest.id : undefined
 
   const hasRows = rows.length > 0
-  const members = (turn: Turn) => [turn.key, ...turn.steps.map((step) => step.id)]
+  const members = (turn: Turn) => [...turn.steps.map((step) => step.id), turn.key]
   const groups = rows.flatMap((row) => row.type === 'turn' ? [members(row)] : [])
   // New rows, reply text, or streamed reasoning (and each reply's parsed body, `rendered`): the only changes in the list
   // that may pin the view. A key, not a sum: a commit that adds rows and removes live ones always changes it.
@@ -126,7 +133,8 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
     onScroll={onScroll}>
     {hasRows ? <ol className={`${scrollColumn} my-0 flex flex-none list-none flex-col gap-[26px] pt-[28px] pb-[44px] [.agent-dock_&]:gap-[18px] [.agent-dock_&]:pt-[18px] [.agent-dock_&]:pb-[28px] [@media(max-width:700px)]:gap-[20px] [@media(max-width:700px)]:pt-[18px] [@media(max-width:700px)]:pb-[28px]`} role="list" ref={list}>
       {rows.map((row) => {
-        if (row.type === 'turn') return row === pending ? null : <TurnDetails key={row.key} members={members(row)} steps={row.steps}
+        // Keyed by its first member, as its disclosure is found: a live step that commits into its turn keeps its nodes.
+        if (row.type === 'turn') return row === pending ? null : <TurnDetails key={members(row)[0]} members={members(row)} steps={row.steps}
           facts={{ at: row.user?.created_at, host: !!row.user && hostLine(row.user.text) !== null, replies: row.replies }}
           live={row === last && busy} streaming={streaming} read={read} cache={cache} disclosures={disclosures} />
         const { message } = row

@@ -21,7 +21,7 @@ assert.ok(args.length === 0 || ((shots || only) && args.length === 2), 'usage: a
 const now = '2026-12-17T12:00:00Z'
 
 // ---- fixture API -------------------------------------------------------------------------------------------------
-const message = (id, role, text, extra) => ({ id, role, text, state: null, tool: null, delivery_id: null, ...extra })
+const message = (id, role, text, extra) => ({ id, role, text, created_at: now, state: null, tool: null, delivery_id: null, ...extra })
 // A row from before NM-254: a stored name and a status, no args, no detail.
 const toolRow = (n, status = 'done') => message(`tool-${n}`, 'tool', '', { tool: { call_id: `call-${n}`, name: ['tickets.list', 'activity.list', 'artifact.get'][n % 3], status } })
 // NM-254 step rows: the row id is the call id (live and committed), and the steps endpoint answers by it.
@@ -57,7 +57,7 @@ const reasoningTurn = () => [
   reasoningRow('r-claude', previewOf(claudeThought), false, true),
   stepRow(stepTool('think-ls', 'bash', 'done', { args: 'ls', result: 'a.txt', exit_code: 0, duration_ms: 500 })),
   reasoningRow('r-codex', 'Two files; report them.', true, false),
-  message('a-think', 'assistant', 'listed **two** files.'),
+  message('a-think', 'assistant', 'listed **two** files.', { state: 'sent' }),
 ]
 const stepDetails = {
   'r-claude': { text: claudeThought, provider_summary: false },
@@ -260,7 +260,12 @@ async function tabUntil(page, name, limit = 12) {
   throw new Error(`focus never reached "${name}" (at ${await focusName(page)})`)
 }
 
-const stepGroup = (page) => page.locator('.agent-tool-group[data-summary="worked 4.3s · 6 tools · 2 failed · 1 canceled"]')
+// A turn's details row: by its operator message, or by one of its steps (its disclosure id names both).
+const turnOf = (page, id) => page.locator('.agent-tool-group').filter({ has: page.locator(`summary[data-disclosure^="group:"][data-disclosure$="turn:${id}"]`) })
+const turnWith = (page, stepId) => page.locator('.agent-tool-group').filter({ has: page.locator(`summary[data-disclosure^="group:"][data-disclosure*="${stepId}"]`) })
+// The work summary is the first thing an opened turn says after its facts.
+const workOf = (group) => group.locator('.agent-group-summary').innerText()
+const stepGroup = (page) => turnOf(page, 'u-steps')
 // Opens the NM-254 turn: its group and every step (full output directly); then the 256-tool group (its steps closed) and reasoning.
 async function openSteps(page) {
   const group = stepGroup(page)
@@ -271,13 +276,13 @@ async function openSteps(page) {
     await steps.nth(n).locator('summary').first().click()
     await steps.nth(n).locator('pre[tabindex="0"]').first().waitFor()
   }
-  await page.locator('.agent-tool-group[data-summary*="256 tools"]').locator('summary').first().click()
+  await turnOf(page, 'u-many').locator('summary').first().click()
   const thought = reasoningGroup(page)
   await thought.locator('summary').first().click()
   await thought.locator('.agent-step').first().locator('summary').first().click()
   await thought.getByRole('region', { name: 'reasoning' }).getByText(/done\.$/).waitFor()
 }
-const reasoningGroup = (page) => page.locator('.agent-tool-group[data-summary="worked 0.5s · 1 tool · 2 reasoning"]')
+const reasoningGroup = (page) => turnOf(page, 'u-think')
 
 async function open(browser, viewport, colorScheme, origin) {
   const mobile = viewport.width < 700
@@ -417,8 +422,12 @@ async function scenarios(browser, origin, viewport) {
     const summary = group.locator('summary').first()
     await summary.focus()
     await page.keyboard.press('Enter')
+    // Closed, the turn names only what is wrong; open, its steps, then its facts and work summary.
+    assert.equal(await summary.innerText(), '2 failed')
     const steps = group.locator('.agent-step')
     await steps.nth(5).waitFor()
+    assert.equal(await workOf(group), 'worked 4.3s · 6 tools · 2 failed · 1 canceled')
+    assert.match(await group.locator('.agent-turn-facts').innerText(), /^sent .+\n+replies shown here only, not texted\n/)
     assert.ok(await phantom(page) <= 1, `opening a group adds no blank scroll space (${await phantom(page)} px)`)
     assert.ok(await ringShown(page), 'the group summary shows the focus ring')
     assert.equal(await steps.locator('details[open]').count(), 0, 'every step starts closed')
@@ -486,6 +495,9 @@ async function scenarios(browser, origin, viewport) {
     await group.locator('summary').first().click()
     const steps = group.locator('.agent-step')
     await steps.nth(2).waitFor()
+    // A texted reply is named in its turn's details, not beside the reply.
+    await group.locator('.agent-turn-facts').getByText('texted to your phone: “listed **two** files.”').waitFor()
+    assert.equal(await workOf(group), 'worked 0.5s · 1 tool · 2 reasoning')
     assert.equal(await steps.locator('details[open]').count(), 0, 'every reasoning block starts closed')
     const name = (n) => steps.nth(n).locator('summary > .sr-only').first().textContent()
     const shown = (n) => steps.nth(n).locator('summary > [aria-hidden="true"].line-clamp-2').first().textContent()
@@ -556,7 +568,7 @@ async function scenarios(browser, origin, viewport) {
   })
 
   await step('a 256-step turn opens at once', async (page) => {
-    const group = page.locator('.agent-tool-group[data-summary*="256 tools"]')
+    const group = turnOf(page, 'u-many')
     const started = Date.now()
     await group.locator('summary').first().click()
     await group.locator('.agent-step').nth(255).waitFor()
@@ -599,8 +611,8 @@ async function scenarios(browser, origin, viewport) {
     assert.deepEqual(fx.stepReads, ['live-1', 'live-1'], 'one fetch while running, one after it ended')
   })
 
-  // NM-254: a disclosure's node can be replaced (a live row commits, a reply splits a live group, older rows join the first
-  // group). For every commit order and every focus place: open state, keyboard focus and its ring, and the focused row's
+  // NM-254: a disclosure's node can be replaced (a live row commits with its turn's message, older rows join the first
+  // turn). For every commit order and every focus place: open state, keyboard focus and its ring, and the focused row's
   // place in the view are kept, and each step is one row.
   const settledAt = new Date(Date.now() - 5000).toISOString()
   const stepA = (status) => stepTool('live-a', 'bash', status, { args: 'echo live-a', started_at: settledAt, ...(status === 'done' && { result: 'live-a', exit_code: 0, duration_ms: 2000 }) })
@@ -648,7 +660,7 @@ async function scenarios(browser, origin, viewport) {
         emit('tool', stepA('running'))
         emit('tool', stepB('running'))
       }
-      const group = page.locator('.agent-tool-group[data-summary*=" 2 tools"]').last()
+      const group = turnWith(page, 'live-a')
       await group.waitFor()
       await group.locator('summary').first().click()
       for (const id of ['live-a', 'live-b']) {
@@ -693,7 +705,7 @@ async function scenarios(browser, origin, viewport) {
         assert.deepEqual(facts, { id: facts.id, rows: 1, group: true, step: true }, `${order} / ${place}: open state of ${facts.id}`)
       }
       if (plan.landed === 'between the steps') {
-        assert.equal(await page.locator('.agent-tool-group').filter({ has: stepOf(page, 'live-a') }).filter({ has: stepOf(page, 'live-b') }).count(), 0, 'the reply splits the group')
+        assert.equal(await page.locator('.agent-tool-group').filter({ has: stepOf(page, 'live-a') }).filter({ has: stepOf(page, 'live-b') }).count(), 1, 'the turn keeps both steps around its reply')
       }
       // A group is the same disclosure while it holds the first step it held.
       assert.equal(now.kind, before.kind, `${order} / ${place}: focus on the same kind of disclosure`)
@@ -716,7 +728,7 @@ async function scenarios(browser, origin, viewport) {
     fx.liveSteps = { 'live-a': { args: { text: 'echo live-a', truncated: false } }, 'live-b': { args: { text: manyLines, truncated: false } } }
     emit('tool', stepA('running'))
     emit('tool', stepB('running'))
-    const group = page.locator('.agent-tool-group[data-summary*=" 2 tools"]').last()
+    const group = turnWith(page, 'live-a')
     await group.waitFor()
     await group.locator('summary').first().click()
     await stepOf(page, 'live-b').waitFor()
@@ -793,6 +805,9 @@ async function scenarios(browser, origin, viewport) {
     views[`live reasoning commits${stop ? ' 2.6 s after a stop' : ''} while open, focus on its ${focusOn}, ${above ? `${above} px above` : 'at'} the bottom`] = async (page) => {
       const id = 'r-swap'
       const whole = `Let me look at the files. ${'more '.repeat(600)}end.`
+      // The turn's message is on the page first, so the commit changes only the block (not the turn it belongs to).
+      emit('message', message('u-swap', 'user', 'look at the files', { delivery_id: 'd-swap', state: 'sent' }))
+      await page.getByText('look at the files', { exact: true }).waitFor()
       emit('reasoning', { id, text: whole, replace: true, provider_summary: false })
       const group = page.locator('.agent-tool-group').last()
       await group.filter({ hasText: /^reasoning$/ }).waitFor()
@@ -866,15 +881,16 @@ async function scenarios(browser, origin, viewport) {
     await new Promise((resolve) => setTimeout(resolve, 200))
     for (const feed of fx.feeds) feed.destroy()
     emit('tool', { call_id: 'live-2', name: 'activity.list', status: 'running' })
-    await page.waitForFunction(() => /· 2 tools/.test([...document.querySelectorAll('.agent-tool-group')].at(-1)?.textContent ?? ''), null, { timeout: 8000 })
+    await page.waitForFunction(() => ([...document.querySelectorAll('.agent-tool-group')].at(-1)?.textContent ?? '').startsWith('running tickets.list, activity.list'), null, { timeout: 8000 })
     assert.equal(fx.opens.at(-1), last, 'the reconnect resumes with the last frame id, shown or not')
     // Commit both calls, then reload: the snapshot carries them.
     for (const call of ['live-1', 'live-2']) fx.messages = [...fx.messages, message(`m-${call}`, 'tool', '', { tool: { call_id: call, name: 'tickets.list', status: 'done' } })]
     await page.reload()
     await page.getByText('final answer').waitFor()
-    // Closed, a finished group reads "details"; its counts are the first line inside.
+    // Closed, a finished turn reads "details"; its counts are inside.
     assert.match(await group.innerText(), /^details$/)
-    assert.equal(await group.getAttribute('data-summary'), '2 tools')
+    await group.locator('summary').first().click()
+    assert.equal(await workOf(group), '2 tools')
   })
 
   await step('committed assistant message clears a partial from a different key', async (page) => {
@@ -1174,7 +1190,9 @@ async function scenarios(browser, origin, viewport) {
     await page.mouse.move(0, 0)
     await page.getByLabel('message to the main agent').focus()
     await page.keyboard.press(engine === 'webkit' ? 'Alt+Shift+Tab' : 'Shift+Tab')
-    await focusIs(page, /^button Copy message/, 'Shift+Tab from the composer lands on the last reply\'s copy')
+    await focusIs(page, /^summary details/, 'Shift+Tab from the composer lands on the last turn\'s details')
+    await page.keyboard.press(engine === 'webkit' ? 'Alt+Shift+Tab' : 'Shift+Tab')
+    await focusIs(page, /^button Copy message/, 'then on the last reply\'s copy')
     assert.equal(await opacity(), '1', 'copy shows on keyboard focus')
     assert.equal(await ringShown(page), true, 'the focused copy shows its ring')
   }, { active: null, queue: [] })

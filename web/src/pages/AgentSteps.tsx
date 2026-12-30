@@ -327,7 +327,7 @@ function factLines({ at, host, replies }: TurnFacts) {
   return lines.filter(Boolean)
 }
 
-// One quiet disclosure per turn, in the thread and the dock: its facts, the work summary, and every step. Closed, it says
+// One quiet disclosure per turn, in the thread and the dock: every step, then its facts and work summary. Closed, it says
 // only `details`, or what is wrong (`N failed`, `stopped`), or, while the turn runs, what runs now and for how long.
 // `streaming`: the id of the reasoning block that streams now, if any.
 export function TurnDetails({ members, steps, facts, live, streaming, read, cache, disclosures }: {
@@ -353,15 +353,16 @@ export function TurnDetails({ members, steps, facts, live, streaming, read, cach
         : status === 'error' ? `${failed} failed` : status === 'canceled' ? 'stopped' : 'details'}</span>
       <Glyph name="chevron" />
     </summary>
-    {open && (lines.length > 0 || summary) && <div className="agent-turn-facts grid gap-0.5 px-[4px] pb-[6px] tabular-nums wrap-anywhere">
-      {lines.map((line) => <p className="m-0" key={line}>{line}</p>)}
-      {summary && <p className="agent-group-summary m-0">{summary}</p>}
-    </div>}
     {/* A closed turn renders no steps: a 256-step turn costs nothing until it is opened. */}
     {open && steps.length > 0 && <ol className="m-0 list-none border-s border-line-soft ps-2 [&>li+li]:border-t [&>li+li]:border-line-soft" role="list">
       {steps.map((step) => step.kind === 'tool'
         ? <Step key={step.id} tool={step.tool} read={read} cache={cache} disclosures={disclosures} />
         : <ReasoningStep key={step.id} reasoning={step.reasoning} streaming={step.id === streaming} read={read} cache={cache} disclosures={disclosures} />)}
     </ol>}
+    {/* After the steps: facts that arrive when the turn's message commits never move a step. */}
+    {open && (lines.length > 0 || summary) && <div className="agent-turn-facts grid gap-0.5 px-[4px] py-[6px] tabular-nums wrap-anywhere">
+      {lines.map((line) => <p className="m-0" key={line}>{line}</p>)}
+      {summary && <p className="agent-group-summary m-0">{summary}</p>}
+    </div>}
   </details></li>
 }

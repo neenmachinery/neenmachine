@@ -54,6 +54,8 @@ try {
     try {
       for (const width of [1440, 390]) for (const colorScheme of ['light', 'dark']) {
         writes.length = 0
+        // Set once the dock opens a panel: the panel's reads get the engine-unavailable answer.
+        let leaving = false
         const touch = width < 700
         const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme, hasTouch: touch, isMobile: touch, serviceWorkers: 'block', reducedMotion: 'reduce' })
         try {
@@ -69,6 +71,7 @@ try {
             if (pathname.startsWith('/agent/api/main/steps/')) return route.fulfill({ json: detail })
             if (pathname === '/agent/api/main') return route.fulfill({ json: { conversation_id: 'main', messages, queue: [], active: null, warnings: [], has_older: false, status: { state: 'ready' }, last_event_id: 0 } })
             if (pathname === '/agent/api/accounts') return route.fulfill({ json: { accounts: [], providers: [], resident_conversation_id: 'main' } })
+            if (leaving && pathname.startsWith('/agent/api/')) return route.fulfill({ status: 503, json: { code: 'engine_unavailable', detail: 'fixture' } })
             if (pathname.startsWith('/agent/api/') && pathname !== '/agent/api/status') throw new Error(`unexpected agent route ${pathname}`)
             return route.fulfill({ json: { engine: 'ready', items: [], events: [], sources: [], services: [], checked_at: '2026-12-17T00:00:00Z', next: null, storage: null, error: null } })
           })
@@ -111,7 +114,7 @@ try {
               visible: document.activeElement?.matches(':focus-visible') ?? false,
               outline: document.activeElement ? getComputedStyle(document.activeElement).outlineStyle : 'none',
             }))
-            assert.equal(state.label, 'open agent page', `sheet Tab wrapped to open agent page (got ${state.label})`)
+            assert.equal(state.label, 'agent settings', `sheet Tab wrapped to agent settings (got ${state.label})`)
             assert.equal(state.visible, true, `first focused control in sheet matches :focus-visible (${engine.name()})`)
             assert.notEqual(state.outline, 'none', `first focused control in sheet draws an outline (${engine.name()})`)
           } else {
@@ -158,6 +161,14 @@ try {
           assert.deepEqual(Object.keys(writes[0]).sort(), ['delivery_id', 'text'])
           assert.equal(writes[0].text, 'one resident draft')
           assert.equal(streams, 1, 'only the current view keeps a stream open')
+          // The dock has the page's settings entry: a panel opens on the agent page and the dock closes behind it.
+          await page.goBack()
+          await opener.click()
+          leaving = true
+          await dock.getByRole('button', { name: 'agent settings', exact: true }).click()
+          await page.getByRole('menuitem', { name: 'requests', exact: true }).click()
+          await page.waitForURL(`${base}/agent?requests`)
+          await dock.waitFor({ state: 'hidden' })
           console.log(`pass dock ${engine.name()} ${width} ${colorScheme}`)
         } finally { await context.close() }
       }
