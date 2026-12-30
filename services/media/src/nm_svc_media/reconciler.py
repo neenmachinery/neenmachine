@@ -13,6 +13,7 @@ import errno
 import logging
 import os
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -45,6 +46,10 @@ from .timeline_client import TimelineClient
 
 logger = logging.getLogger("nm_core.media")
 _RECONCILE_LOCK = threading.Lock()
+_HEARTBEAT_INTERVAL_SECONDS = 3600.0
+_SUMMARY_LOG_LOCK = threading.Lock()
+_last_reconcile_state: tuple[CapacityState, str | None] | None = None
+_last_summary_logged_at: float | None = None
 
 ConfigLoader = Callable[[], MediaConfig]
 MountGuardFactory = Callable[[MediaConfig], MountGuard]
@@ -68,6 +73,46 @@ class ReconcileSummary:
     review_verified: int = 0
     deliveries_succeeded: int = 0
     deliveries_retried: int = 0
+
+
+def _record_skipped_state(summary: ReconcileSummary) -> None:
+    """Record a skipped pass's readiness state so recovery logs the next summary."""
+    global _last_reconcile_state
+    with _SUMMARY_LOG_LOCK:
+        _last_reconcile_state = (summary.capacity_state, summary.skipped_reason)
+
+
+def _should_log_summary(summary: ReconcileSummary) -> bool:
+    """Return True when a pass had activity, changed state, or reached the hourly heartbeat."""
+    global _last_reconcile_state, _last_summary_logged_at
+    state = (summary.capacity_state, summary.skipped_reason)
+    has_activity = any(
+        (
+            summary.discovered_groups,
+            summary.observing,
+            summary.planned_imports,
+            summary.planned_reviews,
+            summary.imported,
+            summary.review_placed,
+            summary.blocked_space,
+            summary.conflicts,
+            summary.review_verified,
+            summary.deliveries_succeeded,
+            summary.deliveries_retried,
+        )
+    )
+    now = time.monotonic()
+    with _SUMMARY_LOG_LOCK:
+        state_changed = state != _last_reconcile_state
+        heartbeat_due = (
+            _last_summary_logged_at is None
+            or (now - _last_summary_logged_at) >= _HEARTBEAT_INTERVAL_SECONDS
+        )
+        _last_reconcile_state = state
+        if has_activity or state_changed or heartbeat_due:
+            _last_summary_logged_at = now
+            return True
+        return False
 
 
 def _format_utc(dt: datetime) -> str:
@@ -828,9 +873,11 @@ def reconcile_once(
     with active_lock:
         cfg = config_loader()
         if not cfg.capacity_config_valid or cfg.stable_seconds is None:
-            return ReconcileSummary(
+            summary = ReconcileSummary(
                 skipped_reason="config_invalid", capacity_state="unknown"
             )
+            _record_skipped_state(summary)
+            return summary
 
         now_dt = clock()
         now_iso = _format_utc(now_dt)
@@ -861,7 +908,7 @@ def reconcile_once(
                 database=database,
                 on_delivery=on_delivery,
             )
-            return ReconcileSummary(
+            summary = ReconcileSummary(
                 skipped_reason=c2_pre.mount_reason or "mount_blocked",
                 capacity_state="unknown",
                 imported=c2_pre.imported,
@@ -871,6 +918,8 @@ def reconcile_once(
                 deliveries_succeeded=c3_blocked.delivered,
                 deliveries_retried=c3_blocked.retried,
             )
+            _record_skipped_state(summary)
+            return summary
 
         mount_result, mount = mount_guard_factory(cfg).open_verified()
         if not mount_result.ok or mount is None:
@@ -886,7 +935,7 @@ def reconcile_once(
                 database=database,
                 on_delivery=on_delivery,
             )
-            return ReconcileSummary(
+            summary = ReconcileSummary(
                 skipped_reason=mount_result.reason or "mount_blocked",
                 capacity_state="unknown",
                 imported=c2_pre.imported,
@@ -896,6 +945,8 @@ def reconcile_once(
                 deliveries_succeeded=c3_unmounted.delivered,
                 deliveries_retried=c3_unmounted.retried,
             )
+            _record_skipped_state(summary)
+            return summary
 
         with mount:
             capacity = evaluate_capacity(
@@ -1024,21 +1075,22 @@ def reconcile_once(
             deliveries_succeeded=c3.delivered,
             deliveries_retried=c3.retried,
         )
-        logger.info(
-            "media reconcile: capacity=%s discovered=%d observing=%d planned_imports=%d planned_reviews=%d imported=%d review_placed=%d blocked_space=%d conflicts=%d review_verified=%d deliveries_succeeded=%d deliveries_retried=%d",
-            summary.capacity_state,
-            summary.discovered_groups,
-            summary.observing,
-            summary.planned_imports,
-            summary.planned_reviews,
-            summary.imported,
-            summary.review_placed,
-            summary.blocked_space,
-            summary.conflicts,
-            summary.review_verified,
-            summary.deliveries_succeeded,
-            summary.deliveries_retried,
-        )
+        if _should_log_summary(summary):
+            logger.info(
+                "media reconcile: capacity=%s discovered=%d observing=%d planned_imports=%d planned_reviews=%d imported=%d review_placed=%d blocked_space=%d conflicts=%d review_verified=%d deliveries_succeeded=%d deliveries_retried=%d",
+                summary.capacity_state,
+                summary.discovered_groups,
+                summary.observing,
+                summary.planned_imports,
+                summary.planned_reviews,
+                summary.imported,
+                summary.review_placed,
+                summary.blocked_space,
+                summary.conflicts,
+                summary.review_verified,
+                summary.deliveries_succeeded,
+                summary.deliveries_retried,
+            )
         return summary
 
 
