@@ -1,12 +1,6 @@
 import { isWriteRefusal, UnknownWrite } from '../api'
 
-export type ReadinessState = 'ready' | 'warning' | 'blocked' | 'degraded'
-export type RootReadiness = 'ready' | 'blocked'
-export type CapacityState = 'ready' | 'warning' | 'blocked' | 'unknown'
-export type JellyfinReachability = 'reachable' | 'unreachable' | 'auth_failed' | 'unconfigured' | 'misconfigured'
-export type CredentialState = 'configured' | 'missing' | 'invalid'
-
-export type CandidateState =
+type CandidateState =
   | 'observing'
   | 'matching'
   | 'review'
@@ -18,11 +12,11 @@ export type CandidateState =
   | 'conflict'
   | 'failed'
 
-export type CandidateLocation = 'incoming' | 'staging' | 'review' | 'movies'
-export type CandidateFileKind = 'video' | 'subtitle'
-export type CapturePhase = 'source' | 'captured'
-export type PlanPhase = 'planned' | 'capturing' | 'captured' | 'prepared' | 'published'
-export type ReviewReason =
+type CandidateLocation = 'incoming' | 'staging' | 'review' | 'movies'
+type CandidateFileKind = 'video' | 'subtitle'
+type CapturePhase = 'source' | 'captured'
+type PlanPhase = 'planned' | 'capturing' | 'captured' | 'prepared' | 'published'
+type ReviewReason =
   | 'title_missing'
   | 'year_missing'
   | 'no_match'
@@ -33,49 +27,18 @@ export type ReviewReason =
   | 'source_changed'
   | 'move_failed'
 
-export type OutboxKind = 'jellyfin_refresh' | 'timeline_post'
-export type OutboxState = 'pending' | 'delivered'
-export type DeliverySummaryState = 'none' | 'pending' | 'delivered'
+type OutboxKind = 'jellyfin_refresh' | 'timeline_post'
+type OutboxState = 'pending' | 'delivered'
+type DeliverySummaryState = 'none' | 'pending' | 'delivered'
 
-export type MediaStatus = {
-  status: 'ok'
-  readiness: ReadinessState
-  reasons: string[]
-  root: {
-    readiness: RootReadiness
-    reason: string | null
-    layout_verified: boolean
-  }
-  capacity: {
-    state: CapacityState
-    free_bytes: number | null
-    reserve_bytes: number | null
-    warning_bytes: number | null
-    headroom_bytes: number | null
-    external_copy_notice: string
-  }
-  jellyfin: {
-    state: JellyfinReachability
-    reason: string | null
-    api_key_configured: boolean
-    web_url: string | null
-    web_url_state: CredentialState
-  }
-  candidate_counts: Record<string, number>
-  delivery: {
-    pending_count: number
-    oldest_pending_at: string | null
-  }
-}
-
-export type CandidateFileSummary = {
+type CandidateFileSummary = {
   kind: CandidateFileKind
   name: string
   size: number
   capture_phase: CapturePhase
 }
 
-export type CandidatePlanSummary = {
+type CandidatePlanSummary = {
   normalized_title: string
   year: number
   target_relpath: string
@@ -83,7 +46,7 @@ export type CandidatePlanSummary = {
   created_at: string
 }
 
-export type CandidateImportSummary = {
+type CandidateImportSummary = {
   id: string
   title: string
   year: number
@@ -91,43 +54,13 @@ export type CandidateImportSummary = {
   imported_at: string
 }
 
-export type DeliveryOutboxSummary = {
+type DeliveryOutboxSummary = {
   kind: OutboxKind
   state: OutboxState
   attempts: number
   next_attempt_at: string
   last_error_code: string | null
   delivered_at: string | null
-}
-
-export type CandidateSummary = {
-  id: string
-  display_name: string
-  state: CandidateState
-  location: CandidateLocation
-  version: number
-  parsed_title: string | null
-  parsed_year: number | null
-  proposed_title: string | null
-  proposed_year: number | null
-  review_reason: ReviewReason | null
-  proposed_target: string | null
-  can_manual_import: boolean
-  file_count: number
-  subtitle_count: number
-  total_bytes: number
-  delivery_state: DeliverySummaryState
-  first_seen_at: string
-  updated_at: string
-}
-
-export type CandidateListPage = {
-  items: CandidateSummary[]
-  total: number
-  limit: number
-  offset: number
-  has_more: boolean
-  states: CandidateState[]
 }
 
 export type CandidateDetail = {
@@ -156,7 +89,7 @@ export type CandidateDetail = {
   updated_at: string
 }
 
-export type ManualImportPayload = {
+type ManualImportPayload = {
   expected_version: number
   title: string
   year: number
@@ -178,35 +111,8 @@ export type ManualImportResponse = {
   updated_at: string
 }
 
-export const DEFAULT_EXTERNAL_COPY_NOTICE =
-  'The importer stops below the reserve. Copies made outside the importer can still fill this disk.'
-
 export const MIN_MOVIE_YEAR = 1888
 export const MAX_TITLE_CHARS = 255
-export const CANDIDATES_PAGE_SIZE = 50
-
-export type MediaFilterKey = 'actionable' | 'review' | 'queued' | 'issues' | 'imported'
-
-export const MEDIA_FILTERS: readonly {
-  key: MediaFilterKey
-  label: string
-  states: readonly CandidateState[]
-}[] = [
-  { key: 'actionable', label: 'Actionable', states: ['review', 'queued', 'blocked_space', 'conflict'] },
-  { key: 'review', label: 'Review', states: ['review'] },
-  { key: 'queued', label: 'Queued', states: ['queued'] },
-  { key: 'issues', label: 'Blocked & conflict', states: ['blocked_space', 'conflict'] },
-  { key: 'imported', label: 'Imported', states: ['imported'] },
-]
-
-export function parseMediaFilter(raw: string | null): MediaFilterKey {
-  if (raw && MEDIA_FILTERS.some((item) => item.key === raw)) return raw as MediaFilterKey
-  return 'actionable'
-}
-
-export function statesForFilter(key: MediaFilterKey): readonly CandidateState[] {
-  return MEDIA_FILTERS.find((item) => item.key === key)?.states ?? MEDIA_FILTERS[0].states
-}
 
 export class MediaApiError extends Error {
   readonly status: number
@@ -233,46 +139,6 @@ async function parseErrorBody(response: Response): Promise<{ code: string; detai
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
-}
-
-export async function fetchMediaStatus(signal?: AbortSignal): Promise<MediaStatus> {
-  const response = await fetch('/media/api/status', { signal, cache: 'no-store' })
-  if (!response.ok) {
-    const { code, detail } = await parseErrorBody(response)
-    throw new MediaApiError(response.status, code, detail)
-  }
-  const body = (await response.json()) as unknown
-  if (!isObject(body) || !isObject(body.capacity) || !isObject(body.root) || !isObject(body.jellyfin)) {
-    throw new Error('Unexpected status response from media service.')
-  }
-  return body as MediaStatus
-}
-
-export async function fetchCandidates({
-  states,
-  limit = CANDIDATES_PAGE_SIZE,
-  offset = 0,
-  signal,
-}: {
-  states: readonly CandidateState[]
-  limit?: number
-  offset?: number
-  signal?: AbortSignal
-}): Promise<CandidateListPage> {
-  const params = new URLSearchParams()
-  if (states.length > 0) params.set('state', states.join(','))
-  params.set('limit', String(limit))
-  params.set('offset', String(offset))
-  const response = await fetch(`/media/api/candidates?${params.toString()}`, { signal, cache: 'no-store' })
-  if (!response.ok) {
-    const { code, detail } = await parseErrorBody(response)
-    throw new MediaApiError(response.status, code, detail)
-  }
-  const body = (await response.json()) as unknown
-  if (!isObject(body) || !Array.isArray(body.items) || typeof body.total !== 'number') {
-    throw new Error('Unexpected candidate list response from media service.')
-  }
-  return body as CandidateListPage
 }
 
 export async function fetchCandidateDetail(id: string, signal?: AbortSignal): Promise<CandidateDetail> {
@@ -343,59 +209,6 @@ export function formatBinaryBytes(bytes: number | null): string {
   return `${sign}${formatted.replace(/\.0$/, '')} ${BINARY_UNITS[power]}`
 }
 
-export function readinessTone(state: ReadinessState): 'good' | 'warn' | 'bad' | 'neutral' {
-  switch (state) {
-    case 'ready':
-      return 'good'
-    case 'warning':
-    case 'degraded':
-      return 'warn'
-    case 'blocked':
-      return 'bad'
-  }
-}
-
-export function readinessLabel(state: ReadinessState): string {
-  switch (state) {
-    case 'ready':
-      return 'ready'
-    case 'warning':
-      return 'warning'
-    case 'blocked':
-      return 'blocked'
-    case 'degraded':
-      return 'degraded'
-  }
-}
-
-export function capacityTone(state: CapacityState): 'good' | 'warn' | 'bad' | 'neutral' {
-  switch (state) {
-    case 'ready':
-      return 'good'
-    case 'warning':
-      return 'warn'
-    case 'blocked':
-      return 'bad'
-    case 'unknown':
-      return 'neutral'
-  }
-}
-
-export function candidateStateTone(state: CandidateState): 'good' | 'warn' | 'bad' | 'neutral' {
-  switch (state) {
-    case 'imported':
-      return 'good'
-    case 'review':
-      return 'warn'
-    case 'blocked_space':
-    case 'conflict':
-    case 'failed':
-      return 'bad'
-    default:
-      return 'neutral'
-  }
-}
-
 export function candidateStateLabel(state: CandidateState): string {
   switch (state) {
     case 'review':
@@ -421,19 +234,6 @@ export function candidateStateLabel(state: CandidateState): string {
   }
 }
 
-export function locationLabel(location: CandidateLocation): string {
-  switch (location) {
-    case 'incoming':
-      return 'incoming'
-    case 'staging':
-      return 'staging'
-    case 'review':
-      return 'review folder'
-    case 'movies':
-      return 'movies library'
-  }
-}
-
 const REVIEW_REASON_LABELS: Record<ReviewReason, string> = {
   title_missing: 'Title could not be parsed from the filename.',
   year_missing: 'Release year is missing or out of range.',
@@ -449,68 +249,6 @@ const REVIEW_REASON_LABELS: Record<ReviewReason, string> = {
 export function reviewReasonLabel(reason: ReviewReason | null): string | null {
   if (!reason) return null
   return REVIEW_REASON_LABELS[reason] ?? reason.replaceAll('_', ' ')
-}
-
-const REVIEW_REASON_SHORT: Record<ReviewReason, string> = {
-  title_missing: 'title missing',
-  year_missing: 'year missing',
-  no_match: 'no match',
-  ambiguous_match: 'ambiguous match',
-  metadata_unavailable: 'metadata unavailable',
-  name_collision: 'name collision',
-  space_reserve: 'low disk space',
-  source_changed: 'source changed',
-  move_failed: 'move failed',
-}
-
-export function reviewReasonShort(reason: ReviewReason | null): string | null {
-  if (!reason) return null
-  return REVIEW_REASON_SHORT[reason] ?? reason.replaceAll('_', ' ')
-}
-
-const ROOT_REASON_LABELS: Record<string, string> = {
-  volume_uuid_missing: 'Expected media volume UUID is not configured.',
-  volume_uuid_mismatch: 'Mounted volume UUID does not match the configured media volume.',
-  root_unmounted: 'Configured media volume is not currently mounted.',
-  root_missing: 'Media root directory does not exist on the mounted volume.',
-  root_is_boot_volume: 'Configured media root resolved to the boot volume and was refused.',
-  layout_missing: 'Required incoming/review/staging/Movies directories are not initialized.',
-  symlink_rejected: 'A symlink was detected in the media root layout.',
-  device_mismatch: 'A media subdirectory is on a different device than the media root.',
-}
-
-export function rootReasonLabel(reason: string | null): string {
-  if (!reason) return 'Media volume check failed.'
-  return ROOT_REASON_LABELS[reason] ?? `Media volume check reported ${reason.replaceAll('_', ' ')}.`
-}
-
-export function jellyfinStateLabel(state: JellyfinReachability): string {
-  switch (state) {
-    case 'reachable':
-      return 'reachable'
-    case 'unreachable':
-      return 'unreachable'
-    case 'auth_failed':
-      return 'auth failed'
-    case 'unconfigured':
-      return 'not configured'
-    case 'misconfigured':
-      return 'misconfigured'
-  }
-}
-
-export function jellyfinStateTone(state: JellyfinReachability): 'good' | 'warn' | 'bad' | 'neutral' {
-  switch (state) {
-    case 'reachable':
-      return 'good'
-    case 'unconfigured':
-      return 'neutral'
-    case 'unreachable':
-      return 'warn'
-    case 'auth_failed':
-    case 'misconfigured':
-      return 'bad'
-  }
 }
 
 export function outboxKindLabel(kind: OutboxKind): string {
@@ -579,7 +317,7 @@ export function mediaErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Request could not be completed.'
 }
 
-export function candidateHeadline(item: Pick<CandidateSummary, 'proposed_title' | 'parsed_title' | 'display_name'>): string {
+export function candidateHeadline(item: Pick<CandidateDetail, 'proposed_title' | 'parsed_title' | 'display_name'>): string {
   return item.proposed_title || item.parsed_title || item.display_name
 }
 
@@ -598,4 +336,210 @@ export function parseDraftYear(raw: string): { valid: true; year: number } | { v
     return { valid: false, message: `Release year must be between ${MIN_MOVIE_YEAR} and ${maxYear}.` }
   }
   return { valid: true, year }
+}
+
+type LibraryRowState = 'waiting' | 'importing' | 'imported' | 'review'
+type LinkState = 'pending' | 'ready' | 'unavailable'
+
+export type LibraryRow = {
+  id: string
+  title: string
+  year: number | null
+  state: LibraryRowState
+  issue: string | null
+  link_state: LinkState | null
+  jellyfin_url: string | null
+}
+
+type LibrarySection = { items: LibraryRow[]; next_after: string | null }
+
+export type LibraryPage = {
+  review: LibrarySection
+  library: LibrarySection
+  jellyfin_home_url: string | null
+}
+
+async function getJson(url: string, signal?: AbortSignal): Promise<unknown> {
+  const response = await fetch(url, { signal, cache: 'no-store' })
+  if (!response.ok) {
+    const { code, detail } = await parseErrorBody(response)
+    throw new MediaApiError(response.status, code, detail)
+  }
+  return (await response.json()) as unknown
+}
+
+export async function fetchLibrary(
+  { reviewAfter, libraryAfter, limit }: { reviewAfter?: string | null; libraryAfter?: string | null; limit?: number } = {},
+  signal?: AbortSignal,
+): Promise<LibraryPage> {
+  const params = new URLSearchParams()
+  if (reviewAfter) params.set('review_after', reviewAfter)
+  if (libraryAfter) params.set('library_after', libraryAfter)
+  if (limit !== undefined) params.set('limit', String(limit))
+  const query = params.toString()
+  const body = await getJson(`/media/api/library${query ? `?${query}` : ''}`, signal)
+  if (!isObject(body) || !isObject(body.review) || !isObject(body.library)) {
+    throw new Error('Unexpected library response from media service.')
+  }
+  return body as LibraryPage
+}
+
+export type LibrarySectionKey = 'review' | 'library'
+export const LIBRARY_PAGE = 30
+const MAX_LIBRARY_LIMIT = 100
+
+export type LibraryWindow = {
+  size: number
+  items: LibraryRow[]
+  next_after: string | null
+  jellyfin_home_url: string | null
+}
+
+// The query for one section's window; `size` is read when each fetch starts.
+export function libraryWindowQuery(section: LibrarySectionKey, size: { current: number }) {
+  return {
+    queryKey: ['media', 'library', section] as const,
+    queryFn: ({ signal }: { signal?: AbortSignal }) => fetchLibraryWindow(section, size.current, signal),
+  }
+}
+
+// One section's loaded window, read again from its first row on every refresh: the
+// newest `size` rows by keyset, so a poll updates every loaded row without collapsing
+// the window to page one, and a cursor is only ever used inside the read that made it.
+export async function fetchLibraryWindow(section: LibrarySectionKey, size: number, signal?: AbortSignal): Promise<LibraryWindow> {
+  const items: LibraryRow[] = []
+  const seen = new Set<string>()
+  let after: string | null = null
+  let home: string | null = null
+  for (;;) {
+    const limit = Math.min(MAX_LIBRARY_LIMIT, size - items.length)
+    const page = await fetchLibrary(section === 'review' ? { reviewAfter: after, limit } : { libraryAfter: after, limit }, signal)
+    home = page.jellyfin_home_url
+    for (const row of page[section].items) if (!seen.has(row.id)) { seen.add(row.id); items.push(row) }
+    after = page[section].next_after
+    if (!after || items.length >= size) return { size, items, next_after: after, jellyfin_home_url: home }
+  }
+}
+
+const ISSUE_LABELS: Record<string, string> = {
+  title_missing: 'Needs a title',
+  year_missing: 'Needs a year',
+  no_match: 'No match found',
+  ambiguous_match: 'More than one match',
+  metadata_unavailable: 'Match lookup failed',
+  name_collision: 'Already in the library',
+  space_reserve: 'Not enough room to import',
+  source_changed: 'Files changed while importing',
+  move_failed: 'Move failed',
+  conflict: 'Files changed while importing',
+  failed: 'Import failed',
+}
+
+export function issueLabel(issue: string | null): string | null {
+  if (!issue) return null
+  return ISSUE_LABELS[issue] ?? issue.replaceAll('_', ' ')
+}
+
+// --- browser upload ------------------------------------------------------------------
+
+export type UploadSession = {
+  id: string
+  // `outcome_unknown`: a finish was interrupted and the file could not be traced.
+  state: 'receiving' | 'publishing' | 'complete' | 'outcome_unknown'
+  size: number | null
+  offset: number | null
+  expires_at: string
+  candidate_id: string | null
+}
+
+export class UploadHttpError extends MediaApiError {
+  readonly offset: number | null
+  readonly retryAfter: number | null
+
+  constructor(status: number, code: string, detail: string, offset: number | null, retryAfter: number | null) {
+    super(status, code, detail)
+    this.offset = offset
+    this.retryAfter = retryAfter
+  }
+}
+
+async function uploadError(response: Response): Promise<UploadHttpError> {
+  let code = 'request_error'
+  let detail = `Request failed (${response.status}).`
+  let offset: number | null = null
+  try {
+    const body = (await response.json()) as Record<string, unknown>
+    if (typeof body.code === 'string') code = body.code
+    if (typeof body.detail === 'string') detail = body.detail
+    if (typeof body.offset === 'number') offset = body.offset
+  } catch {
+    // fixed fallback copy
+  }
+  const retry = Number(response.headers.get('retry-after'))
+  return new UploadHttpError(response.status, code, detail, offset, Number.isFinite(retry) && retry > 0 ? retry : null)
+}
+
+async function uploadCall(url: string, init: RequestInit): Promise<UploadSession> {
+  const response = await fetch(url, { cache: 'no-store', ...init })
+  if (!response.ok) throw await uploadError(response)
+  return (await response.json()) as UploadSession
+}
+
+export function createUpload(clientId: string, file: File): Promise<UploadSession> {
+  return uploadCall('/media/api/uploads', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client_id: clientId, name: file.name, size: file.size }),
+  })
+}
+
+export function readUpload(id: string): Promise<UploadSession> {
+  return uploadCall(`/media/api/uploads/${encodeURIComponent(id)}`, { method: 'GET' })
+}
+
+export function completeUpload(id: string): Promise<UploadSession> {
+  return uploadCall(`/media/api/uploads/${encodeURIComponent(id)}/complete`, { method: 'POST' })
+}
+
+// Cancel by client UUID: the server fences the UUID (a later create with it is refused)
+// whether or not a create ever arrived, and drops its partial.
+// Resolves only on 204; every other answer (a 410 fence included) is an error with its status.
+export async function abortUploadByClient(clientId: string): Promise<void> {
+  const response = await fetch(`/media/api/uploads/by-client/${encodeURIComponent(clientId)}`, { method: 'DELETE', cache: 'no-store' })
+  if (response.status === 204) return
+  throw await uploadError(response)
+}
+
+// One counted chunk: File.slice + Upload-Offset/Upload-Length; the browser owns HTTP framing.
+export function sendChunk(
+  id: string,
+  blob: Blob,
+  offset: number,
+  { onProgress, signal }: { onProgress: (sent: number) => void; signal: AbortSignal },
+): Promise<UploadSession> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('PATCH', `/media/api/uploads/${encodeURIComponent(id)}`)
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    xhr.setRequestHeader('Upload-Offset', String(offset))
+    xhr.setRequestHeader('Upload-Length', String(blob.size))
+    xhr.timeout = 10 * 60 * 1000
+    xhr.upload.onprogress = (event) => onProgress(event.loaded)
+    const abort = () => xhr.abort()
+    signal.addEventListener('abort', abort, { once: true })
+    const done = () => signal.removeEventListener('abort', abort)
+    xhr.onload = () => {
+      done()
+      const response = new Response(xhr.responseText, {
+        status: xhr.status,
+        headers: { 'retry-after': xhr.getResponseHeader('Retry-After') ?? '' },
+      })
+      if (xhr.status === 200) resolve(JSON.parse(xhr.responseText) as UploadSession)
+      else void uploadError(response).then(reject)
+    }
+    xhr.onerror = () => { done(); reject(new TypeError('network')) }
+    xhr.ontimeout = () => { done(); reject(new TypeError('timeout')) }
+    xhr.onabort = () => { done(); reject(new DOMException('aborted', 'AbortError')) }
+    xhr.send(blob)
+  })
 }

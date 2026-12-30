@@ -33,6 +33,7 @@ from .discovery import (
 from .fs import MediaFilesystem
 from .importer import C2Summary, TransitionHook, execute_c2_plans
 from .jellyfin import JellyfinClient
+from .links import refresh_links
 from .matching import (
     ParsedFilename,
     build_library_target,
@@ -43,6 +44,7 @@ from .model import CandidateFileInput, CandidateRecord, ConflictError
 from .mount import MountGuard, VerifiedMount
 from .outbox import C3Summary, DeliveryHook, RandomFn, deliver_pending_outboxes
 from .timeline_client import TimelineClient
+from .uploads import UploadAuthority
 
 logger = logging.getLogger("nm_core.media")
 _RECONCILE_LOCK = threading.Lock()
@@ -271,6 +273,18 @@ class GroupValidationResult:
     current_group: DiscoveredGroup | None = None
 
 
+def _parse_primary(
+    group: DiscoveredGroup, *, now_dt: datetime, database: Path | None
+) -> ParsedFilename:
+    """Parse the primary's name; a browser upload renamed only to avoid a taken name
+    parses as the name it was sent under, so the collision suffix is not its title."""
+    primary = group.primary
+    sent = storage.renamed_upload_name(
+        primary.basename, primary.stat_tuple, database=database
+    )
+    return parse_movie_filename(sent or primary.basename, current_year=now_dt.year)
+
+
 def _validate_current_incoming_group(
     mount: VerifiedMount,
     expected: DiscoveredGroup,
@@ -494,7 +508,7 @@ def _plan_stable_candidate(
 
     if group.group_kind == "ambiguous_subtitle" or group.has_ambiguous_subtitle_claim:
         parsed = (
-            parse_movie_filename(group.primary.basename, current_year=now_dt.year)
+            _parse_primary(group, now_dt=now_dt, database=database)
             if group.primary.kind == "video"
             else ParsedFilename(None, None, None)
         )
@@ -509,7 +523,7 @@ def _plan_stable_candidate(
     if group.group_kind == "orphan_subtitle":
         return _commit_review("no_match")
 
-    parsed = parse_movie_filename(group.primary.basename, current_year=now_dt.year)
+    parsed = _parse_primary(group, now_dt=now_dt, database=database)
     if parsed.title is None:
         return _commit_review(
             "title_missing",
@@ -1093,3 +1107,15 @@ def reconcile_scheduled() -> None:
     summary = reconcile_once()
     if summary.skipped_reason is not None:
         logger.info("media reconcile skipped: reason=%s", summary.skipped_reason)
+    # Outside the reconcile lock: inert upload partials, then native item links
+    # (bounded network lookups). Neither ever breaks reconciliation.
+    try:
+        UploadAuthority(
+            config_loader=load_config, mount_guard_factory=MountGuard, database=None
+        ).sweep()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("media: upload_sweep_failed error_type=%s", type(exc).__name__)
+    try:
+        refresh_links(load_config(), JellyfinClient())
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("media: link_refresh_failed error_type=%s", type(exc).__name__)

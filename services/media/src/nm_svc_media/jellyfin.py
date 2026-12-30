@@ -12,6 +12,7 @@ import http.client
 import json
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 from .config import JellyfinApiOrigin, MediaConfig
 from .model import JellyfinReachability
@@ -24,6 +25,10 @@ _MAX_SEARCH_RESPONSE_BYTES = 512 * 1024
 _PROBE_PATH = "/System/Info"
 _MOVIE_REMOTE_SEARCH_PATH = "/Items/RemoteSearch/Movie"
 _LIBRARY_REFRESH_PATH = "/Library/Refresh"
+_ITEMS_PATH = "/Items"
+_MAX_PAGE_RESPONSE_BYTES = 1024 * 1024
+MAX_MOVIE_PAGE = 200
+_MAX_ITEM_PATH_CHARS = 4096
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +64,75 @@ class JellyfinRefreshResult:
 
     ok: bool
     reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class JellyfinMovieItem:
+    """Native library movie: 32-hex item id and the server's absolute file path."""
+
+    item_id: str
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
+class JellyfinMoviePage:
+    """One bounded `/Items` page.
+
+    `total` is `TotalRecordCount` and `raw_count` the number of entries Jellyfin sent
+    (before items without a usable path are skipped), so a caller can prove coverage.
+    """
+
+    ok: bool
+    items: tuple[JellyfinMovieItem, ...] = ()
+    total: int | None = None
+    raw_count: int = 0
+    reason: str | None = None
+
+
+def _valid_item_id(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 32
+        and all(ch in "0123456789abcdef" for ch in value)
+    )
+
+
+def parse_movie_page(payload: Any, *, limit: int) -> JellyfinMoviePage:
+    """Validate a `QueryResult` shape: `{Items: [{Id, Path}], TotalRecordCount}`.
+
+    A malformed envelope, an oversized page, a non-object entry, or an entry without a
+    valid 32-hex `Id` fails the whole page closed: such a page cannot prove which item
+    owns a path. Entries without a bounded absolute `Path` are skipped (they cannot
+    match a library file) but still count toward `raw_count`.
+    """
+    bad = JellyfinMoviePage(ok=False, reason="jellyfin_bad_response")
+    if not isinstance(payload, dict):
+        return bad
+    raw_items = payload.get("Items")
+    total = payload.get("TotalRecordCount")
+    if (
+        not isinstance(raw_items, list)
+        or len(raw_items) > limit
+        or type(total) is not int
+        or total < 0
+    ):
+        return bad
+    items: list[JellyfinMovieItem] = []
+    for entry in raw_items:
+        if not isinstance(entry, dict) or not _valid_item_id(entry.get("Id")):
+            return bad
+        path = entry.get("Path")
+        if (
+            not isinstance(path, str)
+            or not path.startswith("/")
+            or len(path) > _MAX_ITEM_PATH_CHARS
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in path)
+        ):
+            continue
+        items.append(JellyfinMovieItem(item_id=entry["Id"], path=path))
+    return JellyfinMoviePage(
+        ok=True, items=tuple(items), total=total, raw_count=len(raw_items)
+    )
 
 
 def _open_connection(
@@ -302,6 +376,59 @@ class JellyfinClient:
         if 300 <= status < 400:
             return JellyfinRefreshResult(ok=False, reason="jellyfin_redirect_rejected")
         return JellyfinRefreshResult(ok=False, reason="jellyfin_http_error")
+
+    def find_movies(
+        self, config: MediaConfig, *, search_term: str, limit: int
+    ) -> JellyfinMoviePage:
+        """Native movies matching a title search term, with `Path` (one bounded reply).
+
+        `/Items` binds `searchTerm`, `recursive`, `includeItemTypes`, `fields`, `limit`
+        and `enableTotalRecordCount` (Jellyfin `ItemsController.GetItems`); the reply is
+        a `QueryResult` with `Items` and `TotalRecordCount`.
+        """
+        limit = max(1, min(limit, MAX_MOVIE_PAGE))
+        return self._items_query(
+            config,
+            f"{_ITEMS_PATH}?Recursive=true&IncludeItemTypes=Movie&Fields=Path"
+            f"&searchTerm={quote(search_term, safe='')}&Limit={limit}"
+            "&EnableTotalRecordCount=true&EnableImages=false&EnableUserData=false",
+            limit=limit,
+        )
+
+    def _items_query(
+        self, config: MediaConfig, query: str, *, limit: int
+    ) -> JellyfinMoviePage:
+        origin, api_key, _err_state, err_reason = _check_config_credentials(config)
+        if origin is None or api_key is None:
+            return JellyfinMoviePage(ok=False, reason=err_reason)
+        connection = _open_connection(origin, timeout=self._search_timeout)
+        try:
+            connection.request(
+                "GET",
+                query,
+                headers={
+                    "Authorization": f'MediaBrowser Token="{api_key}"',
+                    "Accept": "application/json",
+                },
+            )
+            response = connection.getresponse()
+            raw_body = response.read(_MAX_PAGE_RESPONSE_BYTES + 1)
+            status = response.status
+        except TimeoutError:
+            return JellyfinMoviePage(ok=False, reason="jellyfin_timeout")
+        except OSError, http.client.HTTPException:
+            return JellyfinMoviePage(ok=False, reason="jellyfin_unreachable")
+        finally:
+            connection.close()
+        if status in (401, 403):
+            return JellyfinMoviePage(ok=False, reason="jellyfin_auth_failed")
+        if status != 200 or len(raw_body) > _MAX_PAGE_RESPONSE_BYTES:
+            return JellyfinMoviePage(ok=False, reason="jellyfin_http_error")
+        try:
+            payload = json.loads(raw_body)
+        except ValueError, RecursionError:
+            return JellyfinMoviePage(ok=False, reason="jellyfin_bad_response")
+        return parse_movie_page(payload, limit=limit)
 
 
 def probe_jellyfin(

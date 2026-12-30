@@ -87,10 +87,19 @@ class VerifiedMount:
     root_dev: int
     root_ino: int
     free_bytes: int | None
+    free_reader: FreeBytesReader | None = field(default=None, repr=False)
     _closed: bool = field(default=False, init=False, repr=False)
 
     def __enter__(self) -> Self:
         return self
+
+    def sample_free(self) -> int | None:
+        """Available bytes read again now from the pinned verified root fd."""
+        if self._closed:
+            return None
+        if self.free_reader is None:
+            return self.free_bytes
+        return self.free_reader(self.root_fd)
 
     def __exit__(self, _exc_type, _exc, _tb) -> None:
         self.close()
@@ -753,6 +762,7 @@ class MountGuard:
             root_dev=root_fd_stat.st_dev,
             root_ino=root_fd_stat.st_ino,
             free_bytes=free_bytes,
+            free_reader=self._free_bytes_reader,
         )
         return (
             MountCheckResult(

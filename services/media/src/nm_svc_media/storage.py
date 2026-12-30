@@ -12,6 +12,7 @@ import posixpath
 import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -67,6 +68,8 @@ V1_TABLES: frozenset[str] = frozenset(
         "import_plans",
         "imports",
         "delivery_outbox",
+        "web_uploads",
+        "media_links",
     }
 )
 
@@ -239,6 +242,55 @@ CREATE TABLE IF NOT EXISTS delivery_outbox (
 CREATE INDEX IF NOT EXISTS delivery_outbox_pending_idx
   ON delivery_outbox(state, next_attempt_at)
 """,
+    # NM-309: browser upload journal, one row per tab upload (client UUID). A
+    # `canceled` row only fences its UUID. `volume_dev`/`file_ino` are the partial's
+    # identity, which the rename at completion keeps: the final file's identity.
+    # `final_leaf` is the recorded rename target from `publishing` on (the sent
+    # `name`, or its next collision name when that is taken).
+    """
+CREATE TABLE IF NOT EXISTS web_uploads (
+  id TEXT PRIMARY KEY
+    CHECK (length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
+  client_id TEXT NOT NULL UNIQUE CHECK (length(client_id) = 36),
+  phase TEXT NOT NULL
+    CHECK (phase IN ('receiving', 'publishing', 'complete', 'canceled', 'outcome_unknown')),
+  name TEXT CHECK (name IS NULL OR (length(name) > 0 AND instr(name, '/') = 0)),
+  size INTEGER CHECK (size IS NULL OR size > 0),
+  committed INTEGER CHECK (committed IS NULL OR committed >= 0),
+  volume_dev INTEGER CHECK (volume_dev IS NULL OR volume_dev >= 0),
+  file_ino INTEGER CHECK (file_ino IS NULL OR file_ino >= 0),
+  mtime_ns INTEGER CHECK (mtime_ns IS NULL OR mtime_ns >= 0),
+  final_leaf TEXT CHECK (final_leaf IS NULL OR (length(final_leaf) > 0 AND instr(final_leaf, '/') = 0)),
+  candidate_id TEXT,
+  updated_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  CHECK (phase != 'receiving' OR (name IS NOT NULL AND size IS NOT NULL
+    AND committed IS NOT NULL AND committed <= size AND file_ino IS NOT NULL)),
+  CHECK (phase != 'publishing' OR (name IS NOT NULL AND size IS NOT NULL
+    AND file_ino IS NOT NULL AND mtime_ns IS NOT NULL AND final_leaf IS NOT NULL)),
+  CHECK (phase != 'complete' OR (final_leaf IS NOT NULL AND file_ino IS NOT NULL
+    AND size IS NOT NULL AND mtime_ns IS NOT NULL))
+)
+""",
+    """
+CREATE INDEX IF NOT EXISTS web_uploads_expiry_idx ON web_uploads(expires_at)
+""",
+    # NM-309: import-scoped Jellyfin native item link cache (no secrets, no URLs).
+    """
+CREATE TABLE IF NOT EXISTS media_links (
+  import_id TEXT PRIMARY KEY REFERENCES imports(id) ON DELETE CASCADE,
+  media_root TEXT NOT NULL CHECK (substr(media_root, 1, 1) = '/'),
+  video_relpath TEXT NOT NULL
+    CHECK (length(video_relpath) > 0 AND substr(video_relpath, 1, 1) != '/'),
+  item_id TEXT CHECK (item_id IS NULL OR (length(item_id) = 32 AND item_id NOT GLOB '*[^0-9a-f]*')),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  checked_at TEXT,
+  next_check_at TEXT NOT NULL
+)
+""",
+    """
+CREATE INDEX IF NOT EXISTS candidates_first_seen_idx ON candidates(first_seen_at DESC, id DESC)
+""",
 )
 
 
@@ -251,9 +303,25 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
+_SYNCHRONOUS_FULL = 2
+
+
+def _require_synchronous_full(db: sqlite3.Connection) -> None:
+    """Upload journal commits must survive a process kill: never run below FULL."""
+    db.execute("PRAGMA synchronous = FULL")
+    if db.execute("PRAGMA synchronous").fetchone()[0] != _SYNCHRONOUS_FULL:
+        raise sqlite3.OperationalError("could not enable synchronous=FULL")
+
+
 def _open_db(database: Path | None = None) -> sqlite3.Connection:
     if database is None:
-        return connect("media")
+        db = connect("media")
+        try:
+            _require_synchronous_full(db)
+        except BaseException:
+            db.close()
+            raise
+        return db
     database.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(database, timeout=BUSY_TIMEOUT)
     try:
@@ -262,6 +330,7 @@ def _open_db(database: Path | None = None) -> sqlite3.Connection:
         db.execute("PRAGMA foreign_keys = ON")
         if db.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
             raise sqlite3.OperationalError("could not enable foreign keys")
+        _require_synchronous_full(db)
         db.row_factory = sqlite3.Row
     except BaseException:
         db.close()
@@ -2323,3 +2392,121 @@ def list_candidates_page(
         offset=clean_offset,
         states=clean_states,
     )
+
+
+REVIEW_SECTION_STATES: tuple[str, ...] = ("review", "conflict", "failed")
+LIBRARY_SECTION_STATES: tuple[str, ...] = tuple(
+    s for s in CANDIDATE_STATES if s not in REVIEW_SECTION_STATES
+)
+
+
+@dataclass(frozen=True, slots=True)
+class WaitingUpload:
+    """A completed browser upload in `incoming/` that C1 has not discovered yet."""
+
+    id: str
+    name: str
+
+
+UPLOAD_CANDIDATE_MATCH = (
+    "f.kind = 'video' AND f.source_dev = w.volume_dev AND f.source_ino = w.file_ino"
+    " AND f.size = w.size AND f.mtime_ns = w.mtime_ns"
+)
+"""The one rule tying a published upload `w` to C1's candidate file `f`: the exact file
+identity recorded before the rename. No time bound, so C1 may observe it at any time."""
+
+
+def renamed_upload_name(
+    basename: str,
+    identity: tuple[int, int, int, int],
+    *,
+    database: Path | None = None,
+) -> str | None:
+    """The name a browser upload was sent under, when publication renamed it.
+
+    Only for the exact file the journal published to `basename` under another name
+    (a collision name), proven by its recorded (dev, ino, size, mtime_ns); else None.
+    """
+    with _tx(database) as db:
+        row = db.execute(
+            "SELECT name FROM web_uploads WHERE phase IN ('publishing', 'complete')"
+            " AND final_leaf = ? AND final_leaf <> name AND volume_dev = ?"
+            " AND file_ino = ? AND size = ? AND mtime_ns = ?",
+            (basename, *identity),
+        ).fetchone()
+    return None if row is None else str(row["name"])
+
+
+_WAITING_KEYS = (
+    " UNION ALL SELECT w.updated_at, w.id, 'upload' FROM web_uploads w"
+    " WHERE w.phase = 'complete' AND w.expires_at > ? AND w.candidate_id IS NULL"
+    " AND NOT EXISTS (SELECT 1 FROM candidate_files f WHERE "
+    + UPLOAD_CANDIDATE_MATCH
+    + ")"
+)
+"""Completed uploads (for their display window) with no candidate of that identity: once
+C1 makes that candidate, the candidate row takes the upload's place."""
+
+
+def list_library_section(
+    states: tuple[str, ...],
+    *,
+    after: tuple[str, str] | None,
+    limit: int,
+    link_root: str | None,
+    uploads_at: str | None = None,
+    database: Path | None = None,
+) -> tuple[
+    list[tuple[CandidateDetailRecord, str | None] | WaitingUpload],
+    tuple[str, str] | None,
+]:
+    """Keyset page (newest first by immutable first-seen time, then id) with link item ids.
+
+    Returns `(rows, next_after)`; each candidate row carries the cached native Jellyfin
+    item id found under the media root `link_root` (None for a link cached under
+    another root, or none at all). `uploads_at` (an ISO time) merges completed uploads still waiting
+    for C1 at that time into the same keyset (by their completion time). `next_after` is `(time, id)` of the last
+    row when more exist.
+    """
+    marks = ", ".join("?" for _ in states)
+    params: list[object] = list(states)
+    keys = f"SELECT first_seen_at AS k, id, 'candidate' AS kind FROM candidates WHERE state IN ({marks})"
+    if uploads_at is not None:
+        keys += _WAITING_KEYS
+        params.append(uploads_at)
+    where = ""
+    if after is not None:
+        where = " WHERE k < ? OR (k = ? AND id < ?)"
+        params += [after[0], after[0], after[1]]
+    rows: list[tuple[CandidateDetailRecord, str | None] | WaitingUpload] = []
+    with _tx(database) as db:
+        page = db.execute(
+            f"SELECT k, id, kind FROM ({keys}){where} ORDER BY k DESC, id DESC LIMIT ?",
+            (*params, limit + 1),
+        ).fetchall()
+        last: tuple[str, str] | None = None
+        for key in page[:limit]:
+            if key["kind"] == "upload":
+                leaf = db.execute(
+                    "SELECT final_leaf FROM web_uploads WHERE id = ?", (key["id"],)
+                ).fetchone()
+                if leaf is not None:
+                    rows.append(WaitingUpload(id=key["id"], name=leaf["final_leaf"]))
+                    last = (key["k"], key["id"])
+                continue
+            cand = _load_candidate_with_files(db, key["id"])
+            if cand is None:
+                continue
+            detail = _load_candidate_detail_in_tx(db, cand)
+            item_id = None
+            if detail.import_record is not None:
+                link = db.execute(
+                    "SELECT item_id FROM media_links"
+                    " WHERE import_id = ? AND media_root = ?",
+                    (detail.import_record.id, link_root),
+                ).fetchone()
+                item_id = None if link is None else link["item_id"]
+            rows.append((detail, item_id))
+            last = (key["k"], key["id"])
+    next_after = last if len(page) > limit and last is not None else None
+    return rows, next_after

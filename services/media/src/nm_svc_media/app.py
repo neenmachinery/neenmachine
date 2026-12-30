@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from asyncio import to_thread
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -68,6 +69,8 @@ from .model import (
     validate_list_bounds,
 )
 from .mount import MountCheckResult, MountGuard
+from .upload_api import build_upload_router
+from .uploads import UPLOAD_BODY, UPLOAD_OWNER, UploadAuthority, UploadError
 
 logger = logging.getLogger("nm_core.media")
 manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
@@ -84,6 +87,7 @@ _HTTP_STATUS_RESPONSES: dict[int, tuple[str, str]] = {
 ConfigLoader = Callable[[], MediaConfig]
 MountChecker = Callable[[MediaConfig], MountCheckResult]
 JellyfinProber = Callable[[MediaConfig], JellyfinProbeResult]
+MountGuardFactory = Callable[[MediaConfig], MountGuard]
 
 
 @dataclass(frozen=True, slots=True)
@@ -448,6 +452,9 @@ def create_app(
     jellyfin_prober: JellyfinProber = probe_jellyfin,
     database: Path | None = None,
     enable_scheduler: bool = True,
+    mount_guard_factory: MountGuardFactory = MountGuard,
+    upload_owner: threading.Lock = UPLOAD_OWNER,
+    upload_body: threading.Lock = UPLOAD_BODY,
 ) -> FastAPI:
     """Create the guarded media FastAPI app with injectable runtime probes."""
 
@@ -473,6 +480,12 @@ def create_app(
             state.capacity.state,
             ",".join(state.reasons) if state.reasons else "none",
         )
+        try:
+            await to_thread(authority.sweep)
+        except Exception as exc:  # noqa: BLE001 - absent media never blocks startup
+            logger.warning(
+                "media: upload_sweep_failed error_type=%s", type(exc).__name__
+            )
         if enable_scheduler:
             async with scheduled(manifest):
                 yield
@@ -527,11 +540,39 @@ def create_app(
             reasons=state.reasons,
         )
 
+    @application.exception_handler(UploadError)
+    async def on_upload_error(_request: Request, exc: UploadError) -> JSONResponse:
+        logger.warning(
+            "media: request_rejected code=%s status=%d", exc.code, exc.status
+        )
+        body: dict[str, object] = {"code": exc.code, "detail": exc.detail}
+        if exc.offset is not None:
+            body["offset"] = exc.offset
+        headers = dict(_NO_STORE_HEADERS)
+        if exc.retry_after is not None:
+            headers["Retry-After"] = str(exc.retry_after)
+        return JSONResponse(body, status_code=exc.status, headers=headers)
+
+    authority = UploadAuthority(
+        config_loader=config_loader,
+        mount_guard_factory=mount_guard_factory,
+        database=database,
+        owner=upload_owner,
+        body=upload_body,
+    )
     application.include_router(
         _build_api_router(
             config_loader=config_loader,
             mount_checker=mount_checker,
             jellyfin_prober=jellyfin_prober,
+            database=database,
+        )
+    )
+    application.include_router(
+        build_upload_router(
+            prefix=f"{manifest.route}/api",
+            config_loader=config_loader,
+            uploads=authority,
             database=database,
         )
     )
