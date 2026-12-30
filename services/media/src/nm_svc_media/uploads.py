@@ -950,8 +950,10 @@ class UploadAuthority:
     def _cleanup(self, place: _Place, row: UploadRow) -> None:
         """Verify our own slot, journal the verified cleanup, unlink, sync, delete the row.
 
-        `aborting` is committed only after the slot was verified as ours, so an absent
-        slot on an `aborting` row is the replay of that cleanup. Any other absence or
+        `aborting` records the verified inode, not that the unlink happened. An absent
+        slot on an `aborting` row retires the hold only when intake is read now and the
+        inode is in none of it; found there keeps the row as integrity evidence, and an
+        intake that cannot be read keeps it for the next pass. Any other absence or
         mismatch keeps the row, the hold, and whatever bytes exist.
         """
         st = _lstat(place.private_fd, row.slot)
@@ -961,6 +963,13 @@ class UploadAuthority:
             if not (replay or never_recorded):
                 self._record_issue(row, "integrity")
                 raise _integrity()
+            if replay:
+                found = _inode_in_intake(place.mount, (row.volume_dev, row.stage_ino))
+                if found is None:
+                    raise _unavailable()
+                if found:
+                    self._record_issue(row, "integrity")
+                    raise _integrity()
         elif not _is_own_slot(st, row):
             self._record_issue(row, "integrity")
             raise _integrity()
@@ -1051,6 +1060,55 @@ class UploadAuthority:
                 self._cleanup(place, row)
                 return
             self._settle_handoff(row, place.mount)
+
+
+def _inode_in_intake(
+    mount: VerifiedMount, identity: tuple[int, int | None]
+) -> bool | None:
+    """Whether the inode is a direct entry of `incoming/`, of `review/`, or of a
+    directory directly under `review/` (every place a scan can admit it from).
+
+    None when any part cannot be listed or examined: no proof either way.
+    """
+
+    def entries(dir_fd: int) -> list[tuple[str, os.stat_result]] | None:
+        try:
+            names = os.listdir(dir_fd)
+        except OSError:
+            return None
+        out = []
+        for name in names:
+            try:
+                out.append((name, os.lstat(name, dir_fd=dir_fd)))
+            except OSError:
+                return None  # changed while read (even a move): not classified
+        return out
+
+    def holds(listing: list[tuple[str, os.stat_result]]) -> bool:
+        return any((st.st_dev, st.st_ino) == identity for _, st in listing)
+
+    incoming = entries(mount.child_fds["incoming"])
+    review = entries(mount.child_fds["review"])
+    if incoming is None or review is None:
+        return None
+    if holds(incoming) or holds(review):
+        return True
+    for name, st in review:
+        if not stat.S_ISDIR(st.st_mode) or st.st_dev != mount.root_dev:
+            continue
+        try:
+            fd = os.open(name, _O_DIR, dir_fd=mount.child_fds["review"])
+        except OSError:
+            return None
+        try:
+            inner = entries(fd)
+        finally:
+            os.close(fd)
+        if inner is None:
+            return None
+        if holds(inner):
+            return True
+    return False
 
 
 def _is_unrecorded_slot(st: os.stat_result, row: UploadRow) -> bool:
@@ -1145,9 +1203,9 @@ class ChunkWriter:
     def write(self, data: bytes | bytearray | memoryview) -> None:
         if self.written + len(data) > self.length:
             raise UploadError(400, "body_length_mismatch", "Chunk size did not match.")
-        self.require_room()
         view = memoryview(data)
         while view:
+            self.require_room()  # each actual write, short-write retries included
             try:
                 n = os.pwrite(self._fd, view, self.offset + self.written)
             except OSError as exc:
@@ -1159,8 +1217,9 @@ class ChunkWriter:
             self.written += n
             view = view[n:]
 
-    def commit(self) -> int:
-        """Exact EOF: fsync then CAS old offset → new; resolve an unknown outcome by re-read."""
+    def commit(self) -> UploadView:
+        """Exact EOF: fsync then CAS old offset → new. The receipt is the row read in the
+        same transaction (or, after an unknown outcome, re-read while still owned)."""
         if self.written != self.length:
             raise UploadError(400, "body_length_mismatch", "Chunk size did not match.")
         try:
@@ -1184,19 +1243,20 @@ class ChunkWriter:
                 )
                 if cur.rowcount != 1:
                     raise _integrity()
+                receipt = _load(db, self._row.id)
+                assert receipt is not None
+            return view_of(receipt)
         except sqlite3.Error:
             current = self._reread()
-            if current == new:
-                return new
+            if current is not None and current.committed == new:
+                return view_of(current)
             raise
-        return new
 
-    def _reread(self) -> int | None:
+    def _reread(self) -> UploadRow | None:
         try:
-            row = read_upload(self._row.id, database=self._a._db)
+            return read_upload(self._row.id, database=self._a._db)
         except sqlite3.Error:
             return None
-        return None if row is None else row.committed
 
     def close(self, *, committed: bool) -> None:
         """Settle, then end the lifetime: drop an uncommitted tail only when the old
@@ -1207,7 +1267,7 @@ class ChunkWriter:
         try:
             if not committed:
                 durable = self._reread()
-                if durable == self.offset:
+                if durable is not None and durable.committed == self.offset:
                     os.ftruncate(self._fd, self.offset)
                     _strict_sync(self._fd)
         finally:

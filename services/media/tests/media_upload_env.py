@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from nm_svc_media import storage
+from nm_svc_media import storage, upload_api
 from nm_svc_media.config import (
     ENV_JELLYFIN_API_KEY,
     ENV_JELLYFIN_API_ORIGIN,
@@ -106,3 +107,25 @@ def make_app(env: Env, reconcile_lock, owner):
         reconcile_lock=reconcile_lock,
         upload_owner=owner,
     )
+
+
+HANG_GUARD = 10.0
+
+
+async def join_or_fail(task: asyncio.Task, on_timeout, what: str) -> None:
+    """Wait for `task` at most HANG_GUARD; on timeout run `on_timeout` (release the
+    barrier the task may hold) and fail. Never an unbounded wait."""
+    done, _ = await asyncio.wait({task}, timeout=HANG_GUARD)
+    if task not in done:
+        on_timeout()
+        raise AssertionError(f"{what} did not end within {HANG_GUARD} s")
+
+
+async def drain(*tasks: asyncio.Task) -> None:
+    """Bounded teardown: cancel `tasks`, then join them and every chunk owner task."""
+    for t in tasks:
+        t.cancel()
+    pending = {*tasks, *upload_api._OWNERS}
+    if pending:
+        _, left = await asyncio.wait(pending, timeout=HANG_GUARD)
+        assert not left, f"{len(left)} task(s) did not drain within {HANG_GUARD} s"

@@ -26,7 +26,15 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from media_upload_env import RESERVE, Env, make_app, make_env
+from media_upload_env import (
+    HANG_GUARD,
+    RESERVE,
+    Env,
+    drain,
+    join_or_fail,
+    make_app,
+    make_env,
+)
 from nm_svc_media import storage, upload_api
 from nm_svc_media.fs import PosixMediaFilesystem
 from nm_svc_media.jellyfin import JellyfinClient, JellyfinSearchResult
@@ -34,7 +42,6 @@ from nm_svc_media.reconciler import reconcile_once
 
 API = "/media/api"
 TESTS = Path(__file__).resolve().parent
-HANG_GUARD = 10.0
 NAME = "Clip (2020).mkv"
 
 
@@ -278,14 +285,17 @@ def _scope(method: str, path: str, headers) -> dict:
     }
 
 
-async def _asgi(app, method, path, headers=(), body=b""):
+async def _asgi(app, method, path, headers=(), body=b"", *, closed=None):
+    """One ASGI request. After its body the receive waits on `closed`, then reports a
+    disconnect, so teardown can always end a route that returns to receive."""
     sent = [False]
+    closed = closed if closed is not None else asyncio.Event()
 
     async def receive():
         if not sent[0]:
             sent[0] = True
             return {"type": "http.request", "body": body, "more_body": False}
-        await asyncio.Event().wait()
+        await closed.wait()
         return {"type": "http.disconnect"}
 
     async def send(_m):
@@ -296,23 +306,23 @@ async def _asgi(app, method, path, headers=(), body=b""):
 
 def _cancel_route_during(rig: Rig, barrier: Barrier, method, path, headers, body):
     async def run():
-        route = asyncio.create_task(_asgi(rig.app, method, path, headers, body))
+        closed = asyncio.Event()
+        route = asyncio.create_task(
+            _asgi(rig.app, method, path, headers, body, closed=closed)
+        )
         try:
             assert await asyncio.wait_for(
                 asyncio.to_thread(barrier.entered.wait, HANG_GUARD), HANG_GUARD + 1
             )
             route.cancel()
-            await asyncio.gather(route, return_exceptions=True)
+            await join_or_fail(route, barrier.go.set, "canceled route")
             barrier.go.set()
-            owners = list(upload_api._OWNERS)
-            if owners:
-                await asyncio.wait_for(
-                    asyncio.gather(*owners, return_exceptions=True), HANG_GUARD
-                )
+            for owner in list(upload_api._OWNERS):
+                await join_or_fail(owner, barrier.go.set, "chunk owner")
         finally:
             barrier.go.set()
-            route.cancel()
-            await asyncio.gather(route, return_exceptions=True)
+            closed.set()
+            await drain(route)
 
     asyncio.run(run())
     rig.settle_locks()
@@ -616,6 +626,59 @@ def test_stage_moved_into_incoming_never_becomes_a_drop(rig: Rig, how: str):
     assert row is not None and row["phase"] != "complete"  # hold and evidence kept
     assert _cands(rig.env) == []
     assert (rig.env.incoming / "Moved (2020).mkv").read_bytes() == b"abcd"
+
+
+# --- rows: abort replay after a kill retires only on proof the inode is gone ---------
+
+
+def _fail_intake_listing(real):
+    def listdir(path=None):
+        if isinstance(path, int):
+            raise OSError(errno.EIO, "unreadable")
+        return real(path) if path is not None else real()
+
+    return listdir
+
+
+@pytest.mark.parametrize(
+    "case", ["moved_into_incoming", "intake_unreadable", "unlinked"]
+)
+def test_abort_replay_after_kill_retires_only_when_the_inode_is_gone(
+    tmp_path: Path, case: str
+):
+    env = make_env(tmp_path)
+    step = "unlinked" if case == "unlinked" else "abort_intent"
+    _run_killed(env, *_KILLS[step])
+    (row,) = _rows(env)
+    uid = row["id"]
+    assert row["phase"] == "aborting"
+    rig = Rig(env)
+    try:
+        if case == "unlinked":
+            rig.reconcile()
+            _aborted(rig, uid)
+            rig.reconcile()  # idempotent: nothing left to retire
+            _aborted(rig, uid)
+            return
+        if case == "moved_into_incoming":
+            target = env.incoming / "Moved (2020).mkv"
+            os.rename(_slot(env, uid), target)
+            rig.reconcile()
+            assert _row(env, uid) is not None, "hold dropped with the inode in intake"
+            assert _cands(env) == []
+            _past_stable_window(rig)
+            assert _row(env, uid) is not None and _cands(env) == []
+            assert target.read_bytes() == b"abc"
+            assert rig.delete(uid).status_code == 409
+            assert target.read_bytes() == b"abc" and _row(env, uid) is not None
+            return
+        # The slot is gone and intake cannot be listed: no proof, keep the hold.
+        os.unlink(_slot(env, uid))
+        with _patched(os, "listdir", _fail_intake_listing):
+            rig.reconcile()
+        assert _row(env, uid) is not None, "hold dropped on an unreadable intake"
+    finally:
+        rig.close()
 
 
 # --- rows: hold view at every mutation entry ------------------------------------------
@@ -1034,5 +1097,60 @@ def test_removal_kill_and_restart_at_each_durable_step(tmp_path: Path, step: str
         rig.reconcile(execute=True)
         assert _remove(rig, cid, version).status_code == 204
         _removed(rig, cid)
+    finally:
+        rig.close()
+
+
+# --- row: a PATCH reply is the receipt of its own commit ---------------------------------
+
+
+class _ReleaseHook:
+    """The owner lock, plus one armed step run in the releasing thread right after a
+    release: another request landing exactly at the PATCH response boundary."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.after: Callable[[], None] | None = None
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+        step, self.after = self.after, None
+        if step is not None:
+            step()
+
+
+@pytest.mark.parametrize("crossing", ["delete", "complete"])
+def test_patch_reply_is_the_receipt_of_its_own_commit(tmp_path: Path, crossing: str):
+    owner = _ReleaseHook()
+    rig = Rig(make_env(tmp_path), owner=owner)
+    try:
+        size = 6 if crossing == "delete" else 3
+        uid = rig.create(size=size).json()["id"]
+        seen: list[int] = []
+
+        def cross() -> None:
+            r = rig.delete(uid) if crossing == "delete" else rig.complete(uid)
+            seen.append(r.status_code)
+
+        owner.after = cross
+        reply = rig.patch(uid, 0, b"abc")
+        assert seen == [204 if crossing == "delete" else 200]
+        assert reply.status_code == 200, reply.text
+        body = reply.json()
+        assert (body["state"], body["offset"], body["size"], body["candidate_id"]) == (
+            "receiving",
+            3,
+            size,
+            None,
+        )
+        after = _row(rig.env, uid)
+        if crossing == "delete":
+            assert after is None
+        else:
+            assert after["phase"] == "complete"
+            assert body["expires_at"] != after["expires_at"]
     finally:
         rig.close()

@@ -167,7 +167,7 @@ def _due(database: Path | None, now_iso: str) -> list[_Due]:
 
 
 def _unique_exact(page: JellyfinMoviePage, path: str) -> tuple[bool, str | None]:
-    """(conclusive, item): exactly one returned item whose path equals `path`.
+    """(conclusive, item): exactly one returned entry whose path equals `path`.
 
     A reply that holds fewer entries than its total is not conclusive: a second exact
     match could be among the results it left out.
@@ -176,8 +176,11 @@ def _unique_exact(page: JellyfinMoviePage, path: str) -> tuple[bool, str | None]
         return False, None
     if page.total > page.raw_count:
         return True, None
-    hits = {item.item_id for item in page.items if item.path == path}
-    return True, (next(iter(hits)) if len(hits) == 1 else None)
+    ids = [item.item_id for item in page.items]
+    if len(set(ids)) != len(ids):
+        return True, None  # one id returned twice: a malformed reply, never a link
+    hits = [item.item_id for item in page.items if item.path == path]
+    return True, (hits[0] if len(hits) == 1 else None)
 
 
 def _commit(

@@ -26,6 +26,7 @@ from nm_core.webhooks import WEBHOOK_HTTPS
 
 from . import (
     accounts_cli,
+    activity_status,
     agent_status,
     documents_key,
     mcp_env,
@@ -278,6 +279,16 @@ def _check_service_diagnostics(
             repo / service_data_dir(environ=env)
         ):
             report(subject, good, success, failure)
+
+    if "activity" in manifests:
+        status = activity_status.read(manifests["activity"].port)
+        if status is None:
+            print(
+                "activity webhooks: could not read /activity/api/webhooks (informational)"
+            )
+        else:
+            for subject, good, text in activity_status.checks(status):
+                report(subject, good, text, text)
 
     if "media" in manifests:
         media_doctor.run_doctor_checks(env, report)

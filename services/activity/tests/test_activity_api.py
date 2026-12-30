@@ -125,11 +125,6 @@ def test_documents_ingest_kinds_dedupe_and_filter(
             "kind": "tax_packet_due",
             "extra": {"nested": {"a": 1}},
         },
-        {
-            "source": "documents",
-            "kind": "expiry_due",
-            "extra": {"secret_token": "ghp_" + "a" * 30},
-        },
     ],
 )
 def test_documents_ingest_rejects_invalid_kind_source_or_extra(
@@ -197,5 +192,8 @@ def test_mcp_ingest_keeps_its_scope_for_watcher_filters(tmp_path, monkeypatch):
         listed = client.get(route, params={"source": "mcp", "scope": "linear"})
         [event] = listed.json()["events"]
         assert (event["kind"], event["scope"]) == ("credential_failed", "linear")
+        # A secret-shaped scope is stored redacted, like every stored text.
         secret = {**payload, "external_id": "x", "scope": "ghp_" + "a" * 30}
-        assert client.post(route, json=secret).status_code == 422
+        assert client.post(route, json=secret).status_code == 200
+        [event] = client.get(route, params={"scope": "[redacted]"}).json()["events"]
+        assert event["title"] == "MCP upstream credential failed"
