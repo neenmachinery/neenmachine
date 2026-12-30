@@ -4,24 +4,71 @@ import re
 import shlex
 from pathlib import Path
 
-from . import agent_github
+from . import accounts
 
 ACCOUNT_PROVIDERS = {"claude": "anthropic", "codex": "codex"}
+_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 
 
 def socket_path(data):
     return data / "agent" / "s" / "z"
 
 
-# NM-300: the hosted git and gh files beside the token (`agent_github`),
-# written by provisioning (`nm_platform.hosted_github`).
+# NM-300: the hosted git and gh files, written by provisioning
+# (`nm_platform.hosted_github`) into the owner-only `github_directory`.
 GITHUB_BIN = "bin"
 GITHUB_GH_CONFIG = "gh"
 GITHUB_GITCONFIG = "gitconfig"
 # The agent API service's fixed PATH: Homebrew first for the real `gh` its
-# GET-only reads use with the `.env` GH_TOKEN. Never the hosted `gh` wrapper
+# GET-only reads use with a broker token. Never the hosted `gh` wrapper
 # directory, and never the operator's exported PATH.
 SERVICE_PATH = "/opt/homebrew/bin:/usr/bin:/bin"
+# This service's name in the accounts broker's policy and audit.
+GITHUB_CLIENT = "agent"
+
+
+def github_directory(data):
+    return data / "agent" / "github"
+
+
+def github_identity(data):
+    """(login, id) of the one connected GitHub account in accounts, or None
+    (none, or several); metadata only, never a token. Raises
+    `accounts.Unavailable` when the broker cannot answer."""
+    try:
+        listed = accounts.connections(
+            GITHUB_CLIENT, at=data / "accounts" / accounts.SOCKET_NAME
+        )["connections"]
+        found = [
+            item["identity"]
+            for item in listed
+            if item["provider"] == "github" and item["status"] == "connected"
+        ]
+    except accounts.Unavailable:
+        raise
+    except accounts.AccountsError, KeyError, TypeError:
+        raise accounts.Unavailable("unavailable") from None
+    if len(found) != 1:
+        return None
+    login, number = found[0].get("login"), found[0].get("id")
+    if (
+        not isinstance(login, str)
+        or not _LOGIN.fullmatch(login)
+        or type(number) is not int
+        or number <= 0
+    ):
+        return None
+    return login, number
+
+
+def github_state(data):
+    """`connected`, `missing`, or `unavailable` (the broker did not answer)."""
+    try:
+        return "connected" if github_identity(data) else "missing"
+    except accounts.Unavailable:
+        return "unavailable"
+
+
 # Inherited variables the engine launcher drops: launchd gives every job in
 # the GUI domain the operator's ssh-agent socket.
 ZETA_UNSET = ("SSH_AUTH_SOCK",)
@@ -31,16 +78,16 @@ def zeta_environment(data):
     """The private environment of the hosted zeta: its own home and account
     store, never the operator's ~/.zeta.
 
-    git and gh use only the hosted GitHub token: no system git config (the
+    git and gh use only the operator's GitHub token from accounts: no system git config (the
     macOS one names the keychain helper), every other credential helper reset
     in the command scope (it wins over repository config), the ssh transport
     refused (OpenSSH reads the operator's ~/.ssh from the passwd home, so an
     ssh remote or `insteadOf` rewrite would push with the operator's key), and
-    the token helper and the `gh` wrapper read the token file only when
-    called. The token itself is never in this environment; the launcher drops
-    `ZETA_UNSET` from what it inherits."""
+    the token helper and the `gh` wrapper ask the accounts broker for the
+    token only when called. The token itself is never in this environment; the
+    launcher drops `ZETA_UNSET` from what it inherits."""
     bun_bin = str(Path.home() / ".bun" / "bin")
-    github = agent_github.directory(data)
+    github = github_directory(data)
     helper = github / GITHUB_BIN / "git-credential-nm"
     git_config = (
         ("credential.helper", ""),

@@ -5,7 +5,6 @@ import time
 from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, datetime
-from pathlib import Path
 
 from nm_core.db import connect, transaction
 from nm_core.errors import SafeError
@@ -13,7 +12,6 @@ from nm_core.errors import SafeError
 from . import detail, github, linear, neenmachine, store
 from .model import Event, NotConfigured, utc_timestamp
 
-_REPO_ROOT = Path(__file__).resolve().parents[4]
 # Events per source whose detail panel is prefetched after each poll: this many of the
 # newest by time, plus up to this many the poll just stored (a push can arrive hours late).
 _WARM_EVENTS = 20
@@ -126,7 +124,7 @@ def _poll_and_warm(
         )["events"]
         settled = _settled_since_start(source)
         events = {event["id"]: event for event in added + newest + settled}
-        detail.warm(list(events.values()), _REPO_ROOT)
+        detail.warm(list(events.values()))
     except Exception:  # warming is best effort; the poll already succeeded
         logging.getLogger("nm_core.activity.runner").exception(
             "activity detail warm failed"

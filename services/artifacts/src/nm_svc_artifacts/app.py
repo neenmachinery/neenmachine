@@ -2,9 +2,16 @@ import json
 import logging
 import os
 import re
-from asyncio import CancelledError, create_task, get_running_loop
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, asynccontextmanager, closing, contextmanager, suppress
+from asyncio import CancelledError, create_task, get_running_loop, shield, to_thread
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import (
+    AsyncExitStack,
+    ExitStack,
+    asynccontextmanager,
+    closing,
+    contextmanager,
+    suppress,
+)
 from functools import partial
 from pathlib import Path
 from threading import Event
@@ -89,12 +96,30 @@ manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 def open_publisher(root: Path):
     with closing(connect("artifacts")) as db:
         storage = Storage(db, root)
-        storage.recover()
         publisher = PagePublisher(storage)
         publisher.backfill_artifact_previews()
         publisher.reconcile_versions()
         publisher.sync_page_text()
         yield publisher
+
+
+def _log_recovery_failure(job: Future):
+    if (error := job.exception()) is not None:
+        _LOG.error("Artifact blob recovery failed", exc_info=error)
+
+
+def _scan_and_queue_recovery(
+    storage: Storage, executor: ThreadPoolExecutor, stop: Event
+):
+    try:
+        scan = storage.scan_recovery(stop)
+    except Exception:  # noqa: BLE001 - maintenance failure must not stop serving
+        _LOG.exception("Artifact blob recovery scan failed")
+        scan = None
+    if not stop.is_set():
+        executor.submit(storage.recover, scan, stop).add_done_callback(
+            _log_recovery_failure
+        )
 
 
 @asynccontextmanager
@@ -106,23 +131,40 @@ async def lifespan(app: FastAPI):
     if max_bytes < 0:
         raise ValueError("NM_ARTIFACTS_MAX_BYTES must be nonnegative")
     origins = pages_origins(os.getenv("NM_PAGES_ORIGIN", ""))
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        app.state.storage_executor = executor
-        run = app.state.run_storage = partial(
-            get_running_loop().run_in_executor, executor
-        )
-        stack = ExitStack()
-        try:
-            publisher = await run(stack.enter_context, open_publisher(root))
-            app.state.publisher = publisher
-            app.state.storage = publisher.storage
-            app.state.pages_origin, app.state.app_origin = origins
-            app.state.max_bytes = max_bytes
-            # Jobs use the storage worker, so the scheduler stops before it closes.
-            async with scheduled(manifest):
-                yield
-        finally:
-            await run(stack.close)
+    executor = ThreadPoolExecutor(max_workers=1)
+    app.state.storage_executor = executor
+    run = app.state.run_storage = partial(get_running_loop().run_in_executor, executor)
+    stack = ExitStack()
+    cleanup = AsyncExitStack()
+    cleanup.push_async_callback(to_thread, executor.shutdown, wait=True)
+    cleanup.push_async_callback(run, stack.close)
+    stop = Event()
+    try:
+        publisher = await run(stack.enter_context, open_publisher(root))
+        app.state.publisher = publisher
+        app.state.storage = publisher.storage
+        app.state.pages_origin, app.state.app_origin = origins
+        app.state.max_bytes = max_bytes
+        await cleanup.enter_async_context(scheduled(manifest))
+        scanner = ThreadPoolExecutor(max_workers=1)
+        cleanup.push_async_callback(to_thread, scanner.shutdown, wait=True)
+        scanner.submit(_scan_and_queue_recovery, publisher.storage, executor, stop)
+        yield
+    finally:
+        # Join the scanner and scheduler before queuing close. The storage worker
+        # finishes any queued recovery job before closing its own connection.
+        stop.set()
+        teardown = create_task(cleanup.aclose())
+        cancelled = None
+        while not teardown.done():
+            try:
+                await shield(teardown)
+            except CancelledError as exc:
+                # Repeated cancellation must not abandon teardown, either.
+                cancelled = exc
+        teardown.result()
+        if cancelled is not None:
+            raise cancelled
 
 
 api = FastAPI(lifespan=lifespan, openapi_url=None)

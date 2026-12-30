@@ -27,13 +27,11 @@ import {
   type TaxTruncatedFlags,
   type TaxYearCounts,
   type TaxYearSummary,
-  type VaultHealth,
   errorMessageForCode,
   filtersToApiParams,
 } from './documentsTypes'
 
-const DOCUMENTS_BASE = '/documents'
-const DOCUMENTS_API = `${DOCUMENTS_BASE}/api`
+const DOCUMENTS_API = '/documents/api'
 
 export class DocumentsApiError extends Error {
   readonly status: number
@@ -161,14 +159,6 @@ function isDocumentMetadata(value: unknown): value is DocumentMetadata {
     value.candidates.every(isCategoryScore) &&
     isNullableString(value.rules_version) &&
     (value.ocr === null || isOCRSummary(value.ocr))
-  )
-}
-
-export function isVaultHealth(value: unknown): value is VaultHealth {
-  return (
-    isRecord(value) &&
-    value.status === 'ok' &&
-    (value.readiness === 'ready' || value.readiness === 'setup_required' || value.readiness === 'key_unavailable')
   )
 }
 
@@ -480,15 +470,6 @@ export function getTaxSummary(
     { method: 'GET', signal: options.signal },
     isTaxYearSummary,
     'Could not load annual tax summary.',
-  )
-}
-
-export function fetchVaultHealth(signal?: AbortSignal): Promise<VaultHealth> {
-  return requestJson(
-    `${DOCUMENTS_BASE}/healthz`,
-    { method: 'GET', signal },
-    isVaultHealth,
-    'Could not check vault readiness.',
   )
 }
 

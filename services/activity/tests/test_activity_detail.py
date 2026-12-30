@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from nm_core import detail_limits, github
+from nm_core import accounts, detail_limits, github
 from nm_core.config import log_dir
 from nm_core.db import connect
 from nm_svc_activity import detail, detail_http, linear, runner, store
@@ -35,7 +35,6 @@ def request_detail(tmp_path, monkeypatch, linear_broker):
         pytest.fail("unexpected upstream call")
 
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
     linear_keys = linear_broker({}).keys
     monkeypatch.setattr(github, "_get", no_network)
     _stub_http(monkeypatch, no_network)
@@ -98,7 +97,7 @@ def _json_reply(status, obj):
 
 
 def _github_responses(monkeypatch, responses):
-    def get(path, accept=None, environ=None, *, deadline=None):
+    def get(path, accept=None, *, client, deadline=None):
         return responses[path.removeprefix(f"repos/{_REPO}/")]
 
     monkeypatch.setattr(github, "_get", get)
@@ -106,7 +105,7 @@ def _github_responses(monkeypatch, responses):
 
 def test_pr_files_and_caps(request_detail, monkeypatch):
     fixture = _fixture("github")
-    monkeypatch.setenv("GH_TOKEN", "fake-credential")
+    monkeypatch.setattr(accounts, "cached_tokens", lambda: ("fake-credential",))
     pr = fixture["pull"]
     pr["body"] += "\nfake-credential\n" + "é" * 32768
     file, binary = fixture["files"]
@@ -285,7 +284,7 @@ def test_unknown_event(request_detail):
 
 
 def test_upstream_errors_keep_the_event(request_detail, monkeypatch):
-    def failed(path, accept=None, environ=None, *, deadline=None):
+    def failed(path, accept=None, *, client, deadline=None):
         raise github.GitHubError(
             "http", "upstream body with fake credential", status=404
         )
@@ -306,15 +305,19 @@ def test_upstream_errors_keep_the_event(request_detail, monkeypatch):
         response.json()["event"]["id"] == 2
         and response.json()["error"] == "Linear is not configured"
     )
-    monkeypatch.setenv("NM_GITHUB_REPOS", "different/project")
-    response = request_detail("github", "issue_opened", f"{_GH}/issues/7")
-    assert response.status_code == 403
-    assert response.json()["event"]["id"] == 3 and response.json()["detail"] is None
 
-    def rejected(path, accept=None, environ=None, *, deadline=None):
+    def not_connected(path, accept=None, *, client, deadline=None):
+        raise github.GitHubError("not_connected", "GitHub is not connected")
+
+    monkeypatch.setattr(github, "_get", not_connected)
+    response = request_detail("github", "issue_opened", f"{_GH}/issues/7")
+    assert response.status_code == 503
+    assert response.json()["event"]["id"] == 3 and response.json()["detail"] is None
+    assert response.json()["error"] == "GitHub is not configured"
+
+    def rejected(path, accept=None, *, client, deadline=None):
         raise github.GitHubError("http", "bad credentials", status=401)
 
-    monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
     monkeypatch.setattr(github, "_get", rejected)
     response = request_detail("github", "issue_opened", f"{_GH}/issues/7")
     assert response.status_code == 503  # a rejected token fails every request
@@ -330,9 +333,11 @@ def test_missing_lookup_data_is_not_an_upstream_error(request_detail):
 
 def test_detail_cache(request_detail, monkeypatch):
     fixture = _fixture("github")
-    calls, now, upstream_ok = [], [1000.0], [False]
+    calls, now, upstream_ok, broker_ok = [], [1000.0], [False], [True]
 
-    def get(path, accept=None, environ=None, *, deadline=None):
+    def get(path, accept=None, *, client, deadline=None):
+        if not broker_ok[0]:
+            raise github.GitHubError("credential", "no GitHub token")
         calls.append(path)
         if not upstream_ok[0]:
             raise github.GitHubError("http", "upstream failed", status=500)
@@ -363,12 +368,12 @@ def test_detail_cache(request_detail, monkeypatch):
                 assert response.json()["detail"]["type"] == "github_parent"
                 assert response.json()["event"]["id"] == 1
 
-        # 403 is not cached: once the repo is allowlisted, the next open fetches.
+        # 503 is not cached: once the broker answers, the next open fetches.
         sha = "b" * 40
-        monkeypatch.setenv("NM_GITHUB_REPOS", "different/project")
+        broker_ok[0] = False
         other = request_detail("github", "push", f"{_GH}/compare/{'c' * 40}...{sha}")
-        assert other.status_code == 403
-        monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
+        assert other.status_code == 503
+        broker_ok[0] = True
         assert client.get(other.url).status_code == 200 and len(calls) == 5
 
         # Concurrent misses for one id may fetch twice; every response is complete.
@@ -398,7 +403,7 @@ def test_detail_cache_lifetime(
     fixture = _fixture("github")
     calls, now = [], [1000.0]
 
-    def get(path, accept=None, environ=None, *, deadline=None):
+    def get(path, accept=None, *, client, deadline=None):
         calls.append(path)
         path = path.removeprefix(f"repos/{_REPO}/")
         if path.startswith("compare/"):
@@ -455,7 +460,7 @@ def test_poll_warms_newest_github_details(request_detail, monkeypatch):
 
     calls, upstream_ok, batch = [], [True], []
 
-    def get(path, accept=None, environ=None, *, deadline=None):
+    def get(path, accept=None, *, client, deadline=None):
         calls.append(path)
         if not upstream_ok[0]:
             raise github.GitHubError(
@@ -469,12 +474,12 @@ def test_poll_warms_newest_github_details(request_detail, monkeypatch):
 
     monkeypatch.setattr(github, "_get", get)
     monkeypatch.setattr(activity_github, "poll", lambda cursor: (batch, cursor))
-    # 21 pushes; the newest is in a repo outside the allowlist.
+    # 22 pushes; the newest is in another repo the account reaches.
     batch[:] = [push(n) for n in range(1, 22)] + [push(99, "other/project")]
     runner.poll_github()
-    # Bounded to the newest 20: 19 allowlisted fetches, none for the other repo.
-    assert len(calls) == 19
-    assert not any("other/project" in call for call in calls)
+    # Bounded to the newest 20.
+    assert len(calls) == 20
+    assert any("other/project" in call for call in calls)
     assert f"{2:040x}" not in "".join(calls) and f"{3:040x}" in "".join(calls)
 
     # Warm details are first-open cache hits; nothing is fetched again.
@@ -482,13 +487,13 @@ def test_poll_warms_newest_github_details(request_detail, monkeypatch):
         assert client.get(f"{_BASE}/21/detail").status_code == 200
     batch[:] = []
     runner.poll_github()
-    assert len(calls) == 19
+    assert len(calls) == 20
 
     # An upstream failure stops warming at once and never fails the poll.
     upstream_ok[0] = False
     batch[:] = [push(n) for n in (100, 101, 102)]
     runner.poll_github()
-    assert len(calls) == 20
+    assert len(calls) == 21
     assert store.list_sources()["sources"][0]["status"] == "ok"
 
 
@@ -503,7 +508,7 @@ def _poll_github_with(monkeypatch, batch):
 def test_poll_warms_a_late_push(request_detail, monkeypatch):
     calls, batch = [], []
 
-    def get(path, accept=None, environ=None, *, deadline=None):
+    def get(path, accept=None, *, client, deadline=None):
         calls.append(path)
         return _fixture("github")["compare"], {}
 
@@ -527,7 +532,7 @@ def test_first_poll_after_start_warms_stored_settled_events(
 ):
     calls, batch = [], []
 
-    def get(path, accept=None, environ=None, *, deadline=None):
+    def get(path, accept=None, *, client, deadline=None):
         calls.append(path)
         return _fixture("github")["compare"], {}
 
@@ -567,7 +572,7 @@ def test_activity_logs_reach_the_service_log(request_detail, monkeypatch):
 def test_consecutive_polls_reuse_warm_details(request_detail, monkeypatch):
     calls, now = [], [1000.0]
 
-    def get(path, accept=None, environ=None, *, deadline=None):
+    def get(path, accept=None, *, client, deadline=None):
         calls.append(path)
         return {
             **_fixture("github")["issue"],
@@ -618,7 +623,7 @@ def test_warm_stops_at_its_deadline_when_the_upstream_hangs(
     calls, now = [], [1000.0]
 
     # every request runs into its 10 s timeout
-    def hang(path, accept=None, environ=None, *, deadline=None):
+    def hang(path, accept=None, *, client, deadline=None):
         calls.append(path)
         now[0] += 10
         raise github.GitHubError("timeout", "GitHub query timed out")
@@ -876,7 +881,7 @@ def test_github_comment_window(request_detail, monkeypatch, inline, drift):
     parent_row["review_comments" if inline else "comments"] = 14
     rows = [{"id": n, "body": str(n), "created_at": _AT} for n in range(101, 115)]
     long_body = "credential\n" + "€" * 8192
-    monkeypatch.setenv("GH_TOKEN", "credential")
+    monkeypatch.setattr(accounts, "cached_tokens", lambda: ("credential",))
     event = dict(rows[5], body=long_body, html_url=f"{_GH}/{event_path}")
     responses = {
         parent: (parent_row, {}),
@@ -912,7 +917,7 @@ def test_github_comment_window(request_detail, monkeypatch, inline, drift):
         )
     calls = []
 
-    def get(path, accept=None, environ=None, *, deadline=None):
+    def get(path, accept=None, *, client, deadline=None):
         calls.append(path)
         assert path.startswith(f"repos/{_REPO}/")
         return responses[path.removeprefix(f"repos/{_REPO}/")]
@@ -968,7 +973,7 @@ def test_github_review_and_check_summary(request_detail, monkeypatch, event_id):
     }
     calls = []
 
-    def get(path, accept=None, environ=None, *, deadline=None):
+    def get(path, accept=None, *, client, deadline=None):
         calls.append(path)
         if "check-runs" in path:
             assert accept == "application/vnd.github+json"
@@ -1011,7 +1016,7 @@ def test_github_review_and_check_summary(request_detail, monkeypatch, event_id):
     ],
 )
 def test_github_parent_errors(request_detail, monkeypatch, kind, status, expected):
-    def get(path, accept=None, environ=None, *, deadline=None):
+    def get(path, accept=None, *, client, deadline=None):
         raise github.GitHubError(kind, "private error", status=status)
 
     monkeypatch.setattr(github, "_get", get)
@@ -1042,7 +1047,7 @@ def test_github_partial_detail_preserves_parent(request_detail, monkeypatch):
         "issues/9/comments?per_page=100&page=1": ([{"id": True}, {}], {}),
     }
 
-    def get(path, accept=None, environ=None, *, deadline=None):
+    def get(path, accept=None, *, client, deadline=None):
         if "check-runs" in path:
             raise github.GitHubError("rate_limit", "private", status=429)
         if "issues/comments/123" in path:
@@ -1135,6 +1140,11 @@ def paged_detail(request_detail, monkeypatch):
         if source == "github":
             # Keep the actual gh response decoder and page-link parser in the path.
             monkeypatch.setattr(github, "_get", _REAL_GITHUB_GET)
+            monkeypatch.setattr(
+                accounts,
+                "token",
+                lambda *_a, **_k: accounts.Token("fixture-only-token", None, (), "x"),
+            )
 
             def cli(command, env, *, timeout=10):
                 path = command[-1]
@@ -1279,8 +1289,7 @@ def test_warm_inherits_deadline_during_continuation(
             {**event, "id": 2, "url": short_url},
             {**event, "id": 3},
             {**event, "id": 4},
-        ],
-        tmp_path,
+        ]
     )
     assert now[0] == 1060.0
     assert starts == [1000, 1008, 1016, 1024, 1030, 1038, 1046, 1054]

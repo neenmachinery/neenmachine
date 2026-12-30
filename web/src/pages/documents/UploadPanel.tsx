@@ -1,110 +1,66 @@
-import { size } from '../../size'
-import { Button, Note, StatusBadge } from '../../ui'
+import { Button } from '../../ui'
 import { MAX_UPLOAD_SELECTION, type UploadBatchItem } from '../documentsTypes'
 
-function uploadTone(status: UploadBatchItem['status']): 'neutral' | 'good' | 'warn' | 'bad' {
-  switch (status) {
-    case 'processing': return 'good'
-    case 'failed':
-    case 'rejected': return 'bad'
-    case 'queued':
-    case 'uploading': return 'neutral'
-  }
-}
+const settled = (item: UploadBatchItem) => item.status !== 'queued' && item.status !== 'uploading'
+const problem = (item: UploadBatchItem) => item.status === 'failed' || item.status === 'rejected'
 
-function uploadStatusLabel(status: UploadBatchItem['status']): string {
-  switch (status) {
-    case 'queued': return 'queued'
-    case 'uploading': return 'uploading…'
-    case 'processing': return 'processing locally'
-    case 'failed': return 'failed'
-    case 'rejected': return 'not accepted'
-  }
-}
-
+// The current upload's progress and anything that needs the operator. An accepted file resolves into the
+// list; its row stays (with Open) only while the list does not show it.
 export function UploadPanel({
   items,
   droppedCount,
+  listedIds,
   onRetry,
   onOpenDocument,
   onDismiss,
 }: {
   items: UploadBatchItem[]
   droppedCount: number
+  listedIds: ReadonlySet<string>
   onRetry: (clientId: string) => void
   onOpenDocument: (documentId: string) => void
   onDismiss: () => void
 }) {
-  if (items.length === 0 && droppedCount === 0) return null
-  const activeCount = items.filter((item) => item.status === 'queued' || item.status === 'uploading').length
-  const failedCount = items.filter((item) => item.status === 'failed' || item.status === 'rejected').length
-  const acceptedCount = items.filter((item) => item.status === 'processing').length
+  const rows = items.filter((item) => item.status !== 'processing' || !item.documentId || !listedIds.has(item.documentId))
+  if (rows.length === 0 && droppedCount === 0) return null
+  const idle = items.every(settled)
 
   return (
-    <section
-      className="documents-uploads border-b border-line-soft bg-stripe px-gutter py-3"
-      aria-label="Upload status"
-      aria-live="polite"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="m-0 font-mono text-xs text-fg">
-          <strong>Uploads</strong>
-          {' · '}
-          <span className="text-muted tabular-nums">
-            {items.length} {items.length === 1 ? 'file' : 'files'}
-            {acceptedCount > 0 ? ` · ${acceptedCount} processing` : ''}
-            {failedCount > 0 ? ` · ${failedCount} failed` : ''}
-            {activeCount > 0 ? ` · ${activeCount} in flight` : ''}
-          </span>
-        </p>
-        {activeCount === 0 && (
-          <Button className="ghost" onClick={onDismiss}>
-            Clear upload list
-          </Button>
-        )}
-      </div>
-
+    <section className="documents-uploads border-b border-line-soft px-gutter py-2" aria-label="Uploads" aria-live="polite">
       {droppedCount > 0 && (
-        <Note tone="warn" role="alert" className="my-2!">
-          <p className="m-0 text-xs">
-            At most {MAX_UPLOAD_SELECTION} files can be uploaded per selection. {droppedCount}{' '}
-            {droppedCount === 1 ? 'extra file was' : 'extra files were'} not queued.
-          </p>
-        </Note>
+        <p className="m-0 mb-1.5 font-mono text-xs text-danger" role="alert">
+          {droppedCount} {droppedCount === 1 ? 'file was' : 'files were'} not added: at most {MAX_UPLOAD_SELECTION} per
+          upload.
+        </p>
       )}
-
-      {items.length > 0 && (
-        <ul className="m-0 mt-2 flex list-none flex-col gap-1.5 p-0">
-          {items.map((item) => (
+      {rows.length > 0 && (
+        // Bounded, with its own scroll, so a full batch leaves search and the list in view.
+        <ul className="m-0 flex max-h-[min(25dvh,10rem)] list-none flex-col overflow-y-auto overscroll-contain p-0">
+          {rows.map((item) => (
             <li
               key={item.clientId}
-              className="flex flex-wrap items-center justify-between gap-2 border border-line-strong bg-canvas px-2.5 py-2 font-mono text-xs"
+              className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1 font-mono text-xs"
             >
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <span className="min-w-0 wrap-anywhere text-fg">{item.label}</span>
-                  <span className="shrink-0 text-2xs text-muted tabular-nums">{size(item.sizeBytes)}</span>
-                  <StatusBadge tone={uploadTone(item.status)}>{uploadStatusLabel(item.status)}</StatusBadge>
-                </div>
-                {item.message && (
-                  <p
-                    className={`m-0 text-2xs wrap-anywhere ${
-                      item.status === 'failed' || item.status === 'rejected' ? 'text-danger' : 'text-muted'
-                    }`}
-                    role={item.status === 'failed' || item.status === 'rejected' ? 'alert' : undefined}
-                  >
-                    {item.message}
-                  </p>
+              <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <span className="min-w-0 wrap-anywhere text-fg">{item.label}</span>
+                {problem(item) ? (
+                  <span className="min-w-0 wrap-anywhere text-2xs text-danger" role="alert">
+                    {item.message ?? 'Upload failed.'}
+                  </span>
+                ) : (
+                  <span className="text-2xs text-muted">
+                    {item.status === 'processing' ? 'added' : item.status === 'uploading' ? 'uploading…' : 'waiting'}
+                  </span>
                 )}
               </div>
-              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                {item.documentId && (
-                  <Button onClick={() => onOpenDocument(item.documentId!)}>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {item.status === 'processing' && item.documentId && (
+                  <Button aria-label={`Open ${item.label}`} onClick={() => onOpenDocument(item.documentId!)}>
                     Open
                   </Button>
                 )}
                 {item.status === 'failed' && item.mime !== null && (
-                  <Button onClick={() => onRetry(item.clientId)}>
+                  <Button aria-label={`Retry ${item.label}`} onClick={() => onRetry(item.clientId)}>
                     Retry
                   </Button>
                 )}
@@ -112,6 +68,11 @@ export function UploadPanel({
             </li>
           ))}
         </ul>
+      )}
+      {idle && (
+        <Button className="ghost" aria-label="Clear uploads" onClick={onDismiss}>
+          Clear
+        </Button>
       )}
     </section>
   )

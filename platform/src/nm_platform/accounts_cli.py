@@ -17,19 +17,30 @@ from typing import TextIO
 from nm_core import accounts
 
 # `bin/nm accounts-import <kind>` -> the broker's (provider, credential kind).
-KINDS = {"linear": ("linear", "api_key")}
+KINDS = {"github": ("github", "classic"), "linear": ("linear", "api_key")}
 
-_PROMPTS = {"linear": "Linear API key (hidden): "}
+_PROMPTS = {
+    "github": "GitHub personal access token (hidden): ",
+    "linear": "Linear API key (hidden): ",
+}
 _REFUSALS = {
     "invalid_shape": "the value is not a {label} (wrong shape); nothing was stored",
     "rejected": "{provider} rejected the value; nothing was stored",
     "verify_failed": "could not verify the value with {provider}; nothing was stored, try again",
+    "missing_scopes": (
+        "the token lacks a needed scope (it needs repo, workflow, admin:org_hook, "
+        "and admin:repo_hook); nothing was stored"
+    ),
     "unavailable": (
         "the accounts broker is not running or its key is unavailable "
         "(Keychain locked); run bin/nm up accounts and try again"
     ),
 }
-_LABELS = {"linear": "Linear API key (lin_api_...)"}
+_NAMES = {"github": "GitHub", "linear": "Linear"}
+_LABELS = {
+    "github": "GitHub personal access token (ghp_..., gho_..., or github_pat_...)",
+    "linear": "Linear API key (lin_api_...)",
+}
 
 
 def read_value(kind: str, stdin: TextIO | None = None) -> str:
@@ -60,7 +71,7 @@ def run_import(
         print(
             "nm: accounts-import: "
             + text.format(
-                label=_LABELS[kind], provider=provider.capitalize(), code=exc.code
+                label=_LABELS[kind], provider=_NAMES[provider], code=exc.code
             ),
             file=err,
         )
@@ -81,6 +92,11 @@ def doctor_checks(data: Path) -> list[tuple[str, bool, str, str]]:
         )
         key = payload["key"]
         statuses = Counter(item["status"] for item in payload["connections"])
+        github = Counter(
+            item["status"]
+            for item in payload["connections"]
+            if item["provider"] == "github"
+        )
     except accounts.AccountsError, KeyError, TypeError:
         return [("accounts broker", False, "", "unreachable; run bin/nm up accounts")]
     counts = ", ".join(f"{n} {status}" for status, n in sorted(statuses.items()))
@@ -93,4 +109,13 @@ def doctor_checks(data: Path) -> list[tuple[str, bool, str, str]]:
             "unavailable (Keychain locked?); unlock it and run bin/nm up accounts",
         ),
         ("accounts connections", True, counts or "none", ""),
+        # Informational when missing: GitHub activity and code proposals stay off.
+        (
+            "accounts github",
+            github["connected"] <= 1,
+            "connected"
+            if github["connected"]
+            else "not connected (informational; run bin/nm accounts-import github)",
+            "several connected; disconnect all but one in /accounts",
+        ),
     ]
