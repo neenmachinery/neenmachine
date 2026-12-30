@@ -217,10 +217,12 @@ def test_delete_refusals_change_nothing(client, env, lock):
     assert (env.root / MOVIE).is_dir() and _rows(env, "media_removals") == []
 
 
-def _swap_same_bytes(path: Path) -> None:
+def _swap_same_bytes(path: Path, aside: Path) -> None:
     data = path.read_bytes()
     st = path.stat()
-    path.unlink()
+    # Keep the old inode alive (moved aside on the same volume): ext4 reuses a freed
+    # inode number at once, which would make the copy look like the original.
+    os.rename(path, aside)
     path.write_bytes(data)
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
 
@@ -257,7 +259,7 @@ def test_foreign_or_substituted_bytes_are_kept(client, env, lock, tmp_path, muta
             f.write(b"X")
         os.utime(video, ns=(st.st_atime_ns, st.st_mtime_ns))
     elif mutate == "substituted_inode":
-        _swap_same_bytes(video)
+        _swap_same_bytes(video, env.root.parent / "aside")
     elif mutate == "leaf_symlink":
         elsewhere = tmp_path / "elsewhere"
         shutil.move(str(folder), elsewhere)
