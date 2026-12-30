@@ -39,7 +39,7 @@ export function ArtifactBody({ artifact, alone, actions, more }: { artifact: Art
   const [encoding, setEncoding] = useState<{ id: string; name: string }>()
   return <>
     {actions}
-    <details className="artifact-details mt-3 text-(length:--text-2xs) text-muted [&>summary]:w-fit [&>summary]:cursor-pointer pointer-coarse:[&>summary]:py-[calc((var(--spacing-target-coarse)-1lh)/2)]">
+    <details className="artifact-details mt-3 text-(length:--text-2xs) text-muted [&:not([open])>:not(summary)]:hidden [&>summary]:w-fit [&>summary]:cursor-pointer pointer-coarse:[&>summary]:py-[calc((var(--spacing-target-coarse)-1lh)/2)]">
       <summary>details</summary>
       <Facts className="my-2 grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] [&_dd]:text-xs" rows={[
         ['kind', kindLabel(artifact)], ['type', artifact.mime], ['size', size(artifact.size)], ['added', <Time iso={artifact.created_at} />],
