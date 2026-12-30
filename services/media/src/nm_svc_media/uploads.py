@@ -439,6 +439,25 @@ def _recorded(row: UploadRow) -> tuple[int, int, int, int]:
     return (row.volume_dev, row.file_ino, row.size, row.mtime_ns)
 
 
+COLLISION_NAMES = 99
+
+
+def _collision_name(name: str, n: int) -> str:
+    """`<stem> (n).<ext>` for a target already taken, the stem cut to fit the leaf limit."""
+    stem, _, ext = name.rpartition(".")
+    tag = f" ({n}).{ext}"
+    while len((stem + tag).encode("utf-8")) > MAX_NAME_BYTES:
+        stem = stem[:-1]
+    return stem.rstrip() + tag
+
+
+def _targets(name: str) -> Iterator[str]:
+    """The names a publish may use, in order: the sent name, then its collision names."""
+    yield name
+    for n in range(2, COLLISION_NAMES + 2):
+        yield _collision_name(name, n)
+
+
 def _name_taken(incoming_fd: int, name: str) -> bool:
     return any(_leaf_key(n) == _leaf_key(name) for n in os.listdir(incoming_fd))
 
@@ -667,7 +686,8 @@ class UploadAuthority:
                 with storage._tx(self._db, write=True) as db:
                     db.execute(
                         "UPDATE web_uploads SET phase = 'publishing', mtime_ns = ?,"
-                        " updated_at = ? WHERE id = ? AND phase = 'receiving'",
+                        " final_leaf = name, updated_at = ?"
+                        " WHERE id = ? AND phase = 'receiving'",
                         (st.st_mtime_ns, _iso(self._now()), row.id),
                     )
                     publishing = _load(db, row.id)
@@ -675,8 +695,6 @@ class UploadAuthority:
                 row = self._settle(place, publishing)
             finally:
                 place.close()
-            if row.phase == "receiving":
-                raise _name_conflict()
             view = read_view(row.id, database=self._db)
         logger.info("media: upload_%s", row.phase)
         return view
@@ -690,28 +708,27 @@ class UploadAuthority:
             place.close()
 
     def _settle(self, place: _Place, row: UploadRow) -> UploadRow:
-        """Resolve one `publishing` row by the identity it recorded before the rename.
+        """Resolve one `publishing` row by the identity and target it recorded.
 
-        The leaf still private with that identity: (re)do the rename (a name now taken
-        returns the row to `receiving`). The target in `incoming/`, or a C1 candidate,
-        with that identity: `complete`. Neither: terminal `outcome_unknown`.
+        The leaf still private with that identity: (re)do the rename; a target taken by
+        another file moves the recorded target to the next collision name (committed
+        before that rename) and tries again. Every name taken: terminal
+        `outcome_unknown`, the leaf kept. The target in `incoming/`, or a C1 candidate,
+        with that identity: `complete`. Neither: terminal `outcome_unknown`. The row
+        never returns to `receiving`, so its UUID is never admitted again.
         """
         assert row.phase == "publishing" and row.name is not None
+        assert row.final_leaf is not None
         incoming_fd = place.mount.child_fds["incoming"]
         ident = _recorded(row)
         slot = partial_name(row.id)
         try:
             if _identity(place.private_fd, slot) == ident:
-                if _name_taken(incoming_fd, row.name):
-                    return self._resolve(row, "receiving")
-                try:
-                    PosixMediaFilesystem().rename_exclusive(
-                        place.private_fd, slot, incoming_fd, row.name
-                    )
-                except FileExistsError:
-                    return self._resolve(row, "receiving")
-            elif _identity(incoming_fd, row.name) != ident and not self._has_candidate(
-                row
+                if not self._publish(place, row, slot):
+                    logger.warning("media: upload_names_exhausted")
+                    return self._resolve(row, "outcome_unknown")
+            elif _identity(incoming_fd, row.final_leaf) != ident and not (
+                self._has_candidate(row)
             ):
                 return self._resolve(row, "outcome_unknown")
             os.fsync(incoming_fd)
@@ -719,6 +736,30 @@ class UploadAuthority:
         except OSError:
             raise _unavailable() from None
         return self._resolve(row, "complete")
+
+    def _publish(self, place: _Place, row: UploadRow, slot: str) -> bool:
+        """Rename the private leaf to the first free target; False if none is free."""
+        incoming_fd = place.mount.child_fds["incoming"]
+        recorded = row.final_leaf
+        for target in _targets(row.name):
+            if _name_taken(incoming_fd, target):
+                continue
+            if target != recorded:
+                with storage._tx(self._db, write=True) as db:
+                    db.execute(
+                        "UPDATE web_uploads SET final_leaf = ?, updated_at = ?"
+                        " WHERE id = ? AND phase = 'publishing'",
+                        (target, _iso(self._now()), row.id),
+                    )
+                recorded = target
+            try:
+                PosixMediaFilesystem().rename_exclusive(
+                    place.private_fd, slot, incoming_fd, target
+                )
+            except FileExistsError:
+                continue
+            return True
+        return False
 
     def _has_candidate(self, row: UploadRow) -> bool:
         with storage._tx(self._db) as db:
@@ -728,16 +769,10 @@ class UploadAuthority:
         """Commit a `publishing` row's outcome; `complete` records C1's candidate if any."""
         now = self._now()
         with storage._tx(self._db, write=True) as db:
-            if phase == "receiving":
+            if phase == "complete":
                 db.execute(
-                    "UPDATE web_uploads SET phase = 'receiving', mtime_ns = NULL,"
-                    " updated_at = ? WHERE id = ? AND phase = 'publishing'",
-                    (_iso(now), row.id),
-                )
-            elif phase == "complete":
-                db.execute(
-                    "UPDATE web_uploads SET phase = 'complete', final_leaf = name,"
-                    " name = NULL, committed = NULL, updated_at = ?, expires_at = ?,"
+                    "UPDATE web_uploads SET phase = 'complete', name = NULL,"
+                    " committed = NULL, updated_at = ?, expires_at = ?,"
                     f" candidate_id = ({_CANDIDATE_OF})"
                     " WHERE id = ? AND phase = 'publishing'",
                     (_iso(now), _iso(now + COMPLETE_KEEP), row.id, row.id),
@@ -821,8 +856,9 @@ class UploadAuthority:
 
     def sweep(self) -> int:
         """Settle `publishing` rows, drop idle `receiving` rows and receiving rows whose
-        partial is gone, then unlink every `.nmpart` name in the private dir that no
-        receiving or publishing row owns. Returns names removed.
+        partial is gone, then unlink every regular `.<id>.nmpart` file in the private
+        dir that no receiving, publishing, or outcome_unknown row owns. Returns names
+        removed.
 
         Runs at startup and on the scheduler tick. Only `receiving` rows expire; every
         other row stays as its UUID's fence. Touches only `.nmpart` names in the
@@ -881,13 +917,14 @@ class UploadAuthority:
         return removed
 
     def _open_rows(self) -> list[UploadRow]:
-        """Rows that own a private partial: `receiving` and `publishing`."""
+        """Rows that own a private partial: `receiving`, `publishing`, and the
+        `outcome_unknown` that kept its leaf (every target name was taken)."""
         with storage._tx(self._db) as db:
             return [
                 _row(r)
                 for r in db.execute(
                     "SELECT * FROM web_uploads"
-                    " WHERE phase IN ('receiving', 'publishing')"
+                    " WHERE phase IN ('receiving', 'publishing', 'outcome_unknown')"
                 ).fetchall()
             ]
 

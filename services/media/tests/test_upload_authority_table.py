@@ -420,6 +420,21 @@ def test_name_taken_after_the_intent_publishes_under_the_next_name_once(rig: Rig
     assert [r["phase"] for r in _rows(rig.env)] == ["complete"]
 
 
+def test_kill_after_the_collision_rename_recovers_under_the_recorded_name(rig: Rig):
+    cid, uid = _full_upload(rig)
+    _kill_at_rename(rig, uid, after=False)
+    (rig.env.incoming / NAME).write_bytes(b"unrelated")
+    _kill_at_rename(
+        rig, uid, after=True
+    )  # the retry renamed to the next name, then died
+    rig.restart()
+    assert rig.create(6, cid=cid).json()["state"] == "complete"
+    assert _incoming(rig.env) == {
+        NAME: b"unrelated",
+        "Clip (2020) (2).mkv": b"abcdef",
+    }
+
+
 def test_every_name_taken_after_the_intent_keeps_the_partial_and_the_fence(rig: Rig):
     cid, uid = _full_upload(rig)
     _kill_at_rename(rig, uid, after=False)

@@ -245,6 +245,8 @@ CREATE INDEX IF NOT EXISTS delivery_outbox_pending_idx
     # NM-309: browser upload journal, one row per tab upload (client UUID). A
     # `canceled` row only fences its UUID. `volume_dev`/`file_ino` are the partial's
     # identity, which the rename at completion keeps: the final file's identity.
+    # `final_leaf` is the recorded rename target from `publishing` on (the sent
+    # `name`, or its next collision name when that is taken).
     """
 CREATE TABLE IF NOT EXISTS web_uploads (
   id TEXT PRIMARY KEY
@@ -265,7 +267,7 @@ CREATE TABLE IF NOT EXISTS web_uploads (
   CHECK (phase != 'receiving' OR (name IS NOT NULL AND size IS NOT NULL
     AND committed IS NOT NULL AND committed <= size AND file_ino IS NOT NULL)),
   CHECK (phase != 'publishing' OR (name IS NOT NULL AND size IS NOT NULL
-    AND file_ino IS NOT NULL AND mtime_ns IS NOT NULL)),
+    AND file_ino IS NOT NULL AND mtime_ns IS NOT NULL AND final_leaf IS NOT NULL)),
   CHECK (phase != 'complete' OR (final_leaf IS NOT NULL AND file_ino IS NOT NULL
     AND size IS NOT NULL AND mtime_ns IS NOT NULL))
 )

@@ -242,7 +242,9 @@ export function createUploadQueue(
         try {
           const session = await transfer(next)
           if (session.state === 'complete') {
-            drop(next)
+            // A cancel the finish beat is not confirmed: the file was added, and the row says so.
+            if (next.canceled) update(next, { phase: 'added', error: null })
+            else drop(next)
             onComplete(session.candidate_id)
           } else {
             update(next, { phase: 'unknown', error: OUTCOME_UNKNOWN })
