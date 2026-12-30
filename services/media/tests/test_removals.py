@@ -765,7 +765,10 @@ def test_restore_keeps_a_partly_captured_group_out_of_intake(env, lock, tmp_path
 
     with pytest.raises(_Interrupt):
         _reconcile(
-            env, lock, T0 + timedelta(seconds=61), on_transition=stop_after_first_capture
+            env,
+            lock,
+            T0 + timedelta(seconds=61),
+            on_transition=stop_after_first_capture,
         )
     assert captured == [f"incoming/{stem}.en.srt"]
     assert sorted(p.name for p in env.incoming.iterdir()) == [video.name]
@@ -803,3 +806,52 @@ def test_restore_keeps_a_partly_captured_group_out_of_intake(env, lock, tmp_path
     assert [p.read_bytes() for p in (env.root / ".staging").rglob("*.srt")] == [
         b"subtitle"
     ]
+
+
+@pytest.mark.parametrize("case", ["current_unreadable", "video_touched"])
+def test_restore_refuses_a_partly_captured_group_it_cannot_resolve(
+    env, lock, tmp_path, case
+):
+    stem = "Amber.Horizon.2001"
+    video = env.incoming / f"{stem}.mkv"
+    video.write_bytes(b"v" * 4096)
+    (env.incoming / f"{stem}.en.srt").write_bytes(b"subtitle")
+    _reconcile(env, lock, T0)  # the backup knows the whole group, still in intake
+    working = tmp_path / "working.db"
+    with (
+        closing(sqlite3.connect(env.db)) as src,
+        closing(sqlite3.connect(working)) as dst,
+    ):
+        src.backup(dst)
+
+    def stop(step, _cid, _detail):
+        if step == "after_capture_member_commit":
+            raise _Interrupt
+
+    with pytest.raises(_Interrupt):
+        _reconcile(env, lock, T0 + timedelta(seconds=61), on_transition=stop)
+    assert sorted(p.name for p in env.incoming.iterdir()) == [video.name]
+    current = env.db
+    if case == "current_unreadable":
+        current = tmp_path / "garbage.db"
+        current.write_bytes(b"not a database")
+    else:
+        os.utime(video, ns=(1, 1))  # the owned inode changed since C2 recorded it
+
+    out = io.StringIO()
+    code = restore_cli.run_cli(
+        [
+            "--working",
+            str(working),
+            "--current",
+            str(current),
+            "--apply",
+            "--retire-unsettled-imports",
+        ],
+        config_loader=lambda: env.cfg,
+        guard_factory=env.guard,
+        stdout=out,
+    )
+    assert code == 2, out.getvalue()
+    assert "unresolved intake entries: 1" in out.getvalue()
+    assert video.read_bytes() == b"v" * 4096  # nothing moved

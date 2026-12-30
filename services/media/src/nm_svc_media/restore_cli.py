@@ -28,11 +28,19 @@ would take it as a fresh drop. This step compares both journals with the actual 
   every scan, nothing replays against them, and their bytes are never deleted here;
   the count is printed for the operator.
 - C2 runs before C1 at startup and would replay a backup's unfinished import plan
-  against today's tree. a working copy with unfinished imports (queued, staging,
-  publishing, blocked on space) is refused (exit 2) unless
-  `--retire-unsettled-imports`, which moves those candidates to terminal `conflict`
-  (plan rows kept as evidence; no byte moved or deleted). settled imports and review
-  groups are checked against the tree and the mismatches are counted.
+  against today's tree, and a C2 group newer than the backup may be partly captured:
+  its captured members sit in `.staging/`, the rest still in `incoming/`, where C1
+  would take them as a new, incomplete drop. unfinished imports (queued, staging,
+  publishing, blocked on space) are read from both DBs; any of them is refused
+  (exit 2) unless `--retire-unsettled-imports`. that flag first moves every intake
+  file whose exact recorded identity (device, inode, size, mtime) an unfinished
+  group of either DB owns out of intake to the same held directory (bytes kept),
+  then moves the backup's unfinished candidates to terminal `conflict` (plan rows
+  kept as evidence). captured members stay inert in `.staging/`. an intake file
+  with an owned device and inode but a changed size or mtime is unresolved, and so
+  is, with an unreadable current DB, a file of a backup group that is no longer
+  whole in intake. settled imports and review groups are checked against the tree
+  and the mismatches are counted.
 
 Prints counts only (no paths, names, or identifiers). Exit 0 done/clean, 1 dry run
 with actions pending, 2 unresolved intake (keep media stopped), 3 error.
@@ -74,6 +82,8 @@ class Inventory:
     working_removal_rows: int = 0
     removal_slots: int = 0
     unsettled_imports: int = 0
+    current_unsettled_imports: int = 0
+    group_inputs: list[str] = field(default_factory=list)
     settled_mismatches: int = 0
 
 
@@ -87,7 +97,16 @@ def _has_table(db: sqlite3.Connection, name: str) -> bool:
 _BASE_COLUMNS: dict[str, frozenset[str]] = {
     "candidates": frozenset({"id", "state", "first_seen_at", "version"}),
     "candidate_files": frozenset(
-        {"candidate_id", "kind", "current_relpath", "source_dev", "source_ino"}
+        {
+            "candidate_id",
+            "kind",
+            "current_relpath",
+            "source_dev",
+            "source_ino",
+            "size",
+            "mtime_ns",
+            "capture_phase",
+        }
     ),
     "import_plans": frozenset({"candidate_id"}),
     "imports": frozenset({"id", "candidate_id", "target_relpath"}),
@@ -123,7 +142,35 @@ def _read_journal(db: sqlite3.Connection) -> set[tuple[int, int]]:
     return {(int(a), int(b)) for a, b in rows}
 
 
-def _read_current(current: Path | None) -> set[tuple[int, int]] | None:
+_UNSETTLED = "('queued', 'staging', 'publishing', 'blocked_space')"
+
+# (device, inode, size, mtime_ns): the identity a C2 member was recorded with.
+Identity = tuple[int, int, int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class _Evidence:
+    """What the preserved current DB knows that the snapshot may not."""
+
+    journal: set[tuple[int, int]]
+    unsettled_groups: int
+    unsettled_members: set[Identity]
+
+
+def _unsettled(db: sqlite3.Connection) -> tuple[int, set[Identity]]:
+    """Unfinished C2 groups and the recorded identity of every member, captured or not
+    (a captured member is renamed, so its identity is the same inode in `.staging/`)."""
+    groups = db.execute(
+        f"SELECT count(*) FROM candidates WHERE state IN {_UNSETTLED}"
+    ).fetchone()[0]
+    rows = db.execute(
+        "SELECT f.source_dev, f.source_ino, f.size, f.mtime_ns FROM candidate_files f"
+        f" JOIN candidates c ON c.id = f.candidate_id WHERE c.state IN {_UNSETTLED}"
+    ).fetchall()
+    return int(groups), {(int(a), int(b), int(c), int(d)) for a, b, c, d in rows}
+
+
+def _read_current(current: Path | None) -> _Evidence | None:
     """Read the preserved current DB on a private copy (WAL included); None if unreadable."""
     if current is None or not current.is_file():
         return None
@@ -140,7 +187,8 @@ def _read_current(current: Path | None) -> set[tuple[int, int]] | None:
                 # An empty or unrelated SQLite file is not evidence of "no holds".
                 if media_schema(db) is None:
                     return None
-                return _read_journal(db)
+                groups, members = _unsettled(db)
+                return _Evidence(_read_journal(db), groups, members)
             finally:
                 db.close()
         except OSError, sqlite3.Error:
@@ -152,6 +200,34 @@ def _snapshot_owned(db: sqlite3.Connection) -> set[tuple[str, int, int]]:
         "SELECT current_relpath, source_dev, source_ino FROM candidate_files"
     ).fetchall()
     return {(str(r[0]), int(r[1]), int(r[2])) for r in rows}
+
+
+def _partial_intake_groups(
+    db: sqlite3.Connection, present: dict[str, os.stat_result]
+) -> set[str]:
+    """Intake names of snapshot groups that are no longer whole in intake. Without the
+    current DB nothing proves where the missing members went, so the rest must not
+    come back as a smaller drop."""
+    groups: dict[str, list[tuple[str, Identity]]] = {}
+    for cid, rel, dev, ino, size, mtime in db.execute(
+        "SELECT candidate_id, current_relpath, source_dev, source_ino, size, mtime_ns"
+        " FROM candidate_files WHERE current_relpath LIKE 'incoming/%'"
+    ):
+        ident = (int(dev), int(ino), int(size), int(mtime))
+        groups.setdefault(str(cid), []).append((str(rel)[len("incoming/") :], ident))
+    partial: set[str] = set()
+    for members in groups.values():
+        whole = all(
+            name in present and _identity(present[name]) == ident
+            for name, ident in members
+        )
+        if not whole:
+            partial.update(name for name, _ident in members if name in present)
+    return partial
+
+
+def _identity(st: os.stat_result) -> Identity:
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
 def _incoming(mount: VerifiedMount) -> list[tuple[str, os.stat_result]]:
@@ -173,9 +249,6 @@ def _removal_slots(mount: VerifiedMount) -> int:
         return len(os.listdir(fd))
     finally:
         os.close(fd)
-
-
-_UNSETTLED = "('queued', 'staging', 'publishing', 'blocked_space')"
 
 
 def _settled_mismatches(mount: VerifiedMount, working: sqlite3.Connection) -> int:
@@ -209,9 +282,11 @@ def _settled_mismatches(mount: VerifiedMount, working: sqlite3.Connection) -> in
 def take_inventory(
     mount: VerifiedMount, working: sqlite3.Connection, current: Path | None
 ) -> Inventory:
-    current_ids = _read_current(current)
-    inv = Inventory(current_readable=current_ids is not None)
-    inv.pending_identities = _read_journal(working) | (current_ids or set())
+    evidence = _read_current(current)
+    inv = Inventory(current_readable=evidence is not None)
+    inv.pending_identities = _read_journal(working) | (
+        evidence.journal if evidence else set()
+    )
     if _has_table(working, "web_uploads"):
         inv.working_upload_rows = working.execute(
             "SELECT count(*) FROM web_uploads"
@@ -221,17 +296,26 @@ def take_inventory(
             "SELECT count(*) FROM media_removals"
         ).fetchone()[0]
     inv.removal_slots = _removal_slots(mount)
-    inv.unsettled_imports = working.execute(
-        f"SELECT count(*) FROM candidates WHERE state IN {_UNSETTLED}"
-    ).fetchone()[0]
+    inv.unsettled_imports, members = _unsettled(working)
+    if evidence is not None:
+        inv.current_unsettled_imports = evidence.unsettled_groups
+        members |= evidence.unsettled_members
+    member_inodes = {(dev, ino) for dev, ino, _size, _mtime in members}
     inv.settled_mismatches = _settled_mismatches(mount, working)
     owned = _snapshot_owned(working)
-    for name, st in _incoming(mount):
+    intake = _incoming(mount)
+    partial = (
+        _partial_intake_groups(working, dict(intake)) if evidence is None else set()
+    )
+    for name, st in intake:
         if (st.st_dev, st.st_ino) in inv.pending_identities:
             inv.held_in_intake.append(name)
-        elif (
-            current_ids is None
-            and (f"incoming/{name}", st.st_dev, st.st_ino) not in owned
+        elif _identity(st) in members:
+            inv.group_inputs.append(name)
+        elif (st.st_dev, st.st_ino) in member_inodes:
+            inv.unresolved.append(name)  # an owned inode that changed since
+        elif evidence is None and (
+            (f"incoming/{name}", st.st_dev, st.st_ino) not in owned or name in partial
         ):
             inv.unresolved.append(name)
     return inv
@@ -330,6 +414,14 @@ def run_cli(
             print(f"removal slots kept: {inv.removal_slots}", file=out)
             print(f"unfinished imports in backup: {inv.unsettled_imports}", file=out)
             print(
+                f"unfinished imports in current: {inv.current_unsettled_imports}",
+                file=out,
+            )
+            print(
+                f"unfinished import inputs in intake: {len(inv.group_inputs)}",
+                file=out,
+            )
+            print(
                 f"settled files not matching the tree: {inv.settled_mismatches}",
                 file=out,
             )
@@ -338,18 +430,23 @@ def run_cli(
                     "keep media stopped: intake cannot be classified safely", file=out
                 )
                 return 2
-            if inv.unsettled_imports and not args.retire_unsettled_imports:
-                print("keep media stopped: the backup has unfinished imports", file=out)
+            unsettled = inv.unsettled_imports or inv.current_unsettled_imports
+            if unsettled and not args.retire_unsettled_imports:
+                print("keep media stopped: there are unfinished imports", file=out)
                 return 2
-            to_move = inv.held_in_intake + (
-                inv.unresolved if args.quarantine_unresolved else []
+            # Inputs of unfinished groups leave intake before their authority is
+            # retired, so no part of a group can come back as a new drop.
+            to_move = (
+                inv.held_in_intake
+                + inv.group_inputs
+                + (inv.unresolved if args.quarantine_unresolved else [])
             )
             if not args.apply:
                 pending = bool(
                     to_move
                     or inv.working_upload_rows
                     or inv.working_removal_rows
-                    or inv.unsettled_imports
+                    or unsettled
                 )
                 return 1 if pending else 0
             _move_out_of_intake(mount, to_move)
