@@ -614,3 +614,37 @@ def test_repos_under_a_failing_hook_go_back_to_the_poll(monkeypatch, tmp_path):
     ]
     summary = github_hooks.reconcile(key, connection)
     assert summary["poll"] == ["own-org/covered", "member-org/readonly"]
+
+
+def test_a_stored_hook_is_ours_by_id_and_a_cut_short_listing_deletes_nothing(
+    monkeypatch, tmp_path
+):
+    from nm_svc_accounts import github_hooks
+
+    stand_in, key, connection = _connected(monkeypatch, tmp_path)
+    github_hooks.reconcile(key, connection)
+    # The public origin moved: our stored hook is PATCHed to the new URL, not doubled.
+    stand_in.hooks["/repos/member-org/drifted"][0]["config"]["url"] = "https://old/x"
+    stand_in.writes.clear()
+    github_hooks.reconcile(key, connection)
+    assert [(m, p) for m, p, _ in stand_in.writes] == [
+        ("PATCH", "/repos/member-org/drifted/hooks/2")
+    ]
+    assert stand_in.hooks["/repos/member-org/drifted"][0]["config"]["url"] == URL
+
+    # A repo listing cut short at its page limit does not show octo-user/mine: its
+    # hook stays, since the repo may still be wanted.
+    listed = github.Api.list_all
+
+    def cut_short(self, path, **kwargs):
+        items, complete = listed(self, path, **kwargs)
+        if path.startswith("/user/repos"):
+            return [i for i in items if i["full_name"] != "octo-user/mine"], False
+        return items, complete
+
+    monkeypatch.setattr(github.Api, "list_all", cut_short)
+    stand_in.writes.clear()
+    github_hooks.reconcile(key, connection)
+    assert stand_in.writes == []
+    kept = {row["target"] for row in github_hooks.store.hooks(connection.id)}
+    assert "repo:octo-user/mine" in kept
