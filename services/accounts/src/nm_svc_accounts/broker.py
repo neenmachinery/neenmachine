@@ -41,7 +41,16 @@ from nm_core.accounts import CLIENT_HEADER
 from nm_core.google_api import GoogleUnavailable
 from nm_core.sealed import KeyUnavailable, SealedOpenError, load_or_create_key
 
-from . import github, github_hooks, google, linear, policy, slack_app, store
+from . import (
+    github,
+    github_hooks,
+    google,
+    linear,
+    linear_hooks,
+    policy,
+    slack_app,
+    store,
+)
 from .errors import ImportRefused
 
 _LOG = logging.getLogger("nm_core.accounts.broker")
@@ -355,6 +364,8 @@ class _Handler(BaseHTTPRequestHandler):
         )
         if provider == "github":
             github_hooks.request(self.server.vault)
+        elif provider == "linear":
+            linear_hooks.request(self.server.vault)
         return 200, {
             "connection": saved["id"],
             "account": saved["account"],
