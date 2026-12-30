@@ -284,28 +284,46 @@ def import_config(key: bytes, value: str) -> dict:
     }
 
 
-def _create(key: bytes, connection_id: str) -> None:
-    """Validate, then create the app without events, and seal its credentials."""
-    token = _config_token(key, connection_id)
-    dropped: list[str] = []
-    for _ in range(2):
+def _validated(token: str, dropped) -> list[str]:
+    """`dropped` plus the user scopes `apps.manifest.validate` refuses: a
+    `DROPPABLE` scope Slack does not accept is dropped once (one more round), and
+    the caller records it; any other refused scope raises."""
+    dropped = sorted(dropped)
+    retried = False
+    while True:
         wanted = slack_manifest.manifest(events=False, dropped=dropped)
         try:
             call(
                 "apps.manifest.validate", {"manifest": json.dumps(wanted)}, token=token
             )
-            break
+            return dropped
         except SlackError as failed:
-            # A user scope Slack no longer accepts is dropped once, and recorded.
+            user = wanted["oauth_config"]["scopes"]["user"]
             refused = [
-                wanted["oauth_config"]["scopes"]["user"][int(match[1])]
+                user[int(match[1])]
                 for pointer in failed.pointers
                 if (match := _SCOPE_POINTER.fullmatch(pointer))
-                and int(match[1]) < len(wanted["oauth_config"]["scopes"]["user"])
+                and int(match[1]) < len(user)
             ]
-            if dropped or not refused or len(refused) != len(failed.pointers):
+            if (
+                retried
+                or not refused
+                or len(refused) != len(failed.pointers)
+                or not set(refused) <= slack_manifest.DROPPABLE
+            ):
                 raise
-            dropped = sorted(set(refused))
+            _LOG.warning(
+                "accounts slack: scopes refused by Slack: %s", ", ".join(refused)
+            )
+            retried = True
+            dropped = sorted({*dropped, *refused})
+
+
+def _create(key: bytes, connection_id: str) -> None:
+    """Validate, then create the app without events, and seal its credentials."""
+    token = _config_token(key, connection_id)
+    dropped = _validated(token, ())
+    wanted = slack_manifest.manifest(events=False, dropped=dropped)
     created = call(
         "apps.manifest.create", {"manifest": json.dumps(wanted)}, token=token
     )
@@ -368,8 +386,13 @@ def probe(signing_secret: str) -> bool:
         conn.close()
 
 
-def _enable_events(key: bytes, connection_id: str, token: str, dropped) -> None:
-    """Wait until the listener answers for this app, then add the request URL."""
+def _enable_events(key: bytes, connection_id: str, token: str) -> None:
+    """Wait until the listener answers for this app, then update its manifest with
+    the request URL (the scopes validated first, so a newly added scope Slack
+    refuses is dropped and recorded instead of failing every update)."""
+    dropped = _validated(
+        token, _connection(connection_id).identity.get("dropped_scopes") or ()
+    )
     signing = store.read_secrets(key, connection_id)[SIGNING_SECRET][0]
     for attempt in range(PROBE_TRIES):
         if probe(signing):
@@ -393,7 +416,9 @@ def _enable_events(key: bytes, connection_id: str, token: str, dropped) -> None:
                 raise
             time.sleep(UPDATE_SECONDS)
     store.update_connection(
-        None, connection_id, identity={"events": "on", "error": None}
+        None,
+        connection_id,
+        identity={"events": "on", "error": None, "dropped_scopes": dropped},
     )
 
 
@@ -435,11 +460,11 @@ def _reconcile(key: bytes, connection_id: str) -> None:
         # secret stays valid 24 h) and ask for consent again.
         store.update_connection(None, connection_id, identity={"app_id": None})
         _create(key, connection_id)
-        _enable_events(key, connection_id, token, dropped)
+        _enable_events(key, connection_id, token)
         return
     wanted = slack_manifest.manifest(events=True, dropped=dropped)
     if not isinstance(exported, dict) or slack_manifest.drifted(exported, wanted):
-        _enable_events(key, connection_id, token, dropped)
+        _enable_events(key, connection_id, token)
     elif found.identity.get("events") != "on":
         store.update_connection(
             None, connection_id, identity={"events": "on", "error": None}
@@ -498,6 +523,22 @@ def _take_state(key: bytes, state: str | None, cookie: str | None) -> str:
         return store.take_oauth_state(key, PROVIDER, state, cookie)
     except store.OAuthStateRefused as refused:
         raise OAuthFailed(refused.code) from None
+
+
+def with_missing_scopes(connections: list[dict]) -> list[dict]:
+    """Add `missing_scopes` to each connected workspace whose user token lacks a
+    scope the app asks for now (a token granted before the scope was added): the
+    token keeps working, and `/accounts` offers the reconnect that grants it."""
+    for connection in connections:
+        if connection["provider"] != PROVIDER or connection["status"] != "connected":
+            continue
+        granted = set(connection["scopes"])
+        wanted = slack_manifest.scopes(
+            connection["identity"].get("dropped_scopes") or ()
+        )
+        if missing := [scope for scope in wanted if scope not in granted]:
+            connection["missing_scopes"] = missing
+    return connections
 
 
 def _user_grant(payload: dict) -> tuple[str, str | None, str | None, list[str]]:

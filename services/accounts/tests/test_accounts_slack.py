@@ -12,7 +12,7 @@ from nm_core import accounts
 from nm_core.keychain import KeyLoadResult
 from nm_platform import accounts_cli, cli
 from nm_svc_accounts import app as accounts_app
-from nm_svc_accounts import broker, slack_app
+from nm_svc_accounts import broker, slack_app, slack_manifest
 
 # Shaped like Slack tokens; planted to prove none leaves the broker or the vault.
 CONFIG = "xoxe-1-" + "Cfg9Canary" * 4
@@ -159,6 +159,7 @@ def test_app_is_created_then_events_added_once_the_listener_has_its_secret(slack
         "apps.manifest.validate",
         "apps.manifest.create",
         "apps.manifest.export",
+        "apps.manifest.validate",
         "apps.manifest.update",
     ]
     assert api.calls[0][1] == {"refresh_token": CONFIG}
@@ -169,7 +170,7 @@ def test_app_is_created_then_events_added_once_the_listener_has_its_secret(slack
     ]
     assert "chat:write" in created["oauth_config"]["scopes"]["user"]
     assert probes == [(SIGNING, [("TALPHA", "AAPPA", SIGNING)])] * 2
-    updated = json.loads(api.calls[4][1]["manifest"])
+    updated = json.loads(api.calls[5][1]["manifest"])
     assert updated["settings"]["event_subscriptions"]["request_url"] == (
         "https://machine.example.ts.net:8443/webhooks/slack"
     )
@@ -223,6 +224,13 @@ def test_oauth_state_is_one_use_and_no_token_leaks(slack, caplog):
         "alpha",
         "UME",
     )
+    # A token granted without the scopes the app asks for now (here: all but two)
+    # keeps working, and the row asks for the reconnect that grants them.
+    assert "search:read.public" in row["missing_scopes"]
+    assert set(row["missing_scopes"]) == set(slack_manifest.USER_SCOPES) - {
+        "chat:write",
+        "channels:history",
+    }
     grant = accounts.token("mcp-gateway", "slack", "write", account="alpha")
     assert grant.access_token == USER_TOKEN
 
@@ -277,3 +285,73 @@ def test_a_disconnect_whose_app_delete_fails_tells_the_operator(slack):
     assert gone.json()["notice"] == slack_app.APP_LEFT
     assert "api.slack.com/apps" in slack_app.APP_LEFT
     assert client.get("/accounts/api/connections").json()["connections"] == []
+
+
+def test_an_app_without_mcp_is_updated_and_a_refused_new_scope_is_dropped(
+    slack, caplog
+):
+    """An app made before MCP drifts, so the reconcile updates it; a newly added
+    scope Slack refuses is dropped and recorded instead of failing every update."""
+    api, client, monkeypatch = slack
+    monkeypatch.setattr(slack_app, "probe", lambda _secret: True)
+    assert _import(CONFIG)[0] == 0
+    [row] = client.get("/accounts/api/connections").json()["connections"]
+    wanted = slack_manifest.manifest(events=True)
+    old = json.loads(json.dumps(wanted))
+    old["settings"]["is_mcp_enabled"] = False
+    assert slack_manifest.drifted(old, wanted)
+    assert not slack_manifest.drifted(wanted, wanted)
+    omitted = json.loads(json.dumps(wanted))
+    del omitted["settings"]["is_mcp_enabled"]  # an export without the key
+    assert not slack_manifest.drifted(omitted, wanted)
+
+    refused = slack_manifest.USER_SCOPES.index("search:read.users")
+    stand_in = api.__call__
+
+    def answer(method, params, *, token=None):
+        if method == "apps.manifest.export":
+            api.calls.append((method, params, token))
+            return {"ok": True, "manifest": old}
+        manifest = json.loads(params.get("manifest") or "{}")
+        user = manifest.get("oauth_config", {}).get("scopes", {}).get("user", [])
+        if method == "apps.manifest.validate" and "search:read.users" in user:
+            api.calls.append((method, params, token))
+            raise slack_app.SlackError(
+                "invalid_manifest", (f"/oauth_config/scopes/user/{refused}",)
+            )
+        return stand_in(method, params, token=token)
+
+    monkeypatch.setattr(slack_app, "call", answer)
+    api.calls.clear()
+    slack_app.reconcile(accounts_app.vault.key, row["id"])
+    assert api.methods()[-3:] == [
+        "apps.manifest.validate",
+        "apps.manifest.validate",
+        "apps.manifest.update",
+    ]
+    updated = json.loads(api.calls[-1][1]["manifest"])
+    assert updated["settings"]["is_mcp_enabled"] is True
+    assert "search:read.users" not in updated["oauth_config"]["scopes"]["user"]
+    assert "search:read.public" in updated["oauth_config"]["scopes"]["user"]
+    [row] = client.get("/accounts/api/connections").json()["connections"]
+    assert row["identity"]["dropped_scopes"] == ["search:read.users"]
+    assert row["identity"]["events"] == "on"
+    assert "accounts slack: scopes refused by Slack: search:read.users" in caplog.text
+
+
+def test_a_refused_core_scope_is_never_dropped(monkeypatch):
+    """Only the `search:read.*` scopes may be dropped: a refused core scope such as
+    `chat:write` fails validation instead of making an app that cannot write."""
+    refused = slack_manifest.USER_SCOPES.index("chat:write")
+
+    def answer(method, params, *, token=None):
+        raise slack_app.SlackError(
+            "invalid_manifest", (f"/oauth_config/scopes/user/{refused}",)
+        )
+
+    monkeypatch.setenv("NM_PAGES_ORIGIN", "https://machine.example.ts.net:10000")
+    monkeypatch.setattr(slack_app, "call", answer)
+    with pytest.raises(slack_app.SlackError):
+        slack_app._validated("xoxe-token", ())
+    assert "chat:write" not in slack_manifest.DROPPABLE
+    assert "search:read.users" in slack_manifest.DROPPABLE

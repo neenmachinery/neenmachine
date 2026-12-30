@@ -9,9 +9,13 @@ and the Calendar push channels accounts creates for each.
   verifier and the client secret, and seals the access and refresh tokens. No token
   is put in a URL, a response body, or a log.
 - `access_token` refreshes 5 minutes before expiry (the broker calls it).
-- `finish` compares the granted scopes with `GRANTS`: a consent that left one out
-  (Google's granular consent) is saved as `missing_scopes`, and `/accounts` offers
-  a reconnect.
+- The consent asks for every scope in `GRANTS`, but `finish` checks only the broad
+  `REQUIRED` ones: Google may leave out a narrow scope a broad one covers (`drive`
+  covers `drive.file`), and a narrow one adds no access. A consent that left a
+  required scope out (Google's granular consent) is saved as `missing_scopes`, and
+  `/accounts` offers a reconnect. A connection granted before a scope joined
+  `REQUIRED` keeps its token and is listed with the scopes it lacks, so `/accounts`
+  offers the reconnect too.
 - `reconcile` keeps one `calendarList.watch` channel and one `events.watch` channel
   per calendar, each with a new UUID and a random 32-byte token (the webhook's
   signature, sealed). A channel past 75% of its lifetime (read from Google's
@@ -63,12 +67,39 @@ _LOG = logging.getLogger("nm_core.accounts.google")
 PROVIDER = "google"
 # The data scopes the connection needs; the identity scopes come back under other
 # names (`email` as `.../auth/userinfo.email`) and are proved by the ID token.
+# Full read and write of Gmail, Calendar, and Drive, plus every scope the Google
+# Workspace MCP servers document (gmailmcp, calendarmcp, drivemcp), so the
+# consent names each one those servers check.
+_AUTH = "https://www.googleapis.com/auth/"
 GRANTS = (
     "https://mail.google.com/",
-    "https://www.googleapis.com/auth/gmail.settings.basic",
-    "https://www.googleapis.com/auth/calendar",
+    *(
+        _AUTH + scope
+        for scope in (
+            "gmail.readonly",
+            "gmail.compose",
+            "gmail.modify",
+            "gmail.settings.basic",
+            "calendar",
+            "calendar.events",
+            "calendar.events.readonly",
+            "calendar.calendarlist.readonly",
+            "calendar.events.freebusy",
+            "drive",
+            "drive.readonly",
+            "drive.file",
+        )
+    ),
 )
 SCOPES = (*GRANTS, "openid", "email")
+# The scopes a working connection must hold: each narrow scope in `GRANTS` is
+# covered by one of these, so Google may omit it from the token response.
+REQUIRED = (
+    "https://mail.google.com/",
+    _AUTH + "gmail.settings.basic",
+    _AUTH + "calendar",
+    _AUTH + "drive",
+)
 MISSING_SCOPES = "missing_scopes"
 CALLBACK_PATH = "/accounts/api/oauth/google/callback"
 WEBHOOK_PATH = "/webhooks/google"
@@ -367,8 +398,8 @@ def finish(key: bytes, state: str | None, cookie: str | None, code: str | None) 
 
 
 def missing_scopes(granted) -> list[str]:
-    """The data scopes a consent did not grant."""
-    return [scope for scope in GRANTS if scope not in granted]
+    """The required data scopes a consent did not grant."""
+    return [scope for scope in REQUIRED if scope not in granted]
 
 
 _locks: dict[str, threading.Lock] = {}
@@ -746,7 +777,8 @@ def disconnect(key: bytes | None, connection_id: str) -> None:
 
 
 def with_push(connections: list[dict]) -> list[dict]:
-    """Add each Google connection's push state (metadata only)."""
+    """Add each Google connection's push state and the scopes it lacks (metadata
+    only)."""
     with closing(connect(store.SERVICE)) as db:
         rows = {
             row["connection_id"]: row
@@ -773,8 +805,10 @@ def with_push(connections: list[dict]) -> list[dict]:
                 "renew_at": None,
             }
         )
-        if connection["status"] == MISSING_SCOPES:
-            connection["missing_scopes"] = missing_scopes(connection["scopes"])
+        if connection["status"] in ("connected", MISSING_SCOPES) and (
+            missing := missing_scopes(connection["scopes"])
+        ):
+            connection["missing_scopes"] = missing
     return connections
 
 
@@ -784,4 +818,4 @@ def page_state() -> dict:
         redirect: str | None = redirect_uri()
     except NoOrigin:
         redirect = None
-    return {"client": has_client(), "redirect_uri": redirect}
+    return {"client": has_client(), "redirect_uri": redirect, "scopes": list(GRANTS)}
