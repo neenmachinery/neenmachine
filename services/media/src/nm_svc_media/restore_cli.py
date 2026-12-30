@@ -1,105 +1,107 @@
 """Offline DB-only restore of `media.db` for removals and imports (media stopped).
 
 `python -m nm_svc_media.restore_cli --working WORKING.db [--current CURRENT.db]
-[--apply] [--quarantine-unresolved] [--retire-unsettled-imports]`
+[--apply] [--quarantine-unresolved] [--retire-unsettled-imports]
+[--drop-missing-library-rows]`
 
 `WORKING.db` is a copy of the verified backup snapshot that will be installed;
 `CURRENT.db` is the preserved pre-restore database (its `-wal`/`-shm` files are read
 from the same directory, on a private copy). Browser uploads need nothing here: a
 partial is an inert `.nmpart` dot-file, and only a complete file has a real name.
 
-- removal intents are replay authority for deletes: a snapshot intent would act on
-  bytes the backup no longer describes. `--apply` strips every removal intent from
-  the working copy and marks the library dirty (one Jellyfin rescan). Capture slots
-  under `.staging/.web-removals/` (from either DB) stay as they are: they sit outside
-  every scan, nothing replays against them, and their bytes are never deleted here;
-  the count is printed for the operator.
-- C2 runs before C1 at startup and would replay a backup's unfinished import plan
-  against today's tree, and a C2 group newer than the backup may be partly captured:
-  its captured members sit in `.staging/`, the rest still in `incoming/`, where C1
-  would take them as a new, incomplete drop. unfinished imports (queued, staging,
-  publishing, blocked on space) are read from both DBs; any of them is refused
-  (exit 2) unless `--retire-unsettled-imports`. that flag first moves every intake
-  file whose exact recorded identity (device, inode, size, mtime) an unfinished
-  group of either DB owns out of intake to `.staging/.restore-held/` (same volume,
-  exclusive rename, bytes kept), then moves the backup's unfinished candidates to
-  terminal `conflict` (plan rows kept as evidence). captured members stay inert in
-  `.staging/`. names are not identities: `classify_intake` resolves every recorded
-  path on the volume itself and compares inodes, so a different identity at a
-  recorded path (also through a case or normalization alias) is unresolved before
-  any member match; see it for the full order. the held directory's parent is
-  synced on every apply before anything moves, and each move re-checks the listed
-  entry's inode.
-- the current DB counts as evidence only when it is a media DB; an empty or
-  unrelated SQLite file is unreadable evidence. when it is unreadable, every
-  `incoming/` file the snapshot does not own is unresolved.
-- unresolved intake keeps media stopped (exit 2) unless `--quarantine-unresolved`
-  moves it out of intake too (bytes kept; copy back the ones that were drops).
+One evidence model owns every decision (`Evidence`, read the same way from both DBs):
+every member of an unfinished C2 group (queued, staging, publishing, blocked on
+space) and every member of a removal intent (its validated manifest) is a `Held`
+record with its recorded identity, tagged with its owner. A DB path that fails the
+removal/rebind basename validation is an invalid record, never a lookup.
+
+- intake (`classify_intake`): the filesystem is read once (inode only, no-follow,
+  relative to the verified `incoming` descriptor), then `precedence` decides over the
+  one held set. a removal-held inode in intake is unresolved (a removal is never
+  replayed and its private bytes are never deleted here). for C2: an entry at a
+  recorded path must match every record there, from both DBs, or it is unresolved;
+  an exact member anywhere else is a proven input; a member inode that changed is
+  unresolved; anything else is an unrelated drop and stays. with no readable current
+  DB, every entry the snapshot does not prove whole is unresolved.
+- unfinished imports are refused unless `--retire-unsettled-imports`: proven inputs
+  leave intake first (to `.staging/.restore-held/`, exclusive rename, bytes kept),
+  then the backup's candidates become terminal `conflict`.
+- unresolved intake is refused unless `--quarantine-unresolved` moves it to the same
+  held directory. that flag resolves intake only.
+- settled rows (published imports and placed review groups) are checked against the
+  tree with validated paths and the no-follow same-device directory opener. a group
+  with no member left at any recorded path (after a completed or interrupted
+  removal) is refused unless `--drop-missing-library-rows` deletes its rows (metadata
+  only; capture slots and their bytes stay). any other mismatch (a member present
+  with another identity, an invalid path) is always refused: resolve it offline.
+- `--apply` syncs intake and the held directory on every run, also when nothing is
+  left to move, then strips every removal intent and marks the library dirty (one
+  Jellyfin rescan). capture slots under `.staging/.web-removals/` are counted, kept.
 - the working copy must pass integrity, media schema, and foreign key checks before
-  anything moves, and again after `--apply`. settled imports and review groups are
-  checked against the tree and the mismatches are counted.
+  anything moves, and again after `--apply`.
 
 Prints counts only (no paths, names, or identifiers). Exit codes: 0 done and nothing
 left; 1 a dry run with actions pending; 2 keep media stopped, this run changed
-nothing (unresolved intake without `--quarantine-unresolved`, or unfinished imports
-without `--retire-unsettled-imports`); 3 error (an apply can stop after moving some
-files: keep media stopped and rerun with the same copies).
+nothing; 3 error (an apply can stop after moving some files: keep media stopped and
+rerun with the same copies).
 """
 
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import shutil
 import sqlite3
 import stat
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TextIO
+from typing import Literal, TextIO
 
 from .config import MediaConfig, load_config
 from .fs import PosixMediaFilesystem
+from .model import ValidationError, validate_basename
 from .mount import MountGuard, VerifiedMount
 from .removals import PRIVATE_DIR as REMOVAL_DIR
-from .removals import mark_library_dirty
+from .removals import mark_library_dirty, read_intents
 from .storage import utc_now
 
 HELD_DIR = ".restore-held"
 _O_DIR = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
 
-# (device, inode, size, mtime_ns): the identity a C2 member was recorded with.
+# (device, inode, size, mtime_ns): the identity a member was recorded with.
 Identity = tuple[int, int, int, int]
 # A listed intake entry: its name in the listing and the identity it had there.
 Entry = tuple[str, Identity]
+# A snapshot group member recorded in intake: its `incoming/` name and identity.
+Recorded = tuple[str, Identity]
+
+
+# --- evidence: one held set from both DBs -------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Held:
+    """One member a restore must keep out of intake, and what holds it. `intake` is
+    the `incoming/` name it was recorded at (C2 only; removals record settled paths)."""
+
+    owner: Literal["c2", "removal"]
+    identity: Identity
+    intake: str | None = None
 
 
 @dataclass(slots=True)
-class Intake:
-    """Listed `incoming/` entries by class. Anything not listed stays untouched."""
+class Evidence:
+    """What one DB says: its held members, unfinished groups, removal intents, and
+    records whose paths or manifests fail validation."""
 
-    group_inputs: list[Entry] = field(default_factory=list)  # a proven C2 member
-    unresolved: list[Entry] = field(default_factory=list)
-
-
-@dataclass(slots=True)
-class Inventory:
-    current_readable: bool
-    intake: Intake = field(default_factory=Intake)
-    working_removal_rows: int = 0
-    removal_slots: int = 0
-    unsettled_imports: int = 0
-    current_unsettled_imports: int = 0
-    settled_mismatches: int = 0
-
-
-def _has_table(db: sqlite3.Connection, name: str) -> bool:
-    row = db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
-    ).fetchone()
-    return row is not None
+    held: list[Held] = field(default_factory=list)
+    unfinished_groups: int = 0
+    removal_intents: int = 0
+    invalid: int = 0
 
 
 _BASE_COLUMNS: dict[str, frozenset[str]] = {
@@ -120,6 +122,14 @@ _BASE_COLUMNS: dict[str, frozenset[str]] = {
     "imports": frozenset({"id", "candidate_id", "target_relpath"}),
     "delivery_outbox": frozenset({"import_id"}),
 }
+_UNSETTLED = "('queued', 'staging', 'publishing', 'blocked_space')"
+
+
+def _has_table(db: sqlite3.Connection, name: str) -> bool:
+    row = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+    ).fetchone()
+    return row is not None
 
 
 def _columns(db: sqlite3.Connection, table: str) -> frozenset[str]:
@@ -131,57 +141,78 @@ def is_media_db(db: sqlite3.Connection) -> bool:
     return all(cols <= _columns(db, t) for t, cols in _BASE_COLUMNS.items())
 
 
-_UNSETTLED = "('queued', 'staging', 'publishing', 'blocked_space')"
-# An intake path as a DB recorded it (one name under `incoming/`) and the identity
-# recorded there. The name is only a lookup key: what it resolves to on this volume
-# (case folding, normalization) decides which entry it is.
-Recorded = tuple[str, Identity]
+class _Invalid(Exception):
+    """A DB path or manifest that fails validation."""
 
 
-@dataclass(frozen=True, slots=True)
-class _Unsettled:
-    """Unfinished C2 groups: their count, the recorded identity of every member, and
-    every intake path a member was recorded at."""
-
-    groups: int
-    members: set[Identity]
-    paths: set[Recorded]
-
-
-def _unsettled(db: sqlite3.Connection) -> _Unsettled:
-    """A captured member is renamed, so its identity is the same inode in `.staging/`;
-    its intake name stays in `source_relpath`. An uncaptured one is still at
-    `current_relpath`."""
-    groups = db.execute(
-        f"SELECT count(*) FROM candidates WHERE state IN {_UNSETTLED}"
-    ).fetchone()[0]
-    rows = db.execute(
-        "SELECT f.source_dev, f.source_ino, f.size, f.mtime_ns, f.current_relpath,"
-        " f.source_relpath FROM candidate_files f"
-        f" JOIN candidates c ON c.id = f.candidate_id WHERE c.state IN {_UNSETTLED}"
-    ).fetchall()
-    members: set[Identity] = set()
-    paths: set[Recorded] = set()
-    for dev, ino, size, mtime, current, source in rows:
-        ident = (int(dev), int(ino), int(size), int(mtime))
-        members.add(ident)
-        for rel in (current, source):
-            name = _intake_name(rel)
-            if name is not None:
-                paths.add((name, ident))
-    return _Unsettled(int(groups), members, paths)
+def _basename(name: object) -> str:
+    try:
+        return str(validate_basename(name if isinstance(name, str) else None))
+    except ValidationError:
+        raise _Invalid from None
 
 
 def _intake_name(relpath: object) -> str | None:
+    """The `incoming/` name of a recorded path; None for any other area."""
     parts = str(relpath).split("/") if relpath is not None else []
-    if len(parts) == 2 and parts[0] == "incoming" and parts[1] not in ("", ".", ".."):
-        return parts[1]
-    return None
+    if not parts or parts[0] != "incoming":
+        return None
+    if len(parts) != 2:
+        raise _Invalid
+    return _basename(parts[1])
 
 
-def _read_current(current: Path | None) -> _Unsettled | None:
-    """Unfinished groups of the preserved current DB, read on a private copy (WAL
-    included); None if it is unreadable or not a media DB."""
+def read_evidence(db: sqlite3.Connection) -> Evidence:
+    """Every held member of one media DB.
+
+    A captured C2 member is renamed into `.staging/`, so its identity is the same
+    inode; its intake name stays in `source_relpath`. An uncaptured one is still at
+    `current_relpath`. Removal members come from the validated intent manifests
+    (`removals.read_intents`)."""
+    ev = Evidence()
+    ev.unfinished_groups = db.execute(
+        f"SELECT count(*) FROM candidates WHERE state IN {_UNSETTLED}"
+    ).fetchone()[0]
+    for dev, ino, size, mtime, current, source in db.execute(
+        "SELECT f.source_dev, f.source_ino, f.size, f.mtime_ns, f.current_relpath,"
+        " f.source_relpath FROM candidate_files f"
+        f" JOIN candidates c ON c.id = f.candidate_id WHERE c.state IN {_UNSETTLED}"
+    ).fetchall():
+        ident = (int(dev), int(ino), int(size), int(mtime))
+        try:
+            names = {n for n in map(_intake_name, (current, source)) if n is not None}
+        except _Invalid:
+            ev.invalid += 1
+            continue
+        ev.held += [Held("c2", ident, n) for n in sorted(names)] or [Held("c2", ident)]
+    if not _has_table(db, "media_removals"):
+        return ev
+    ev.removal_intents = db.execute("SELECT count(*) FROM media_removals").fetchone()[0]
+    db.row_factory = sqlite3.Row
+    try:
+        intents = read_intents(db)
+    except ValueError, KeyError, TypeError:
+        ev.invalid += ev.removal_intents  # an unreadable manifest holds unknown bytes
+        return ev
+    finally:
+        db.row_factory = None
+    for intent in intents:
+        try:
+            _basename(intent.source_leaf)
+            for m in intent.members:
+                _basename(m.name)
+        except _Invalid:
+            ev.invalid += 1
+            continue
+        ev.held += [
+            Held("removal", (m.dev, m.ino, m.size, m.mtime_ns)) for m in intent.members
+        ]
+    return ev
+
+
+def _read_current(current: Path | None) -> Evidence | None:
+    """Evidence of the preserved current DB, read on a private copy (WAL included);
+    None if it is unreadable or not a media DB."""
     if current is None or not current.is_file():
         return None
     with tempfile.TemporaryDirectory() as tmp:
@@ -195,7 +226,7 @@ def _read_current(current: Path | None) -> _Unsettled | None:
                 if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                     return None
                 # An empty or unrelated SQLite file is not evidence of "nothing".
-                return _unsettled(db) if is_media_db(db) else None
+                return read_evidence(db) if is_media_db(db) else None
             finally:
                 db.close()
         except OSError, sqlite3.Error:
@@ -203,92 +234,229 @@ def _read_current(current: Path | None) -> _Unsettled | None:
 
 
 def _snapshot_groups(db: sqlite3.Connection) -> list[list[Recorded]]:
-    """Every snapshot group's members recorded in intake."""
+    """Every snapshot group's members recorded in intake. A group with an invalid
+    intake path is left out, so none of its entries is proven whole."""
     groups: dict[str, list[Recorded]] = {}
+    invalid: set[str] = set()
     for cid, rel, dev, ino, size, mtime in db.execute(
         "SELECT candidate_id, current_relpath, source_dev, source_ino, size, mtime_ns"
         " FROM candidate_files"
     ):
-        name = _intake_name(rel)
+        try:
+            name = _intake_name(rel)
+        except _Invalid:
+            invalid.add(str(cid))
+            continue
         if name is not None:
             ident = (int(dev), int(ino), int(size), int(mtime))
             groups.setdefault(str(cid), []).append((name, ident))
-    return list(groups.values())
+    return [g for cid, g in groups.items() if cid not in invalid]
+
+
+# --- intake: filesystem evidence, then pure precedence --------------------------------
 
 
 def _identity(st: os.stat_result) -> Identity:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
-def _occupant(fd: int, name: str) -> Identity | None:
-    """What a recorded name resolves to on this volume (no-follow), if a regular file."""
-    try:
-        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-    except FileNotFoundError, NotADirectoryError:
-        return None
-    return _identity(st) if stat.S_ISREG(st.st_mode) else None
+@dataclass(frozen=True, slots=True)
+class IntakeView:
+    """`incoming/` as read once: every listed regular file, and what each recorded
+    name resolves to on this volume (its occupant; None when nothing regular)."""
+
+    listed: dict[str, Identity]
+    occupants: dict[str, Identity | None]
+
+    def names_of(self, occupant: Identity | None) -> set[str]:
+        """The listed names of an occupant's inode (more than one for hardlinks)."""
+        if occupant is None:
+            return set()
+        return {n for n, ident in self.listed.items() if ident[:2] == occupant[:2]}
+
+
+def read_intake(incoming_fd: int, names: Iterable[str]) -> IntakeView:
+    listed: dict[str, Identity] = {}
+    for name in sorted(os.listdir(incoming_fd)):
+        st = os.stat(name, dir_fd=incoming_fd, follow_symlinks=False)
+        if stat.S_ISREG(st.st_mode):
+            listed[name] = _identity(st)
+    occupants: dict[str, Identity | None] = {}
+    for name in set(names):
+        try:
+            st = os.stat(name, dir_fd=incoming_fd, follow_symlinks=False)
+        except FileNotFoundError, NotADirectoryError:
+            occupants[name] = None
+            continue
+        occupants[name] = _identity(st) if stat.S_ISREG(st.st_mode) else None
+    return IntakeView(listed, occupants)
+
+
+@dataclass(slots=True)
+class Intake:
+    """Listed `incoming/` entries by class. Anything not listed stays untouched."""
+
+    group_inputs: list[Entry] = field(default_factory=list)  # a proven C2 member
+    unresolved: list[Entry] = field(default_factory=list)
+
+
+def _recorded_paths(view: IntakeView, held: list[Held]) -> tuple[set[str], set[str]]:
+    """Entries at recorded C2 paths: (mismatched, proven). An occupant is proven only
+    when it has the identity of every record at its path, from both DBs."""
+    expected: dict[str, set[Identity]] = {}
+    for h in held:
+        if h.intake is not None:
+            expected.setdefault(h.intake, set()).add(h.identity)
+    mismatched: set[str] = set()
+    proven: set[str] = set()
+    for name, idents in expected.items():
+        occupant = view.occupants[name]
+        (proven if idents == {occupant} else mismatched).update(view.names_of(occupant))
+    return mismatched, proven
+
+
+def _whole_snapshot_entries(
+    view: IntakeView, snapshot_groups: list[list[Recorded]]
+) -> set[str]:
+    """Entries at paths of snapshot groups whose members all occupy their paths."""
+    accepted: set[str] = set()
+    for group in snapshot_groups:
+        if all(view.occupants[name] == ident for name, ident in group):
+            for name, _ident in group:
+                accepted |= view.names_of(view.occupants[name])
+    return accepted
+
+
+def precedence(
+    view: IntakeView,
+    held: list[Held],
+    snapshot_groups: list[list[Recorded]] | None,
+) -> Intake:
+    """Classify every listed entry by inode, never by name, in this order:
+
+    1. a removal-held inode, or an entry occupying a recorded C2 path that differs
+       from any identity recorded there (either DB): unresolved;
+    2. occupying a recorded path with the identity of every record there, or an exact
+       C2 member identity anywhere: a proven input;
+    3. a C2 member inode whose size or mtime changed: unresolved;
+    4. with no current DB (`snapshot_groups` given), any entry not occupying a path of
+       a snapshot group whose members all occupy their recorded paths: unresolved;
+    5. else an unrelated drop that stays.
+    """
+    removal_inodes = {h.identity[:2] for h in held if h.owner == "removal"}
+    members = {h.identity for h in held if h.owner == "c2"}
+    member_inodes = {ident[:2] for ident in members}
+    mismatched, proven = _recorded_paths(view, held)
+    accepted = (
+        None
+        if snapshot_groups is None
+        else _whole_snapshot_entries(view, snapshot_groups)
+    )
+    out = Intake()
+    for name, ident in view.listed.items():
+        if name in mismatched or ident[:2] in removal_inodes:
+            out.unresolved.append((name, ident))
+        elif name in proven or ident in members:
+            out.group_inputs.append((name, ident))
+        elif ident[:2] in member_inodes or (
+            accepted is not None and name not in accepted
+        ):
+            out.unresolved.append((name, ident))
+    return out
 
 
 def classify_intake(
     incoming_fd: int,
     *,
-    unsettled: _Unsettled,
+    held: list[Held],
     snapshot_groups: list[list[Recorded]] | None,
 ) -> Intake:
-    """Classify every listed `incoming/` entry by inode, never by name.
+    names = [h.intake for h in held if h.intake is not None]
+    names += [name for group in snapshot_groups or [] for name, _ident in group]
+    return precedence(read_intake(incoming_fd, names), held, snapshot_groups)
 
-    Each recorded path is resolved relative to the verified `incoming` descriptor; the
-    entry it resolves to (its occupant) is matched to the listing by device and inode.
-    In order: an entry occupying a recorded path that differs from any identity
-    recorded there (in either DB) is unresolved (this wins over every match below);
-    one occupying a recorded path with the identity of every record there is a
-    proven member; an exact member identity at no recorded path is a proven renamed
-    member; a member's inode with a changed size or mtime is unresolved. With no
-    current DB
-    (`snapshot_groups` given) every other entry is unresolved unless it occupies a
-    path of a snapshot group whose members all occupy their recorded paths with
-    their recorded identities. Everything else is unrelated and stays.
-    """
-    listed: dict[str, Identity] = {}
-    by_inode: dict[tuple[int, int], list[str]] = {}
-    for name in sorted(os.listdir(incoming_fd)):
-        st = os.stat(name, dir_fd=incoming_fd, follow_symlinks=False)
-        if stat.S_ISREG(st.st_mode):
-            listed[name] = _identity(st)
-            by_inode.setdefault((st.st_dev, st.st_ino), []).append(name)
 
-    def entries(occupant: Identity | None) -> list[str]:
-        return by_inode.get(occupant[:2], []) if occupant is not None else []
+# --- settled rows against the tree ---------------------------------------------------
 
-    expected: dict[str, set[Identity]] = {}
-    for name, ident in unsettled.paths:
-        expected.setdefault(name, set()).add(ident)
-    mismatched: set[str] = set()
-    at_path: set[str] = set()
-    for name, idents in expected.items():
-        occupant = _occupant(incoming_fd, name)
-        # A proven member must match every record at this path, from both DBs.
-        (at_path if idents == {occupant} else mismatched).update(entries(occupant))
-    accepted: set[str] = set()
-    for group in snapshot_groups or []:
-        occupants = [(_occupant(incoming_fd, name), ident) for name, ident in group]
-        if all(occupant == ident for occupant, ident in occupants):
-            for occupant, _ident in occupants:
-                accepted.update(entries(occupant))
-    member_inodes = {ident[:2] for ident in unsettled.members}
 
-    out = Intake()
-    for name, ident in listed.items():
-        entry = (name, ident)
-        if name in mismatched:
-            out.unresolved.append(entry)
-        elif name in at_path or ident in unsettled.members:
-            out.group_inputs.append(entry)
-        elif ident[:2] in member_inodes:
-            out.unresolved.append(entry)  # an owned inode that changed since
-        elif snapshot_groups is not None and name not in accepted:
-            out.unresolved.append(entry)
+@dataclass(slots=True)
+class Settled:
+    """Settled files that do not match the tree, and the groups with no member left
+    at any recorded path (the only ones `--drop-missing-library-rows` may drop)."""
+
+    mismatched_files: int = 0
+    missing: dict[str, bool] = field(default_factory=dict)  # candidate id -> published
+    other_mismatches: int = 0  # mismatched files of groups that are not missing
+
+
+def _settled_file(
+    mount: VerifiedMount, parent: str, relpath: object, inode: tuple[int, int]
+) -> str:
+    """`ok`, `absent` (nothing at the validated path), or `mismatch`."""
+    parts = str(relpath).split("/")
+    try:
+        if len(parts) != 3 or parts[0] != parent:
+            raise _Invalid
+        leaf, name = _basename(parts[1]), _basename(parts[2])
+    except _Invalid:
+        return "mismatch"
+    try:
+        fd, _st = PosixMediaFilesystem().open_dir_nofollow(
+            mount.child_fds[parent], leaf, expected_dev=mount.root_dev
+        )
+    except FileNotFoundError:
+        return "absent"
+    except OSError:
+        return "mismatch"  # a symlink, not a directory, or another device
+    try:
+        st = os.lstat(name, dir_fd=fd)
+    except FileNotFoundError:
+        return "absent"
+    finally:
+        os.close(fd)
+    ok = stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == inode
+    return "ok" if ok else "mismatch"
+
+
+def check_settled(mount: VerifiedMount, working: sqlite3.Connection) -> Settled:
+    rows = working.execute(
+        "SELECT c.id, c.state, f.current_relpath, f.source_dev, f.source_ino"
+        " FROM candidate_files f JOIN candidates c ON c.id = f.candidate_id"
+        " WHERE f.capture_phase = 'captured'"
+        " AND ((c.state = 'imported' AND c.location = 'movies')"
+        " OR (c.state = 'review' AND c.location = 'review'))"
+        " ORDER BY c.id"
+    ).fetchall()
+    groups: dict[str, tuple[bool, list[str]]] = {}
+    for cid, state, relpath, dev, ino in rows:
+        published = state == "imported"
+        parent = "Movies" if published else "review"
+        result = _settled_file(mount, parent, relpath, (dev, ino))
+        groups.setdefault(str(cid), (published, []))[1].append(result)
+    out = Settled()
+    for cid, (published, results) in groups.items():
+        bad = sum(r != "ok" for r in results)
+        out.mismatched_files += bad
+        if all(r == "absent" for r in results):
+            out.missing[cid] = published
+        else:
+            out.other_mismatches += bad
     return out
+
+
+# --- inventory, report, refusal -----------------------------------------------------
+
+
+@dataclass(slots=True)
+class Inventory:
+    current_readable: bool
+    intake: Intake
+    settled: Settled
+    removal_intents: int
+    removal_slots: int
+    unsettled_imports: int
+    current_unsettled_imports: int
+    invalid_records: int
 
 
 def _removal_slots(mount: VerifiedMount) -> int:
@@ -302,75 +470,83 @@ def _removal_slots(mount: VerifiedMount) -> int:
         os.close(fd)
 
 
-def _settled_mismatches(mount: VerifiedMount, working: sqlite3.Connection) -> int:
-    """Settled files whose recorded identity is not at their recorded path (no-follow)."""
-    rows = working.execute(
-        "SELECT f.current_relpath, f.source_dev, f.source_ino FROM candidate_files f"
-        " JOIN candidates c ON c.id = f.candidate_id WHERE f.capture_phase = 'captured'"
-        " AND ((c.state = 'imported' AND c.location = 'movies'"
-        " AND f.current_relpath LIKE 'Movies/%')"
-        " OR (c.state = 'review' AND c.location = 'review'"
-        " AND f.current_relpath LIKE 'review/%'))"
-    ).fetchall()
-    bad = 0
-    for relpath, dev, ino in rows:
-        parts = str(relpath).split("/")
-        try:
-            if len(parts) != 3:
-                raise OSError
-            fd = os.open(parts[1], _O_DIR, dir_fd=mount.child_fds[parts[0]])
-            try:
-                st = os.lstat(parts[2], dir_fd=fd)
-            finally:
-                os.close(fd)
-            ok = stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == (dev, ino)
-        except OSError:
-            ok = False
-        bad += not ok
-    return bad
-
-
 def take_inventory(
     mount: VerifiedMount, working: sqlite3.Connection, current: Path | None
 ) -> Inventory:
-    evidence = _read_current(current)
-    inv = Inventory(current_readable=evidence is not None)
-    if _has_table(working, "media_removals"):
-        inv.working_removal_rows = working.execute(
-            "SELECT count(*) FROM media_removals"
-        ).fetchone()[0]
-    inv.removal_slots = _removal_slots(mount)
-    unsettled = _unsettled(working)
-    inv.unsettled_imports = unsettled.groups
-    if evidence is not None:
-        inv.current_unsettled_imports = evidence.groups
-        unsettled = _Unsettled(
-            unsettled.groups,
-            unsettled.members | evidence.members,
-            unsettled.paths | evidence.paths,
-        )
-    inv.settled_mismatches = _settled_mismatches(mount, working)
-    inv.intake = classify_intake(
-        mount.child_fds["incoming"],
-        unsettled=unsettled,
-        snapshot_groups=_snapshot_groups(working) if evidence is None else None,
+    backup = read_evidence(working)
+    now = _read_current(current)
+    held = backup.held + (now.held if now is not None else [])
+    return Inventory(
+        current_readable=now is not None,
+        intake=classify_intake(
+            mount.child_fds["incoming"],
+            held=held,
+            snapshot_groups=_snapshot_groups(working) if now is None else None,
+        ),
+        settled=check_settled(mount, working),
+        removal_intents=backup.removal_intents,
+        removal_slots=_removal_slots(mount),
+        unsettled_imports=backup.unfinished_groups,
+        current_unsettled_imports=now.unfinished_groups if now is not None else 0,
+        invalid_records=backup.invalid + (now.invalid if now is not None else 0),
     )
-    return inv
 
 
-def _open_child(parent_fd: int, name: str, root_dev: int) -> int:
-    """Open (creating if needed) a private child directory, verify it, then sync the
-    parent whether or not this run created it: a rerun after a failed parent sync
-    must not move files into a directory entry that may not be durable."""
+def _report(inv: Inventory, out: TextIO) -> None:
+    readable = "readable" if inv.current_readable else "unreadable"
+    for line in (
+        f"current journal: {readable}",
+        f"invalid records: {inv.invalid_records}",
+        f"unresolved intake entries: {len(inv.intake.unresolved)}",
+        f"removal intents to strip: {inv.removal_intents}",
+        f"removal slots kept: {inv.removal_slots}",
+        f"unfinished imports in backup: {inv.unsettled_imports}",
+        f"unfinished imports in current: {inv.current_unsettled_imports}",
+        f"unfinished import inputs in intake: {len(inv.intake.group_inputs)}",
+        f"settled files not matching the tree: {inv.settled.mismatched_files}",
+        f"settled groups missing from the tree: {len(inv.settled.missing)}",
+    ):
+        print(line, file=out)
+
+
+def _refusal(inv: Inventory, args: argparse.Namespace) -> str | None:
+    """Why media must stay stopped with these flags (exit 2), or None."""
+    if inv.invalid_records:
+        return "the databases hold invalid paths or manifests"
+    if inv.settled.other_mismatches:
+        return "settled groups do not match the tree"
+    if inv.settled.missing and not args.drop_missing_library_rows:
+        return "settled groups are missing from the tree"
+    if inv.intake.unresolved and not args.quarantine_unresolved:
+        return "intake cannot be classified safely"
+    if (
+        inv.unsettled_imports or inv.current_unsettled_imports
+    ) and not args.retire_unsettled_imports:
+        return "there are unfinished imports"
+    return None
+
+
+# --- apply ---------------------------------------------------------------------------
+
+
+def _open_held(mount: VerifiedMount, *, create: bool) -> int | None:
+    """Open the held directory (creating it only when files must move), verify it,
+    then sync its parent whether or not this run created it: a rerun after a failed
+    parent sync must not trust an entry that may not be durable."""
+    staging_fd = mount.child_fds[".staging"]
+    if create:
+        try:
+            os.mkdir(HELD_DIR, 0o700, dir_fd=staging_fd)
+        except FileExistsError:
+            pass
     try:
-        os.mkdir(name, 0o700, dir_fd=parent_fd)
-    except FileExistsError:
-        pass
-    fd = os.open(name, _O_DIR, dir_fd=parent_fd)
+        fd = os.open(HELD_DIR, _O_DIR, dir_fd=staging_fd)
+    except FileNotFoundError:
+        return None
     try:
-        if os.fstat(fd).st_dev != root_dev:
-            raise OSError("private directory crossed device")
-        os.fsync(parent_fd)
+        if os.fstat(fd).st_dev != mount.root_dev:
+            raise OSError(errno.EXDEV, "held directory crossed device")
+        os.fsync(staging_fd)
     except BaseException:
         os.close(fd)
         raise
@@ -380,17 +556,15 @@ def _open_child(parent_fd: int, name: str, root_dev: int) -> int:
 def _quarantine(mount: VerifiedMount, entries: list[Entry]) -> None:
     """Move each listed `incoming/` entry into `.staging/.restore-held/` (same volume,
     exclusive rename, bytes kept), only while the name still has the identity it was
-    classified with; a clash gets a numbered name.
-
-    The held directory's parent is synced first on every run (`_open_child`).
-    """
-    if not entries:
-        return
+    classified with; a clash gets a numbered name. Intake and the held directory are
+    synced on every call, also with nothing to move: an earlier run may have renamed
+    a file and failed before its sync."""
     incoming_fd = mount.child_fds["incoming"]
-    held_fd = _open_child(mount.child_fds[".staging"], HELD_DIR, mount.root_dev)
+    held_fd = _open_held(mount, create=bool(entries))
     try:
         fs = PosixMediaFilesystem()
         for name, ident in entries:
+            assert held_fd is not None
             st = os.stat(name, dir_fd=incoming_fd, follow_symlinks=False)
             if not stat.S_ISREG(st.st_mode) or _identity(st) != ident:
                 raise OSError("entry changed since it was classified")
@@ -403,10 +577,34 @@ def _quarantine(mount: VerifiedMount, entries: list[Entry]) -> None:
                     continue
             else:
                 raise OSError("no free name in the held directory")
-            os.fsync(incoming_fd)
-        os.fsync(held_fd)
+        os.fsync(incoming_fd)
+        if held_fd is not None:
+            os.fsync(held_fd)
     finally:
-        os.close(held_fd)
+        if held_fd is not None:
+            os.close(held_fd)
+
+
+def _rewrite(working: sqlite3.Connection, missing: dict[str, bool]) -> None:
+    """One transaction: retire unfinished imports (terminal conflict, so no C2 pass
+    replays them), strip every removal intent, drop the missing settled groups'
+    rows (the import first: it cascades deliveries and links; the candidate cascades
+    its files and plan), and mark the library dirty."""
+    now = utc_now()
+    with working:
+        working.execute(
+            "UPDATE candidates SET state = 'conflict',"
+            " review_reason = 'source_changed', version = version + 1,"
+            f" updated_at = ? WHERE state IN {_UNSETTLED}",
+            (now,),
+        )
+        if _has_table(working, "media_removals"):
+            working.execute("DELETE FROM media_removals")
+        for cid in missing:
+            working.execute("DELETE FROM imports WHERE candidate_id = ?", (cid,))
+            working.execute("DELETE FROM candidates WHERE id = ?", (cid,))
+        if _has_table(working, "library_dirty"):
+            mark_library_dirty(working, now)
 
 
 def _working_problem(working: sqlite3.Connection) -> str | None:
@@ -422,6 +620,20 @@ def _working_problem(working: sqlite3.Connection) -> str | None:
     return None
 
 
+def _parse(argv: list[str]) -> argparse.Namespace | None:
+    parser = argparse.ArgumentParser(prog="restore_cli", add_help=False)
+    parser.add_argument("--working", type=Path, required=True)
+    parser.add_argument("--current", type=Path)
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--quarantine-unresolved", action="store_true")
+    parser.add_argument("--retire-unsettled-imports", action="store_true")
+    parser.add_argument("--drop-missing-library-rows", action="store_true")
+    try:
+        return parser.parse_args(argv)
+    except SystemExit:
+        return None
+
+
 def run_cli(
     argv: list[str],
     *,
@@ -430,15 +642,8 @@ def run_cli(
     stdout: TextIO | None = None,
 ) -> int:
     out = sys.stdout if stdout is None else stdout
-    parser = argparse.ArgumentParser(prog="restore_cli", add_help=False)
-    parser.add_argument("--working", type=Path, required=True)
-    parser.add_argument("--current", type=Path)
-    parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--quarantine-unresolved", action="store_true")
-    parser.add_argument("--retire-unsettled-imports", action="store_true")
-    try:
-        args = parser.parse_args(argv)
-    except SystemExit:
+    args = _parse(argv)
+    if args is None:
         return 3
     if not args.working.is_file():
         print("error: working copy missing", file=out)
@@ -458,65 +663,32 @@ def run_cli(
             return 3
         with mount:
             inv = take_inventory(mount, working, args.current)
-            print(
-                f"current journal: {'readable' if inv.current_readable else 'unreadable'}",
-                file=out,
-            )
-            print(f"unresolved intake entries: {len(inv.intake.unresolved)}", file=out)
-            print(f"removal intents to strip: {inv.working_removal_rows}", file=out)
-            print(f"removal slots kept: {inv.removal_slots}", file=out)
-            print(f"unfinished imports in backup: {inv.unsettled_imports}", file=out)
-            print(
-                f"unfinished imports in current: {inv.current_unsettled_imports}",
-                file=out,
-            )
-            print(
-                f"unfinished import inputs in intake: {len(inv.intake.group_inputs)}",
-                file=out,
-            )
-            print(
-                f"settled files not matching the tree: {inv.settled_mismatches}",
-                file=out,
-            )
-            if inv.intake.unresolved and not args.quarantine_unresolved:
-                print(
-                    "keep media stopped: intake cannot be classified safely", file=out
-                )
-                return 2
-            unsettled = inv.unsettled_imports or inv.current_unsettled_imports
-            if unsettled and not args.retire_unsettled_imports:
-                print("keep media stopped: there are unfinished imports", file=out)
+            _report(inv, out)
+            refusal = _refusal(inv, args)
+            if refusal is not None:
+                print(f"keep media stopped: {refusal}", file=out)
                 return 2
             # Inputs of unfinished groups leave intake before their authority is
             # retired, so no part of a group can come back as a new drop.
-            to_move = inv.intake.group_inputs + (
-                inv.intake.unresolved if args.quarantine_unresolved else []
-            )
+            to_move = inv.intake.group_inputs + inv.intake.unresolved
             if not args.apply:
-                pending = bool(to_move or inv.working_removal_rows or unsettled)
+                pending = (
+                    to_move
+                    or inv.removal_intents
+                    or inv.unsettled_imports
+                    or inv.current_unsettled_imports
+                    or inv.settled.missing
+                )
                 return 1 if pending else 0
             _quarantine(mount, to_move)
-        now = utc_now()
-        with working:
-            # Retire unfinished imports: terminal conflict, so no C2 pass replays them.
-            working.execute(
-                "UPDATE candidates SET state = 'conflict',"
-                " review_reason = 'source_changed', version = version + 1,"
-                f" updated_at = ? WHERE state IN {_UNSETTLED}",
-                (now,),
-            )
-            if _has_table(working, "media_removals"):
-                working.execute("DELETE FROM media_removals")
-            if _has_table(working, "library_dirty"):
-                mark_library_dirty(working, now)
-        if working.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            print("error: working copy integrity check failed", file=out)
-            return 3
-        if working.execute("PRAGMA foreign_key_check").fetchall():
-            print("error: working copy foreign key check failed", file=out)
+        _rewrite(working, inv.settled.missing)
+        problem = _working_problem(working)
+        if problem is not None:
+            print(f"error: working copy {problem}", file=out)
             return 3
         print(f"moved out of intake: {len(to_move)}", file=out)
         print(f"unfinished imports retired: {inv.unsettled_imports}", file=out)
+        print(f"missing settled groups dropped: {len(inv.settled.missing)}", file=out)
         return 0
     except (OSError, sqlite3.Error) as exc:
         print(f"error: {type(exc).__name__}", file=out)

@@ -657,17 +657,19 @@ def test_restore_strips_removal_intents_and_keeps_slot_bytes(env, lock, tmp_path
         )
         return code, out.getvalue()
 
+    # The movie's library row has no files left in `Movies/`: only the explicit
+    # metadata-only drop lets either backup go in.
     code, out = restore(before)
-    assert code == 0 and "removal slots kept: 1" in out
-    code, out = restore(during)
+    assert code == 2 and "removal slots kept: 1" in out
+    assert "settled groups missing from the tree: 1" in out
+    code, out = restore(during, "--drop-missing-library-rows")
     assert code == 1 and "removal intents to strip: 1" in out
-    assert restore(during, "--apply")[0] == 0
+    assert restore(during, "--apply", "--drop-missing-library-rows")[0] == 0
     _install(env, during)
     assert _rows(env, "media_removals") == [] and _dirty(env)[1] == 1
     _reconcile(env, lock, T0 + timedelta(seconds=200))
-    # Nothing replays against the slot: its bytes stay, the record stays.
+    # Nothing replays against the slot: its bytes stay.
     assert {p.name: p.read_bytes() for p in (_private(env) / slot).iterdir()} == kept
-    assert not _gone(env, movie)
 
 
 def test_restore_refuses_then_retires_unfinished_imports_without_touching_bytes(
@@ -704,7 +706,11 @@ def test_restore_refuses_then_retires_unfinished_imports_without_touching_bytes(
     code, out = restore("--apply")
     assert code == 2 and "unfinished imports in backup: 1" in out
     assert "settled files not matching the tree: 1" in out
-    assert restore("--apply", "--retire-unsettled-imports")[0] == 0
+    # A group missing one file is never dropped: it waits for an offline fix.
+    flags = ("--apply", "--retire-unsettled-imports", "--drop-missing-library-rows")
+    assert restore(*flags)[0] == 2
+    os.rename(tmp_path / "aside", env.root / MOVIE / "Amber Horizon (2001).en.srt")
+    assert restore(*flags)[0] == 0
     _install(env, working)
     with storage._tx(env.db) as db:
         assert (
@@ -732,6 +738,40 @@ STEM = "Amber.Horizon.2001"
 VIDEO = f"{STEM}.mkv"
 DROP = "Other.Film.1999.mkv"
 RENAMED = "zz-renamed.mkv"
+FRAGMENT = "Moved fragment (2019).mkv"
+DROP_ROWS = "--drop-missing-library-rows"
+QUARANTINE = "--quarantine-unresolved"
+
+
+def _backup(env: Env, tmp: Path) -> None:
+    with (
+        closing(sqlite3.connect(env.db)) as src,
+        closing(sqlite3.connect(tmp / "working.db")) as dst,
+    ):
+        src.backup(dst)
+
+
+def _c2(change):
+    """The backup predates the whole C2 group; C2 stopped after capturing the
+    subtitle, leaving the video in `incoming/`; then `change` runs."""
+
+    def setup(env: Env, lock, tmp: Path) -> set[str]:
+        (env.incoming / VIDEO).write_bytes(b"v" * 4096)
+        (env.incoming / f"{STEM}.en.srt").write_bytes(b"subtitle")
+        _backup(env, tmp)  # before C1 saw the drop
+        _reconcile(env, lock, T0)
+        with pytest.raises(_Interrupt):
+            _reconcile(
+                env,
+                lock,
+                T0 + timedelta(seconds=61),
+                on_transition=_stop_after_first_capture,
+            )
+        assert [p.name for p in env.incoming.iterdir()] == [VIDEO]
+        change(env, tmp)
+        return set()
+
+    return setup
 
 
 def _replace_same_name(env: Env, tmp: Path) -> None:
@@ -764,11 +804,7 @@ def _reused_name_two_generations(env: Env, tmp: Path) -> None:
     """The backup records the video (inode A) of the interrupted import; that import
     then finishes, and a later drop reuses the names and is interrupted the same way,
     so the current DB records the video's path with inode B."""
-    with (
-        closing(sqlite3.connect(env.db)) as src,
-        closing(sqlite3.connect(tmp / "working.db")) as dst,
-    ):
-        src.backup(dst)
+    _backup(env, tmp)
     first = (env.incoming / VIDEO).stat().st_ino
     lock = threading.Lock()
     _reconcile(env, lock, T0 + timedelta(seconds=122))
@@ -787,6 +823,51 @@ def _reused_name_two_generations(env: Env, tmp: Path) -> None:
     assert (env.incoming / VIDEO).stat().st_ino != first
 
 
+def _no_unfinished_groups(env: Env, _lock, tmp: Path) -> set[str]:
+    _backup(env, tmp)
+    _unrelated_drop(env, tmp)
+    return set()
+
+
+def _removal_fragment_in_intake(env: Env, lock, tmp: Path) -> set[str]:
+    """The backup predates a removal that was killed after it moved the movie into its
+    capture slot; then the captured video is moved back into intake under a new name.
+    The current DB's removal hold still covers that inode."""
+    movie, _clip = _place(env, lock)
+    _backup(env, tmp)
+    _killed(env, movie, _version(env, movie), KILL_AFTER_MOVE)
+    (slot,) = list(_private(env).iterdir())
+    (video,) = slot.glob("*.mkv")
+    video.rename(env.incoming / FRAGMENT)
+    return {movie}
+
+
+def _stale_row_after_removal(env: Env, lock, tmp: Path) -> set[str]:
+    """The backup predates a removal that completed: its library row has no files."""
+    movie, _clip = _place(env, lock)
+    _backup(env, tmp)
+    _remover(env, lock).remove(movie, _version(env, movie))
+    assert _gone(env, movie) and not (env.root / MOVIE).exists()
+    return {movie}
+
+
+def _escaping_settled_path(env: Env, lock, tmp: Path) -> set[str]:
+    """A settled row's path climbs out of `Movies/` to a file with its identity."""
+    movie, _clip = _place(env, lock)
+    _backup(env, tmp)
+    outside = env.root / "x"
+    outside.write_bytes(b"subtitle")
+    st = outside.stat()
+    with closing(sqlite3.connect(tmp / "working.db")) as db, db:
+        db.execute(
+            "UPDATE candidate_files SET current_relpath = 'Movies/../x',"
+            " source_dev = ?, source_ino = ? WHERE candidate_id = ?"
+            " AND current_relpath LIKE '%.srt'",
+            (st.st_dev, st.st_ino, movie),
+        )
+    return set()
+
+
 def _case_insensitive(directory: Path) -> bool:
     probe = directory / "CaseProbe"
     probe.write_bytes(b"")
@@ -796,123 +877,180 @@ def _case_insensitive(directory: Path) -> bool:
         probe.unlink()
 
 
-# (id, C2 group interrupted mid-capture, change before restore, needs
-#  --quarantine-unresolved, moved out of intake, left untouched)
-_INTAKE_ROWS = [
-    ("replaced_same_name", True, _replace_same_name, True, {VIDEO}, set()),
-    ("replaced_case_alias", True, _replace_case_alias, True, {VIDEO.lower()}, set()),
-    ("member_at_other_path", True, _member_at_other_path, True, {VIDEO}, set()),
-    ("member_renamed", True, _member_renamed, False, {RENAMED}, set()),
-    ("unrelated_drop", True, _unrelated_drop, False, {VIDEO}, {DROP}),
-    ("no_unfinished_groups", False, _unrelated_drop, False, set(), {DROP}),
+# (id, setup -> candidate ids whose rows are dropped, flags that resolve the first
+#  exit 2 (None: nothing resolves it), moved out of intake, left untouched)
+_RESTORE_ROWS = [
+    ("replaced_same_name", _c2(_replace_same_name), [QUARANTINE], {VIDEO}, set()),
+    (
+        "replaced_case_alias",
+        _c2(_replace_case_alias),
+        [QUARANTINE],
+        {VIDEO.lower()},
+        set(),
+    ),
+    ("member_at_other_path", _c2(_member_at_other_path), [QUARANTINE], {VIDEO}, set()),
+    ("member_renamed", _c2(_member_renamed), [], {RENAMED}, set()),
+    ("unrelated_drop", _c2(_unrelated_drop), [], {VIDEO}, {DROP}),
+    ("no_unfinished_groups", _no_unfinished_groups, [], set(), {DROP}),
     (
         "reused_name_two_generations",
-        True,
-        _reused_name_two_generations,
-        True,
+        _c2(_reused_name_two_generations),
+        [QUARANTINE],
         {VIDEO},
         set(),
     ),
+    (
+        "removal_fragment_in_intake",
+        _removal_fragment_in_intake,
+        [QUARANTINE, DROP_ROWS],
+        {FRAGMENT},
+        set(),
+    ),
+    ("stale_row_after_removal", _stale_row_after_removal, [DROP_ROWS], set(), set()),
+    ("escaping_settled_path", _escaping_settled_path, None, set(), set()),
 ]
+_UNSETTLED_STATES = {"queued", "staging", "publishing", "blocked_space"}
 
 
 @pytest.mark.parametrize(
-    "group,change,quarantine,moved,untouched",
-    [row[1:] for row in _INTAKE_ROWS],
-    ids=[row[0] for row in _INTAKE_ROWS],
+    "setup,resolve,moved,untouched",
+    [row[1:] for row in _RESTORE_ROWS],
+    ids=[row[0] for row in _RESTORE_ROWS],
 )
-def test_restore_classifies_intake_by_inode(
-    env, lock, tmp_path, group, change, quarantine, moved, untouched
+def test_restore_table(
+    env, lock, tmp_path, monkeypatch, setup, resolve, moved, untouched
 ):
-    """The backup predates the whole C2 group; C2 stopped after capturing the subtitle,
-    leaving the video in `incoming/`. Restore classifies intake by what each recorded
-    path resolves to, never by name: a different identity at a recorded path is
-    unresolved (exit 2 unless quarantined), an exact member anywhere else is a proven
-    input that leaves intake, anything else stays. No part of the group may come back
-    as a new drop."""
-    if change is _replace_case_alias and not _case_insensitive(env.incoming):
+    """One evidence model over both DBs: intake is classified by inode against every
+    unfinished C2 member and every removal hold, and settled rows are checked against
+    the tree with validated, no-follow paths. Each row's first run (with apply and
+    retire) exits 2 and changes nothing; each resolving flag is needed on its own;
+    with all of them the run moves and syncs exactly `moved`, drops only the missing
+    rows, and nothing comes back as a new drop after two real reconcile passes."""
+    if setup is _RESTORE_ROWS[1][1] and not _case_insensitive(env.incoming):
         pytest.skip("test volume is case-sensitive: a case alias is another path")
-    if group:
-        (env.incoming / VIDEO).write_bytes(b"v" * 4096)
-        (env.incoming / f"{STEM}.en.srt").write_bytes(b"subtitle")
+    dropped = setup(env, lock, tmp_path)
     working = tmp_path / "working.db"
-    with (
-        closing(sqlite3.connect(env.db)) as src,
-        closing(sqlite3.connect(working)) as dst,
-    ):
-        src.backup(dst)  # before C1 saw the drop
-    if group:
-        _reconcile(env, lock, T0)
-        with pytest.raises(_Interrupt):
-            _reconcile(
-                env,
-                lock,
-                T0 + timedelta(seconds=61),
-                on_transition=_stop_after_first_capture,
-            )
-        assert [p.name for p in env.incoming.iterdir()] == [VIDEO]
-    change(env, tmp_path)
 
     def tree(directory: Path) -> dict[str, tuple[int, bytes]]:
         if not directory.is_dir():
             return {}
-        return {p.name: (p.stat().st_ino, p.read_bytes()) for p in directory.iterdir()}
+        return {
+            str(p.relative_to(directory)): (p.stat().st_ino, p.read_bytes())
+            for p in sorted(directory.rglob("*"))
+            if p.is_file()
+        }
 
-    before = tree(env.incoming)
-    movies = {
-        p: p.read_bytes() for p in (env.root / "Movies").rglob("*") if p.is_file()
-    }
-    held_dir = env.root / ".staging" / restore_cli.HELD_DIR
+    def dump(database: Path = working) -> dict[str, list]:
+        with closing(sqlite3.connect(database)) as db:
+            tables = [
+                r[0]
+                for r in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    " AND name != 'library_dirty' ORDER BY name"
+                )
+            ]
+            return {
+                t: sorted(db.execute(f"SELECT * FROM {t}").fetchall()) for t in tables
+            }
 
     def states(database: Path = working) -> dict[str, str]:
         with closing(sqlite3.connect(database)) as db:
             return dict(db.execute("SELECT id, state FROM candidates").fetchall())
 
-    planned = states()
+    held_dir = env.root / ".staging" / restore_cli.HELD_DIR
+    before = tree(env.incoming)
+    movies = tree(env.root / "Movies")
+    slots = tree(_private(env))
+    planned, rows = states(), dump()
+    real_fsync = os.fsync
+    synced: list[int] = []
+
+    def fsync(fd: int) -> None:
+        synced.append(os.fstat(fd).st_ino)
+        real_fsync(fd)
 
     def restore(*args: str) -> tuple[int, str]:
         out = io.StringIO()
-        code = restore_cli.run_cli(
-            ["--working", str(working), "--current", str(env.db), *args],
-            config_loader=lambda: env.cfg,
-            guard_factory=env.guard,
-            stdout=out,
-        )
+        synced.clear()
+        with monkeypatch.context() as m:
+            m.setattr(restore_cli.os, "fsync", fsync)
+            code = restore_cli.run_cli(
+                ["--working", str(working), "--current", str(env.db), *args],
+                config_loader=lambda: env.cfg,
+                guard_factory=env.guard,
+                stdout=out,
+            )
         return code, out.getvalue()
 
-    flags = ["--apply", "--retire-unsettled-imports"]
-    code, out = restore(*flags)
-    if quarantine:
-        assert code == 2, out  # a recorded path holds another identity
-        assert "unresolved intake entries: 1" in out
+    def unchanged() -> None:
         assert tree(env.incoming) == before and tree(held_dir) == {}
-        assert states() == planned
-        code, out = restore(*flags, "--quarantine-unresolved")
+        assert dump() == rows and tree(env.root / "Movies") == movies
+
+    flags = ["--apply", "--retire-unsettled-imports"]
+    if resolve != []:
+        code, out = restore(*flags)
+        assert code == 2, out
+        if resolve is None:
+            assert "settled files not matching the tree: 1" in out, out
+        unchanged()
+    every = [QUARANTINE, DROP_ROWS]
+    for missing in every if resolve is None else resolve:
+        code, out = restore(*flags, *(f for f in every if f != missing))
+        assert code == 2, out  # each resolving flag is needed on its own
+        unchanged()
+    if resolve is None:
+        code, out = restore(*flags, *every)
+        assert code == 2 and "settled files not matching the tree: 1" in out, out
+        unchanged()
+        return
+    code, out = restore(*flags, *resolve)
     assert code == 0, out
     assert f"moved out of intake: {len(moved)}" in out
     assert tree(held_dir) == {name: before[name] for name in moved}
     assert tree(env.incoming) == {name: before[name] for name in untouched}
+    # Intake and the held directory are synced on every apply, moved or not.
+    assert env.incoming.stat().st_ino in synced
+    assert not moved or held_dir.stat().st_ino in synced
 
-    retired = states()
-    assert retired == {cid: "conflict" for cid in planned}
+    expected = {
+        cid: "conflict" if state in _UNSETTLED_STATES else state
+        for cid, state in planned.items()
+        if cid not in dropped
+    }
+    assert states() == expected
+    if DROP_ROWS in resolve and not [
+        s for s in planned.values() if s in _UNSETTLED_STATES
+    ]:
+        # The drop is metadata only: the missing rows go, every other row stays.
+        after = dump()
+        assert after["media_removals"] == []
+        for table, old in rows.items():
+            if table != "media_removals":
+                assert set(after[table]) <= set(old), table
+        assert len(after["candidates"]) == len(rows["candidates"]) - len(dropped)
     _install(env, working)
     _reconcile(env, lock, T0 + timedelta(seconds=400))
     _reconcile(env, lock, T0 + timedelta(seconds=520))
     with storage._tx(env.db) as db:
-        paths = db.execute(
-            "SELECT candidate_id, current_relpath, source_relpath FROM candidate_files"
+        files = db.execute(
+            "SELECT candidate_id, current_relpath, source_relpath, source_ino"
+            " FROM candidate_files"
         ).fetchall()
-    # No new candidate takes up any part of the group; the retired ones stay retired.
+    held_inodes = {ino for ino, _bytes in tree(held_dir).values()}
+    # No new candidate takes up any held file or any part of the group; retired
+    # candidates stay retired; the library and the removal slots are unchanged.
     assert not [
-        p
-        for cid, *row in paths
-        for p in row
-        if cid not in retired and p and STEM.lower() in p.lower()
+        (cid, current)
+        for cid, current, source, ino in files
+        if cid not in planned
+        and (
+            ino in held_inodes
+            or any(p and STEM.lower() in p.lower() for p in (current, source))
+        )
     ]
-    assert {cid: states(env.db).get(cid) for cid in retired} == retired
-    assert {
-        p: p.read_bytes() for p in (env.root / "Movies").rglob("*") if p.is_file()
-    } == movies
+    assert {cid: states(env.db).get(cid) for cid in expected} == expected
+    assert tree(env.root / "Movies") == movies
+    assert tree(_private(env)) == slots
     assert tree(held_dir) == {name: before[name] for name in moved}
 
 
@@ -994,24 +1132,29 @@ def test_failed_first_parent_sync_is_retried_by_the_next_claim(
     assert not (env.root / MOVIE).exists() and _gone(env, movie)
 
 
-def test_restore_quarantine_retries_a_failed_first_parent_sync(
-    env, tmp_path, monkeypatch
-):
-    """`mkdir` of the held directory succeeded but syncing its parent failed: the
-    entry may not be durable. The rerun finds the directory and must sync the parent
-    again before it moves any file out of intake."""
+@pytest.mark.parametrize("target", [".staging", "incoming"])
+def test_restore_quarantine_retries_a_failed_sync(env, tmp_path, monkeypatch, target):
+    """The first sync of `target` fails: for `.staging`, `mkdir` of the held
+    directory succeeded but its entry may not be durable; for `incoming`, the rename
+    out of intake succeeded but may not be durable. The rerun finds nothing left to
+    move and must still sync both before it reports success."""
     drop = env.incoming / "Drop.2001.mkv"
     drop.write_bytes(b"d" * 512)
     working = tmp_path / "working.db"
     shutil.copy2(env.db, working)
     garbage = tmp_path / "garbage.db"
     garbage.write_bytes(b"not a database")  # unreadable current: the drop is unresolved
-    parent_path = env.root / ".staging"
+    target_path = env.root / target
+    held = env.root / ".staging" / restore_cli.HELD_DIR
     real_fsync = os.fsync
     syncs: list[bool] = []
+    held_synced: list[int] = []
 
     def fsync(fd: int) -> None:
-        if parent_path.exists() and os.fstat(fd).st_ino == parent_path.stat().st_ino:
+        ino = os.fstat(fd).st_ino
+        if held.exists() and ino == held.stat().st_ino:
+            held_synced.append(ino)
+        if ino == target_path.stat().st_ino:
             fail = not syncs
             syncs.append(not fail)
             if fail:
@@ -1029,7 +1172,7 @@ def test_restore_quarantine_retries_a_failed_first_parent_sync(
                 "--current",
                 str(garbage),
                 "--apply",
-                "--quarantine-unresolved",
+                QUARANTINE,
             ],
             config_loader=lambda: env.cfg,
             guard_factory=env.guard,
@@ -1039,9 +1182,11 @@ def test_restore_quarantine_retries_a_failed_first_parent_sync(
 
     code, out = restore()
     assert code == 3, out
-    assert drop.read_bytes() == b"d" * 512  # nothing moved past the failed sync
+    # Nothing moves past a failed held-directory parent sync.
+    assert drop.exists() == (target == ".staging")
+    held_synced.clear()
     code, out = restore()
     assert code == 0, out
     assert syncs[:2] == [False, True]
-    held = parent_path / restore_cli.HELD_DIR / drop.name
-    assert held.read_bytes() == b"d" * 512 and not drop.exists()
+    assert held_synced
+    assert (held / drop.name).read_bytes() == b"d" * 512 and not drop.exists()
