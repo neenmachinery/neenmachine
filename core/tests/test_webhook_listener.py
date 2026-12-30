@@ -87,3 +87,27 @@ def test_route_single_headers_and_unknown_outcomes():
 
     asyncio.run(asyncio.wait_for(check(), 30))
     assert listener.counts() == {"bad_request": 1, "error": 1}
+
+
+def test_unconfigured_route_answers_401_before_the_body(monkeypatch):
+    # A body deadline far above the reply time proves the body was never awaited.
+    monkeypatch.setattr(webhook_listener, "BODY_SECONDS", 20)
+    listener = Listener("test", [webhook_listener.unconfigured(PATH)])
+
+    async def check():
+        server = await listener.serve("127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        loop = asyncio.get_running_loop()
+        try:
+            started = loop.time()
+            # The head promises 1000 bytes; none are ever sent.
+            raw = f"POST {PATH} HTTP/1.1\r\nContent-Length: 1000\r\n\r\n"
+            assert await send(port, raw.encode()) == 401
+            assert loop.time() - started < 5
+        finally:
+            server.close()
+            server.close_clients()
+            await asyncio.wait_for(server.wait_closed(), 10)
+
+    asyncio.run(asyncio.wait_for(check(), 30))
+    assert listener.counts() == {"unauthorized": 1}

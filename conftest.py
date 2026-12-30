@@ -1,8 +1,15 @@
 import logging
 import os
+import socket
 import sys
 
 import pytest
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
 
 @pytest.fixture(autouse=True)
@@ -18,6 +25,10 @@ def _isolated_state(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("NM_HOME", str(state))
     monkeypatch.setenv("NM_LOG_DIR", str(state / "logs"))
     monkeypatch.setenv("NM_DATA_DIR", str(state / "data"))
+    # Lifespans bind the webhook listeners: never the live default ports, which a
+    # test run during a deploy could otherwise take from the live services.
+    for name in ("NM_AGENT_WEBHOOK_PORT", "NM_ACTIVITY_WEBHOOK_PORT"):
+        monkeypatch.setenv(name, str(_free_port()))
     # The agent's redactor caches private values at app startup; a lifespan in
     # one test must not leak them into the next test on the same worker.
     redaction = sys.modules.get("nm_svc_agent.redaction")

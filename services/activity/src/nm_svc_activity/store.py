@@ -420,8 +420,21 @@ def list_sources() -> dict:
             f" WHERE name IN ({','.join('?' * len(KINDS))}) ORDER BY name",
             tuple(KINDS),
         ).fetchall()
+        # ...but a failing feed is a neenmachine failure the operator must see.
+        failed_feed = db.execute(
+            "SELECT error FROM source_state WHERE name LIKE 'neenmachine:%'"
+            " AND status = 'failed' ORDER BY name LIMIT 1"
+        ).fetchone()
+    sources = [dict(row) for row in rows]
+    for source in sources:
+        if (
+            source["name"] == "neenmachine"
+            and failed_feed
+            and source["status"] != "failed"
+        ):
+            source.update(status="failed", error=failed_feed["error"])
     return {
-        "sources": [dict(row) for row in rows],
+        "sources": sources,
         "kinds": KINDS,
         "ingest_kinds": INGEST_KINDS,
         "extra_keys": EXTRA_KEYS,
