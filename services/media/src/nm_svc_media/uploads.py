@@ -9,7 +9,9 @@ tombstone ── fstatat same state → unlinkat → open file has no name left 
 ```
 
 A tombstoned partial is never a drop wherever it moves; only a positive event ends the
-tombstone (our verified unlink, or a scan seeing that inode with another size or mtime).
+tombstone (our verified unlink, or a scan seeing that inode with another size or mtime
+than every recorded one). A tombstone that knows only the inode (a hold the offline
+restore carried forward) matches every state of it and is never superseded.
 
 Ownership: `UploadAuthority` is the one owner of every journal decision. Each intent
 (`create`, `chunk`, `seal`, `handoff`, `cancel`) and the reconcile pass take their locks
@@ -257,9 +259,17 @@ def read_upload(upload_id: str, *, database: Path | None) -> UploadRow | None:
         return _load(db, upload_id)
 
 
+def _read_by_client(client_id: str, *, database: Path | None) -> UploadRow | None:
+    with storage._tx(database) as db:
+        r = db.execute(
+            "SELECT * FROM web_uploads WHERE client_id = ?", (client_id,)
+        ).fetchone()
+    return None if r is None else _row(r)
+
+
 def read_holds(*, database: Path | None) -> Holds:
-    """Files owned by unresolved upload intents and the exact states of aborted
-    partials, read in one transaction (raises on an unreadable DB)."""
+    """Files owned by unresolved upload intents and the recorded states of aborted or
+    carried-forward upload files, read in one transaction (raises on an unreadable DB)."""
     with storage._tx(database) as db:
         rows = db.execute(
             "SELECT volume_dev, stage_ino FROM web_uploads "
@@ -274,28 +284,31 @@ def read_holds(*, database: Path | None) -> Holds:
     )
 
 
-def incomplete_names(*, database: Path | None) -> list[str]:
-    """Leaf names of aborted partials last seen in `incoming/` (display only)."""
-    with storage._tx(database) as db:
-        rows = db.execute(
-            "SELECT seen_relpath FROM upload_tombstones WHERE seen_relpath IS NOT NULL"
-            " ORDER BY seen_relpath"
-        ).fetchall()
-    return [r["seen_relpath"].rsplit("/", 1)[-1] for r in rows]
-
-
 @dataclass(frozen=True, slots=True)
 class _Tombstone:
     volume_dev: int
     ino: int
-    size: int
-    mtime_ns: int
-    parent_ino: int
-    slot: str
+    size: int | None
+    mtime_ns: int | None
+    parent_ino: int | None
+    slot: str | None
 
     @property
-    def identity(self) -> tuple[int, int, int, int]:
+    def identity(self) -> tuple[int, int, int | None, int | None]:
         return (self.volume_dev, self.ino, self.size, self.mtime_ns)
+
+    def matches(self, st: os.stat_result) -> bool:
+        """This file is the tombstoned one: same inode, and same recorded state if any."""
+        return (st.st_dev, st.st_ino) == (self.volume_dev, self.ino) and (
+            self.size is None
+            or (st.st_size, st.st_mtime_ns) == (self.size, self.mtime_ns)
+        )
+
+
+_DELETE_TOMBSTONE = (
+    "DELETE FROM upload_tombstones WHERE volume_dev = ? AND ino = ?"
+    " AND size IS ? AND mtime_ns IS ?"
+)
 
 
 def _update(
@@ -435,7 +448,7 @@ def _block_size(fd: int) -> int:
 
 # --- the authority ------------------------------------------------------------------
 
-Intent = Literal["create", "chunk", "seal", "handoff", "cancel"]
+Intent = Literal["create", "chunk", "seal", "handoff", "cancel", "cancel_client"]
 """Every upload journal decision is one of these, made by `UploadAuthority.mutate`."""
 
 # Intents that can move bytes into or out of `incoming/`, or drop a hold, also take the
@@ -446,6 +459,7 @@ _TAKES_RECONCILE: dict[str, bool] = {
     "seal": False,
     "handoff": True,
     "cancel": True,
+    "cancel_client": True,
 }
 
 
@@ -509,6 +523,10 @@ class UploadAuthority:
         try:
             if intent == "create":
                 return self._create(key, **args)
+            if intent == "cancel_client":
+                # Lookup is not admission: the row this client UUID made (if any) is
+                # resolved here without finishing its slot first.
+                return self._cancel(_read_by_client(key, database=self._db))
             row = read_upload(key, database=self._db)
             if intent == "chunk":
                 writer = self._open_chunk(row, release, **args)
@@ -575,38 +593,49 @@ class UploadAuthority:
                 self.owner.release()
         return self.holds()
 
-    def observe_intake(self, scan: IncomingScanResult) -> None:
-        """Reconcile lock held, after a scan with the current hold view.
+    def observe_intake(self, scan: IncomingScanResult, holds: Holds) -> None:
+        """Reconcile lock held, after a scan with the hold view `holds`; takes the owner.
 
         A tombstoned inode now holding a different file (size or mtime changed) ends
-        that tombstone: the positive event. Where each partial sits now is recorded
-        for display only; nothing is dropped because a partial was not seen.
+        exactly the states that observation supersedes: the positive event. Where each
+        held or tombstoned file sits in `incoming/` now is recorded for display only;
+        nothing is dropped because a file was not seen. A busy owner skips this pass.
         """
+        if not self.owner.acquire(blocking=False):
+            return
         try:
-            with storage._tx(self._db) as db:
-                if (
-                    db.execute("SELECT 1 FROM upload_tombstones LIMIT 1").fetchone()
-                    is None
-                ):
-                    return
             with storage._tx(self._db, write=True) as db:
                 for f in scan.reused:
-                    db.execute(
-                        "DELETE FROM upload_tombstones WHERE volume_dev = ? AND ino = ?",
-                        (f.source_dev, f.source_ino),
-                    )
+                    for state in holds.superseded(f):
+                        db.execute(_DELETE_TOMBSTONE, state)
                 db.execute(
                     "UPDATE upload_tombstones SET seen_relpath = NULL"
+                    " WHERE seen_relpath IS NOT NULL"
+                )
+                db.execute(
+                    "UPDATE web_uploads SET seen_relpath = NULL"
                     " WHERE seen_relpath IS NOT NULL"
                 )
                 for f in scan.tombstoned:
                     db.execute(
                         "UPDATE upload_tombstones SET seen_relpath = ? WHERE"
-                        " volume_dev = ? AND ino = ? AND size = ? AND mtime_ns = ?",
+                        " volume_dev = ? AND ino = ? AND (size IS NULL OR"
+                        " (size = ? AND mtime_ns = ?))",
                         (f.relpath, f.source_dev, f.source_ino, f.size, f.mtime_ns),
+                    )
+                # A held file in intake other than its own handoff target: a partial
+                # someone moved out of the private stage.
+                for f in scan.held:
+                    db.execute(
+                        "UPDATE web_uploads SET seen_relpath = ? WHERE phase != 'complete'"
+                        " AND volume_dev = ? AND stage_ino = ?"
+                        " AND ? IS NOT 'incoming/' || target_leaf",
+                        (f.relpath, f.source_dev, f.source_ino, f.relpath),
                     )
         except sqlite3.Error:
             logger.warning("media: upload_tombstones_unwritable")
+        finally:
+            self.owner.release()
 
     # Lifetime -------------------------------------------------------------------------
 
@@ -1090,13 +1119,9 @@ class UploadAuthority:
         """Unlink the slot by name only when its fstatat state is the tombstone's, and
         end the tombstone only when the open file then has no name left anywhere."""
         try:
+            assert tomb.slot is not None
             cur = _lstat(private_fd, tomb.slot)
-            if (
-                cur is None
-                or not stat.S_ISREG(cur.st_mode)
-                or (cur.st_dev, cur.st_ino, cur.st_size, cur.st_mtime_ns)
-                != tomb.identity
-            ):
+            if cur is None or not stat.S_ISREG(cur.st_mode) or not tomb.matches(cur):
                 return
             os.unlink(tomb.slot, dir_fd=private_fd)
             _strict_sync(private_fd)
@@ -1109,25 +1134,20 @@ class UploadAuthority:
             return
         try:
             with storage._tx(self._db, write=True) as db:
-                db.execute(
-                    "DELETE FROM upload_tombstones WHERE volume_dev = ? AND ino = ?"
-                    " AND size = ? AND mtime_ns = ?",
-                    tomb.identity,
-                )
+                db.execute(_DELETE_TOMBSTONE, tomb.identity)
         except sqlite3.Error:
             logger.warning("media: upload_tombstones_unwritable")
 
     def _replay_tombstone(self, place: _Place, tomb: _Tombstone) -> None:
-        """Retry the unlink of a tombstoned partial still at its slot name."""
-        if os.fstat(place.private_fd).st_ino != tomb.parent_ino:
+        """Retry the unlink of a tombstoned partial still at its own slot name."""
+        if tomb.slot is None or os.fstat(place.private_fd).st_ino != tomb.parent_ino:
             return
         try:
             fd = os.open(tomb.slot, _O_PEEK, dir_fd=place.private_fd)
         except OSError:
             return  # gone or elsewhere: the tombstone keeps excluding it
         try:
-            st = os.fstat(fd)
-            if (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) == tomb.identity:
+            if tomb.matches(os.fstat(fd)):
                 self._unlink_tombstoned(place.private_fd, tomb, fd)
         finally:
             os.close(fd)

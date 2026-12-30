@@ -12,6 +12,7 @@ import posixpath
 import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -80,21 +81,35 @@ _ACTIVE_STATES_SQL = (
     "'staging', 'publishing', 'blocked_space')"
 )
 
-UPLOAD_TOMBSTONES_DDL = """
+UPLOAD_TOMBSTONES_DDL: tuple[str, ...] = (
+    """
 CREATE TABLE IF NOT EXISTS upload_tombstones (
+  id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16))))
+    CHECK (length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
   volume_dev INTEGER NOT NULL CHECK (volume_dev >= 0),
   ino INTEGER NOT NULL CHECK (ino >= 0),
-  size INTEGER NOT NULL CHECK (size >= 0),
-  mtime_ns INTEGER NOT NULL,
-  parent_ino INTEGER NOT NULL CHECK (parent_ino >= 0),
-  slot TEXT NOT NULL CHECK (length(slot) > 0 AND instr(slot, '/') = 0),
+  size INTEGER CHECK (size IS NULL OR size >= 0),
+  mtime_ns INTEGER,
+  parent_ino INTEGER CHECK (parent_ino IS NULL OR parent_ino >= 0),
+  slot TEXT CHECK (slot IS NULL OR (length(slot) > 0 AND instr(slot, '/') = 0)),
   seen_relpath TEXT
     CHECK (seen_relpath IS NULL OR (length(seen_relpath) > 0 AND substr(seen_relpath, 1, 1) != '/')),
   created_at TEXT NOT NULL,
-  PRIMARY KEY (volume_dev, ino, size, mtime_ns)
+  CHECK ((size IS NULL) = (mtime_ns IS NULL)),
+  CHECK ((slot IS NULL) = (parent_ino IS NULL))
 )
-"""
-"""Aborted upload partials (also created by the offline restore when missing)."""
+""",
+    """
+CREATE UNIQUE INDEX IF NOT EXISTS upload_tombstones_state ON upload_tombstones(
+  volume_dev, ino, coalesce(size, -1), coalesce(mtime_ns, -1)
+)
+""",
+)
+"""Aborted or unresolved upload files (also created by the offline restore when missing).
+
+Size and mtime are both NULL when only the inode is known: that row matches any file on
+the inode and only our own verified removal ends it. Slot and parent are NULL when no
+private slot of ours holds the file (a hold a restore carried forward): nothing replays."""
 
 V1_STATEMENTS: tuple[str, ...] = (
     """
@@ -278,9 +293,10 @@ CREATE TABLE IF NOT EXISTS web_uploads (
   stage_ino INTEGER CHECK (stage_ino IS NULL OR stage_ino >= 0),
   target_leaf TEXT CHECK (target_leaf IS NULL OR instr(target_leaf, '/') = 0),
   target_mtime_ns INTEGER,
-  incoming_ino INTEGER,
   candidate_id TEXT REFERENCES candidates(id) ON DELETE SET NULL,
   error TEXT,
+  seen_relpath TEXT
+    CHECK (seen_relpath IS NULL OR (length(seen_relpath) > 0 AND substr(seen_relpath, 1, 1) != '/')),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
@@ -294,7 +310,7 @@ CREATE INDEX IF NOT EXISTS web_uploads_phase_idx ON web_uploads(phase, expires_a
     # NM-309: an aborted upload's partial by its exact state. A file that matches is
     # never a drop, wherever it is. Ended only by a positive event (our verified
     # unlink, or the inode seen holding a different file), never by absence.
-    UPLOAD_TOMBSTONES_DDL,
+    *UPLOAD_TOMBSTONES_DDL,
     # NM-309: import-scoped Jellyfin native item link cache (no secrets, no URLs).
     """
 CREATE TABLE IF NOT EXISTS media_links (
@@ -2517,39 +2533,73 @@ LIBRARY_SECTION_STATES: tuple[str, ...] = tuple(
 )
 
 
+@dataclass(frozen=True, slots=True)
+class IncompleteUpload:
+    """A held or aborted upload file seen in `incoming/`: shown in review, never imported."""
+
+    id: str
+    name: str
+
+
+_INCOMPLETE_KEYS = (
+    " UNION ALL SELECT created_at, id, 'tombstone' FROM upload_tombstones"
+    " WHERE seen_relpath IS NOT NULL"
+    " UNION ALL SELECT created_at, id, 'upload' FROM web_uploads"
+    " WHERE phase != 'complete' AND seen_relpath IS NOT NULL"
+)
+
+
 def list_library_section(
     states: tuple[str, ...],
     *,
     after: tuple[str, str] | None,
     limit: int,
+    with_incomplete: bool = False,
     database: Path | None = None,
 ) -> tuple[
-    list[tuple[CandidateDetailRecord, str | None, str | None]], tuple[str, str] | None
+    list[tuple[CandidateDetailRecord, str | None, str | None] | IncompleteUpload],
+    tuple[str, str] | None,
 ]:
     """Keyset page (newest first by immutable first-seen time, then id) with link item ids.
 
-    Returns `(rows, next_after)`; each row carries the cached native Jellyfin item id
-    (or None) and its removal hold (`pending`, `conflict`, or None). `next_after` is
-    `(first_seen_at, id)` of the last row when more exist.
+    Returns `(rows, next_after)`; each candidate row carries the cached native Jellyfin
+    item id (or None) and its removal hold (`pending`, `conflict`, or None).
+    `with_incomplete` merges held and aborted upload files seen in `incoming/` into the
+    same keyset (by their creation time), so they page with the section. `next_after`
+    is `(time, id)` of the last row when more exist.
     """
     marks = ", ".join("?" for _ in states)
     params: list[object] = list(states)
-    where = f"state IN ({marks})"
+    keys = f"SELECT first_seen_at AS k, id, 'candidate' AS kind FROM candidates WHERE state IN ({marks})"
+    if with_incomplete:
+        keys += _INCOMPLETE_KEYS
+    where = ""
     if after is not None:
-        where += " AND (first_seen_at < ? OR (first_seen_at = ? AND id < ?))"
+        where = " WHERE k < ? OR (k = ? AND id < ?)"
         params += [after[0], after[0], after[1]]
+    rows: list[
+        tuple[CandidateDetailRecord, str | None, str | None] | IncompleteUpload
+    ] = []
     with _tx(database) as db:
-        ids = [
-            r["id"]
-            for r in db.execute(
-                f"SELECT id FROM candidates WHERE {where} "
-                "ORDER BY first_seen_at DESC, id DESC LIMIT ?",
-                (*params, limit + 1),
-            ).fetchall()
-        ]
-        rows: list[tuple[CandidateDetailRecord, str | None, str | None]] = []
-        for cid in ids[:limit]:
-            cand = _load_candidate_with_files(db, cid)
+        page = db.execute(
+            f"SELECT k, id, kind FROM ({keys}){where} ORDER BY k DESC, id DESC LIMIT ?",
+            (*params, limit + 1),
+        ).fetchall()
+        last: tuple[str, str] | None = None
+        for key in page[:limit]:
+            if key["kind"] != "candidate":
+                table = (
+                    "upload_tombstones" if key["kind"] == "tombstone" else "web_uploads"
+                )
+                seen = db.execute(
+                    f"SELECT seen_relpath FROM {table} WHERE id = ?", (key["id"],)
+                ).fetchone()
+                if seen is not None and seen["seen_relpath"] is not None:
+                    name = seen["seen_relpath"].rsplit("/", 1)[-1]
+                    rows.append(IncompleteUpload(id=key["id"], name=name))
+                    last = (key["k"], key["id"])
+                continue
+            cand = _load_candidate_with_files(db, key["id"])
             if cand is None:
                 continue
             detail = _load_candidate_detail_in_tx(db, cand)
@@ -2561,12 +2611,11 @@ def list_library_section(
                 ).fetchone()
                 item_id = None if link is None else link["item_id"]
             hold = db.execute(
-                "SELECT conflict FROM media_removals WHERE candidate_id = ?", (cid,)
+                "SELECT conflict FROM media_removals WHERE candidate_id = ?",
+                (key["id"],),
             ).fetchone()
             removal = None if hold is None else ("conflict" if hold[0] else "pending")
             rows.append((detail, item_id, removal))
-    next_after = None
-    if len(ids) > limit and rows:
-        last = rows[-1][0].candidate
-        next_after = (last.first_seen_at, last.id)
+            last = (key["k"], key["id"])
+    next_after = last if len(page) > limit and last is not None else None
     return rows, next_after

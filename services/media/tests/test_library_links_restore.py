@@ -8,7 +8,7 @@ import shutil
 import sqlite3
 import threading
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -512,3 +512,153 @@ def test_find_movies_sends_one_bounded_targeted_items_query(env, monkeypatch):
     assert limit == 20
     assert query.startswith("/Items?Recursive=true&IncludeItemTypes=Movie&Fields=Path")
     assert "&searchTerm=Am%C3%A9lie%20%26%20Co%2F1&Limit=20" in query
+
+
+# --- holds survive a DB-only restore wherever the file sits --------------------------
+
+
+def _restore_into_live(env: Env, working: Path) -> None:
+    with sqlite3.connect(working) as src, sqlite3.connect(env.db) as dst:
+        src.backup(dst)
+
+
+def _partial_in_review(env: Env) -> Path:
+    """A 3-of-6 byte upload whose stage file was moved into public review/."""
+    from test_upload_authority_table import Rig, _slot
+
+    rig = Rig(env)
+    try:
+        uid = rig.create(size=6).json()["id"]
+        assert rig.patch(uid, 0, b"abc").status_code == 200
+        moved = env.root / "review" / "Moved (2020).mkv"
+        _slot(env, uid).rename(moved)
+    finally:
+        rig.close()
+    return moved
+
+
+def _handoff_moved_out(env: Env) -> Path:
+    """A complete-size journaled handoff moved out of incoming/ before the restore."""
+    _uid, leaf = _pending_handoff(env)
+    moved = env.root / "review" / leaf
+    (env.incoming / leaf).rename(moved)
+    return moved
+
+
+@pytest.mark.parametrize("where", ["partial_in_review", "handoff_moved_out"])
+def test_restore_keeps_a_hold_whose_file_is_outside_intake(env, tmp_path, where):
+    from test_upload_authority_table import Rig, _cands
+
+    snapshot = tmp_path / "snapshot.db"
+    shutil.copy2(env.db, snapshot)  # the backup predates the upload
+    moved = (
+        _partial_in_review(env)
+        if where == "partial_in_review"
+        else _handoff_moved_out(env)
+    )
+    code, _ = _restore(
+        env, "--working", str(snapshot), "--current", str(env.db), "--apply"
+    )
+    assert code == 0
+    _restore_into_live(env, snapshot)
+    moved.rename(env.incoming / moved.name)  # the operator drags it back
+    rig = Rig(env)
+    try:
+        t0 = datetime.now(UTC)
+        rig.reconcile(t0)
+        rig.reconcile(t0 + timedelta(seconds=120))
+        assert _cands(env) == [], "a restore dropped the hold of an upload"
+    finally:
+        rig.close()
+    assert (env.incoming / moved.name).exists()
+
+
+# --- offline settle before a downgrade or a drive move ------------------------------
+
+SETTLE_HELD = Path(".staging") / ".web-uploads" / "settle-held"
+
+
+def _tombstone(env: Env, path: Path) -> None:
+    st = path.stat()
+    with sqlite3.connect(env.db) as db:
+        db.execute(
+            "INSERT INTO upload_tombstones (volume_dev, ino, size, mtime_ns,"
+            " parent_ino, slot, created_at) VALUES (?, ?, ?, ?, 1, 'x.part', 't')",
+            (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns),
+        )
+
+
+def _settle_found_partial(env: Env, tmp_path: Path) -> Path:
+    partial = env.incoming / "Partial (2020).mkv"
+    partial.write_bytes(b"abc")
+    _tombstone(env, partial)
+    return partial
+
+
+def _settle_found_handoff(env: Env, tmp_path: Path) -> Path:
+    snapshot = tmp_path / "snapshot.db"
+    shutil.copy2(env.db, snapshot)
+    moved = _handoff_moved_out(env)
+    code, _ = _restore(
+        env, "--working", str(snapshot), "--current", str(env.db), "--apply"
+    )
+    assert code == 0
+    _restore_into_live(env, snapshot)
+    folder = env.root / "Movies" / "Late (2024)"
+    folder.mkdir()
+    return moved.rename(folder / moved.name)
+
+
+def _settle_missing(env: Env, tmp_path: Path) -> None:
+    gone = env.incoming / "Gone (2001).mkv"
+    gone.write_bytes(b"abc")
+    _tombstone(env, gone)
+    (tmp_path / "elsewhere").mkdir()
+    gone.rename(tmp_path / "elsewhere" / gone.name)  # off the media volume tree
+
+
+def _settle_pending(env: Env, tmp_path: Path) -> None:
+    from test_upload_authority_table import Rig
+
+    rig = Rig(env)
+    try:
+        uid = rig.create(size=6).json()["id"]
+        assert rig.patch(uid, 0, b"abc").status_code == 200
+    finally:
+        rig.close()
+
+
+@pytest.mark.parametrize(
+    ("row", "code", "line"),
+    [
+        ("found_partial", 0, "moved to quarantine: 1"),
+        ("found_handoff", 0, "moved to quarantine: 1"),
+        ("missing", 1, "unresolved holds: 1"),
+        ("pending", 1, "pending uploads: 1"),
+    ],
+)
+def test_settle_quarantines_every_found_hold_and_fails_while_any_remains(
+    env, tmp_path, row, code, line
+):
+    unrelated = [env.incoming / "Drop (1999).mkv", env.root / "review" / "Other.mkv"]
+    for f in unrelated:
+        f.write_bytes(b"mine")
+    build = {
+        "found_partial": _settle_found_partial,
+        "found_handoff": _settle_found_handoff,
+        "missing": _settle_missing,
+        "pending": _settle_pending,
+    }[row]
+    found = build(env, tmp_path)
+    data = None if found is None else found.read_bytes()
+    got, out = _restore(env, "settle", "--db", str(env.db))
+    assert (got, line in out) == (code, True), out
+    if found is not None:
+        assert not found.exists()
+        assert (env.root / SETTLE_HELD / found.name).read_bytes() == data
+        assert f"moved: {found.name}" in out
+    for f in unrelated:
+        assert f.read_bytes() == b"mine", "settle touched an unrelated file"
+    with sqlite3.connect(env.db) as db:
+        tombs = db.execute("SELECT count(*) FROM upload_tombstones").fetchone()[0]
+    assert tombs == (0 if row == "pending" else 1), "settle dropped a hold"
