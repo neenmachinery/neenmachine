@@ -31,7 +31,6 @@ from .config import MediaConfig
 from .links import item_url
 from .model import (
     CandidateDetailRecord,
-    candidate_can_manual_import,
     candidate_display_name,
 )
 from .uploads import (
@@ -169,8 +168,6 @@ def waiting_row(row: storage.WaitingUpload) -> dict:
         "year": None,
         "state": "waiting",
         "issue": None,
-        "version": 0,
-        "can_manual_import": False,
         "link_state": None,
         "jellyfin_url": None,
     }
@@ -217,8 +214,6 @@ def library_row(
         "year": year,
         "state": state,
         "issue": _issue(detail),
-        "version": cand.version,
-        "can_manual_import": candidate_can_manual_import(cand, detail.plan),
         "link_state": link_state,
         "jellyfin_url": url,
     }

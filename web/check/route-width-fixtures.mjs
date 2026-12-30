@@ -214,7 +214,7 @@ const mediaDetail = {
   updated_at: now,
 }
 const mediaRow = (id, title, year, state, issue, link) => ({
-  id, title, year, state, issue, version: 1, can_manual_import: state === 'review',
+  id, title, year, state, issue,
   link_state: state === 'imported' ? (link ? 'ready' : 'pending') : null, jellyfin_url: link,
 })
 const mediaLibrary = {
