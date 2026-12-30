@@ -672,14 +672,17 @@ WEBHOOK_TARGETS = {
 WEBHOOKS = "8443 (webhooks: linq, github, linear, slack, google)"
 
 
-def funnel_status():
-    """`serve status --json` after expose with the agent and activity: one
-    Funnel origin on 8443 with one set-path handler per public webhook."""
+def funnel_status(owners=("agent",)):
+    """`serve status --json` after expose with these webhook owners: one Funnel
+    origin on 8443 with one set-path handler per public webhook they own."""
+    ports = {"agent": "8082", "activity": "8083"}
     status = serve_status()
     status["TCP"]["8443"] = {"HTTPS": True}
     status["Web"][f"{HOST}:8443"] = {
         "Handlers": {
-            path: {"Proxy": target} for path, target in WEBHOOK_TARGETS.items()
+            path: {"Proxy": target}
+            for path, target in WEBHOOK_TARGETS.items()
+            if any(f":{ports[owner]}/" in target for owner in owners)
         }
     }
     status["AllowFunnel"] = {f"{HOST}:8443": True}
@@ -734,7 +737,7 @@ def test_doctor_allows_only_the_webhook_funnel(
         (tmp_path / f"{manifest.name}.plist").write_bytes(
             plistlib.dumps({"ProgramArguments": service_args(tmp_path, manifest)})
         )
-    status = funnel_status()
+    status = funnel_status(("agent", "activity"))
     funnel, web = status["AllowFunnel"], status["Web"]
     handlers = web[f"{HOST}:8443"]["Handlers"]
     if drift == "funnel on 443":
