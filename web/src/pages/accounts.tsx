@@ -33,20 +33,23 @@ async function disconnect(id: string) {
   if (!response.ok && response.status !== 404) throw new Error(isWriteRefusal(response.status) ? 'refused' : 'failed')
 }
 
-const cell = 'border-b border-line-soft px-3 py-2 text-left align-top first:ps-0 last:pe-0'
+// Under 700px each row stacks into labelled lines, so the page never scrolls sideways.
+const cell = 'border-b border-line-soft px-3 py-2 text-left align-top wrap-anywhere first:ps-0 last:pe-0 max-[700px]:flex max-[700px]:gap-3 max-[700px]:border-0 max-[700px]:p-0 max-[700px]:py-0.5 max-[700px]:before:w-[6.5rem] max-[700px]:before:flex-none max-[700px]:before:text-muted max-[700px]:before:content-[attr(data-label)]'
+const columns = ['provider', 'account', 'status', 'scopes', 'expires', 'last used', 'webhooks', 'actions']
 
 function Row({ connection, onDisconnect }: { connection: Connection; onDisconnect: (event: MouseEvent<HTMLButtonElement>) => void }) {
   const user = connection.identity.user
-  return <tr>
-    <td className={cell}>{connection.provider}</td>
-    <td className={cell}>{connection.account}{user && <div className="text-2xs text-muted">as {user}</div>}</td>
-    <td className={cell}><StatusBadge tone={statusTone[connection.status] ?? 'neutral'}>{connection.status.replaceAll('_', ' ')}</StatusBadge></td>
-    <td className={cell}>{connection.scopes.length ? connection.scopes.join(', ') : <span className="text-muted">all the key allows</span>}</td>
-    <td className={cell}>{connection.expires_at ? <Ago iso={connection.expires_at} /> : 'never'}</td>
-    <td className={cell}>{connection.last_used_at ? <Ago iso={connection.last_used_at} /> : <span className="text-muted">not yet</span>}
-      {connection.clients.length > 0 && <div className="text-2xs text-muted">{connection.clients.map((item) => item.client).join(', ')}</div>}</td>
-    <td className={cell}><span className="text-muted">polling</span></td>
-    <td className={cell}><Button className="ghost -ms-[10px]" onClick={onDisconnect}>disconnect</Button></td>
+  const [provider, account, status, scopes, expires, used, webhooks, actions] = columns
+  return <tr className="max-[700px]:block max-[700px]:border-b max-[700px]:border-line-soft max-[700px]:py-2">
+    <td className={cell} data-label={provider}>{connection.provider}</td>
+    <td className={cell} data-label={account}><div>{connection.account}</div>{user && <div className="text-2xs text-muted">as {user}</div>}</td>
+    <td className={cell} data-label={status}><StatusBadge tone={statusTone[connection.status] ?? 'neutral'}>{connection.status.replaceAll('_', ' ')}</StatusBadge></td>
+    <td className={cell} data-label={scopes}>{connection.scopes.length ? connection.scopes.join(', ') : <span className="text-muted">all the key allows</span>}</td>
+    <td className={cell} data-label={expires}>{connection.expires_at ? <Ago iso={connection.expires_at} /> : 'never'}</td>
+    <td className={cell} data-label={used}><div>{connection.last_used_at ? <Ago iso={connection.last_used_at} /> : <span className="text-muted">not yet</span>}
+      {connection.clients.length > 0 && <div className="text-2xs text-muted">{connection.clients.map((item) => item.client).join(', ')}</div>}</div></td>
+    <td className={cell} data-label={webhooks}><span className="text-muted">polling</span></td>
+    <td className={cell} data-label={actions}><Button className="ghost -ms-[10px]" onClick={onDisconnect}>disconnect</Button></td>
   </tr>
 }
 
@@ -74,13 +77,13 @@ export function Component() {
     <div ref={heading} tabIndex={-1} className="outline-none">
       {key !== 'ok' && <Note tone="danger" role="alert" label="key unavailable">the token store key cannot be read (Keychain locked?). every caller fails closed. unlock the login keychain, then run <code>bin/nm up accounts</code> from deploy.</Note>}
       {remove.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">disconnect failed. reload and try again.</p>}
-      {connections.length > 0 ? <div className="mt-4 overflow-x-auto">
-        <table className="w-full border-collapse font-mono text-sm tabular-nums">
-          <thead className="text-2xs text-muted">
-            <tr>{['provider', 'account', 'status', 'scopes', 'expires', 'last used', 'webhooks', 'actions'].map((label) =>
-              <th key={label} scope="col" className={`${cell} font-normal`}>{label}</th>)}</tr>
+      {connections.length > 0 ? <div className="mt-4">
+        <table className="w-full border-collapse font-mono text-sm tabular-nums max-[700px]:block">
+          <thead className="text-2xs text-muted max-[700px]:sr-only">
+            <tr>{columns.map((label) =>
+              <th key={label} scope="col" className="border-b border-line-soft px-3 py-2 text-left font-normal first:ps-0 last:pe-0">{label}</th>)}</tr>
           </thead>
-          <tbody>{connections.map((connection) => <Row key={connection.id} connection={connection}
+          <tbody className="max-[700px]:block">{connections.map((connection) => <Row key={connection.id} connection={connection}
             onDisconnect={(event) => openDialog(event, () => setConfirm(connection))} />)}</tbody>
         </table>
       </div> : <StateMessage message="no connected accounts yet." />}

@@ -492,7 +492,7 @@ const fixtures = [
 // Keep the proof tied to main's declarations, including named detail routes and the wildcard.
 const main = await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8')
 const inventory = [...main.matchAll(/path: '(\/[^']*|\*)', (?:name|Component):/g)].map(([, path]) => ({ path }))
-const representatives = ['home-services', 'activity-list', 'agent-transcript', 'artifacts-root', 'board-index',
+const representatives = ['home-services', 'accounts', 'activity-list', 'agent-transcript', 'artifacts-root', 'board-index',
   'documents-setup', 'health-machines', 'media-review', 'pages-library-series-continue', 'relay-conversations', 'tasks-tickets',
   'timeline-feed', 'timeline-profile', 'timeline-post', 'artifact-text', 'board-trash', 'board-editor', 'pages-reader', 'not-found', 'board-history']
 const routeFor = fixture => matchRoutes(inventory, fixture.path)?.at(-1)?.route.path
