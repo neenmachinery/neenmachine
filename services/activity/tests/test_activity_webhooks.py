@@ -12,6 +12,7 @@ from nm_core.db import connect
 from nm_core.webhooks import owned_paths
 from nm_svc_activity import runner, store, webhooks
 from nm_svc_activity.app import app
+from nm_svc_activity.webhook_secrets import ProviderSecrets
 
 SECRET = b"SENTINEL-github-webhook-secret-current"
 PREVIOUS = b"SENTINEL-github-webhook-secret-previous"
@@ -43,9 +44,9 @@ def test_lifespan_serves_the_public_paths(monkeypatch):
             "/webhooks/slack",
             "/webhooks/google",
         )
-        # No accounts broker: GitHub and Slack cannot read their secrets yet (503,
-        # each provider delivers again later); the others have no handler (401).
-        assert [post(port, path) for path in paths] == [503, 401, 503, 401]
+        # No accounts broker: GitHub, Linear, and Slack cannot read their secrets
+        # yet (503; each provider delivers again later); Google has no secret (401).
+        assert [post(port, path) for path in paths] == [503, 503, 503, 401]
         assert post(port, "/webhooks/linq") == 404
         assert post(port, "/activity/api/events") == 404
         status = client.get("/activity/api/webhooks").json()
@@ -54,11 +55,12 @@ def test_lifespan_serves_the_public_paths(monkeypatch):
             "secret": "unavailable",
             "last_verified_at": None,
         }
+        assert status["paths"]["/webhooks/linear"] == status["paths"][PATH]
         assert status["paths"]["/webhooks/slack"]["secret"] == "unavailable"
         assert status["counts"] == {
             "not_found": 2,
-            "secret_unset": 2,
-            "unauthorized": 2,
+            "secret_unset": 3,
+            "unauthorized": 1,
         }
 
 
@@ -122,8 +124,10 @@ def ingress(monkeypatch):
     store.initialize()
     woken = []
     monkeypatch.setattr(runner, "wake", woken.append)
-    route = webhooks.GitHubRoute(fetch=lambda: [SECRET, PREVIOUS])
-    route.refresh()
+    route = webhooks.GitHubRoute(
+        ProviderSecrets("github", fetch=lambda: [SECRET, PREVIOUS])
+    )
+    route.secrets.refresh()
     served = webhooks.Ingress(route)
 
     def run(*requests):

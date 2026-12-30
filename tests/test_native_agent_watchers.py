@@ -853,3 +853,139 @@ def test_watcher_delivers_more_than_the_old_daily_host_share(store):
         ]
 
     asyncio.run(asyncio.wait_for(check(), 10))
+
+
+class WaitingActivity(BaseHTTPRequestHandler):
+    """The activity API over loopback, with a wait that answers when an event
+    above `after` is stored (as activity's insert wakes its waiters)."""
+
+    protocol_version = "HTTP/1.1"
+    stream: FakeActivity
+    stored: threading.Condition
+    waits: list
+
+    def do_GET(self):
+        path, _, query = self.path.partition("?")
+        params = dict(part.split("=") for part in query.split("&"))
+        if path == "/activity/api/events/wait":
+            self.waits.append(int(params["after"]))
+            after = int(params["after"])
+            with self.stored:
+                self.stored.wait_for(
+                    lambda: any(e["id"] > after for e in self.stream.events),
+                    float(params["timeout"]),
+                )
+            body = {"events": [], "cursor": after, "reset_required": False}
+        else:
+            body = {"events": asyncio.run(self.stream._get(query))}
+        data = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *_args):
+        pass
+
+
+def test_watcher_delivers_within_two_seconds_through_the_wait_api(store):
+    stream, stored, waits = FakeActivity(), threading.Condition(), []
+    stream.add("before")
+    handler = type(
+        "Handler",
+        (WaitingActivity,),
+        {"stream": stream, "stored": stored, "waits": waits},
+    )
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    watchers.create(spec("deploys"), created_by="agent")
+    deliver = FakeDeliver()
+    activity = Activity(
+        SimpleNamespace(port=server.server_address[1], route="/activity")
+    )
+
+    async def scenario():
+        stop = asyncio.Event()
+        run = asyncio.create_task(Runner(activity, deliver, no_judge).run(stop))
+        try:
+            deadline = asyncio.get_running_loop().time() + 10
+            while not waits and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.01)
+            assert waits == [1], "the runner long-polls after its cursor"
+            with stored:
+                stream.next_id += 1  # id 2 was pruned: a gap
+                stream.add("run-3")
+                stored.notify_all()
+            ingested = asyncio.get_running_loop().time()
+            while not deliver.calls and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.01)
+            assert deliver.calls, "no delivery"
+            assert asyncio.get_running_loop().time() - ingested < 2
+        finally:
+            stop.set()
+            stopping = asyncio.get_running_loop().time()
+            await asyncio.wait_for(run, 5)
+            # A stop cancels the wait in flight; it never holds shutdown.
+            assert asyncio.get_running_loop().time() - stopping < 2
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        server.shutdown()
+        server.server_close()
+    gap, hit = all_hits()
+    assert (gap["outcome"], gap["external_id"]) == ("gap", "gap:1:3")
+    assert (hit["outcome"], hit["external_id"]) == ("delivered", "run-3")
+    assert watchers.cursor() == 3
+
+
+class RestoredActivity(FakeActivity):
+    """A restored activity.db: its head is below the runner's cursor, so the wait
+    answers `reset_required` until the cursor is at or below the head."""
+
+    def __init__(self):
+        super().__init__()
+        self.waits = []
+
+    async def wait(self, cursor):
+        self.waits.append(cursor)
+        if cursor > self.next_id - 1:
+            return self.next_id - 1  # the reply's cursor: the head
+        await asyncio.sleep(0.01)
+        return None
+
+    async def newest(self):
+        # The rebase uses the head the wait reply names: a separate read here
+        # could see an event stored after the reply and skip it.
+        raise AssertionError("the rebase must not read the head separately")
+
+
+def test_a_restored_stream_rebases_the_cursor_to_its_head(store, monkeypatch):
+    activity = RestoredActivity()
+    for i in range(3):
+        activity.add(f"restored-{i}", source="linear")
+    watchers.create(spec("deploys"), created_by="agent")
+    watchers.commit([], 10)  # the runner had read up to id 10 before the restore
+    deliver = FakeDeliver()
+
+    async def scenario():
+        stop = asyncio.Event()
+        run = asyncio.create_task(Runner(activity, deliver, no_judge).run(stop))
+        try:
+            deadline = asyncio.get_running_loop().time() + 5
+            while not activity.waits and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.01)
+            activity.add("after-restore")  # id 4: below the old cursor
+            while not deliver.calls and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.01)
+        finally:
+            stop.set()
+            await asyncio.wait_for(run, 5)
+
+    asyncio.run(scenario())
+    assert [hit["external_id"] for hit in all_hits()] == ["after-restore"], (
+        "an event stored after the restore reaches its watcher"
+    )
+    assert watchers.cursor() == 4

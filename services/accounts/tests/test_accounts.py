@@ -645,3 +645,40 @@ def test_a_stored_hook_is_ours_by_id_and_a_cut_short_listing_deletes_nothing(
     assert stand_in.writes == []
     kept = {row["target"] for row in github_hooks.store.hooks(connection.id)}
     assert "repo:octo-user/mine" in kept
+
+
+def test_integer_hook_ids_move_to_text_with_every_row_kept(monkeypatch, tmp_path):
+    """An S10 database (hook_id INTEGER) gets a TEXT hook_id at start; GitHub's
+    stored hooks stay ours by id, so the next reconcile changes nothing."""
+    from nm_core.db import connect
+    from nm_svc_accounts import github_hooks, store
+
+    stand_in, key, connection = _connected(monkeypatch, tmp_path)
+    github_hooks.reconcile(key, connection)
+    before = store.hooks(connection.id)
+    with closing(connect("accounts")) as db, db:
+        db.executescript(
+            """
+            ALTER TABLE hooks RENAME TO hooks_new;
+            CREATE TABLE hooks (
+                connection_id TEXT NOT NULL REFERENCES connections (id)
+                    ON DELETE CASCADE,
+                target TEXT NOT NULL, hook_id INTEGER NOT NULL,
+                secret_fingerprint TEXT NOT NULL, state TEXT NOT NULL,
+                last_delivery_at TEXT, reconciled_at TEXT NOT NULL,
+                PRIMARY KEY (connection_id, target));
+            INSERT INTO hooks SELECT * FROM hooks_new;
+            DROP TABLE hooks_new;
+            """
+        )
+        assert {type(row[0]) for row in db.execute("SELECT hook_id FROM hooks")} == {
+            int
+        }
+    store.initialize()
+    with closing(connect("accounts")) as db:
+        kinds = {row[1]: row[2] for row in db.execute("PRAGMA table_info(hooks)")}
+    assert kinds["hook_id"] == "TEXT"
+    assert store.hooks(connection.id) == before and len(before) == 3
+    stand_in.writes.clear()
+    github_hooks.reconcile(key, connection)
+    assert stand_in.writes == [], "a stored GitHub hook is still ours by its id"
