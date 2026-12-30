@@ -274,7 +274,7 @@
   }
 
   const code = document.querySelectorAll('pre code[class*="language-"]')
-  const diagrams = [...document.querySelectorAll('pre.mermaid')].map(pre => ({ pre, svg: null }))
+  const diagrams = [...document.querySelectorAll('pre.mermaid')].map(pre => ({ pre, svg: null, error: null }))
   function enhance() {
     if (code.length) {
       load('./highlight-11.11.1/highlight.min.js').then(() => {
@@ -282,15 +282,31 @@
       }).catch(() => { /* Leave the original code readable. */ })
     }
     if (diagrams.length) {
-      load('./mermaid-11.12.2/mermaid.min.js').then(async () => {
+      load('./mermaid-11.17.2/mermaid.min.js').then(async () => {
         await document.fonts.ready
         setupDiagrams(window.mermaid)
-      }).catch(() => { /* Leave the original diagram source readable. */ })
+      }, () => {
+        for (const block of diagrams) showDiagramError(block, 'could not load Mermaid')
+      })
     }
   }
   // Do not delay the bridge's load-time resume by fetching an optional library.
   if (document.readyState === 'complete') enhance()
   else addEventListener('load', enhance, { once: true })
+
+  // Shown in place of the drawing, with the source below it. The message is text, never HTML.
+  function showDiagramError(block, message) {
+    block.svg?.remove()
+    block.svg = null
+    if (!block.error) {
+      block.error = document.createElement('p')
+      block.error.className = 'diagram-error'
+      block.error.setAttribute('role', 'note')
+      block.pre.before(block.error)
+    }
+    block.error.textContent = `diagram failed: ${message}`
+    block.pre.hidden = false
+  }
 
   function setupDiagrams(mermaid) {
     const scheme = matchMedia('(prefers-color-scheme: dark)')
@@ -321,12 +337,16 @@
               if (block.pre.hasAttribute('aria-label') || !drawing.hasAttribute('aria-labelledby')) {
                 drawing.setAttribute('aria-label', block.pre.getAttribute('aria-label') || 'Diagram')
               }
+              block.error?.remove()
+              block.error = null
               if (block.svg) block.svg.replaceWith(drawing)
               else block.pre.after(drawing)
               block.svg = drawing
               block.pre.hidden = true
-            } catch {
-              // A malformed diagram must not hide its source or stop later diagrams.
+            } catch (error) {
+              // A failed diagram says so, keeps its source readable, and does not stop later diagrams.
+              if (current !== revision) break
+              showDiagramError(block, error?.message || String(error))
             }
           }
         } while (current !== revision)

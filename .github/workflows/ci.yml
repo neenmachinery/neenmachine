@@ -62,10 +62,15 @@ jobs:
         working-directory: web
       - run: bun run test
         working-directory: web
-      # The interaction sweep runs on Chromium only here; WebKit and the other web/check scripts stay manual.
+      # The page kit mermaid check and the interaction sweep run on Chromium only here; WebKit and the other web/check scripts stay manual.
       # No browser cache: apt deps, not the 5s download, take most of this step's ~20s.
       - run: ./node_modules/.bin/playwright install --with-deps --only-shell chromium
         working-directory: web
+      - name: page kit mermaid (chromium)
+        working-directory: web
+        env:
+          SWEEP_BROWSER: chromium
+        run: node check/page-kit-mermaid.mjs
       - name: interaction sweep (chromium)
         working-directory: web
         env:
