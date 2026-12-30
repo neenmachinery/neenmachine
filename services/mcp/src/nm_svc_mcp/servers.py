@@ -1,14 +1,23 @@
-"""Upstream server definitions: `servers/<name>/server.toml` in this service."""
+"""Upstream server definitions: `servers/<name>/server.toml` in this service.
 
+A definition whose credential names a broker provider expands into one gateway
+server per connected account of that provider (`expand`).
+"""
+
+import hashlib
 import ipaddress
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
 SERVERS = Path(__file__).resolve().parents[2] / "servers"
 NAME = re.compile(r"^[a-z][a-z0-9]{1,11}$")
+# A gateway server: a definition name, or `<definition>_<account slug>`.
+SERVER = re.compile(r"^[a-z][a-z0-9]{1,11}(?:_[a-z0-9]{1,11})?$")
+SLUG = 11
+PROVIDERS = ("github", "linear", "slack", "google")
 ENV = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 HEADER = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,63}$")
 MAX_TIMEOUT = 300
@@ -16,9 +25,16 @@ MAX_TIMEOUT = 300
 
 @dataclass(frozen=True)
 class Credential:
-    env: str
+    """An accounts broker provider (bearer token), or one environment value."""
+
     header: str
     template: str
+    provider: str | None = None
+    env: str | None = None
+
+    @property
+    def source(self) -> str:
+        return "broker" if self.provider else "env"
 
 
 @dataclass(frozen=True)
@@ -27,6 +43,13 @@ class Server:
     url: str
     call_timeout_s: float
     credential: Credential | None
+    # A broker-backed server's connection id and label; None before expansion.
+    account: str | None = None
+    label: str | None = None
+
+    @property
+    def definition(self) -> str:
+        return self.name.split("_", 1)[0]
 
 
 def _url(value) -> str:
@@ -54,8 +77,14 @@ def _url(value) -> str:
 def _credential(value) -> Credential | None:
     if value == "none":
         return None
+    if isinstance(value, dict) and value.keys() == {"provider"}:
+        if value["provider"] not in PROVIDERS:
+            raise ValueError(f"credential.provider must be one of {PROVIDERS}")
+        return Credential("Authorization", "Bearer {token}", provider=value["provider"])
     if not isinstance(value, dict) or value.keys() != {"env", "header", "template"}:
-        raise ValueError('credential must be "none" or a table: env, header, template')
+        raise ValueError(
+            'credential must be "none", { provider }, or a table: env, header, template'
+        )
     env, header, template = value["env"], value["header"], value["template"]
     if not isinstance(env, str) or not ENV.match(env):
         raise ValueError("credential.env must be an environment variable name")
@@ -68,7 +97,7 @@ def _credential(value) -> Credential | None:
         or len(template) > 64
     ):
         raise ValueError("credential.template must hold {token} once")
-    return Credential(env, header, template)
+    return Credential(header, template, env=env)
 
 
 def parse(name: str, data: dict) -> Server:
@@ -102,3 +131,58 @@ def load(root: Path = SERVERS) -> tuple[dict[str, Server], dict[str, str]]:
                 str(exc) if isinstance(exc, ValueError) else "unreadable server.toml"
             )
     return valid, invalid
+
+
+def _slug(label: str) -> str:
+    return "".join(
+        c for c in label.lower() if c in "abcdefghijklmnopqrstuvwxyz0123456789"
+    )
+
+
+def expand(
+    definitions: dict[str, Server],
+    connections: list[dict] | None,
+    previous: dict[str, Server] | None = None,
+) -> dict[str, Server]:
+    """The gateway servers: one per definition, and one per connected account of a
+    broker-backed definition (`<name>` for one account, else `<name>_<slug>`).
+
+    `connections` is the broker's metadata list, or None when the broker could not
+    be read: then each broker-backed definition keeps its `previous` servers. A
+    broker-backed definition with no known account stays one server with no
+    account, whose calls fail `credential_unavailable` without asking the broker.
+    """
+    result: dict[str, Server] = {}
+    for name, server in sorted(definitions.items()):
+        provider = server.credential and server.credential.provider
+        if not provider:
+            result[name] = server
+            continue
+        if connections is None:
+            kept = [s for s in (previous or {}).values() if s.definition == name]
+            result |= {s.name: s for s in kept} or {name: server}
+            continue
+        accounts = sorted(
+            (c["id"], c["account"])
+            for c in connections
+            if c.get("provider") == provider and c.get("status") == "connected"
+        )
+        if len(accounts) == 1:
+            ((ident, label),) = accounts
+            result[name] = replace(server, account=ident, label=label)
+            continue
+        if not accounts:
+            result[name] = server
+            continue
+        slugs = [_slug(label)[:SLUG] for _, label in accounts]
+        for (ident, label), slug in zip(accounts, slugs, strict=True):
+            if not slug or slugs.count(slug) > 1:
+                tag = hashlib.sha256(ident.encode()).hexdigest()[:4]
+                slug = f"{slug[: SLUG - 4]}{tag}"
+            server_name = f"{name}_{slug}"
+            if server_name in result:  # two 4-hex tags met; never shadow a server
+                continue
+            result[server_name] = replace(
+                server, name=server_name, account=ident, label=label
+            )
+    return result

@@ -23,7 +23,7 @@ API = f"{manifest.route}/api"
 MAX_BODY = 1024 * 1024
 PROTOCOLS = ("2025-03-26", "2025-06-18", "2025-11-25")
 CLIENT_NAME = r"^[a-z0-9][a-z0-9-]{0,31}$"
-GRANT_SERVER = re.compile(r"^(\*|[a-z][a-z0-9]{1,11})$")
+GRANT_SERVER = re.compile(rf"^\*$|{servers.SERVER.pattern}")
 
 
 class NoStoreJSON(JSONResponse):
@@ -156,14 +156,8 @@ def create_app(
 
     @app.get(f"{manifest.route}/healthz")
     async def healthz():
-        states = await asyncio.to_thread(app.state.gateway.states)
-        return {
-            "status": "ok",
-            "servers": {
-                name: {"state": s["state"], "tools": s["tools"]}
-                for name, s in states.items()
-            },
-        }
+        health = await asyncio.to_thread(app.state.gateway.health)
+        return {"status": "ok", "servers": health}
 
     async def initialize(_client, params):
         version = params.get("protocolVersion")

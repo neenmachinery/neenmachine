@@ -9,7 +9,8 @@ from dataclasses import dataclass
 
 from httpx2 import AsyncClient
 
-from .servers import Server
+from . import credentials
+from .servers import Server, expand
 from .store import ALL, Store
 from .upstream import MAX_RESULT, Upstream, UpstreamError
 
@@ -67,13 +68,15 @@ def failure(code: str, server: str | None, tool: str | None, detail=None) -> Out
 
 class Gateway:
     def __init__(
-        self, store: Store, servers: dict[str, Server], invalid: dict[str, str]
+        self, store: Store, definitions: dict[str, Server], invalid: dict[str, str]
     ):
         self.store = store
-        self.servers = servers
+        self.definitions = definitions
         self.invalid = invalid
         self.http = AsyncClient(trust_env=False, follow_redirects=False, timeout=None)
-        self.upstreams = {name: Upstream(s, self.http) for name, s in servers.items()}
+        self.servers: dict[str, Server] = {}
+        self.upstreams: dict[str, Upstream] = {}
+        self._expand(None)
         self.refreshing = asyncio.Lock()
         self.loop: asyncio.AbstractEventLoop | None = None
 
@@ -82,11 +85,31 @@ class Gateway:
 
     # catalog
 
+    def _expand(self, connections: list[dict] | None) -> None:
+        """Recompute the servers from the definitions and the broker's accounts;
+        an unchanged server keeps its upstream session."""
+        servers = expand(self.definitions, connections, self.servers)
+        self.upstreams = {
+            name: self.upstreams[name]
+            if self.servers.get(name) == server
+            else Upstream(server, self.http)
+            for name, server in servers.items()
+        }
+        self.servers = servers
+
     async def refresh(self) -> dict[str, str]:
-        """Rebuild every server's catalog; a failed server keeps its last good one."""
+        """Expand the broker-backed definitions, then rebuild every server's catalog;
+        a failed server keeps its last good one."""
         async with self.refreshing:
-            states = await asyncio.gather(*(self._refresh(n) for n in self.upstreams))
-        return dict(zip(self.upstreams, states, strict=True))
+            brokered = any(
+                s.credential and s.credential.provider
+                for s in self.definitions.values()
+            )
+            if brokered:
+                self._expand(await asyncio.to_thread(credentials.connections))
+            names = list(self.upstreams)
+            states = await asyncio.gather(*(self._refresh(n) for n in names))
+        return dict(zip(names, states, strict=True))
 
     async def _refresh(self, name: str) -> str:
         try:
@@ -116,17 +139,40 @@ class Gateway:
     def states(self, catalog: dict[str, dict] | None = None) -> dict[str, dict]:
         catalog = self.store.catalog() if catalog is None else catalog
         states = {}
-        for name in self.servers:
+        for name, server in self.servers.items():
             row = catalog.get(name)
             states[name] = {
                 "valid": True,
                 "state": "pending" if row is None else row["error"] or "ready",
                 "tools": len(row["tools"]) if row else 0,
                 "built_at": row and row["built_at"],
+                "credential": server.credential.source if server.credential else "none",
             }
+            if server.credential and server.credential.provider:
+                states[name]["account"] = server.label
         for name in self.invalid:
             states[name] = {"valid": False, "state": "invalid", "tools": 0}
         return dict(sorted(states.items()))
+
+    def health(self) -> dict[str, dict]:
+        """Per definition, for /healthz, status, and doctor: states, counts, and the
+        credential source; never an account label or an expanded server name."""
+        states = self.states()
+        health = {}
+        for name, definition in self.definitions.items():
+            members = [s for s in self.servers.values() if s.definition == name]
+            codes = [states[s.name]["state"] for s in members]
+            credential = definition.credential
+            health[name] = {
+                "state": next((c for c in codes if c != "ready"), "ready"),
+                "tools": sum(states[s.name]["tools"] for s in members),
+                "credential": credential.source if credential else "none",
+            }
+            if credential and credential.provider:
+                health[name]["accounts"] = sum(s.account is not None for s in members)
+        for name in self.invalid:
+            health[name] = {"state": "invalid", "tools": 0}
+        return dict(sorted(health.items()))
 
     def granted(
         self, grants: dict[str, str], only: str | None = None

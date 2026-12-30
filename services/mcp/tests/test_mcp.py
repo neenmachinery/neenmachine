@@ -1,6 +1,9 @@
 import asyncio
 import json
+import shutil
 import socket
+import socketserver
+import tempfile
 import threading
 from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -8,6 +11,7 @@ from pathlib import Path
 
 import httpx2
 import pytest
+from nm_core import accounts
 from nm_core.config import data_dir, log_dir
 from nm_core.errors import SafeError
 from nm_svc_mcp import jobs
@@ -50,6 +54,7 @@ class Fake:
         self.huge = False
         self.text = None
         self.raw = None
+        self.accepted = {f"Bearer {TOKEN}"}
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
@@ -77,7 +82,7 @@ class Fake:
             def do_POST(self):
                 frame = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 fake.headers.append(dict(self.headers))
-                if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+                if self.headers.get("Authorization") not in fake.accepted:
                     return self.reply(401)
                 if fake.fail:
                     return self.reply(fake.fail)
@@ -166,7 +171,7 @@ def closed_port():
 
 @asynccontextmanager
 async def gateway(fake, clock=None):
-    credential = Credential("MCP_FAKE_TOKEN", "Authorization", "Bearer {token}")
+    credential = Credential("Authorization", "Bearer {token}", env="MCP_FAKE_TOKEN")
     servers = {
         "fake": Server("fake", fake.url, 5.0, credential),
         "down": Server("down", f"http://127.0.0.1:{closed_port()}/mcp", 5.0, None),
@@ -359,7 +364,11 @@ async def test_list_and_call_through_the_upstream(env, fake):
             "annotations": {"readOnlyHint": True},
         }
         health = (await client.get("/mcp/healthz")).json()
-        assert health["servers"]["fake"] == {"state": "ready", "tools": 3}
+        assert health["servers"]["fake"] == {
+            "state": "ready",
+            "tools": 3,
+            "credential": "env",
+        }
         assert health["servers"]["down"]["state"] == "server_unavailable"
         assert health["servers"]["bad"]["state"] == "invalid"
 
@@ -560,8 +569,10 @@ def test_shipped_server_definitions_are_valid():
     manifest = (Path(definitions.__file__).parents[2] / "service.toml").read_text()
     for server in valid.values():
         assert server.url.startswith("https://")
-        if server.credential:
+        if server.credential and server.credential.env:
             assert f'"{server.credential.env}"' in manifest
+    assert valid["linear"].credential.provider == "linear"
+    assert "LINEAR_API_KEY" not in manifest
 
 
 def test_sse_crlf_split_across_chunks_is_one_line_end():
@@ -573,3 +584,206 @@ def test_sse_crlf_split_across_chunks_is_one_line_end():
         out += _lines(buffer, False)
     out += _lines(buffer, True)
     assert out == ["data: 1", "data: 2", "", "tail", ""]
+
+
+# The accounts broker seam (NM-306 S6a).
+
+LIN = Credential("Authorization", "Bearer {token}", provider="linear")
+ENV = Credential("Authorization", "Bearer {token}", env="MCP_FAKE_TOKEN")
+
+
+def conn(ident, label, provider="linear", status="connected"):
+    return {"id": ident, "provider": provider, "account": label, "status": status}
+
+
+def test_broker_definitions_expand_one_server_per_account():
+    lin = Server("linear", "https://x.test/mcp", 5.0, LIN)
+    env = Server("github", "https://y.test/mcp", 5.0, None)
+    defs = {"linear": lin, "github": env}
+    # One account keeps the definition name; other providers and states are ignored.
+    one = definitions.expand(
+        defs,
+        [
+            conn("c1", "Acme Corp"),
+            conn("c2", "Old", status="disconnected"),
+            conn("c3", "Gh", provider="github"),
+        ],
+    )
+    assert sorted(one) == ["github", "linear"]
+    assert (one["linear"].account, one["linear"].label) == ("c1", "Acme Corp")
+    # Several: `<name>_<slug>`, the slug lowercased to [a-z0-9], at most 11 long.
+    two = definitions.expand(
+        defs, [conn("c1", "Acme Corp"), conn("c2", "Very-Long Workspace")]
+    )
+    assert sorted(two) == ["github", "linear_acmecorp", "linear_verylongwor"]
+    assert two["linear_acmecorp"].account == "c1"
+    # A collision (or an empty slug) gets a deterministic 4-hex tag of the id.
+    clash = [
+        conn("c1", "Acme!"),
+        conn("c2", "acme"),
+        conn("c3", "Évé"),
+        conn("c4", "!!"),
+    ]
+    named = definitions.expand(defs, clash)
+    assert named == definitions.expand(defs, list(reversed(clash)))
+    tagged = sorted(n for n in named if n.startswith("linear_acme"))
+    assert len(tagged) == 2 and all(len(n) == len("linear_acme") + 4 for n in tagged)
+    assert "linear_v" in named and len(named) == 5
+    assert all(definitions.SERVER.match(n) and "__" not in n for n in named)
+    # No account: one server with no account. Broker unreadable: keep the last.
+    assert definitions.expand(defs, [])["linear"].account is None
+    assert definitions.expand(defs, None, two) == two
+    assert definitions.expand(defs, None)["linear"].account is None
+
+
+class StandInBroker:
+    """The accounts broker on a unix socket: connections and a token per account."""
+
+    def __init__(self, path, connections, tokens):
+        self.connections = connections
+        self.tokens = tokens  # connection id -> list of tokens, served in order
+        self.requests = []
+        broker = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                self.reply(200, {"key": "ok", "connections": broker.connections})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                broker.requests.append(body)
+                queue = broker.tokens.get(body.get("account"))
+                if not queue:
+                    return self.reply(404, {"error": "not_connected"})
+                value = queue.pop(0) if len(queue) > 1 else queue[0]
+                self.reply(
+                    200,
+                    {
+                        "access_token": value,
+                        "expires_at": None,
+                        "scopes": [],
+                        "account": body["account"],
+                    },
+                )
+
+            def reply(self, status, payload):
+                data = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.server = socketserver.ThreadingUnixStreamServer(str(path), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def broker_path(monkeypatch):
+    root = Path(tempfile.mkdtemp(prefix="nm-mcp-broker-"))
+    monkeypatch.setattr(accounts, "socket_path", lambda **_: root / "broker.sock")
+    accounts._cache.clear()
+    try:
+        yield root / "broker.sock"
+    finally:
+        accounts._cache.clear()
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@asynccontextmanager
+async def brokered(fake, broker_path, connections, tokens):
+    broker = StandInBroker(broker_path, connections, tokens)
+    servers = {
+        "fake": Server("fake", fake.url, 5.0, ENV),
+        "lin": Server("lin", fake.url, 5.0, LIN),
+    }
+    app = create_app(storage.Store(Clock()), (servers, {}))
+    try:
+        async with (
+            app.router.lifespan_context(app),
+            httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app), base_url="http://test"
+            ) as client,
+        ):
+            client.app = app
+            client.seen = []
+            client.broker = broker
+            yield client
+    finally:
+        broker.close()
+
+
+async def test_broker_tokens_name_their_account_and_failures_stay_per_server(
+    env, fake, broker_path
+):
+    two = [conn("c1", "Alpha"), conn("c2", "Beta")]
+    tokens = {"c1": ["LIN-ONE"], "c2": ["LIN-TWO"]}
+    fake.accepted |= {"Bearer LIN-ONE", "Bearer LIN-TWO"}
+    async with brokered(fake, broker_path, two, tokens) as client:
+        states = await client.app.state.gateway.refresh()
+        assert states == {"fake": "ready", "lin_alpha": "ready", "lin_beta": "ready"}
+        # Every token request names one account: never ambiguous_account.
+        assert {r["account"] for r in client.broker.requests} == {"c1", "c2"}
+        assert {(r["client"], r["purpose"]) for r in client.broker.requests} == {
+            ("mcp-gateway", "write")
+        }
+        _, headers = await enroll(client)
+        listed = names(await rpc(client, headers, "tools/list"))
+        assert "lin_alpha__get_thing" in listed and "lin_beta__get_thing" in listed
+        fake.headers.clear()
+        call = {"name": "lin_beta__get_thing"}
+        assert RESULT in json.dumps(await rpc(client, headers, "tools/call", call))
+        assert {h["Authorization"] for h in fake.headers} == {"Bearer LIN-TWO"}
+        health = (await client.get("/mcp/healthz")).json()["servers"]
+        assert health["lin"] == {
+            "state": "ready",
+            "tools": 6,
+            "credential": "broker",
+            "accounts": 2,
+        }
+        assert "Alpha" not in json.dumps(health) and "alpha" not in json.dumps(health)
+        admin = await request(client, "GET", f"{API}/admin/servers", headers=ADMIN)
+        assert admin["servers"]["lin_alpha"]["account"] == "Alpha"
+
+        # The broker goes away: only the broker-backed servers fail, with no secret.
+        client.broker.close()
+        accounts._cache.clear()
+        states = await client.app.state.gateway.refresh()
+        assert states == {
+            "fake": "ready",
+            "lin_alpha": "credential_unavailable",
+            "lin_beta": "credential_unavailable",
+        }
+        result = await rpc(client, headers, "tools/call", call)
+        assert error(result) == "credential_unavailable"
+        ok = await rpc(client, headers, "tools/call", {"name": "fake__get_thing"})
+        assert RESULT in json.dumps(ok)
+        assert not any("LIN-" in text for text in client.seen)
+
+
+async def test_upstream_401_forgets_the_broker_token_and_retries_once(
+    env, fake, broker_path
+):
+    tokens = {"c1": ["LIN-STALE", "LIN-FRESH"]}
+    fake.accepted.add("Bearer LIN-FRESH")
+    async with brokered(fake, broker_path, [conn("c1", "Alpha")], tokens) as client:
+        # The catalog build gets 401 with the stale token, forgets it, and retries.
+        assert (await client.app.state.gateway.refresh())["lin"] == "ready"
+        assert [r["account"] for r in client.broker.requests] == ["c1", "c1"]
+        _, headers = await enroll(client)
+        # A token the upstream keeps refusing: one retry, then credential_unavailable.
+        fake.accepted.discard("Bearer LIN-FRESH")
+        tokens["c1"] = ["LIN-STALE"]
+        before = len(client.broker.requests)
+        result = await rpc(client, headers, "tools/call", {"name": "lin__get_thing"})
+        assert error(result) == "credential_unavailable"
+        assert len(client.broker.requests) == before + 1
