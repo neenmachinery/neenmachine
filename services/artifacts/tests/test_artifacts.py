@@ -1962,3 +1962,65 @@ def test_upload_feed_pages_match_the_listing(tmp_path, monkeypatch, shape, index
         assert (storage.FEED_MAX_BUCKETS, storage.FEED_MAX_ROWS) == (256, 1200)
     finally:
         db.close()
+
+
+def test_folder_paths_does_not_scan_all_folders(tmp_path):
+    folders = [
+        ("scratch", None, False),
+        ("root-a", None, False),
+        ("mid-a", "root-a", False),
+        ("leaf-a", "mid-a", False),
+        ("gone-root", None, True),
+        ("orphan-child", "gone-root", False),
+    ] + [(f"s{i}", "scratch", False) for i in range(5_000)]
+    files = [("f0", None, False), ("f1", "leaf-a", False)]
+    db, store = _feed_store(tmp_path, folders, files)
+    try:
+        # Activity's scoped root poll (?folder=&limit=1&include_total=0).
+        with _vm_steps(db) as root_steps:
+            rows, total, listed_folders, path = store.list(
+                "", 1, 0, "", False, None, False, False
+            )
+        assert [r["id"] for r in rows] == ["f0"]
+        assert total is None
+        assert {f["id"] for f in listed_folders} == {"scratch", "root-a"}
+        assert path == []
+        assert root_steps[0] < 2_000, f"root listing took {root_steps[0]} VM steps"
+
+        # Non-empty _folder_paths must also stay O(path depth), not O(total folders).
+        with _vm_steps(db) as nested_steps:
+            rows, total, listed_folders, path = store.list(
+                "", 1, 0, "leaf-a", False, None, False, False
+            )
+        assert [r["id"] for r in rows] == ["f1"]
+        assert total is None
+        assert listed_folders == []
+        assert path == [
+            {"id": "root-a", "name": "root-a"},
+            {"id": "mid-a", "name": "mid-a"},
+            {"id": "leaf-a", "name": "leaf-a"},
+        ]
+        assert nested_steps[0] < 2_000, (
+            f"nested listing took {nested_steps[0]} VM steps"
+        )
+
+        # _folder_paths edge cases: empty/None, nested, trashed ancestor, trashed/missing target.
+        assert store._folder_paths(set()) == {None: []}
+        assert store._folder_paths({None}) == {None: []}
+        assert store._folder_paths({"gone-root", "missing"}) == {None: []}
+        assert store._folder_paths({"leaf-a", "orphan-child", None}) == {
+            None: [],
+            "root-a": [{"id": "root-a", "name": "root-a"}],
+            "mid-a": [
+                {"id": "root-a", "name": "root-a"},
+                {"id": "mid-a", "name": "mid-a"},
+            ],
+            "leaf-a": [
+                {"id": "root-a", "name": "root-a"},
+                {"id": "mid-a", "name": "mid-a"},
+                {"id": "leaf-a", "name": "leaf-a"},
+            ],
+            "orphan-child": [{"id": "orphan-child", "name": "orphan-child"}],
+        }
+    finally:
+        db.close()
