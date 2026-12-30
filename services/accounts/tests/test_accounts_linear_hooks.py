@@ -33,7 +33,8 @@ class StandInLinear:
                 "team": None,
             },
             # Ours, disabled by Linear after failures: re-enabled.
-            "h-ops": mine | {"enabled": False, "allPublicTeams": False}
+            "h-ops": mine
+            | {"enabled": False, "allPublicTeams": False}
             | {"team": {"id": "t-ops"}},
             # Ours on a team that no longer exists: deleted.
             "h-gone": mine | {"allPublicTeams": False, "team": {"id": "t-gone"}},
@@ -160,9 +161,12 @@ def test_reconcile_makes_public_and_private_team_hooks_and_leaves_foreign_ones(
 
     # Disconnect deletes ours (by stored id) and nothing else.
     monkeypatch.setattr(accounts_app.vault, "key", key)
-    assert TestClient(accounts_app.app).delete(
-        f"/accounts/api/connections/{connection.id}"
-    ).status_code == 204
+    assert (
+        TestClient(accounts_app.app)
+        .delete(f"/accounts/api/connections/{connection.id}")
+        .status_code
+        == 204
+    )
     assert list(stand_in.hooks) == ["h-foreign"]
     assert store.connected("linear") == []
 

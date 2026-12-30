@@ -65,7 +65,7 @@ def responses(monkeypatch, linear_broker):
 
 
 def test_poll_maps_every_team_change_and_replays_stable_ids(responses):
-    data, calls = responses
+    _data, calls = responses
     events, cursor = linear.poll(None)
     assert [(event.kind, event.title) for event in events] == [
         ("issue_assigned", "assigned to Sam Example ENG-12 Fix login"),
@@ -164,7 +164,7 @@ def test_issue_updated_past_watermark_keeps_earlier_transition(responses):
 
 
 def test_assignment_and_unassignment_between_polls(responses):
-    data, calls = responses
+    data, _calls = responses
     issue = data["issues"]["data"]["issues"]["nodes"][0]
     issue["creator"] = issue["assignee"]
     issue["assignee"] = None

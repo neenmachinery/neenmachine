@@ -94,4 +94,3 @@ class LinearRoute:
         # The poll runs on its own thread after the reply, debounced.
         runner.wake("linear")
         return "accepted"
-

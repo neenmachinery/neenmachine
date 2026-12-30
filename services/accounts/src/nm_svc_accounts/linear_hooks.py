@@ -34,7 +34,9 @@ _LOG = logging.getLogger("nm_core.accounts.linear_hooks")
 PATH = "/webhooks/linear"
 # What activity's Linear poll stores: issue changes and comments.
 RESOURCE_TYPES = ("Comment", "Issue")
-PUBLIC = "public"  # the target of the allPublicTeams hook; a private team is "team:<id>"
+PUBLIC = (
+    "public"  # the target of the allPublicTeams hook; a private team is "team:<id>"
+)
 LABEL = "neenmachine activity"
 
 _ADMIN = "query AccountsHooksViewer { viewer { admin } }"
