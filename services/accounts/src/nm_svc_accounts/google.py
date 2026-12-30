@@ -9,12 +9,20 @@ and the Calendar push channels accounts creates for each.
   verifier and the client secret, and seals the access and refresh tokens. No token
   is put in a URL, a response body, or a log.
 - `access_token` refreshes 5 minutes before expiry (the broker calls it).
+- `finish` compares the granted scopes with `GRANTS`: a consent that left one out
+  (Google's granular consent) is saved as `missing_scopes`, and `/accounts` offers
+  a reconnect.
 - `reconcile` keeps one `calendarList.watch` channel and one `events.watch` channel
   per calendar, each with a new UUID and a random 32-byte token (the webhook's
   signature, sealed). A channel past 75% of its lifetime (read from Google's
-  `expiration`) is replaced: the new channel first, then `channels.stop` on the old.
-  When Google refuses the watch, the push state is `failed` with Google's reason,
-  and activity reads the calendars every 60 s instead.
+  `expiration`) is replaced: the new channel first; the old one is stopped at the
+  first reconcile after the new one is `HANDOVER` old, so activity (which reloads
+  the channel tokens every 60 s) has the new token before the old channel ends.
+  A calendar whose watch Google refuses (holiday, birthday, and contacts calendars
+  answer `pushNotSupportedForRequestedResource`) is `poll_only`: activity reads it
+  every 60 s. The push state is `failed` only when the address itself is refused
+  (the calendar list's watch, or every calendar's): activity then reads them all
+  every 60 s.
 """
 
 from __future__ import annotations
@@ -54,19 +62,22 @@ from .errors import ImportRefused
 
 _LOG = logging.getLogger("nm_core.accounts.google")
 PROVIDER = "google"
-SCOPES = (
+# The data scopes the connection needs; the identity scopes come back under other
+# names (`email` as `.../auth/userinfo.email`) and are proved by the ID token.
+GRANTS = (
     "https://mail.google.com/",
     "https://www.googleapis.com/auth/gmail.settings.basic",
     "https://www.googleapis.com/auth/calendar",
-    "openid",
-    "email",
 )
+SCOPES = (*GRANTS, "openid", "email")
+MISSING_SCOPES = "missing_scopes"
 CALLBACK_PATH = "/accounts/api/oauth/google/callback"
 WEBHOOK_PATH = "/webhooks/google"
 COOKIE = "nm_oauth_google"
 STATE_TTL = timedelta(minutes=10)
 REFRESH_BEFORE = timedelta(minutes=5)
 RENEW_FRACTION = 0.75
+HANDOVER = timedelta(minutes=3)  # activity reloads channel tokens every 60 s
 ACCESS, REFRESH = "access", "refresh"
 LIST = ""  # the calendar id of the calendarList channel
 _CLIENT_ID = re.compile(r"[0-9]{1,30}-[a-z0-9]{1,64}\.apps\.googleusercontent\.com")
@@ -107,6 +118,7 @@ CREATE TABLE IF NOT EXISTS google_push (
     state TEXT NOT NULL,
     error TEXT,
     calendars INTEGER NOT NULL,
+    poll_only TEXT NOT NULL DEFAULT '[]',
     renew_at TEXT,
     checked_at TEXT NOT NULL
 );
@@ -397,8 +409,18 @@ def finish(key: bytes, state: str | None, cookie: str | None, code: str | None) 
         secrets_by_kind={ACCESS: access, REFRESH: refresh},
         expires_at=_expiry(payload),
     )
-    _LOG.info("accounts google connected")
+    if missing_scopes(scopes):
+        store.set_status(saved["id"], MISSING_SCOPES)
+        saved["status"] = MISSING_SCOPES
+        _LOG.warning("accounts google connected without every scope; reconnect")
+    else:
+        _LOG.info("accounts google connected")
     return saved
+
+
+def missing_scopes(granted) -> list[str]:
+    """The data scopes a consent did not grant."""
+    return [scope for scope in GRANTS if scope not in granted]
 
 
 _locks: dict[str, threading.Lock] = {}
@@ -576,19 +598,72 @@ def _set_push(
     error: str | None,
     calendars: int,
     renew_at: str | None,
+    poll_only: list[str] | None = None,
 ) -> None:
     with closing(connect(store.SERVICE)) as db, transaction(db, write=True):
         db.execute(
             """
-            INSERT INTO google_push (connection_id, state, error, calendars, renew_at,
-                checked_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO google_push (connection_id, state, error, calendars,
+                poll_only, renew_at, checked_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (connection_id) DO UPDATE SET state = excluded.state,
                 error = excluded.error, calendars = excluded.calendars,
-                renew_at = excluded.renew_at, checked_at = excluded.checked_at
+                poll_only = excluded.poll_only, renew_at = excluded.renew_at,
+                checked_at = excluded.checked_at
             """,
-            (connection_id, state, error, calendars, renew_at, store.now()),
+            (
+                connection_id,
+                state,
+                error,
+                calendars,
+                json.dumps(poll_only or []),
+                renew_at,
+                store.now(),
+            ),
         )
+
+
+def _watch_all(
+    key: bytes,
+    connection: store.Connection,
+    token: str,
+    targets: list[str],
+    address: str,
+    now: datetime,
+) -> dict[str, str]:
+    """A channel for each target without a current one; Google's reason by target
+    for each refusal. A refused calendar list means the address itself is refused,
+    so no calendar is tried after it."""
+    current = {
+        channel.calendar_id
+        for channel in _channels(connection.id)
+        if channel.renew_at > now
+    }
+    errors: dict[str, str] = {}
+    for target in targets:
+        if target in current:
+            continue
+        error = _watch(key, connection, token, target, address)
+        if error is not None:
+            errors[target] = error
+            if target == LIST:
+                break
+    return errors
+
+
+def _retire(token: str, connection_id: str, targets: list[str], now: datetime) -> None:
+    """Stop the channels of calendars no longer listed, and each replaced channel
+    once its successor is `HANDOVER` old (activity has its token by then)."""
+    channels = _channels(connection_id)
+    for channel in channels:
+        handed_over = channel.renew_at <= now and any(
+            other.calendar_id == channel.calendar_id
+            and other.renew_at > now
+            and other.created_at + HANDOVER <= now
+            for other in channels
+        )
+        if channel.calendar_id not in targets or handed_over:
+            _stop(token, channel)
 
 
 def reconcile(key: bytes, connection_id: str) -> None:
@@ -606,41 +681,38 @@ def reconcile(key: bytes, connection_id: str) -> None:
         if calendars is None:
             _set_push(connection_id, "failed", "calendar_list", 0, None)
             return
-        try:
-            address: str | None = push_address()
-            error = None
-        except NoOrigin:
-            address, error = None, "no_origin"
         now = datetime.now(UTC)
-        channels = _channels(connection_id)
-        for channel in channels:
+        for channel in _channels(connection_id):
             if channel.expires_at <= now:
                 _stop(None, channel)
-        channels = [channel for channel in channels if channel.expires_at > now]
         targets = [LIST, *calendars]
-        for target in targets:
-            live = [channel for channel in channels if channel.calendar_id == target]
-            if any(channel.renew_at > now for channel in live) or error is not None:
-                continue
-            # Overlap: the new channel exists before the old one stops.
-            error = _watch(key, connection, token, target, address)
-            if error is None:
-                for old in live:
-                    _stop(token, old)
-        for channel in channels:
-            if channel.calendar_id not in targets:
-                _stop(token, channel)
+        try:
+            errors = _watch_all(key, connection, token, targets, push_address(), now)
+        except NoOrigin:
+            errors = {LIST: "no_origin"}
+        _retire(token, connection_id, targets, now)
         remaining = _channels(connection_id)
-        renew = min((channel.renew_at for channel in remaining), default=None)
+        covered = {channel.calendar_id for channel in remaining}
+        poll_only = [calendar for calendar in calendars if calendar not in covered]
+        error = errors.get(LIST)
+        if error is None and calendars and all(cal in errors for cal in calendars):
+            error = errors[calendars[0]]  # every calendar refused: the address
+        renew = min(
+            (channel.renew_at for channel in remaining if channel.renew_at > now),
+            default=None,
+        )
         _set_push(
             connection_id,
             "failed" if error else "ok",
             error,
             len(calendars),
             _stamp(renew) if renew else None,
+            poll_only,
         )
         if error:
             _LOG.warning("accounts google push failed: %s", error)
+        elif poll_only:
+            _LOG.info("accounts google push refused for %d calendars", len(poll_only))
 
 
 def reconcile_all() -> None:
@@ -734,11 +806,20 @@ def with_push(connections: list[dict]) -> list[dict]:
                 "state": row["state"],
                 "error": row["error"],
                 "calendars": row["calendars"],
+                "poll_only": json.loads(row["poll_only"]),
                 "renew_at": row["renew_at"],
             }
             if row
-            else {"state": "pending", "error": None, "calendars": 0, "renew_at": None}
+            else {
+                "state": "pending",
+                "error": None,
+                "calendars": 0,
+                "poll_only": [],
+                "renew_at": None,
+            }
         )
+        if connection["status"] == MISSING_SCOPES:
+            connection["missing_scopes"] = missing_scopes(connection["scopes"])
     return connections
 
 

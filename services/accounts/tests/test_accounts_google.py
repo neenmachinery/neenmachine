@@ -12,7 +12,7 @@ import tempfile
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -56,6 +56,8 @@ class StandInGoogle:
         self.calls = []
         self.calendars = ["primary"]
         self.refuse_watch = None
+        self.refuse_calendars = {}  # calendar id -> Google's reason
+        self.granted = " ".join(google.SCOPES)
         self.challenges = []
         self.watched = 0
 
@@ -70,8 +72,12 @@ class StandInGoogle:
             items = [{"id": cal} for cal in self.calendars]
             return 200, json.dumps({"items": items}).encode()
         if parts.path.endswith("/watch"):
-            if self.refuse_watch:
-                error = {"error": {"errors": [{"reason": self.refuse_watch}]}}
+            calendar = unquote(parts.path.split("/calendars/")[-1].split("/")[0])
+            reason = self.refuse_watch or (
+                "/calendars/" in parts.path and self.refuse_calendars.get(calendar)
+            )
+            if reason:
+                error = {"error": {"errors": [{"reason": reason}]}}
                 return 400, json.dumps(error).encode()
             self.watched += 1
             expires = datetime.now(UTC) + timedelta(days=4)
@@ -103,7 +109,7 @@ class StandInGoogle:
             "access_token": ACCESS,
             "refresh_token": REFRESH,
             "expires_in": 3599,
-            "scope": " ".join(google.SCOPES),
+            "scope": self.granted,
             "id_token": _id_token({"email": EMAIL, "sub": "1077"}),
         }
         return 200, json.dumps(body).encode()
@@ -310,10 +316,22 @@ def test_channels_renew_with_overlap_follow_the_calendar_list_and_stop(stand_in)
         assert _channels(root) == first
         assert [path for _, path, _ in fake.calls if "watch" in path] == []
 
-        # Past 75% of the lifetime: the new channel first, then the old one stops.
+        # Past 75% of the lifetime: the new channel first; the old one stays until
+        # the new one is HANDOVER old (activity loads its token meanwhile).
         with _db(root) as db, db:
             db.execute("UPDATE google_channels SET renew_at = '2000-01-01T00:00:00Z'")
         fake.calls.clear()
+        google.reconcile(key, saved["id"])
+        both = _channels(root)
+        assert set(first) < set(both) and len(both) == 4
+        assert not [path for _, path, _ in fake.calls if path.endswith("/stop")]
+        google.reconcile(key, saved["id"])  # too early: nothing stops
+        assert _channels(root) == both
+        with _db(root) as db, db:
+            db.execute(
+                "UPDATE google_channels SET created_at = '2000-01-02T00:00:00Z'"
+                " WHERE renew_at > '2000-01-01T00:00:00Z'"
+            )
         google.reconcile(key, saved["id"])
         second = _channels(root)
         assert sorted(second.values()) == ["", "primary"]
@@ -336,6 +354,13 @@ def test_channels_renew_with_overlap_follow_the_calendar_list_and_stop(stand_in)
         fake.refuse_watch = "push.webhookUrlNotHttps"
         google.reconcile(key, saved["id"])
         [listed] = client.get("/accounts/api/connections").json()["connections"]
+        assert listed["push"]["state"] == "ok"
+        assert listed["push"]["poll_only"] == ["rejected"]
+        # The calendar list's own watch refused: the address is refused.
+        with _db(root) as db, db:
+            db.execute("UPDATE google_channels SET renew_at = '2000-01-01T00:00:00Z'")
+        google.reconcile(key, saved["id"])
+        [listed] = client.get("/accounts/api/connections").json()["connections"]
         assert listed["push"]["state"] == "failed"
         assert listed["push"]["error"] == "push.webhookUrlNotHttps"
         assert listed["push"]["calendars"] == 3
@@ -354,3 +379,53 @@ def test_channels_renew_with_overlap_follow_the_calendar_list_and_stop(stand_in)
         assert stopped == live
         assert any(path == "/revoke" for _, path, _ in fake.calls)
         assert _channels(root) == {}
+
+
+def _connect(key):
+    return store.save_connection(
+        key,
+        provider="google",
+        account=EMAIL,
+        account_id="1077",
+        identity={"email": EMAIL},
+        scopes=list(google.SCOPES),
+        secrets_by_kind={"access": ACCESS, "refresh": REFRESH},
+        expires_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+    )
+
+
+def test_one_calendar_refusing_push_leaves_the_others_on_push(stand_in):
+    """Holiday, birthday, and contacts calendars refuse `events.watch`: that one
+    calendar is read by polling; every later calendar still gets its channel."""
+    fake, root = stand_in
+    contacts = "addressbook#contacts@group.v.calendar.google.com"
+    fake.calendars = [contacts, "primary"]
+    fake.refuse_calendars = {contacts: "pushNotSupportedForRequestedResource"}
+    with TestClient(accounts_app.app) as client:
+        assert _import_client()[0] == 0
+        saved = _connect(accounts_app.vault.key)
+        google.reconcile(accounts_app.vault.key, saved["id"])
+        assert sorted(_channels(root).values()) == ["", "primary"]
+        [listed] = client.get("/accounts/api/connections").json()["connections"]
+        assert listed["push"]["state"] == "ok"
+        assert listed["push"]["poll_only"] == [contacts]
+
+
+def test_consent_without_every_scope_is_saved_as_missing_scopes(stand_in):
+    """Granular consent can leave Gmail out: the row says so and names the scope."""
+    fake, _ = stand_in
+    fake.granted = (
+        "openid https://www.googleapis.com/auth/userinfo.email"
+        " https://www.googleapis.com/auth/calendar"
+    )
+    with TestClient(accounts_app.app) as client:
+        assert _import_client()[0] == 0
+        query, _, value = _start(client)
+        _callback(client, query["state"][0], value)
+        [listed] = client.get("/accounts/api/connections").json()["connections"]
+        assert listed["status"] == "missing_scopes"
+        assert listed["missing_scopes"] == [
+            "https://mail.google.com/",
+            "https://www.googleapis.com/auth/gmail.settings.basic",
+        ]
+        assert store.connections_of("google") == []  # no caller gets its token
