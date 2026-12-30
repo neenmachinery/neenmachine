@@ -1384,3 +1384,89 @@ def test_upload_with_uncertain_drop_after_server_commit_is_never_replayed(sync):
     assert recovered["ok"] and recovered["reconciled"] == 1 and not recovered["upload"]
     assert sync.log.count(("POST", f"{API}/files")) == 0
     assert sync.rows() == 1
+
+
+def test_human_report_groups_and_caps_skipped_entries():
+    cli = runpy.run_path(str(CLI))
+    skipped_entries = (
+        [{"path": f"proj/ex/{i:02d}", "reason": "excluded"} for i in range(25)]
+        + [{"path": f"proj/sec/{i:02d}.env", "reason": "secret"} for i in range(20)]
+        + [{"path": f"proj/link/{i:02d}", "reason": "symlink"} for i in range(2)]
+    )
+    failed_entries = [
+        {"path": f"proj/fail/{i:02d}.txt", "error": "HTTP 500"} for i in range(25)
+    ]
+    report = {
+        "dry_run": False,
+        "upload": {},
+        "free": {},
+        "kept": [{"path": "proj/kept.txt", "reason": "server_differs"}],
+        "unchanged": 3,
+        "reconciled": 1,
+        "replaced": 0,
+        "skipped": list(skipped_entries),
+        "failed": list(failed_entries),
+        "worktrees": {"removed": [], "kept": []},
+        "error": None,
+    }
+    text = cli["human_report"](report)
+    lines = text.splitlines()
+
+    assert "  kept server_differs: proj/kept.txt" in lines
+    assert "unchanged 3, reconciled 1, replaced 0, skipped 47, failed 25" in lines
+
+    ex_idx = lines.index("  skipped excluded (25):")
+    assert lines[ex_idx + 1 : ex_idx + 21] == [
+        f"    proj/ex/{i:02d}" for i in range(20)
+    ]
+    assert lines[ex_idx + 21] == "    ... and 5 more"
+    assert "    proj/ex/20" not in lines
+
+    sec_idx = lines.index("  skipped secret (20):")
+    assert lines[sec_idx + 1 : sec_idx + 21] == [
+        f"    proj/sec/{i:02d}.env" for i in range(20)
+    ]
+    assert not lines[sec_idx + 21].startswith("    ... and ")
+
+    link_idx = lines.index("  skipped symlink (2):")
+    assert lines[link_idx + 1 : link_idx + 3] == [
+        "    proj/link/00",
+        "    proj/link/01",
+    ]
+
+    for i in range(25):
+        assert f"  failed HTTP 500: proj/fail/{i:02d}.txt" in lines
+    assert report["skipped"] == skipped_entries
+
+    empty_report = {**report, "skipped": [], "failed": []}
+    assert "  skipped " not in cli["human_report"](empty_report)
+
+
+def test_human_output_caps_skipped_while_json_and_state_db_stay_complete(sync):
+    sync.install("--no-agent")
+    for i in range(25):
+        sync.write(f"proj/s{i:02d}/.env", "SECRET=1")
+
+    proc = subprocess.run(
+        [sys.executable, "-I", "-S", str(CLI), "run"],
+        check=False,
+        env=sync.env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = proc.stdout.splitlines()
+    assert "unchanged 0, reconciled 0, replaced 0, skipped 25, failed 0" in lines
+    hdr = lines.index("  skipped secret_name (25):")
+    assert len(lines[hdr + 1 : hdr + 21]) == 20
+    assert lines[hdr + 21] == "    ... and 5 more"
+
+    status = sync.cli("status")
+    assert len(status["last_run"]["skipped"]) == 25
+
+    with closing(sqlite3.connect(sync.state)) as db:
+        raw = db.execute(
+            "SELECT report_json FROM runs ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()[0]
+    assert len(json.loads(raw)["skipped"]) == 25
