@@ -29,6 +29,15 @@ def _block_live_connections(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _private_webhook_port(monkeypatch):
+    # The lifespan binds the webhook listener: never the live default port.
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setenv("NM_ACTIVITY_WEBHOOK_PORT", str(port))
+
+
+@pytest.fixture(autouse=True)
 def _private_broker(monkeypatch):
     """Point the accounts client at a per-test socket path (AF_UNIX paths are short)."""
     root = Path(tempfile.mkdtemp(prefix="nm-broker-"))

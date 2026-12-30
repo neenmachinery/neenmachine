@@ -55,6 +55,7 @@ FREE_AFTER_DAYS = 14
 # A clean, pushed worktree is removed only after this many idle days.
 WORKTREE_AFTER_DAYS = 7
 # Heavy or rebuildable data, matched case-insensitively against every path segment.
+# A trailing "/" matches directories only.
 EXCLUDED = [
     "node_modules",
     ".venv",
@@ -87,6 +88,7 @@ EXCLUDED = [
     ".ds_store",
     "*.sock",
     "*.lock",
+    "pytest-of-*/",
 ]
 SECRET_NAMES = [
     *[
@@ -260,9 +262,15 @@ def file_name_ok(name):
     )
 
 
-def matches(name, patterns):
+def matches(name, patterns, *, is_dir=False):
     name = name.lower()
-    return any(fnmatchcase(name, pattern) for pattern in patterns)
+    for pattern in patterns:
+        if pattern.endswith("/"):
+            if is_dir and fnmatchcase(name, pattern[:-1]):
+                return True
+        elif fnmatchcase(name, pattern):
+            return True
+    return False
 
 
 def file_skip(name):
@@ -587,7 +595,9 @@ def walk(root, parts=()):
             info = entry.stat(follow_symlinks=False)
             if entry.is_symlink():
                 yield here, info, "symlink"
-            elif matches(entry.name, EXCLUDED):
+            elif matches(
+                entry.name, EXCLUDED, is_dir=entry.is_dir(follow_symlinks=False)
+            ):
                 yield here, info, "excluded"
             elif entry.is_dir(follow_symlinks=False):
                 # Beside its secret-named files, a profile keeps sessions and history.
