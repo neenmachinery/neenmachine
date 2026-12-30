@@ -2,7 +2,8 @@
 
 `NM_AGENT_NODES` names at most one personal relay node. Trust is one-way: the
 node trusts the hosted address, never the reverse. So the node address is
-never a trusted sender, whatever `NM_AGENT_RELAY_SENDERS` says, and a conflict
+never a trusted sender, whatever `NM_AGENT_RELAY_SENDERS` says (even when
+`NM_AGENT_NODES` is malformed), and a conflict
 also keeps dispatch dormant. Logs carry reasons only, never an address.
 """
 
@@ -60,9 +61,13 @@ def dispatch_node(raw: str | None, senders: Collection[str]) -> str | None:
 
 
 def trusted_senders(raw: str | None, senders: list[str]) -> list[str]:
-    """The senders to trust: the configured set without the node address."""
-    node, _ = _personal_node(raw)
-    if node not in senders:
-        return senders
-    _LOG.warning("relay senders: the relay node address is never trusted; dropped")
-    return [sender for sender in senders if sender != node]
+    """The senders to trust: the configured set without any node address.
+
+    Any address named in `NM_AGENT_NODES`, valid or not, is dropped: a malformed
+    setting keeps dispatch dormant and must not leave the node trusted inbound.
+    """
+    named = set(re.split(r"[\s,=]+", raw or "")) - {""}
+    kept = [sender for sender in senders if sender not in named]
+    if kept != senders:
+        _LOG.warning("relay senders: the relay node address is never trusted; dropped")
+    return kept

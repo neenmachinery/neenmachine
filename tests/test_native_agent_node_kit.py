@@ -776,7 +776,14 @@ def test_update_refuses_a_bad_sha_a_missing_commit_and_a_dirty_checkout(
         node.calls.clear()
         monkeypatch.setattr(node, "run", git_run(node, answers))
         assert main(node, "update", SHA) == 1
-        assert node.calls[0] == ["git", "-C", str(node.REPO), "status", "--porcelain"]
+        assert node.calls[0] == [
+            "git",
+            "-C",
+            str(node.REPO),
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+        ]
         dirty = "status" in answers
         assert any(c[3] == "fetch" for c in node.calls) is not dirty, "dirty: no fetch"
         assert not any(c[3] == "checkout" for c in node.calls)
@@ -790,7 +797,7 @@ def test_update_fetches_checks_out_and_execs_the_new_upgrade(node, monkeypatch, 
     assert main(node, "update", SHA) == 0
     repo = str(node.REPO)
     assert node.calls == [
-        ["git", "-C", repo, "status", "--porcelain"],
+        ["git", "-C", repo, "status", "--porcelain", "--untracked-files=all"],
         ["git", "-C", repo, "fetch", "origin"],
         ["git", "-C", repo, "cat-file", "-e", SHA + "^{commit}"],
         ["git", "-C", repo, "checkout", "--quiet", "--detach", SHA],

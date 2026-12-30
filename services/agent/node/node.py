@@ -875,7 +875,7 @@ def cmd_update(args):
     if not HEX40.fullmatch(sha):
         raise Fail(2, "update needs a full 40-hex commit sha")
     # Untracked files count too: they would survive the checkout and run.
-    if git(REPO, "status", "--porcelain"):
+    if git(REPO, "status", "--porcelain", "--untracked-files=all"):
         raise Fail(1, "the kit checkout has local changes; clean them first")
     git(REPO, "fetch", "origin")
     if run(["git", "-C", REPO, "cat-file", "-e", sha + "^{commit}"]).returncode != 0:
