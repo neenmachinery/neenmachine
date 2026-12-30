@@ -1597,7 +1597,7 @@ def _event(
 
 
 _EVENT_COLUMNS = """id, kind, ticket_id, ticket_key, title, project_key, author,
-    author_login, occurred_at"""
+    author_login, occurred_at, before_status, after_status"""
 
 
 def list_events(after, limit):
@@ -1625,6 +1625,8 @@ def list_events(after, limit):
                         "title",
                         "project_key",
                         "occurred_at",
+                        "before_status",
+                        "after_status",
                     )
                 },
                 "url": url,

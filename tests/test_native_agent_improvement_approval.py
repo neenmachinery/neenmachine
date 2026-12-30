@@ -1863,6 +1863,8 @@ def test_mcp_http_wire_and_activity_ingest_contract(monkeypatch):
 
     # Verify the emitted activity payload passes real services/activity ingest & dedupe.
     assert len(published) == 1
+    # The lifespan would read the live local feeds; this check needs only ingest.
+    monkeypatch.setattr(activity_app.runner, "start_feeds", lambda: lambda: None)
     with TestClient(activity_app.app) as act_client:
         first = act_client.post("/activity/api/events", json=published[0])
         second = act_client.post("/activity/api/events", json=published[0])

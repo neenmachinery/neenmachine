@@ -1,0 +1,508 @@
+#!/usr/bin/env python3
+"""nm-watch: wait for neenmachine activity events (Python 3.11+, stdlib only).
+
+stdout carries only JSON: one event per line, exactly as the API returns it.
+diagnostics go to stderr (progress and retries only with -v)."""
+
+import argparse
+import http.client
+import ipaddress
+import json
+import os
+import random
+import re
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+REQUEST_SECONDS = 55  # per long-poll, under common 60 s proxy idle cuts
+SOCKET_GRACE = 15  # socket timeout = request timeout + this
+ONE_SHOT_SECONDS = 30
+BACKOFF_MAX = 30
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+MAX_SMALL_FILE_BYTES = 65_536
+STATE_NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}")
+EVENT_ID = re.compile(r"0|[1-9][0-9]{0,18}")
+DURATION = re.compile(r"([0-9]+(?:\.[0-9]+)?)([smhd]?)")
+UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+
+EXIT_NONE = 1
+EXIT_USAGE = 2
+EXIT_REJECTED = 3
+EXIT_RESET = 4
+EXIT_RETRY = 75
+EXIT_TIMEOUT = 124
+EXIT_INTERRUPT = 130
+
+COMMANDS = """commands:
+  wait [filters] [--new | --after ID] [--count N] [--timeout DUR] [--state NAME]
+       print matching events, history included by default; exit 0 after N (default 1)
+  tail [filters] [--new | --after ID] [--state NAME]
+       follow matching events until interrupted
+  last [filters] [-n N]   newest N matches, newest first; exit 1 when none
+  cursor                  print the head event id (for 'wait --after "$c"')
+  kinds [--source S]      sources and their kinds, one JSON line per source
+  configure SERVER_URL    write ~/.config/nm-watch/config.json (mode 0600)
+
+filters: --source S, --kind K (repeat or comma), --match key=value (repeat; all
+must hold against the text form of extra[key]), --q TEXT (title substring),
+--scope S, --actor A.
+start: default --after 0 (an event that already happened returns at once),
+--new (only future events), --after ID (resume a known cursor). --state NAME
+resumes after the last event printed with that name (--after still wins).
+DUR: seconds, or a number with s, m, h, or d (90, 10m, 12h, 2d). deadlines use
+wall-clock time, so they hold across laptop sleep.
+network errors and 5xx retry with backoff (1, 2, 4 ... 30 s) forever, unless
+--max-retry DUR of continuous failure passes.
+exit: 0 ok, 1 none (last), 2 usage, 3 server rejected the request, 4
+reset_required with --after or --state, 75 --max-retry exceeded, 124 --timeout
+reached, 130 interrupted.
+server precedence: --server, NM_WATCH_SERVER, ~/.config/nm-watch/config.json.
+state file: ${XDG_STATE_HOME:-~/.local/state}/nm-watch/NAME.json."""
+
+
+class Exit(Exception):
+    def __init__(self, code, message=None):
+        self.code = code
+        self.message = message
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Exit(EXIT_USAGE, f"{self.prog}: {message}")
+
+
+def duration(value):
+    found = DURATION.fullmatch(value.strip())
+    if not found:
+        raise argparse.ArgumentTypeError(
+            "expected seconds or a number with s, m, h, or d"
+        )
+    return float(found[1]) * UNITS[found[2]]
+
+
+def count(value):
+    if not re.fullmatch(r"[0-9]{1,9}", value) or int(value) < 1:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return int(value)
+
+
+def event_id(value):
+    if not isinstance(value, str) or not EVENT_ID.fullmatch(value):
+        raise argparse.ArgumentTypeError("expected an event id")
+    if int(value) > 2**63 - 1:
+        raise argparse.ArgumentTypeError("expected an event id")
+    return value
+
+
+def state_name(value):
+    if not STATE_NAME.fullmatch(value):
+        raise argparse.ArgumentTypeError(
+            "expected 1-64 letters, digits, '.', '_', or '-'"
+        )
+    return value
+
+
+def parser():
+    root = Parser(
+        prog="nm-watch",
+        description=__doc__,
+        epilog=COMMANDS,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    root.add_argument("--server", metavar="ORIGIN", help="override NM_WATCH_SERVER")
+    root.add_argument(
+        "-v", "--verbose", action="store_true", help="progress and retries on stderr"
+    )
+    commands = root.add_subparsers(dest="command", required=True, parser_class=Parser)
+
+    def retry(sub):
+        sub.add_argument(
+            "--max-retry",
+            type=duration,
+            metavar="DUR",
+            help="exit 75 after this much continuous network failure",
+        )
+
+    def filters(sub):
+        sub.add_argument("--source", metavar="S")
+        sub.add_argument("--kind", action="append", default=[], metavar="K")
+        sub.add_argument("--match", action="append", default=[], metavar="KEY=VALUE")
+        sub.add_argument("--q", metavar="TEXT")
+        sub.add_argument("--scope", metavar="S")
+        sub.add_argument("--actor", metavar="A")
+        retry(sub)
+
+    def start(sub):
+        point = sub.add_mutually_exclusive_group()
+        point.add_argument("--new", action="store_true", help="only future events")
+        point.add_argument("--after", type=event_id, metavar="ID")
+        sub.add_argument("--state", type=state_name, metavar="NAME")
+
+    wait = commands.add_parser("wait", allow_abbrev=False)
+    filters(wait)
+    start(wait)
+    wait.add_argument("--count", type=count, default=1, metavar="N")
+    wait.add_argument("--timeout", type=duration, metavar="DUR")
+
+    tail = commands.add_parser("tail", allow_abbrev=False)
+    filters(tail)
+    start(tail)
+
+    last = commands.add_parser("last", allow_abbrev=False)
+    filters(last)
+    last.add_argument("-n", type=count, default=1, metavar="N")
+
+    retry(commands.add_parser("cursor", allow_abbrev=False))
+
+    kinds = commands.add_parser("kinds", allow_abbrev=False)
+    kinds.add_argument("--source", metavar="S")
+    retry(kinds)
+
+    configure = commands.add_parser("configure", allow_abbrev=False)
+    configure.add_argument("origin", metavar="SERVER_URL")
+    return root
+
+
+def is_loopback(host):
+    host = (host or "").lower().rstrip(".")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def origin(value):
+    try:
+        url = urlsplit(value)
+        if (
+            url.hostname
+            and (url.port or 1) > 0  # .port raises ValueError on a bad port
+            and url.username is None
+            and url.password is None
+            and url.path in {"", "/"}
+            and not url.query
+            and not url.fragment
+            and not any(c.isspace() or not c.isprintable() for c in value)
+            and (
+                url.scheme == "https"
+                or (url.scheme == "http" and is_loopback(url.hostname))
+            )
+        ):
+            return value.rstrip("/")
+    except ValueError:
+        pass
+    raise Exit(
+        EXIT_USAGE,
+        "nm-watch: invalid server origin: use https://<host> without a path, "
+        "or http on loopback",
+    )
+
+
+def config_path():
+    return Path.home() / ".config/nm-watch/config.json"
+
+
+def resolve_server(override):
+    value = override if override is not None else os.environ.get("NM_WATCH_SERVER")
+    if not value:
+        try:
+            value = json.loads(config_path().read_bytes()[:MAX_SMALL_FILE_BYTES])
+            value = value.get("server")
+        except FileNotFoundError:
+            value = None
+        except (OSError, ValueError, AttributeError):
+            raise Exit(
+                EXIT_USAGE, "nm-watch: cannot read ~/.config/nm-watch/config.json"
+            ) from None
+    if not isinstance(value, str) or not value:
+        raise Exit(
+            EXIT_USAGE,
+            "nm-watch: no server: run 'nm-watch configure "
+            "https://<machine>.<tailnet>.ts.net' or set NM_WATCH_SERVER",
+        )
+    return origin(value)
+
+
+def write_atomic(path, value):
+    """Replace `path` with JSON `value`, owner-only, via temp file + rename."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
+    ) as stream:
+        staged = Path(stream.name)
+        try:
+            json.dump(value, stream)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
+    try:
+        staged.chmod(0o600)
+        staged.replace(path)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def configure(value):
+    value = origin(value)
+    try:
+        write_atomic(config_path(), {"server": value})
+    except OSError:
+        raise Exit(EXIT_USAGE, "nm-watch: cannot write ~/.config/nm-watch") from None
+    print(json.dumps({"configured": value}), flush=True)
+
+
+def state_path(name):
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
+    return Path(base) / "nm-watch" / f"{name}.json"
+
+
+def read_state(name):
+    path = state_path(name)
+    try:
+        return event_id(json.loads(path.read_bytes()[:MAX_SMALL_FILE_BYTES])["cursor"])
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, argparse.ArgumentTypeError):
+        raise Exit(EXIT_USAGE, f"nm-watch: cannot read state file {path}") from None
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class LoopbackDirect(ProxyHandler):
+    # plain HTTP is allowed only on loopback; never route loopback through a proxy
+    def proxy_open(self, req, proxy, type):
+        if is_loopback(urlsplit(req.full_url).hostname):
+            return None
+        return super().proxy_open(req, proxy, type)
+
+
+class Retryable(Exception):
+    pass
+
+
+def detail(raw):
+    try:
+        value = json.loads(raw).get("detail")
+    except (ValueError, AttributeError):
+        value = None
+    if value is None:
+        return raw.decode("utf-8", "replace")[:500] or "no detail"
+    return value if isinstance(value, str) else json.dumps(value)[:500]
+
+
+class Client:
+    def __init__(self, server, verbose, max_retry):
+        self.server = server
+        self.verbose = verbose
+        self.max_retry = max_retry
+        self.opener = build_opener(NoRedirect(), LoopbackDirect())
+
+    def log(self, message):
+        if self.verbose:
+            print(f"nm-watch: {message}", file=sys.stderr, flush=True)
+
+    def once(self, path, query, socket_timeout):
+        url = f"{self.server}/activity/api{path}"
+        if query:
+            url += "?" + urlencode(query)
+        request = Request(url, headers={"Accept": "application/json"})
+        try:
+            with self.opener.open(request, timeout=socket_timeout) as response:
+                status = response.status
+                raw = response.read(MAX_RESPONSE_BYTES + 1)
+        except HTTPError as error:
+            status = error.code
+            try:
+                raw = error.read(MAX_SMALL_FILE_BYTES)
+            except (OSError, http.client.HTTPException):
+                raw = b""
+            if 400 <= status < 500:
+                raise Exit(
+                    EXIT_REJECTED,
+                    f"nm-watch: server rejected the request ({status}): {detail(raw)}",
+                ) from None
+            raise Retryable(f"HTTP {status}") from None
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            reason = error.reason if isinstance(error, URLError) else error
+            raise Retryable(f"{type(error).__name__}: {reason}") from None
+        if status != 200 or len(raw) > MAX_RESPONSE_BYTES:
+            raise Retryable(f"unexpected response {status}")
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            raise Retryable("invalid JSON response") from None
+        if not isinstance(body, dict):
+            raise Retryable("invalid JSON response")
+        return body
+
+    def get(self, path, query, request_timeout, deadline=None):
+        """GET with retry on network errors and 5xx: backoff 1, 2, 4 ... 30 s
+        plus jitter, forever unless max_retry of continuous failure passes.
+        `deadline` is wall-clock (time.time()): it holds across sleep."""
+        failing_since = None
+        attempt = 0
+        while True:
+            try:
+                return self.once(path, query, request_timeout + SOCKET_GRACE)
+            except Retryable as error:
+                now = time.time()
+                failing_since = failing_since or now
+                if self.max_retry is not None and now - failing_since > self.max_retry:
+                    raise Exit(
+                        EXIT_RETRY,
+                        f"nm-watch: no answer for over {self.max_retry:g} s: {error}",
+                    ) from None
+                pause = min(BACKOFF_MAX, 2**attempt) + random.uniform(0, 1)
+                attempt += 1
+                if deadline is not None:
+                    if now >= deadline:
+                        raise Exit(EXIT_TIMEOUT) from None
+                    pause = min(pause, deadline - now)
+                self.log(f"{error}; retry in {pause:.1f} s")
+                time.sleep(pause)
+
+
+def filter_query(args):
+    query = [
+        (name, getattr(args, name))
+        for name in ("source", "q", "scope", "actor")
+        if getattr(args, name) is not None
+    ]
+    kinds = [kind.strip() for item in args.kind for kind in item.split(",")]
+    kinds = [kind for kind in kinds if kind]
+    if kinds:
+        query.append(("kind", ",".join(kinds)))
+    query.extend(("match", match) for match in args.match)
+    return query
+
+
+def emit(value):
+    sys.stdout.write(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+    sys.stdout.write("\n")
+    sys.stdout.flush()
+
+
+def follow(client, args, wanted, deadline):
+    """The wait and tail loop: print matches until `wanted` (None: forever),
+    or raise Exit(124) at the wall-clock `deadline`. The cursor moves only on
+    a response, so a dropped request or a laptop sleep loses no event."""
+    start = "latest" if args.new else "0"
+    resumed = read_state(args.state) if args.state and args.after is None else None
+    after = args.after or resumed or start
+    # a cursor the caller gave can be above a restored head: say so, do not
+    # silently restart from the start point
+    explicit = args.after is not None or resumed is not None
+    base = filter_query(args)
+    printed = 0
+    checked = False
+    while True:
+        request_timeout = REQUEST_SECONDS
+        if deadline is not None:
+            remaining = deadline - time.time()
+            if remaining <= 0 and checked:
+                raise Exit(EXIT_TIMEOUT)
+            request_timeout = min(REQUEST_SECONDS, max(0.0, remaining))
+        query = [("after", after), *base, ("timeout", f"{request_timeout:.3f}")]
+        if wanted is not None:
+            query.append(("limit", str(min(200, wanted - printed))))
+        client.log(f"wait after={after} timeout={request_timeout:.0f}s")
+        body = client.get("/events/wait", query, request_timeout, deadline)
+        checked = True
+        events, cursor = body.get("events"), body.get("cursor")
+        if body.get("reset_required"):
+            if explicit:
+                raise Exit(
+                    EXIT_RESET,
+                    "nm-watch: reset_required: the cursor is above the newest "
+                    "event (database restored); run again with --after 0 or --new"
+                    + (", or remove the state file" if args.state else ""),
+                )
+            client.log(f"reset_required; starting again from {start}")
+            after = start
+            continue
+        if not isinstance(events, list) or not isinstance(cursor, str):
+            raise Exit(EXIT_REJECTED, "nm-watch: invalid response from activity")
+        for event in events[: None if wanted is None else wanted - printed]:
+            emit(event)
+            printed += 1
+            after = str(event["id"])
+        if events and args.state:
+            write_atomic(state_path(args.state), {"cursor": after})
+        if wanted is not None and printed >= wanted:
+            return
+        if not events:
+            after = cursor
+
+
+def run(args):
+    if args.command == "configure":
+        configure(args.origin)
+        return 0
+    client = Client(resolve_server(args.server), args.verbose, args.max_retry)
+    if args.command == "wait":
+        deadline = None if args.timeout is None else time.time() + args.timeout
+        follow(client, args, args.count, deadline)
+        return 0
+    if args.command == "tail":
+        follow(client, args, None, None)
+        return 0
+    if args.command == "last":
+        query = [*filter_query(args), ("limit", str(min(200, args.n)))]
+        events = client.get("/events", query, ONE_SHOT_SECONDS).get("events") or []
+        for event in events:
+            emit(event)
+        return 0 if events else EXIT_NONE
+    if args.command == "cursor":
+        query = [("after", "latest"), ("timeout", "0")]
+        print(client.get("/events/wait", query, ONE_SHOT_SECONDS)["cursor"])
+        return 0
+    # kinds
+    body = client.get("/sources", [], ONE_SHOT_SECONDS)
+    states = {row.get("name"): row for row in body.get("sources") or []}
+    extra_keys = body.get("extra_keys") or {}
+    # Pollers own their sources; ingest sources are written through POST /api/events.
+    polled = [(s, k, False) for s, k in (body.get("kinds") or {}).items()]
+    ingested = [(s, k, True) for s, k in (body.get("ingest_kinds") or {}).items()]
+    for source, kinds, ingest in polled + ingested:
+        if args.source is not None and source != args.source:
+            continue
+        row = {"source": source, "kinds": kinds}
+        if ingest:
+            row["ingest"] = True
+        if "status" in states.get(source, {}):
+            row["status"] = states[source]["status"]
+        if source in extra_keys:
+            row["extra_keys"] = extra_keys[source]
+        emit(row)
+    return 0
+
+
+def main(argv=None):
+    try:
+        return run(parser().parse_args(argv))
+    except Exit as stop:
+        if stop.message:
+            print(stop.message, file=sys.stderr, flush=True)
+        return stop.code
+    except KeyboardInterrupt:
+        return EXIT_INTERRUPT
+    except BrokenPipeError:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

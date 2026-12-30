@@ -148,3 +148,32 @@ def test_documents_ingest_rejects_invalid_kind_source_or_extra(
     with closing(TestClient(app)) as client:
         resp = client.post("/activity/api/events", json={**base, **body})
         assert resp.status_code == 422
+
+
+def test_sources_lists_the_extra_keys_of_each_kind(tmp_path, monkeypatch):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    store.initialize()
+    with closing(TestClient(app)) as client:  # Do not start scheduled pollers.
+        body = client.get("/activity/api/sources").json()
+    keys = body["extra_keys"]
+    assert keys["github"]["ci_completed"] == [
+        "repo",
+        "workflow",
+        "run_id",
+        "attempt",
+        "head_sha",
+        "branch",
+        "event",
+        "conclusion",
+        "pr",
+    ]
+    assert "trusted_author" in keys["github"]["comment"]
+    assert keys["neenmachine"]["ticket_status_changed"] == [
+        "ticket",
+        "project",
+        "from_status",
+        "to_status",
+    ]
+    # Every documented kind belongs to its source.
+    for source, kinds in keys.items():
+        assert set(kinds) <= set(body["kinds"][source])

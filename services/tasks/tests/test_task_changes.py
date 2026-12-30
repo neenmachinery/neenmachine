@@ -326,6 +326,13 @@ def test_changes_leave_the_activity_outbox_and_its_poller_unchanged(
     assert after == 3 and [e.kind for e in polled] == [
         e["kind"] for e in events["events"]
     ]
+    assert polled[1].extra == {
+        "ticket": "NM-1",
+        "project": "NM",
+        "from_status": "backlog",
+        "to_status": "done",
+    }
+    assert polled[2].extra["from_status"] is None
 
     # Change-only writes, every change kind, then aged events and changes are pruned.
     arc = storage.create_arc("NM", ArcCreate(title="a"), LOCAL)

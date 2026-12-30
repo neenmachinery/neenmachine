@@ -15,7 +15,7 @@ from nm_core.scheduler import scheduled
 from nm_core.web import REPO_ROOT, install_guard
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from . import detail, image, linear, store
+from . import detail, image, runner, store, webhooks
 from .model import INGEST_KINDS, KINDS, Event, utc_timestamp
 
 KNOWN_KINDS = frozenset(
@@ -30,8 +30,19 @@ manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await to_thread(store.initialize)
-    async with scheduled(manifest):
-        yield
+    await to_thread(runner.initialize_feeds)
+    stop_feeds = runner.start_feeds()
+    # A failed bind (None) is logged and leaves the API and the polls running.
+    server = await webhooks.serve(webhooks.listener())
+    try:
+        async with scheduled(manifest):
+            yield
+    finally:
+        if server is not None:
+            server.close()
+            server.close_clients()
+            await server.wait_closed()
+        await to_thread(stop_feeds)
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None)
@@ -260,12 +271,7 @@ def event_image(id: str, url: str = Query(max_length=4096)):
 @app.get(f"{manifest.route}/api/sources")
 def sources(response: Response):
     response.headers["Cache-Control"] = "no-store"
-    report = store.list_sources()
-    if not linear.is_configured():
-        for source in report["sources"]:
-            if source["name"] == "linear":
-                source.update(status="not_configured", error=None)
-    return report
+    return store.list_sources()
 
 
 @app.get(f"{manifest.route}/healthz")

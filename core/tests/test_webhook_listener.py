@@ -58,3 +58,32 @@ def test_slow_and_excess_clients_are_cut_off(monkeypatch):
     counts = listener.counts()
     assert counts["busy"] == 1 and counts["timeout"] >= 1
     assert handled == []
+
+
+def test_route_single_headers_and_unknown_outcomes():
+    async def handle(headers, body):
+        return "not an outcome"
+
+    listener = Listener(
+        "test",
+        [Route(PATH, 64, lambda _h, _b: True, handle, single_headers={"x-sig"})],
+    )
+
+    async def check():
+        server = await listener.serve("127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        head = f"POST {PATH} HTTP/1.1\r\nContent-Length: 2\r\n"
+        try:
+            # A repeat of the route's single-valued header is malformed.
+            raw = head + "X-Sig: a\r\nx-sig: b\r\n\r\n{}"
+            assert await send(port, raw.encode()) == 400
+            # Any other repeat keeps the first value; an unknown outcome is 500.
+            raw = head + "X-Other: a\r\nX-Other: b\r\n\r\n{}"
+            assert await send(port, raw.encode()) == 500
+        finally:
+            server.close()
+            server.close_clients()
+            await asyncio.wait_for(server.wait_closed(), 10)
+
+    asyncio.run(asyncio.wait_for(check(), 30))
+    assert listener.counts() == {"bad_request": 1, "error": 1}

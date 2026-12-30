@@ -1,8 +1,9 @@
 """AES-256-GCM sealed secrets under a Keychain-held 256-bit key.
 
 `seal` and `open_sealed` bind each ciphertext to a caller-given context (for example
-`provider|connection id|kind|key version`) through the GCM additional data, so a
-sealed row cannot be moved into another slot. `load_or_create_key` returns the key
+a JSON array of provider, connection id, kind, and key version: an unambiguous
+encoding) through the GCM additional data, so a sealed row cannot be moved into
+another slot. `load_or_create_key` returns the key
 from the login Keychain and creates a random one when the item is absent.
 """
 
