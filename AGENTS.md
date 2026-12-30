@@ -505,6 +505,21 @@ nm-sync run --only upload && nm-sync run --dry-run          # upload, then revie
 nm-sync install "$o"                                        # add the LaunchAgent; state is kept
 ```
 
+## nm-watch
+
+`nm-watch` (served at `/activity/cli`, Python 3.11+ stdlib) waits on activity events through `GET /activity/api/events/wait`. it prints each matching event as one JSON line on stdout and nothing else (`-v` adds progress and retries on stderr). server precedence: `--server`, `NM_WATCH_SERVER`, `~/.config/nm-watch/config.json` (mode 0600).
+
+```sh
+o=https://<machine>.<tailnet>.ts.net; curl -fsS "$o/activity/cli" -o ~/.local/bin/nm-watch && chmod 0755 ~/.local/bin/nm-watch && nm-watch configure "$o"
+nm-watch wait --source github --kind pr_merged,pr_closed --match number=541 --timeout 12h  # returns at once if it already happened
+c=$(nm-watch cursor); gh pr merge 541 --squash; nm-watch wait --after "$c" --kind pr_merged --match number=541
+nm-watch tail --source neenmachine --state notes   # follow; --state resumes after the last printed event
+nm-watch last -n 5 --source github                 # newest first; exit 1 when none
+nm-watch kinds                                     # sources and kinds
+```
+
+filters: `--source`, `--kind` (repeat or comma), `--match key=value` (repeat), `--q`, `--scope`, `--actor`. `wait` starts after `0` (history included), `--new` (only future events), or `--after ID`, and returns after `--count N` (default 1). `--timeout DUR` (`90`, `10m`, `12h`, `2d`) is wall-clock, so it holds across laptop sleep. each request asks for at most 55 s; network errors and 5xx retry with backoff 1 to 30 s, forever unless `--max-retry DUR`. `--state NAME` keeps the cursor in `${XDG_STATE_HOME:-~/.local/state}/nm-watch/NAME.json`, replaced atomically after each printed batch. exit codes: 0 matched, 1 none (`last`), 2 usage, 3 server rejected the request (message on stderr), 4 `reset_required` with `--after` or `--state` (run again with `--after 0` or `--new`), 75 `--max-retry` passed, 124 timeout, 130 interrupted. for an agent, start it as a background task: its exit is the wake-up.
+
 ## read-only github integration
 
 use `nm_core.github` for pull requests, workflow runs, and events. services authenticate with `GH_TOKEN` from the gitignored `.env`; `gh` login is only a fallback for local development. `bin/nm doctor` reports whether the manifest's required token is present. every request uses `gh api` with GET only, even if the token has write scopes.
