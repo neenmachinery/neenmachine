@@ -226,3 +226,42 @@ def test_a_rate_limited_user_list_does_not_fail_the_poll(monkeypatch):
     _, cursor = slack.poll(None)
     slack.poll(cursor)
     assert read == ["C001"]
+
+
+def test_one_failing_conversation_does_not_stop_its_workspace(monkeypatch):
+    # Alpha's C1 always answers with a Slack error (channel_not_found); its other
+    # conversations, and workspace beta, still get read and the cursor moves on.
+    ts = "1767100000.000100"
+
+    def api(token, method, params):
+        if method == "users.list":
+            return {"ok": True, "members": []}
+        if method == "users.conversations":
+            ids = ["C1", "C2", "C3"] if token == "alpha" else ["C9"]
+            return {"ok": True, "channels": [{"id": c, "name": c} for c in ids]}
+        assert method == "conversations.history"
+        if (token, params["channel"]) == ("alpha", "C1"):
+            raise ValueError("Slack answered with an error")  # as `_api` does
+        msg = {"ts": f"{float(params['oldest']) + 1:.6f}", "user": "U1", "text": "x"}
+        return {"ok": True, "messages": [msg], "has_more": False}
+
+    class Grant:
+        def __init__(self, account):
+            self.access_token = account
+
+    monkeypatch.setattr(slack, "_api", api)
+    monkeypatch.setattr(slack, "_workspaces", lambda: [("alpha", A), ("beta", B)])
+    monkeypatch.setattr(
+        slack.accounts, "token", lambda *a, account, **k: Grant(account)
+    )
+    monkeypatch.setattr(slack, "_users_due", {})
+    clock = iter(float(ts) + n for n in range(10))
+    monkeypatch.setattr(slack.time, "time", lambda: next(clock))
+    _, cursor = slack.poll(None)  # first sight of every conversation
+    events, cursor = slack.poll(cursor)
+    read = sorted((e.scope, e.extra["channel"]) for e in events)
+    assert read == [("Alpha", "C2"), ("Alpha", "C3"), ("beta", "C9")]
+    alpha = json.loads(cursor)["TALPHA"]
+    first, second = alpha["seen"]["C1"], alpha["checked"]["C1"]
+    assert second > first, "the failing conversation is not marked checked"
+    assert alpha["seen"]["C2"] == f"{float(first) + 1:.6f}"
