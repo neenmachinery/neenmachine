@@ -31,9 +31,9 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from nm_core.accounts import CLIENT_HEADER
-from nm_core.sealed import KeyUnavailable, load_or_create_key
+from nm_core.sealed import KeyUnavailable, SealedOpenError, load_or_create_key
 
-from . import linear, policy, store
+from . import github, linear, policy, store
 from .errors import ImportRefused
 
 _LOG = logging.getLogger("nm_core.accounts.broker")
@@ -42,9 +42,9 @@ KEYCHAIN_ACCOUNT = "token-store-key"
 MAX_BODY = 64 * 1024
 MAX_VALUE = 4096
 # (provider, kind) a deploy import may store, and the module that checks and verifies it.
-IMPORTS = {("linear", "api_key"): linear}
+IMPORTS = {("linear", "api_key"): linear, ("github", "classic"): github}
 # The credential kind each provider's token comes from.
-TOKEN_KIND = {"linear": "api_key"}
+TOKEN_KIND = {"linear": "api_key", "github": "classic"}
 
 
 class Vault:
@@ -199,6 +199,11 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _Refusal(404, "not_connected") from None
             except store.Ambiguous:
                 raise _Refusal(409, "ambiguous_account") from None
+            except SealedOpenError:
+                # A secret sealed under another key (a restored database on a new
+                # host) or a damaged row: the caller fails closed, the row is audited.
+                _LOG.warning("broker could not open a sealed secret")
+                raise _Refusal(503, "unavailable") from None
         except _Refusal as refusal:
             self._audit(**audit, outcome=refusal.code)
             raise

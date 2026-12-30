@@ -8,7 +8,6 @@ import html
 import re
 from collections.abc import Iterator
 from http.client import HTTPException, HTTPSConnection
-from pathlib import Path
 from threading import Lock
 from time import monotonic
 from urllib.parse import urljoin, urlsplit
@@ -71,7 +70,7 @@ def _urls(found: dict) -> set[str]:
     }
 
 
-def _signed_urls(event: dict, repo_root: Path) -> dict[str, str]:
+def _signed_urls(event: dict) -> dict[str, str]:
     """Map attachment ids in the item's body to GitHub's short-lived signed URLs."""
     now = monotonic()
     with _signed_lock:
@@ -81,7 +80,7 @@ def _signed_urls(event: dict, repo_root: Path) -> dict[str, str]:
     segments = detail.body_item(event)
     if segments is None:
         return {}
-    item = GitHub(repo_root).repo_json(
+    item = GitHub("activity").repo_json(
         event["scope"], *segments, accept="application/vnd.github.full+json"
     )
     body_html = item.get("body_html") if isinstance(item, dict) else None
@@ -129,15 +128,13 @@ def _open(url: str, headers: dict[str, str]):
     return conn, response
 
 
-def fetch(
-    event: dict, url: str, repo_root: Path
-) -> tuple[str, int | None, Iterator[bytes]]:
+def fetch(event: dict, url: str) -> tuple[str, int | None, Iterator[bytes]]:
     """Return (content type, length, chunks) for an image in the event's detail."""
     host = _host(url)
     source = event["source"]
     if host is None or source != ("linear" if host == _LINEAR_HOST else "github"):
         raise ImageError(400, "image host is not allowed")
-    status, payload = detail.resolve(event, repo_root)
+    status, payload = detail.resolve(event)
     if status != 200:
         raise ImageError(status, payload["error"])
     if payload["detail"] is None or url not in _urls(payload["detail"]):
@@ -145,24 +142,19 @@ def fetch(
 
     headers = {"Accept": ", ".join(sorted(TYPES))}
     if host == _LINEAR_HOST:
-        workspace = re.match(r"https://linear\.app/([^/#?]+)/", event["url"] or "")
         try:
-            if workspace is None:
-                raise NotConfigured
-            headers["Authorization"] = linear.key(workspace[1])
+            headers["Authorization"] = linear.key_for_url(event["url"])
         except NotConfigured:
             raise ImageError(503, "Linear is not configured") from None
         except RuntimeError:
             raise ImageError(503, "Linear account unavailable") from None
     elif host == "github.com":
         try:
-            signed = _signed_urls(event, repo_root).get(
+            signed = _signed_urls(event).get(
                 _GITHUB_ASSET.fullmatch(urlsplit(url).path)[1]
             )
-        except GitHubError as exc:
-            raise ImageError(
-                403 if exc.kind == "allowlist" else 502, "GitHub image lookup failed"
-            ) from None
+        except GitHubError:
+            raise ImageError(502, "GitHub image lookup failed") from None
         if signed is None or _host(signed) != _SIGNED_HOST:
             raise ImageError(404, "image is not in this event")
         url = signed

@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from nm_core import accounts
 from nm_core.db import connect
 from nm_core.errors import SafeError
 from nm_svc_activity import linear, runner, store
@@ -408,3 +409,48 @@ def test_failed_linear_poll_keeps_cursor_and_stored_events(
             "SELECT cursor, status FROM source_state WHERE name = 'linear'"
         ).fetchone()
     assert tuple(state) == (_NOW, "failed")
+
+
+def test_one_failing_workspace_neither_fails_the_poll_nor_drops_other_keys(
+    monkeypatch, linear_broker
+):
+    linear_broker({"alpha": "lin_api_alpha_fixture", "beta": "lin_api_beta_fixture"})
+    cursor, later = "2026-12-01T00:00:00.000Z", "2026-12-01T00:05:00.000Z"
+
+    def poll_workspace(since, key):
+        assert since == cursor
+        if key == "lin_api_alpha_fixture":
+            raise linear.Unavailable("Linear rate limit reached or API key rejected")
+        return ["beta-event"], later
+
+    monkeypatch.setattr(linear, "_poll_workspace", poll_workspace)
+    try:
+        result = linear.poll(cursor)
+    except RuntimeError as exc:
+        result = exc
+    # Beta's events arrive; the cursor stays at alpha's start so alpha loses nothing.
+    assert result == (["beta-event"], cursor), "one workspace failed the whole poll"
+    assert accounts.cached_tokens() == ("lin_api_beta_fixture",), (
+        "only the rejected workspace's key is forgotten"
+    )
+
+    def every_workspace_fails(since, key):
+        raise RuntimeError("Linear poll failed")
+
+    monkeypatch.setattr(linear, "_poll_workspace", every_workspace_fails)
+    with pytest.raises(RuntimeError, match="Linear poll failed"):
+        linear.poll(cursor)
+
+
+def test_a_changed_workspace_set_drops_cached_keys(monkeypatch, linear_broker):
+    broker = linear_broker({"alpha": "lin_api_alpha_fixture"})
+    monkeypatch.setattr(linear, "_listed", ())
+    assert linear._workspaces() == ["alpha"]
+    assert linear.key("alpha") == "lin_api_alpha_fixture"
+    assert linear._workspaces() == ["alpha"]
+    assert accounts.cached_tokens() == ("lin_api_alpha_fixture",)
+    # Disconnected in /accounts: the key cached without expiry is not used again.
+    broker.keys.clear()
+    with pytest.raises(NotConfigured):
+        linear._workspaces()
+    assert accounts.cached_tokens() == ()

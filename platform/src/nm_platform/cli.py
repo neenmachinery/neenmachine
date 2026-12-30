@@ -209,10 +209,6 @@ _REDACTED_ERRORS = {
         + "; it reads the secret from a hidden prompt or stdin "
         "(never pass secrets on the command line)\n"
     ),
-    "agent-github-token": (
-        "nm: agent-github-token: takes no arguments; it reads the token from a "
-        "hidden prompt or stdin (never pass tokens on the command line)\n"
-    ),
 }
 
 
@@ -262,10 +258,6 @@ def parser() -> argparse.ArgumentParser:
         "agent-mcp-secret",
         help="set one MCP secret for the agent engine; reads the value from a hidden prompt or stdin",
     ).add_argument("name", help="the variable a server names as ${NAME}")
-    commands.add_parser(
-        "agent-github-token",
-        help="set the agent's GitHub token for code proposals; reads it from a hidden prompt or stdin",
-    )
     commands.add_parser(
         "accounts-import",
         help="store a provider secret in accounts; reads it from a hidden prompt or stdin",
@@ -411,16 +403,6 @@ def run(args: argparse.Namespace) -> int | None:
         )
         agent_zeta.mcp_secret(local_path(data_dir(), home), args.name, value)
         print(f"agent: saved {args.name}; run bin/nm up agent to load it")
-        return
-
-    if args.command == "agent-github-token":
-        value = (
-            getpass.getpass("GitHub token (hidden): ")
-            if sys.stdin.isatty()
-            else sys.stdin.readline().removesuffix("\n")
-        )
-        agent_zeta.github_token(local_path(data_dir(), home), value)
-        print("agent: saved the GitHub token; run bin/nm up agent to use it")
         return
 
     if args.command == "accounts-import":
