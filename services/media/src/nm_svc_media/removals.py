@@ -731,7 +731,10 @@ class Removals:
         holds = read_holds(database=self._db)
         if holds is None:
             raise _unavailable()
-        if any((m.dev, m.ino) in holds.identities for m in source.members):
+        if any(
+            (m.dev, m.ino, m.size, m.mtime_ns) in holds.identities
+            for m in source.members
+        ):
             raise _busy()
 
         result, mount = self._guards(self._cfg()).open_verified()
