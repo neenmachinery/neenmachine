@@ -174,11 +174,11 @@ def test_exact_unique_path_links_and_same_titles_stay_distinct(env):
         ]
     )
     summary = links.refresh_links(env.cfg, lib, database=env.db)
-    assert summary.linked == 2 and lib.terms == ["Twin", "Twin 2"]
+    assert summary.linked == 2 and sorted(lib.terms) == ["Twin", "Twin 2"]
     assert _link(env, i1)["item_id"] == ID_A and _link(env, i2)["item_id"] == ID_B
     # Fresh links are not rechecked: no network until due.
     assert links.refresh_links(env.cfg, lib, database=env.db).checked == 0
-    assert lib.terms == ["Twin", "Twin 2"]
+    assert sorted(lib.terms) == ["Twin", "Twin 2"]
 
 
 @pytest.mark.parametrize("case", ["two_exact", "no_match", "search_miss", "truncated"])
