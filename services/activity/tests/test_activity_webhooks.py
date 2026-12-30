@@ -43,9 +43,9 @@ def test_lifespan_serves_the_public_paths(monkeypatch):
             "/webhooks/slack",
             "/webhooks/google",
         )
-        # No accounts broker: GitHub cannot read its secret yet (503, GitHub's
-        # failed delivery is redelivered later); the others have no handler.
-        assert [post(port, path) for path in paths] == [503, 401, 401, 401]
+        # No accounts broker: GitHub and Slack cannot read their secrets yet (503,
+        # each provider delivers again later); the others have no handler (401).
+        assert [post(port, path) for path in paths] == [503, 401, 503, 401]
         assert post(port, "/webhooks/linq") == 404
         assert post(port, "/activity/api/events") == 404
         status = client.get("/activity/api/webhooks").json()
@@ -54,10 +54,11 @@ def test_lifespan_serves_the_public_paths(monkeypatch):
             "secret": "unavailable",
             "last_verified_at": None,
         }
+        assert status["paths"]["/webhooks/slack"]["secret"] == "unavailable"
         assert status["counts"] == {
             "not_found": 2,
-            "secret_unset": 1,
-            "unauthorized": 3,
+            "secret_unset": 2,
+            "unauthorized": 2,
         }
 
 

@@ -368,9 +368,8 @@ def test_channels_renew_with_overlap_follow_the_calendar_list_and_stop(stand_in)
         # Disconnect stops every channel and revokes the grant.
         live = set(_channels(root))
         fake.calls.clear()
-        assert (
-            client.delete(f"/accounts/api/connections/{saved['id']}").status_code == 204
-        )
+        gone = client.delete(f"/accounts/api/connections/{saved['id']}")
+        assert (gone.status_code, gone.json()) == (200, {"notice": None})
         stopped = {
             body["id"]
             for _, path, body in fake.calls
@@ -429,4 +428,5 @@ def test_consent_without_every_scope_is_saved_as_missing_scopes(stand_in):
             "https://mail.google.com/",
             "https://www.googleapis.com/auth/gmail.settings.basic",
         ]
-        assert store.connections_of("google") == []  # no caller gets its token
+        with pytest.raises(store.NotConnected):  # no caller gets its token
+            store.select_connection("google", None)

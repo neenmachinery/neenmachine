@@ -352,6 +352,25 @@ async def list_files(
     }
 
 
+# Before /files/{id}, which would take "feed" as an id.
+@api.get(f"{_FILES}/feed")
+async def file_feed(
+    request: Request,
+    exclude: str,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    """Activity's upload poll: the listing's items with exclude and include_total=0, cheaply."""
+    rows = await request.app.state.run_storage(
+        request.app.state.storage.feed, exclude, limit, offset
+    )
+    return {
+        "items": [artifact(row, request.app.state.pages_origin) for row in rows],
+        "limit": limit,
+        "offset": offset,
+    }
+
+
 @api.get(f"{_FILES}/{{id}}")
 async def get_file(request: Request, id: str):
     row = await request.app.state.run_storage(request.app.state.storage.get, id)

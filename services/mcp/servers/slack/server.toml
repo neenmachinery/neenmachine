@@ -1,0 +1,7 @@
+# Slack's vendor-hosted remote MCP server (streamable HTTP, no SSE). It takes the
+# workspace's user token from the accounts broker as a bearer token: the internal
+# app accounts creates per workspace, one gateway server per connected workspace.
+transport = "http"
+url = "https://mcp.slack.com/mcp"
+call_timeout_s = 60
+credential = { provider = "slack" }

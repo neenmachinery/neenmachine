@@ -32,9 +32,9 @@ const fixtures = {
   '/api/services': { checked_at: now, revision: 'fixture', error: null, storage: null, services: [] },
   '/activity/api/sources': {
     sources: [{ name: 'github', status: 'failed', last_polled_at: now, last_success_at: null, error: 'fixture failure' },
-      ...['linear', 'neenmachine'].map((name) => ({ name, status: 'ok', last_polled_at: now, last_success_at: now, error: null }))],
+      ...['linear', 'neenmachine', 'slack', 'email', 'calendar'].map((name) => ({ name, status: 'ok', last_polled_at: now, last_success_at: now, error: null }))],
     // Over 100 kinds, so the kind Select is a Combobox with its own popup.
-    kinds: { github: Array.from({ length: 120 }, (_, index) => `kind_${index}`), linear: ['issue_created'], neenmachine: ['service_up'] },
+    kinds: { github: Array.from({ length: 120 }, (_, index) => `kind_${index}`), linear: ['issue_created'], neenmachine: ['service_up'], slack: [], email: [], calendar: [] },
   },
   '/activity/api/events': { next: null, events: [{ id: 1, source: 'neenmachine', kind: 'service_up', title: 'overlay event', url: null, scope: null, actor: null, occurred_at: now }] },
   '/activity/api/events/1/detail': { detail: null, error: null },

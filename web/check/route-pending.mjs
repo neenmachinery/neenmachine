@@ -41,8 +41,8 @@ const baseProject = makeProject('Alpha Project')
 const fixtures = {
   '/api/services': { checked_at: at, revision: 'fixture', error: null, storage: null, services: [] },
   '/activity/api/sources': {
-    sources: ['github', 'linear', 'neenmachine'].map(name => ({ name, status: 'ok', last_polled_at: null })),
-    kinds: { github: [], linear: [], neenmachine: ['artifact_uploaded'] },
+    sources: ['github', 'linear', 'neenmachine', 'slack', 'email', 'calendar'].map(name => ({ name, status: 'ok', last_polled_at: null })),
+    kinds: { github: [], linear: [], neenmachine: ['artifact_uploaded'], slack: [], email: [], calendar: [] },
   },
   '/activity/api/events': { events, next: null },
   '/artifacts/api/pages': [],

@@ -69,17 +69,17 @@ class Upstream:
                 secret = await asyncio.to_thread(credentials.token, self.server)
             except credentials.CredentialUnavailable:
                 raise UpstreamError("credential_unavailable") from None
-            headers[credential.header] = credential.template.replace("{token}", secret)
+            headers["Authorization"] = f"Bearer {secret}"
         return headers, secret
 
     async def _post(self, frame: dict) -> tuple[dict | None, str | None]:
-        """Send one frame; after a 401 on a broker token, forget it and retry once."""
+        """Send one frame; after a 401 on the broker token, forget it and retry once."""
         try:
             return await self._send(frame)
         except _Unauthorized:
-            if await asyncio.to_thread(credentials.forget, self.server):
-                with suppress(_Unauthorized):
-                    return await self._send(frame)
+            await asyncio.to_thread(credentials.forget, self.server)
+            with suppress(_Unauthorized):
+                return await self._send(frame)
         raise UpstreamError("credential_unavailable", "upstream answered HTTP 401")
 
     async def _send(self, frame: dict) -> tuple[dict | None, str | None]:

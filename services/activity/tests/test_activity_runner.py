@@ -126,6 +126,7 @@ def test_feed_cursors_take_over_the_combined_cursor_once(monkeypatch, tmp_path):
         "github",
         "linear",
         "neenmachine",
+        "slack",
     ]
 
 

@@ -11,7 +11,11 @@ type Connection = {
   id: string
   provider: string
   account: string
-  identity: { user?: string; workspace?: string; admin?: boolean; login?: string; id?: number; email?: string }
+  identity: {
+    user?: string; workspace?: string; admin?: boolean; login?: string; id?: number; email?: string
+    // slack: the workspace's app and its event subscription
+    team_name?: string; app_id?: string; events?: 'pending' | 'on' | 'failing'; error?: string | null
+  }
   status: string
   scopes: string[]
   expires_at: string | null
@@ -31,11 +35,29 @@ type Setup = { provider: string; command: string; revoke: string }
 type Google = { client: boolean; redirect_uri: string | null }
 type Snapshot = { key: 'ok' | 'key_unavailable'; connections: Connection[]; setup: Setup[]; google?: Google }
 
-const statusTone: Record<string, 'good' | 'warn' | 'bad' | 'neutral'> = { connected: 'good', revoked: 'bad', refresh_failed: 'bad', needs_admin: 'warn', missing_scopes: 'warn' }
+const statusTone: Record<string, 'good' | 'warn' | 'bad' | 'neutral'> = {
+  connected: 'good', revoked: 'bad', refresh_failed: 'bad', failing: 'bad', needs_admin: 'warn', app_ready: 'warn', missing_scopes: 'warn',
+}
+const statusLabel = (connection: Connection) =>
+  connection.provider === 'slack' && connection.status === 'needs_admin' ? 'needs admin approval' : connection.status.replaceAll('_', ' ')
+// A Slack workspace whose app exists but has no user token yet: consent on Slack connects it.
+const canConnect = (connection: Connection) => connection.provider === 'slack' && !!connection.identity.app_id
+const slackNotice: Record<string, string> = {
+  state: 'the sign-in link was used or came from another browser. press connect again.',
+  expired: 'the sign-in link expired. press connect again.',
+  wrong_workspace: 'Slack connected a different workspace. press connect on the row of the workspace you approved.',
+  access_denied: 'Slack consent was cancelled.',
+}
 const valid = (body: any) => Array.isArray(body?.connections) && Array.isArray(body?.setup) && ['ok', 'key_unavailable'].includes(body?.key)
 
 async function readAccounts(signal: AbortSignal): Promise<Snapshot> {
   return readJson(await fetch('/accounts/api/connections', { signal, cache: 'no-store' }), valid)
+}
+
+async function connectSlack(id: string) {
+  const response = await fetch(`/accounts/api/connect/slack/${encodeURIComponent(id)}`, { method: 'POST' })
+  const body = await readJson<{ authorize_url: string }>(response, (body) => typeof body?.authorize_url === 'string' && body.authorize_url.startsWith('https://slack.com/'))
+  window.location.assign(body.authorize_url)
 }
 
 // The authorize URL from the server; the page then navigates there at top level, never in a frame or popup.
@@ -50,13 +72,22 @@ async function connectGoogle() {
 // What the OAuth callback put in the address: a short code, never a token.
 const callbackNotice = (params: URLSearchParams) => {
   if (params.get('connected') === 'google') return { ok: true, text: 'connected google. its calendars and mail start arriving in activity within a minute.' }
+  if (params.get('connected') === 'slack') return { ok: true, text: 'slack workspace connected.' }
   const error = params.get('error')
-  return error?.startsWith('google_') ? { ok: false, text: `google did not connect (${error.slice(7).replaceAll('_', ' ')}). press connect google to try again.` } : undefined
+  if (error?.startsWith('google_')) return { ok: false, text: `google did not connect (${error.slice(7).replaceAll('_', ' ')}). press connect google to try again.` }
+  if (error?.startsWith('slack_')) {
+    const code = error.slice(6)
+    return { ok: false, text: slackNotice[code] ?? `Slack did not connect (${code.replaceAll('_', ' ')}).` }
+  }
+  return undefined
 }
 
-async function disconnect(id: string) {
+// What the operator must still do after a disconnect (a Slack app Slack did not delete), or nothing.
+async function disconnect(id: string): Promise<string | undefined> {
   const response = await fetch(`/accounts/api/connections/${encodeURIComponent(id)}`, { method: 'DELETE' })
-  if (!response.ok && response.status !== 404) throw new Error(isWriteRefusal(response.status) ? 'refused' : 'failed')
+  if (response.status === 404) return undefined
+  const body = await readJson<{ notice: string | null }>(response, (body) => body?.notice === null || typeof body?.notice === 'string')
+  return body.notice ?? undefined
 }
 
 // The table has fixed column widths, so opening a scope list moves nothing. When its container is narrower than the
@@ -82,6 +113,12 @@ function Scopes({ scopes }: { scopes: string[] }) {
       {scopes.length} {scopes.length === 1 ? 'scope' : 'scopes'}</summary>
     <ul className="m-0 mt-1 list-none p-0 text-2xs text-muted">{scopes.map((scope) => <li key={scope}>{scope}</li>)}</ul>
   </details>
+}
+
+function Events({ connection }: { connection: Connection }) {
+  const state = connection.identity.events ?? 'pending'
+  return <div><span className={state === 'failing' ? 'text-danger' : state === 'on' ? '' : 'text-muted'}>events {state}</span>
+    {connection.identity.error && <div className="text-2xs text-muted">{connection.identity.error.replaceAll('_', ' ')}</div>}</div>
 }
 
 // GitHub hooks from the last reconcile: what has a hook, its health, and what the poll still covers.
@@ -114,14 +151,15 @@ const scopeName = (scope: string) => scope === 'https://mail.google.com/' ? 'gma
 function Status({ connection, subdued, expired }: { connection: Connection; subdued: boolean; expired: boolean }) {
   // The badge never breaks inside a word; the lines under it break a word only when it is longer than the column.
   return <div className="min-w-0 wrap-break-word [&>span]:wrap-normal">
-    <StatusBadge subdued={subdued} tone={expired ? 'bad' : statusTone[connection.status] ?? 'neutral'}>{expired ? 'expired' : connection.status.replaceAll('_', ' ')}</StatusBadge>
+    <StatusBadge subdued={subdued} tone={expired ? 'bad' : statusTone[connection.status] ?? 'neutral'}>{expired ? 'expired' : statusLabel(connection)}</StatusBadge>
     {connection.missing_scopes?.length ? <div className="text-2xs text-muted">not granted: {connection.missing_scopes.map(scopeName).join(', ')}. press connect google again and allow every box.</div> : null}
     {connection.push && <Push push={connection.push} />}
   </div>
 }
 
-function Row({ connection, subdued, busy, onDisconnect }: {
-  connection: Connection; subdued: boolean; busy: boolean; onDisconnect: (event: MouseEvent<HTMLButtonElement>) => void
+function Row({ connection, subdued, busy, connecting, onConnect, onDisconnect }: {
+  connection: Connection; subdued: boolean; busy: boolean; connecting: boolean; onConnect: () => void
+  onDisconnect: (event: MouseEvent<HTMLButtonElement>) => void
 }) {
   const user = connection.identity.user
   const [provider, account, status, scopes, expires, used, webhooks, actions] = columns
@@ -129,17 +167,22 @@ function Row({ connection, subdued, busy, onDisconnect }: {
   const expired = connection.status === 'connected' && connection.expires_at !== null && Date.parse(connection.expires_at) <= Date.now()
   return <tr className="@max-[72rem]:grid @max-[72rem]:grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))] @max-[72rem]:gap-x-6 @max-[72rem]:border-b @max-[72rem]:border-line-soft @max-[72rem]:py-2">
     <td className={wide} data-label={provider}>{connection.provider}</td>
-    <td className={wide} data-label={account}><div className="min-w-0"><div>{connection.account}</div>{user && <div className="text-2xs text-muted">as {user}</div>}</div></td>
+    <td className={wide} data-label={account}><div className="min-w-0"><div>{connection.identity.team_name ?? connection.account}</div>{user && <div className="text-2xs text-muted">as {user}</div>}</div></td>
     <td className={cell} data-label={status}><Status connection={connection} subdued={subdued} expired={expired} /></td>
     <td className={wide} data-label={scopes}><Scopes scopes={connection.scopes} /></td>
     <td className={wide} data-label={expires}><Expires iso={connection.expires_at} /></td>
     <td className={wide} data-label={used}><div className="min-w-0">{connection.last_used_at ? <Ago iso={connection.last_used_at} /> : <span className="text-muted">not yet</span>}
       {connection.clients.length > 0 && <div className="text-2xs text-muted">{connection.clients.map((item) => item.client).join(', ')}</div>}</div></td>
-    <td className={wide} data-label={webhooks}>{connection.provider === 'github' ? <WebhookState hooks={connection.webhooks} /> : <span className="text-muted">{connection.push ? 'calendar push' : 'polling'}</span>}</td>
-    <td className={short} data-label={actions}>
+    <td className={wide} data-label={webhooks}>{connection.provider === 'github' ? <WebhookState hooks={connection.webhooks} />
+      : connection.provider === 'slack' ? <Events connection={connection} />
+      : <span className="text-muted">{connection.push ? 'calendar push' : 'polling'}</span>}</td>
+    <td className={short} data-label={actions}><div className="flex flex-wrap gap-x-1.5">
+      {canConnect(connection) && <Button className="ghost -my-2.5 @max-[72rem]:my-0" busy={connecting} onClick={onConnect}
+        aria-label={`${connection.status === 'connected' ? 'reconnect' : 'connect'} slack ${connection.identity.team_name ?? connection.account}`}>
+        {connecting ? 'opening slack…' : connection.status === 'connected' ? 'reconnect' : 'connect'}</Button>}
       <Button className="ghost -my-2.5 @max-[72rem]:my-0" busy={busy} onClick={onDisconnect}
         aria-label={`disconnect ${connection.provider} ${connection.account}`}>{busy ? 'disconnecting…' : 'disconnect'}</Button>
-    </td>
+    </div></td>
   </tr>
 }
 
@@ -149,14 +192,15 @@ export function Component() {
   const [confirm, setConfirm] = useState<Connection>()
   const [done, setDone] = useState<string>()
   const [notice] = useState(() => callbackNotice(new URLSearchParams(window.location.search)))
-  const connect = useMutation({ mutationFn: connectGoogle })
+  const googleConnect = useMutation({ mutationFn: connectGoogle })
   const heading = useRef<HTMLDivElement>(null)
   const remove = useMutation({
     mutationFn: (connection: Connection) => disconnect(connection.id),
     onMutate: () => setDone(undefined),
-    onSuccess: (_, connection) => setDone(`disconnected ${connection.provider} ${connection.account}.`),
+    onSuccess: (notice, connection) => setDone(`disconnected ${connection.provider} ${connection.account}.${notice ? ` ${notice}.` : ''}`),
     onSettled: () => client.invalidateQueries({ queryKey: ['accounts'] }),
   })
+  const slackConnect = useMutation({ mutationFn: (connection: Connection) => connectSlack(connection.id) })
   const reload = () => { void accounts.refetch({ cancelRefetch: false }) }
   const data = accounts.data
   const keyState = data?.key
@@ -168,7 +212,7 @@ export function Component() {
   const redirect = google?.redirect_uri
     ? <>register <code className="wrap-anywhere">{google.redirect_uri}</code> as the client's authorized redirect URI.</>
     : <>set <code>NM_PAGES_ORIGIN</code> in the deploy .env first: the redirect URI comes from it.</>
-  const connectButton = <Button className="mt-2" busy={connect.isPending} onClick={() => connect.mutate()}>{connect.isPending ? 'opening google…' : 'connect google'}</Button>
+  const connectButton = <Button className="mt-2" busy={googleConnect.isPending} onClick={() => googleConnect.mutate()}>{googleConnect.isPending ? 'opening google…' : 'connect google'}</Button>
 
   // Loading and error keep the loaded page's header, so nothing moves when the data arrives.
   return <main className="mx-auto box-border w-full max-w-data px-12 pt-6 pb-12 max-[900px]:px-5 max-[700px]:pt-3 max-[700px]:[&_button]:min-h-target-coarse">
@@ -181,10 +225,11 @@ export function Component() {
         {accounts.isError && <Button className="mt-3" onClick={reload}>retry</Button>}
       </> : <>
         {keyState !== 'ok' && <Note tone="danger" role="alert" label="key unavailable">the token store key cannot be read. the login keychain is possibly locked. every caller fails closed. unlock the login keychain, then run <code>bin/nm up accounts</code> from deploy.</Note>}
+        {slackConnect.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">cannot open Slack. reload and try again.</p>}
         {remove.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">disconnect failed. reload and try again.</p>}
         {done && <p role="status" className="my-2 mx-0 font-mono text-2xs text-muted">{done}</p>}
         {notice && <p role={notice.ok ? 'status' : 'alert'} className={`my-2 mx-0 font-mono text-2xs ${notice.ok ? 'text-muted' : 'text-deleted'}`}>{notice.text}</p>}
-        {connect.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">could not start google sign-in. reload and try again.</p>}
+        {googleConnect.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">could not start google sign-in. reload and try again.</p>}
         {connections.length > 0 ? <div className="@container mt-4">
           <table className="w-full table-fixed border-collapse font-mono text-sm tabular-nums @max-[72rem]:block [&_time]:text-[length:inherit]">
             <colgroup>{widths.map((width, index) => <col key={columns[index]} className={width} />)}</colgroup>
@@ -194,10 +239,14 @@ export function Component() {
             </thead>
             <tbody className="@max-[72rem]:block">{connections.map((connection) => <Row key={connection.id} connection={connection} subdued={keyState !== 'ok'}
               busy={remove.isPending && remove.variables?.id === connection.id}
+              connecting={(slackConnect.isPending || slackConnect.isSuccess) && slackConnect.variables?.id === connection.id}
+              onConnect={() => slackConnect.mutate(connection)}
               onDisconnect={(event) => openDialog(event, () => setConfirm(connection))} />)}</tbody>
           </table>
           <p className="mx-0 mt-2 mb-0 font-mono text-2xs text-muted">{connections.some((connection) => connection.push) ? 'google calendars update by push where the status says so; everything else by polling.' : 'every provider updates by polling.'}</p>
         </div> : <p className={`${line} text-muted`}>no connected accounts yet.</p>}
+        {connections.some((connection) => connection.provider === 'slack') && <p className={`${line} text-2xs text-muted`}>
+          another Slack workspace: from the deploy checkout run <code>bin/nm accounts-import slack-config</code> with that workspace's configuration refresh token.</p>}
         {missing.length > 0 && <section className="mt-8">
           <h2 className="mx-0 mt-0 mb-2 font-mono text-sm font-semibold">not connected</h2>
           <ul className="m-0 list-none p-0 font-mono text-sm">{missing.map((item) => <li key={item.provider} className="border-b border-line-soft py-2">

@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import hmac
 import json
 import logging
 import os
@@ -92,15 +91,6 @@ CREATE TABLE IF NOT EXISTS google_client (
     key_version INTEGER NOT NULL,
     created_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS oauth_states (
-    state_hash TEXT PRIMARY KEY,
-    provider TEXT NOT NULL,
-    cookie_hash TEXT NOT NULL,
-    nonce BLOB NOT NULL,
-    ciphertext BLOB NOT NULL,
-    key_version INTEGER NOT NULL,
-    expires_at TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS google_channels (
     channel_id TEXT PRIMARY KEY,
     connection_id TEXT NOT NULL REFERENCES connections (id) ON DELETE CASCADE,
@@ -152,10 +142,6 @@ def _stamp(value: datetime) -> str:
 
 def _parse(value: str) -> datetime:
     return datetime.fromisoformat(value)
-
-
-def _hash(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()
 
 
 def _context(*parts) -> str:
@@ -286,30 +272,8 @@ def start(key: bytes) -> tuple[str, str]:
     """A new authorize URL and the cookie value that binds its state."""
     client_id, _ = _client(key)
     redirect = redirect_uri()
-    state = secrets.token_urlsafe(32)
-    cookie = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(64)
-    state_hash = _hash(state)
-    sealed = seal(key, verifier.encode(), _context("oauth_state", state_hash))
-    now = datetime.now(UTC)
-    with closing(connect(store.SERVICE)) as db, transaction(db, write=True):
-        db.execute("DELETE FROM oauth_states WHERE expires_at < ?", (_stamp(now),))
-        db.execute(
-            """
-            INSERT INTO oauth_states (state_hash, provider, cookie_hash, nonce,
-                ciphertext, key_version, expires_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                state_hash,
-                PROVIDER,
-                _hash(cookie),
-                sealed.nonce,
-                sealed.ciphertext,
-                store.KEY_VERSION,
-                _stamp(now + STATE_TTL),
-            ),
-        )
+    state, cookie = store.put_oauth_state(key, PROVIDER, verifier, STATE_TTL)
     query = urlencode(
         {
             "client_id": client_id,
@@ -329,25 +293,10 @@ def start(key: bytes) -> tuple[str, str]:
 
 def _take_state(key: bytes, state: str | None, cookie: str | None) -> str:
     """The state's verifier; the state is used up by this call, matched or not."""
-    if not state or not cookie or len(state) > 256 or len(cookie) > 256:
-        raise OAuthFailed("state")
-    state_hash = _hash(state)
-    with closing(connect(store.SERVICE)) as db, transaction(db, write=True):
-        row = db.execute(
-            "SELECT * FROM oauth_states WHERE state_hash = ? AND provider = ?",
-            (state_hash, PROVIDER),
-        ).fetchone()
-        db.execute("DELETE FROM oauth_states WHERE state_hash = ?", (state_hash,))
-    if row is None:
-        raise OAuthFailed("state")
-    if not hmac.compare_digest(row["cookie_hash"], _hash(cookie)):
-        raise OAuthFailed("state")
-    if _parse(row["expires_at"]) <= datetime.now(UTC):
-        raise OAuthFailed("expired")
     try:
-        return _open(key, row, _context("oauth_state", state_hash))
-    except SealedOpenError:
-        raise OAuthFailed("state") from None
+        return store.take_oauth_state(key, PROVIDER, state, cookie)
+    except store.OAuthStateRefused as refused:
+        raise OAuthFailed(refused.code) from None
 
 
 def _claims(id_token) -> dict:
@@ -408,10 +357,9 @@ def finish(key: bytes, state: str | None, cookie: str | None, code: str | None) 
         scopes=scopes,
         secrets_by_kind={ACCESS: access, REFRESH: refresh},
         expires_at=_expiry(payload),
+        status=MISSING_SCOPES if missing_scopes(scopes) else "connected",
     )
-    if missing_scopes(scopes):
-        store.set_status(saved["id"], MISSING_SCOPES)
-        saved["status"] = MISSING_SCOPES
+    if saved["status"] == MISSING_SCOPES:
         _LOG.warning("accounts google connected without every scope; reconnect")
     else:
         _LOG.info("accounts google connected")
@@ -461,7 +409,7 @@ def access_token(key: bytes, connection: store.Connection) -> tuple[str, str | N
             "invalid_client",
             "unauthorized_client",
         ):
-            store.set_status(current.id, "refresh_failed")
+            store.update_connection(None, current.id, status="refresh_failed")
             _LOG.warning("accounts google refresh refused; reconnect in /accounts")
             raise store.NotConnected
         if status != 200 or not isinstance(access, str) or not access:
@@ -470,7 +418,9 @@ def access_token(key: bytes, connection: store.Connection) -> tuple[str, str | N
         if isinstance(payload.get("refresh_token"), str) and payload["refresh_token"]:
             renewed[REFRESH] = payload["refresh_token"]
         expires = _expiry(payload)
-        store.update_secrets(key, current, renewed, expires)
+        store.update_connection(
+            key, current.id, secrets_by_kind=renewed, expires_at=expires
+        )
         return access, expires
 
 
@@ -722,12 +672,17 @@ def reconcile_all() -> None:
     if vault.key is None:
         return
     for connection in store.connections_of(PROVIDER):
-        reconcile(vault.key, connection.id)
+        if connection.status == "connected":
+            reconcile(vault.key, connection.id)
 
 
 def reconcile_account(key: bytes, account: str) -> bool:
     """Reconcile one account by its email (activity saw the calendar list change)."""
-    matched = [c for c in store.connections_of(PROVIDER) if c.account == account]
+    matched = [
+        c
+        for c in store.connections_of(PROVIDER)
+        if c.status == "connected" and c.account == account
+    ]
     for connection in matched:
         reconcile(key, connection.id)
     return bool(matched)
