@@ -177,7 +177,11 @@ class Gateway:
         return "ready"
 
     def _credential_signal(self, server: str, code: str) -> None:
-        if code == "credential_unavailable":
+        # A server with no connected account is setup, not a failure: no signal.
+        if (
+            code == "credential_unavailable"
+            and self.servers[server].account is not None
+        ):
             # The definition only (as `Server.definition`): never the account slug.
             self.signals.credential_failed(server.split("_", 1)[0])
 
