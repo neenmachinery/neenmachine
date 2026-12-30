@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from media_upload_env import RESERVE, Env, make_env
+from media_upload_env import HANG_GUARD, RESERVE, Env, drain, join_or_fail, make_env
 from nm_svc_media import storage, upload_api, uploads
 from nm_svc_media.app import create_app
 from nm_svc_media.jellyfin import (
@@ -734,8 +734,6 @@ def test_held_identity_excluded_before_grouping_at_every_scan_site(client, env, 
 
 # --- concurrency -------------------------------------------------------------------
 
-HANG_GUARD = 10.0
-
 
 def _scope(method: str, path: str, headers) -> dict:
     return {
@@ -799,17 +797,6 @@ async def _until(event: asyncio.Event, task: asyncio.Task) -> None:
         pytest.fail("barrier not reached")
 
 
-async def _drain(*tasks: asyncio.Task) -> None:
-    for t in tasks:
-        t.cancel()
-    await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), HANG_GUARD)
-    owners = list(upload_api._OWNERS)
-    if owners:
-        await asyncio.wait_for(
-            asyncio.gather(*owners, return_exceptions=True), HANG_GUARD
-        )
-
-
 def test_one_active_body_and_reads_stay_responsive(env, locks):
     app = _app(env, locks)
     with TestClient(app) as c:
@@ -847,7 +834,7 @@ def test_one_active_body_and_reads_stay_responsive(env, locks):
             assert await asyncio.wait_for(asyncio.shield(first), HANG_GUARD) == 200
         finally:
             gate.set()
-            await _drain(first)
+            await drain(first)
 
     asyncio.run(run())
     assert _row(env, uid).committed == 8
@@ -911,7 +898,7 @@ def _cancel_route_while(app, path, entered: threading.Event, go: threading.Event
             owners = list(upload_api._OWNERS)
             assert len(owners) == 1
             route.cancel()
-            await asyncio.gather(route, return_exceptions=True)
+            await join_or_fail(route, go.set, "canceled route")
             # The owner keeps the upload until its in-flight step returns.
             assert not owners[0].done()
             go.set()
@@ -920,7 +907,7 @@ def _cancel_route_while(app, path, entered: threading.Event, go: threading.Event
             )
         finally:
             go.set()
-            await _drain(route)
+            await drain(route)
 
     asyncio.run(run())
 

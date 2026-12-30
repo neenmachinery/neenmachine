@@ -40,6 +40,7 @@ from .uploads import (
     ChunkWriter,
     UploadAuthority,
     UploadError,
+    UploadView,
     validate_client_id,
     validate_upload_id,
     validate_upload_name,
@@ -266,20 +267,15 @@ def build_upload_router(
         _OWNERS.add(owner)
         owner.add_done_callback(_OWNERS.discard)
         try:
-            new_offset = await asyncio.shield(owner)
+            receipt = await asyncio.shield(owner)
         except asyncio.CancelledError:
             # The route is gone: ask the owner to stop receiving. It joins any in-flight
             # write or commit and settles the durable offset before releasing ownership.
             owner.cancel()
             raise
-        row = await to_thread(storage_read, clean)
-        if row is None:
-            raise UploadError(
-                404, "upload_not_found", "This upload is no longer available."
-            )
-        body = _view_json(row)
-        body["offset"] = new_offset
-        return JSONResponse(body)
+        # The reply is the commit's own receipt, built under ownership; nothing about
+        # this PATCH is read again after the owner is released.
+        return JSONResponse(asdict(receipt))
 
     @api.post("/uploads/{upload_id}/complete")
     async def complete_upload(upload_id: str, request: Request) -> JSONResponse:
@@ -375,9 +371,10 @@ async def _own_chunk(
     upload_id: str,
     offset: int,
     length: int,
-) -> int:
+) -> UploadView:
     """Owner task: the writer keeps the authority's lifetime until it is joined and
-    settled; no body byte is received before the chunk intent is admitted."""
+    settled; no body byte is received before the chunk intent is admitted. Returns the
+    commit's receipt."""
     writer: ChunkWriter | None = None
     committed = False
     try:
@@ -419,9 +416,9 @@ async def _own_chunk(
                 await _join(writer.write, piece)
         if pending:
             await _join(writer.write, bytes(pending))
-        new = await _join(writer.commit)
+        receipt = await _join(writer.commit)
         committed = True
-        return new
+        return receipt
     except ClientDisconnect:
         raise UploadError(400, "client_disconnected", "Upload interrupted.") from None
     except sqlite3.Error:

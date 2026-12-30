@@ -25,7 +25,15 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from media_upload_env import RESERVE, Env, make_app, make_env
+from media_upload_env import (
+    HANG_GUARD,
+    RESERVE,
+    Env,
+    drain,
+    join_or_fail,
+    make_app,
+    make_env,
+)
 from nm_svc_media import storage, upload_api
 from nm_svc_media.fs import PosixMediaFilesystem
 from nm_svc_media.jellyfin import JellyfinClient, JellyfinSearchResult
@@ -33,7 +41,6 @@ from nm_svc_media.reconciler import reconcile_once
 
 API = "/media/api"
 TESTS = Path(__file__).resolve().parent
-HANG_GUARD = 10.0
 NAME = "Clip (2020).mkv"
 
 
@@ -277,14 +284,17 @@ def _scope(method: str, path: str, headers) -> dict:
     }
 
 
-async def _asgi(app, method, path, headers=(), body=b""):
+async def _asgi(app, method, path, headers=(), body=b"", *, closed=None):
+    """One ASGI request. After its body the receive waits on `closed`, then reports a
+    disconnect, so teardown can always end a route that returns to receive."""
     sent = [False]
+    closed = closed if closed is not None else asyncio.Event()
 
     async def receive():
         if not sent[0]:
             sent[0] = True
             return {"type": "http.request", "body": body, "more_body": False}
-        await asyncio.Event().wait()
+        await closed.wait()
         return {"type": "http.disconnect"}
 
     async def send(_m):
@@ -295,23 +305,23 @@ async def _asgi(app, method, path, headers=(), body=b""):
 
 def _cancel_route_during(rig: Rig, barrier: Barrier, method, path, headers, body):
     async def run():
-        route = asyncio.create_task(_asgi(rig.app, method, path, headers, body))
+        closed = asyncio.Event()
+        route = asyncio.create_task(
+            _asgi(rig.app, method, path, headers, body, closed=closed)
+        )
         try:
             assert await asyncio.wait_for(
                 asyncio.to_thread(barrier.entered.wait, HANG_GUARD), HANG_GUARD + 1
             )
             route.cancel()
-            await asyncio.gather(route, return_exceptions=True)
+            await join_or_fail(route, barrier.go.set, "canceled route")
             barrier.go.set()
-            owners = list(upload_api._OWNERS)
-            if owners:
-                await asyncio.wait_for(
-                    asyncio.gather(*owners, return_exceptions=True), HANG_GUARD
-                )
+            for owner in list(upload_api._OWNERS):
+                await join_or_fail(owner, barrier.go.set, "chunk owner")
         finally:
             barrier.go.set()
-            route.cancel()
-            await asyncio.gather(route, return_exceptions=True)
+            closed.set()
+            await drain(route)
 
     asyncio.run(run())
     rig.settle_locks()

@@ -181,13 +181,20 @@ def test_exact_unique_path_links_and_same_titles_stay_distinct(env):
     assert sorted(lib.terms) == ["Twin", "Twin 2"]
 
 
-@pytest.mark.parametrize("case", ["two_exact", "no_match", "search_miss", "truncated"])
+@pytest.mark.parametrize(
+    "case", ["two_exact", "same_id_twice", "no_match", "search_miss", "truncated"]
+)
 def test_no_unique_exact_path_gives_no_link_and_backs_off(env, case):
     _c, imp = _imported(env, "Dup", seen="2026-01-01T00:00:00.000000Z")
     _cache_link(env, imp, ID_A)  # an earlier link must not survive a conclusive miss
     exact = _path(env, "Dup")
     items = {
         "two_exact": [JellyfinMovieItem(ID_A, exact), JellyfinMovieItem(ID_B, exact)],
+        # One item returned twice: a malformed reply, not "exactly one".
+        "same_id_twice": [
+            JellyfinMovieItem(ID_B, exact),
+            JellyfinMovieItem(ID_B, exact),
+        ],
         "no_match": [JellyfinMovieItem(ID_A, f"{env.root}/Movies/Dup (2001)/x.mkv")],
         # The title search does not find the item at all (renamed metadata).
         "search_miss": [JellyfinMovieItem(ID_A, "/other/Elsewhere.mkv")],
