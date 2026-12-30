@@ -279,17 +279,20 @@ def _place_in_review(rig: Rig) -> tuple[str, int, int, int]:
 
 def _hold(rig: Rig, dev: int, ino: int) -> None:
     """A durable unresolved removal of another group (in conflict, so no pass replays
-    it) that owns the identity."""
+    it) that owns the identity: the exact file at (dev, ino) when one exists."""
+    sts = (os.lstat(p) for p in rig.env.root.rglob("*") if p.is_file())
+    st = next((st for st in sts if (st.st_dev, st.st_ino) == (dev, ino)), None)
+    size, mtime_ns = (5, 1) if st is None else (st.st_size, st.st_mtime_ns)
     with storage._tx(rig.env.db, write=True) as db:
-        member = removals.Member(NAME, dev, ino, 5, 1, "0" * 64)
+        member = removals.Member(NAME, dev, ino, size, mtime_ns, "0" * 64)
         db.execute(
             "INSERT INTO media_removals VALUES (?, ?, 'claimed', 1, 1, 0, ?, 1, 1,"
             " 'x', 1, 1, ?, 'now', 'now')",
             (HOLDER, "e" * 32, dev, removals.roster_digest("review", "x", [member])),
         )
         db.execute(
-            "INSERT INTO media_removal_members VALUES (?, 0, ?, ?, ?, 5, 1, ?)",
-            (HOLDER, NAME, dev, ino, "0" * 64),
+            "INSERT INTO media_removal_members VALUES (?, 0, ?, ?, ?, ?, ?, ?)",
+            (HOLDER, NAME, dev, ino, size, mtime_ns, "0" * 64),
         )
 
 

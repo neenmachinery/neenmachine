@@ -521,7 +521,9 @@ def read_holds(*, database: Path | None) -> Holds | None:
         logger.warning("media: removal_journal_malformed")
         return None
     return Holds(
-        identities=frozenset((m.dev, m.ino) for i in intents for m in i.members)
+        identities=frozenset(
+            (m.dev, m.ino, m.size, m.mtime_ns) for i in intents for m in i.members
+        )
     )
 
 
