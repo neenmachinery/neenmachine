@@ -11,21 +11,40 @@ type Connection = {
   id: string
   provider: string
   account: string
-  identity: { user?: string; workspace?: string; admin?: boolean }
+  identity: { user?: string; workspace?: string; admin?: boolean; email?: string }
   status: string
   scopes: string[]
   expires_at: string | null
   last_used_at: string | null
   clients: { client: string; last_used_at: string }[]
+  // Google only: the Calendar push channels accounts keeps for the account.
+  push?: { state: 'ok' | 'failed' | 'pending'; error: string | null; calendars: number; renew_at: string | null }
 }
 type Setup = { provider: string; command: string; revoke: string }
-type Snapshot = { key: 'ok' | 'key_unavailable'; connections: Connection[]; setup: Setup[] }
+type Google = { client: boolean; redirect_uri: string | null }
+type Snapshot = { key: 'ok' | 'key_unavailable'; connections: Connection[]; setup: Setup[]; google?: Google }
 
 const statusTone: Record<string, 'good' | 'warn' | 'bad' | 'neutral'> = { connected: 'good', revoked: 'bad', refresh_failed: 'bad', needs_admin: 'warn' }
 const valid = (body: any) => Array.isArray(body?.connections) && Array.isArray(body?.setup) && ['ok', 'key_unavailable'].includes(body?.key)
 
 async function readAccounts(signal: AbortSignal): Promise<Snapshot> {
   return readJson(await fetch('/accounts/api/connections', { signal, cache: 'no-store' }), valid)
+}
+
+// The authorize URL from the server; the page then navigates there at top level, never in a frame or popup.
+async function connectGoogle() {
+  const response = await fetch('/accounts/api/connect/google', { method: 'POST' })
+  if (!response.ok) throw new Error(isWriteRefusal(response.status) ? 'refused' : 'failed')
+  const body = await response.json()
+  if (typeof body?.authorize_url !== 'string' || !body.authorize_url.startsWith('https://accounts.google.com/')) throw new Error('failed')
+  window.location.assign(body.authorize_url)
+}
+
+// What the OAuth callback put in the address: a short code, never a token.
+const callbackNotice = (params: URLSearchParams) => {
+  if (params.get('connected') === 'google') return { ok: true, text: 'connected google. its calendars and mail start arriving in activity within a minute.' }
+  const error = params.get('error')
+  return error?.startsWith('google_') ? { ok: false, text: `google did not connect (${error.slice(7).replaceAll('_', ' ')}). press connect google to try again.` } : undefined
 }
 
 async function disconnect(id: string) {
@@ -54,6 +73,16 @@ function Scopes({ scopes }: { scopes: string[] }) {
   </details>
 }
 
+function Webhooks({ connection }: { connection: Connection }) {
+  const push = connection.push
+  if (!push) return <span className="text-muted">polling</span>
+  if (push.state === 'pending') return <span className="text-muted">setting up</span>
+  const calendars = `${push.calendars} ${push.calendars === 1 ? 'calendar' : 'calendars'}`
+  if (push.state === 'failed') return <div><span className="text-danger">push refused</span>
+    <div className="text-2xs text-muted">{push.error ?? 'error'}; {calendars} read every 60 s</div></div>
+  return <div>{calendars}{push.renew_at && <div className="text-2xs text-muted">renew <Until iso={push.renew_at} /></div>}</div>
+}
+
 function Row({ connection, subdued, busy, onDisconnect }: {
   connection: Connection; subdued: boolean; busy: boolean; onDisconnect: (event: MouseEvent<HTMLButtonElement>) => void
 }) {
@@ -67,7 +96,7 @@ function Row({ connection, subdued, busy, onDisconnect }: {
     <td className={short} data-label={expires}><Expires iso={connection.expires_at} /></td>
     <td className={short} data-label={used}><div>{connection.last_used_at ? <Ago iso={connection.last_used_at} /> : <span className="text-muted">not yet</span>}
       {connection.clients.length > 0 && <div className="text-2xs text-muted">{connection.clients.map((item) => item.client).join(', ')}</div>}</div></td>
-    <td className={short} data-label={webhooks}><span className="text-muted">polling</span></td>
+    <td className={short} data-label={webhooks}><Webhooks connection={connection} /></td>
     <td className={short} data-label={actions}>
       <Button className="ghost -my-2 max-[700px]:my-0" busy={busy} onClick={onDisconnect}
         aria-label={`disconnect ${connection.provider} ${connection.account}`}>{busy ? 'disconnecting…' : 'disconnect'}</Button>
@@ -80,6 +109,8 @@ export function Component() {
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: ({ signal }) => readAccounts(signal), refetchInterval: 30_000 })
   const [confirm, setConfirm] = useState<Connection>()
   const [done, setDone] = useState<string>()
+  const [notice] = useState(() => callbackNotice(new URLSearchParams(window.location.search)))
+  const connect = useMutation({ mutationFn: connectGoogle })
   const heading = useRef<HTMLDivElement>(null)
   const remove = useMutation({
     mutationFn: (connection: Connection) => disconnect(connection.id),
@@ -94,6 +125,11 @@ export function Component() {
   const missing = data?.setup.filter((item) => !connections.some((connection) => connection.provider === item.provider)) ?? []
   const revoke = data?.setup.find((item) => item.provider === confirm?.provider)?.revoke
   const line = 'mt-4 mb-0 font-mono text-sm'
+  const google = data?.google
+  const redirect = google?.redirect_uri
+    ? <>register <code className="wrap-anywhere">{google.redirect_uri}</code> as the client's authorized redirect URI.</>
+    : <>set <code>NM_PAGES_ORIGIN</code> in the deploy .env first: the redirect URI comes from it.</>
+  const connectButton = <Button className="mt-2" busy={connect.isPending} onClick={() => connect.mutate()}>{connect.isPending ? 'opening google…' : 'connect google'}</Button>
 
   // Loading and error keep the loaded page's header, so nothing moves when the data arrives.
   return <main className="mx-auto box-border w-full max-w-data px-12 pt-6 pb-12 max-[900px]:px-5 max-[700px]:pt-3 max-[700px]:[&_button]:min-h-target-coarse">
@@ -108,6 +144,8 @@ export function Component() {
         {keyState !== 'ok' && <Note tone="danger" role="alert" label="key unavailable">the token store key cannot be read. the login keychain is possibly locked. every caller fails closed. unlock the login keychain, then run <code>bin/nm up accounts</code> from deploy.</Note>}
         {remove.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">disconnect failed. reload and try again.</p>}
         {done && <p role="status" className="my-2 mx-0 font-mono text-2xs text-muted">{done}</p>}
+        {notice && <p role={notice.ok ? 'status' : 'alert'} className={`my-2 mx-0 font-mono text-2xs ${notice.ok ? 'text-muted' : 'text-deleted'}`}>{notice.text}</p>}
+        {connect.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">could not start google sign-in. reload and try again.</p>}
         {connections.length > 0 ? <div className="mt-4">
           <table className="w-full border-collapse font-mono text-sm tabular-nums max-[700px]:block [&_time]:text-[length:inherit]">
             <thead className="text-2xs text-muted max-[700px]:sr-only">
@@ -122,15 +160,25 @@ export function Component() {
         {missing.length > 0 && <section className="mt-8">
           <h2 className="mx-0 mt-0 mb-2 font-mono text-sm font-semibold">not connected</h2>
           <ul className="m-0 list-none p-0 font-mono text-sm">{missing.map((item) => <li key={item.provider} className="border-b border-line-soft py-2">
-            <strong className="font-medium">{item.provider}</strong>: from the deploy checkout run <code>{item.command}</code> and paste the value at the hidden prompt.
+            {item.provider === 'google' && google?.client
+              ? <><strong className="font-medium">google</strong>: the client is stored. {redirect}<div>{connectButton}</div></>
+              : <><strong className="font-medium">{item.provider}</strong>: from the deploy checkout run <code>{item.command}</code> and paste the value at the hidden prompt.
+                {item.provider === 'google' && <> before that, {redirect}</>}</>}
           </li>)}</ul>
+        </section>}
+        {google?.client && connections.some((connection) => connection.provider === 'google') && <section className="mt-8 font-mono text-sm">
+          <h2 className="mx-0 mt-0 mb-2 text-sm font-semibold">google</h2>
+          <p className="m-0">connect another Google account, or reconnect one. {redirect}</p>
+          {connectButton}
         </section>}
       </>}
     </div>
     <Dialog open={!!confirm} onOpenChange={(open) => { if (!open) setConfirm(undefined) }} title="disconnect account?" intent="danger" initialFocus="cancel"
       finalFocus={(opener) => (opener?.isConnected ? opener : heading.current) ?? false}
-      description={<>this deletes <strong>{confirm?.provider} {confirm?.account}</strong> and its stored key; callers stop getting a token at once.
-        the key itself stays valid: revoke it in {revoke ?? 'the provider settings'}.</>}>
+      description={confirm?.provider === 'google'
+        ? <>this stops the calendar channels of <strong>{confirm.account}</strong>, revokes its grant at Google, and deletes its stored tokens; callers stop getting a token at once.</>
+        : <>this deletes <strong>{confirm?.provider} {confirm?.account}</strong> and its stored key; callers stop getting a token at once.
+          the key itself stays valid: revoke it in {revoke ?? 'the provider settings'}.</>}>
       {(cancel, complete) => <div className="actions flex flex-wrap items-center gap-1.5 dialog-actions mt-2.5">{cancel}
         <Button className="danger" onClick={() => {
           if (confirm) complete(() => {

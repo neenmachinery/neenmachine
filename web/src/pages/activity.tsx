@@ -23,8 +23,10 @@ import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 let preview: typeof import('../ArtifactPreview') | null | undefined
 const loadPreview = () => import('../ArtifactPreview').then((module) => (preview = module))
 
-const sourceNames = ['github', 'linear', 'neenmachine'] as const
+const sourceNames = ['github', 'linear', 'neenmachine', 'email', 'calendar'] as const
 type SourceName = typeof sourceNames[number]
+// Sources every server reports; Google's (email, calendar) arrive with NM-305 S13, so an older server omits them.
+const requiredSources: readonly SourceName[] = ['github', 'linear', 'neenmachine']
 type Source = {
   name: SourceName
   status: 'ok' | 'failed' | 'not_configured' | 'never'
@@ -186,15 +188,18 @@ export function isListedForCurrentQuery(state: Pick<TimelineState, 'query' | 'sh
 
 async function loadSources(signal: AbortSignal) {
   const response = await fetch('/activity/api/sources', { signal, cache: 'no-store' })
-  return readJson<Sources>(response, body =>
-    Array.isArray(body?.sources) && body.sources.length === sourceNames.length &&
-    sourceNames.every(name => {
+  const body = await readJson<Sources>(response, body =>
+    Array.isArray(body?.sources) && sourceNames.every(name => {
       const source = body.sources.find((row: unknown) => (row as Source | null)?.name === name)
-      return source && ['ok', 'failed', 'not_configured', 'never'].includes(source.status) &&
+      if (!source) return !requiredSources.includes(name) && body.kinds?.[name] === undefined
+      return ['ok', 'failed', 'not_configured', 'never'].includes(source.status) &&
         (source.last_polled_at === null || timestamp(source.last_polled_at)) &&
         Array.isArray(body.kinds?.[name]) && body.kinds[name].every((kind: unknown) => typeof kind === 'string')
     }),
   )
+  // Only the known sources, in the page's order; an omitted optional source has no kinds.
+  const sources = sourceNames.flatMap(name => body.sources.filter(row => row.name === name))
+  return { ...body, sources, kinds: Object.fromEntries(sourceNames.map(name => [name, body.kinds[name] ?? []])) as Sources['kinds'] }
 }
 
 // Keep a kind under a compatible source, or fall back to key activity.
@@ -207,7 +212,7 @@ export function kindUnder(source: string, kind: string) {
 export function readFilters(params: URLSearchParams, kinds: Sources['kinds'], defaultQuery: string) {
   const source = sourceNames.find(name => name === params.get('source')) ?? ''
   const wanted = params.get('kind')
-  const kind = kindUnder(source, wanted === 'all' || wanted === operational || sourceNames.some(name => kinds[name].some(value => wanted === `${name}:${value}`)) ? wanted! : keyActivity)
+  const kind = kindUnder(source, wanted === 'all' || wanted === operational || sourceNames.some(name => kinds[name]?.some(value => wanted === `${name}:${value}`)) ? wanted! : keyActivity)
   const q = params.get('q') ?? ''
   const query = new URLSearchParams(kind === keyActivity ? defaultQuery : '')
   const [kindSource, individualKind] = kind.split(':')
