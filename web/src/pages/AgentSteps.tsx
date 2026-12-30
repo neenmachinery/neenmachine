@@ -335,7 +335,8 @@ export function ActivityGroup({ steps, streaming, read, cache, disclosures }: {
       <span className={`min-w-0 wrap-anywhere tabular-nums ${quiet ? '' : 'flex-1'} ${status === 'error' ? 'text-danger' : ''}`}>{quiet ?? <>{head}{since && <span aria-hidden="true"> · <Elapsed since={since} /></span>}{tail.length > 0 && ` · ${tail.join(' · ')}`}</>}</span>
       <Glyph name="chevron" />
     </summary>
-    {open && quiet && <p className="agent-group-summary m-0 px-[4px] pb-[6px] tabular-nums">{summary}</p>}
+    {/* Also while live, so the steps below do not move when the turn ends and the summary row turns quiet. */}
+    {open && <p className="agent-group-summary m-0 px-[4px] pb-[6px] tabular-nums">{summary}</p>}
     {/* A closed group renders no steps: a 256-step turn costs nothing until it is opened. */}
     {open && <ol className="m-0 list-none border-s border-line-soft ps-2 [&>li+li]:border-t [&>li+li]:border-line-soft" role="list">
       {steps.map((step) => step.kind === 'tool'

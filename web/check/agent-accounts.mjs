@@ -125,6 +125,10 @@ async function verify(browser, name, width, colorScheme) {
     if (!touch) {
       await page.screenshot({ path: join(shots, `${stem}-header.png`) })
       await openAccounts()
+      await page.waitForFunction(() => {
+        const popup = document.querySelector('.agent-settings[data-open]')
+        return popup && getComputedStyle(popup).opacity === '1'
+      })
       const close = button(dialog, 'Close')
       const [popup, target] = await Promise.all([dialog.boundingBox(), close.boundingBox()])
       assert.ok(target.x + target.width >= popup.x + popup.width - 12 && target.y - popup.y <= 12)

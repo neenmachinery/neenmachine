@@ -1240,8 +1240,10 @@ async function scenarios(browser, origin, viewport) {
       // A row shows its name and actions; its facts are behind the row's details.
       const facts = async (server, text) => {
         const row = page.locator(`li[data-server="${server}"]`)
-        assert.equal(await row.getByText(text).filter({ visible: true }).count(), 0, `${server}: "${text}" is not on the row`)
-        if (!await row.locator('details[open]').count()) await row.locator('summary', { hasText: 'details' }).click()
+        if (!await row.locator('details[open]').count()) {
+          assert.equal(await row.getByText(text).filter({ visible: true }).count(), 0, `${server}: "${text}" is not on the row`)
+          await row.locator('summary', { hasText: 'details' }).click()
+        }
         await row.getByText(text).waitFor()
       }
       await facts('nm', 'managed, read-only')
