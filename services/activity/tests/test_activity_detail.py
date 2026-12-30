@@ -553,7 +553,8 @@ def test_first_poll_after_start_warms_stored_settled_events(
     assert len(calls) == 20 and not any(f"{99:040x}" in call for call in calls)
 
 
-def test_activity_logs_reach_the_service_log(request_detail):
+def test_activity_logs_reach_the_service_log(request_detail, monkeypatch):
+    monkeypatch.setattr(runner, "start_feeds", lambda: lambda: None)
     with TestClient(app):  # the lifespan configures logging
         detail._LOG.info("activity detail cache evicted an entry")
     lines = (log_dir() / "activity.log").read_text().splitlines()
