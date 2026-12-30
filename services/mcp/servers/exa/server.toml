@@ -1,0 +1,5 @@
+# Exa's vendor-hosted remote MCP server: anonymous web search and fetch.
+transport = "http"
+url = "https://mcp.exa.ai/mcp"
+call_timeout_s = 60
+credential = "none"
