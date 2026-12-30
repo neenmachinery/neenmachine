@@ -8,7 +8,7 @@ import { notice } from '../notice'
 import { SkeletonBody } from '../Skeleton'
 import { size } from '../size'
 import { Time } from '../Time'
-import { buttonStyle, Button, Glyph, Note, PageHeader, SearchField, Facts, StatusBadge } from '../ui'
+import { buttonStyle, Button, Glyph, Note, PageHeader, SearchField, Facts } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { When, artifactBrowser, artifactKind, artifactShell, artifactStatus, artifactWorkspace } from './artifacts'
 import { ArtifactRefusal, failure } from './artifactCommands'
@@ -62,7 +62,7 @@ export function Trash() {
   return (
     <main className={`${artifactShell} ${artifactBrowser} artifact-trash-view [&>header]:mx-gutter [&>header]:mt-3`}>
       <title>trash · artifacts · neenmachine</title>
-      <PageHeader title="Trash" description="Restore or permanently delete files and folders." action={
+      <PageHeader title="Trash" action={
         <Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/artifacts" aria-label="back to artifacts">artifacts</Link>
       } />
       <div className="mx-gutter my-2 bg-toolbar p-2">
@@ -101,7 +101,7 @@ export function Trash() {
                 setBox('')
                 searchBox.current?.querySelector('input')?.focus()
               }}>show all</Button></>
-                : <><p>trash is empty</p><p className="text-muted">deleted files and folders stay here until you restore them or delete them permanently.</p></>}
+                : <p>trash is empty</p>}
             </div>}
             {query.data && query.data.total > query.data.items.length && <p className="list-note m-0 px-gutter py-3" role="status">
               showing the newest {trashLimit} of {query.data.total.toLocaleString('en-US')}. search to find older items.</p>}
@@ -134,7 +134,6 @@ function TrashPanel({ row: { entry, restored }, online, held, parent, onRestore,
   }, [restored])
   return <>
     <h2 className="artifact-name wrap-anywhere">{restored?.name ?? entry.name}</h2>
-    <StatusBadge tone={restored ? 'good' : 'neutral'}>{restored ? 'restored' : 'in trash'}</StatusBadge>
     <Facts rows={[
       ['was in', where(entry)],
       ['deleted', <Time iso={entry.deleted_at} />],

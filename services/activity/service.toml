@@ -1,7 +1,7 @@
 name = "activity"
 route = "/activity"
 port = 8103
-secrets = ["GH_TOKEN", "LINEAR_API_KEY"]
+secrets = ["GH_TOKEN"]
 
 [[schedule]]
 name = "github"

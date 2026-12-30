@@ -983,17 +983,29 @@ SENDER_A = "machine-a/p_aaaa/alpha"
 SENDER_B = "machine-b/p_bbbb/beta"
 
 
-@pytest.mark.parametrize("case", ["set", "busy", "equal", "empty"])
-def test_relay_senders_are_the_exact_configured_set(tmp_path, monkeypatch, case):
+@pytest.mark.parametrize("case", ["set", "busy", "equal", "empty", "node", "bad-node"])
+def test_relay_senders_are_the_exact_configured_set(
+    tmp_path, monkeypatch, caplog, case
+):
     """The root trusts exactly the configured senders: trimmed, deduped, and
-    sorted, set while idle before the first send; an equal set costs no call."""
+    sorted, set while idle before the first send; an equal set costs no call.
+    The relay node address is never trusted, even when configured as a sender:
+    a stored one is removed by the normal replace (one-way trust)."""
     raw = {
         "set": f" {SENDER_B} ,{SENDER_A},{SENDER_B},",
         "busy": SENDER_A,
         "equal": SENDER_A,
         "empty": "",
+        "node": f"{SENDER_A},{SENDER_B}",
+        "bad-node": f"{SENDER_A},{SENDER_B}",
     }[case]
     monkeypatch.setenv(zeta_client.RELAY_SENDERS_ENV, raw)
+    if case == "node":
+        monkeypatch.setenv("NM_AGENT_NODES", f" personal={SENDER_B} ")
+    elif case == "bad-node":  # malformed: dispatch stays dormant, trust too
+        monkeypatch.setenv("NM_AGENT_NODES", f"personal={SENDER_B},")
+    else:
+        monkeypatch.delenv("NM_AGENT_NODES", raising=False)
 
     class SendersPeer(MainPeer):
         def apply(self, method, params):
@@ -1019,6 +1031,8 @@ def test_relay_senders_are_the_exact_configured_set(tmp_path, monkeypatch, case)
         peer.relay_senders = {
             "equal": [SENDER_A],
             "empty": [SENDER_B],  # an earlier configuration
+            "node": [SENDER_A, SENDER_B],  # the node trusted by mistake
+            "bad-node": [SENDER_A, SENDER_B],
         }.get(case, [])
         peer.relay_warning = "legacy relay assignment trust was revoked"
         main = await MainThread.open()
@@ -1034,6 +1048,8 @@ def test_relay_senders_are_the_exact_configured_set(tmp_path, monkeypatch, case)
         }.get(case)
         if case == "equal":
             assert setters(peer) == []
+        elif case in ("node", "bad-node"):
+            assert setters(peer) == [[], [SENDER_A]], "cleared, then without node"
         else:
             assert setters(peer) == [wanted] * (2 if case == "busy" else 1)
             first = next(
@@ -1046,9 +1062,12 @@ def test_relay_senders_are_the_exact_configured_set(tmp_path, monkeypatch, case)
             "set": [SENDER_A, SENDER_B],
             "empty": [],
         }.get(case, [SENDER_A])
+        if case in ("node", "bad-node"):
+            assert "relay node address is never trusted" in caplog.text
+        assert SENDER_B not in caplog.text and "machine-b" not in caplog.text
         status = runner.connection_status()["relay_senders"]
         assert status == {
-            "configured": {"set": 2, "empty": 0}.get(case, 1),
+            "configured": {"set": 2, "empty": 0, "node": 2, "bad-node": 2}.get(case, 1),
             "state": "set",
         }
         peer.calls.clear()

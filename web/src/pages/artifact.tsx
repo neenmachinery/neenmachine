@@ -4,14 +4,14 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { artifactQuery, listingQuery, moveToTrash, refreshListings, useArtifactChange, useArtifactsOnline } from './artifactsQuery'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { replace, type LoaderFunctionArgs, useNavigate, useParams } from 'react-router'
-import { ArtifactMeta, Preview } from '../ArtifactPreview'
+import { ArtifactBody } from '../ArtifactPreview'
 import { Dialog } from '../Dialog'
 import { notice } from '../notice'
 import { IconButton, Button, Glyph, ignoreHotkey, listStep, Menu } from '../ui'
-import { ArtifactRouteError, Crumbs, Curl, artifactShell } from './artifacts'
-import { failure, shellQuote } from './artifactCommands'
+import { ArtifactRouteError, Crumbs, artifactShell } from './artifacts'
+import { CurlRecipe, failure, shellQuote } from './artifactCommands'
 import { Publication, canPublish } from './pagePublication'
-import { type Artifact, type Crumb, folderUrl, kindLabel, selectIn, trashUrl } from './artifactsApi'
+import { type Artifact, type Crumb, folderUrl, selectIn, trashUrl } from './artifactsApi'
 
 // `trash` is not a file id. Keep the query-based view as the single URL owner.
 export function loader({ params, request }: LoaderFunctionArgs) {
@@ -87,7 +87,6 @@ export function Component() {
       </header>
       <article className="artifact-page box-border w-full min-w-0 px-[28px] pt-3 pb-[48px] [@media(max-width:700px)]:px-4 [@media(max-width:700px)]:pt-2 [@media(max-width:700px)]:pb-4">
         <h1 data-landing tabIndex={-1} className="artifact-name wrap-anywhere m-[0_0_.35rem] text-lg tracking-[-.01em]">{artifact.name}</h1>
-        <p className="mt-0 mb-2 text-(length:--text-2xs) text-muted">{kindLabel(artifact)}</p>
         <ArtifactView key={artifact.id} artifact={artifact}
           onTrashed={() => {
             // Back to the folder with the next file selected and focused (the previous at the end, the first
@@ -212,9 +211,8 @@ export function ArtifactView({ artifact, onTrashed, children }: {
   const download = `curl -o ${shellQuote(artifact.name)} ${shellQuote(`${window.location.origin}${artifact.download_url}`)}`
 
   return <>
-    <ArtifactMeta artifact={artifact} />
     {!online && <p className="text-muted" role="status">offline · changes are unavailable.</p>}
-    <div className="artifact-actions -ml-[10px] mt-4 mb-0 mr-0 flex flex-wrap items-center gap-[6px] [@media(max-width:700px)]:[&>.button]:min-h-[var(--spacing-target-coarse)]">
+    <ArtifactBody artifact={artifact} actions={<div className="artifact-actions -ml-[10px] mt-4 mb-0 mr-0 flex flex-wrap items-center gap-[6px] [@media(max-width:700px)]:[&>.button]:min-h-[var(--spacing-target-coarse)]">
       <Menu label="file actions" trigger={<Button title="file actions"><Glyph name="more" /><span className="label">file actions</span></Button>}>
         <a href={artifact.download_url} download={artifact.name}>download</a>
         {canPublish(artifact) && <button type="button" disabled={!online} onClick={() => setCommand('publish')}>publish page</button>}
@@ -222,7 +220,7 @@ export function ArtifactView({ artifact, onTrashed, children }: {
         <button type="button" disabled={!online || trashing} onClick={trash}>move to trash</button>
       </Menu>
       {children}
-    </div>
+    </div>} more={<><p className="mt-3 mb-0">download with curl</p><CurlRecipe copy={download}>{download}</CurlRecipe></>} />
     {command === 'publish' && <Publication command={{ action: 'publish', kind: 'artifact', source: artifact }} onClose={close} />}
     {command === 'move' && <Dialog open title={`move ${artifact.name}`} busy={moving} onOpenChange={close}>
       {(cancel, complete) => <><FolderPicker start={artifact.folder_id ?? ''} unavailable={(at) => at === (artifact.folder_id ?? '')}
@@ -231,7 +229,5 @@ export function ArtifactView({ artifact, onTrashed, children }: {
           try { await move(artifact, at || null, name, path); complete(close) } finally { setMoving(false) }
         }} />{cancel}</>}
     </Dialog>}
-    <Curl copy={download}>{download}</Curl>
-    <div className="preview mt-[20px]"><Preview artifact={artifact} /></div>
   </>
 }

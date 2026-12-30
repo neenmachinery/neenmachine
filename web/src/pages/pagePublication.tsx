@@ -20,9 +20,11 @@ type Command = { action: 'publish'; kind?: never } | { action: 'publish'; kind: 
 
 const sourceKinds = [{ value: 'upload', label: 'upload file' }, { value: 'artifact', label: 'artifact' }, { value: 'folder', label: 'folder' }]
 
-function PublishLimits() {
+// The publishing rules, folded. A replace also says what it keeps: the link, the page's history, and its title.
+function PublishLimits({ replace }: { replace: boolean }) {
   return <details className="text-muted [&>summary]:w-fit [&>summary]:content-center [&>summary]:cursor-pointer [&_p]:text-base/[1.6]">
     <summary>publishing limits</summary>
+    {replace && <p>the published link stays the same. a page.json title in the new files renames the page. the current version stays in history, which keeps the newest 20 versions.</p>}
     <pre className="my-2 border p-3 whitespace-pre-wrap wrap-anywhere font-mono text-xs/[1.6]"><code>{'page.zip / folder\n├── index.html  (required)\n└── assets/     (use relative paths)'}</code></pre>
     <p>you can also publish a standalone HTML file.</p>
     <p>no authored <code>&lt;base&gt;</code>, direct workers (including module workers), forms, popups, persistent storage, or server router fallback.</p>
@@ -189,8 +191,7 @@ export function Publication({ command, onClose, onSaved }: {
   return <>
     <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (navigation.state === 'blocked') navigation.cancel(); flush(); onClose() }} busy={busy} className={replace ? publicationDialog : `${publicationDialog} ${newPublicationDesktop}`}
       finalFocus={phase === 'closing' && !replace ? () => false : undefined}
-      closeLabel={keepDraftActions ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>. the published link stays the same.
-        a page.json title in the new files renames the page. the current version stays in history, which keeps the newest 20 versions.</>}>
+      closeLabel={keepDraftActions ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>.</>}>
       {(cancel, complete) => <form onSubmit={event => submit(event, complete)}>
         {!online && <Note role="status" className="my-2">{pagesOffline}</Note>}
         {missing && <p ref={missingRef} id={`${id}-missing`} aria-labelledby={`${id}-missing`} tabIndex={-1} className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden focus-visible:outline-offset-(--focus-space)" role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
@@ -221,7 +222,7 @@ export function Publication({ command, onClose, onSaved }: {
               : <>leave empty to use the title in page.json or index.html, or <span className="wrap-anywhere">“{derivedTitle}”</span> if neither has one.</>}</p>
           </>}
         </fieldset>}
-        {step === 1 && !stale && <PublishLimits />}
+        {step === 1 && !stale && <PublishLimits replace={!!replace} />}
         {/* The write error sits in the dialog's error row, just above the buttons, so they do not move. */}
         {errorRow && <div ref={errorRowRef} tabIndex={-1} className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert" aria-labelledby={`${id}-error ${id}-server`}>
           <p id={`${id}-error`}>{sentence(unknown ? 'status unknown. check published pages before retrying.' : missing && uncertainServer ? 'page list refresh failed.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message ?? '')} your draft is kept.</p>

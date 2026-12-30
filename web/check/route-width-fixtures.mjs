@@ -254,7 +254,7 @@ async function openTrashBatch(page) {
   const date = await batch.locator(`time[datetime="${projectBatch.deleted_at}"]`).innerText()
   assert.ok(date.trim(), 'the selected batch renders its deletion date')
   assert.equal(await batch.innerText().then(text => text.replace(/\s+/g, ' ').trim()), [
-    `${projectBatch.key} · ${projectBatch.title}`, `project ${trashProject.name} (${trashProject.key})`,
+    `${projectBatch.key} · ${projectBatch.title}`, `${trashProject.name} (${trashProject.key})`,
     '2 arcs · 13 tickets · 4 docs', `deleted ${date} · by ${projectBatch.deleted_by.name}`, 'restore',
   ].join(' '))
   await heading.press(page.context().browser().browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
@@ -387,7 +387,7 @@ const fixtures = [
   { label: 'agent-history', path: '/agent?history', responses: agent, sentinel: '[data-conversation]', content: [row.title, row.preview], wideShot: true },
   { label: 'agent-transcript', path: '/agent', responses: agent, sentinel: '.markdown table', content: [...cells, line], wideShot: true },
   { label: 'artifacts-root', path: '/artifacts', responses: artifactResponses, sentinel: 'main :text-is("Archive"):visible' },
-  { label: 'artifacts-deep-finder', path: '/artifacts?folder=folder-4', responses: artifactResponses, sentinel: 'main a[href*="id="]', content: [folders.at(-1).name], wideShot: true },
+  { label: 'artifacts-deep-finder', path: '/artifacts?folder=folder-4', responses: artifactResponses, sentinel: `main :text-is("${artifacts[0].name}"):visible`, content: [folders.at(-1).name], wideShot: true },
   { label: 'artifacts-search', path: '/artifacts?q=snapshot&everywhere=1', responses: artifactResponses, sentinel: '.list-column .row', content: [artifacts[0].name] },
   { label: 'artifacts-preview', path: `/artifacts?folder=folder-4&id=${artifacts[0].id}`, responses: artifactResponses, sentinel: '.detail-panel .preview pre:visible', content: [line], wideShot: true },
   ...artifacts.map((artifact, i) => ({ label: `artifact-${artifact.kind}`, path: `/artifacts/${artifact.id}`, responses: artifactResponses,
@@ -406,7 +406,7 @@ const fixtures = [
   { label: 'artifact-image-viewer', path: `/artifacts/${artifacts[3].id}`, responses: artifactResponses, sentinel: 'main .preview img', setup: page => page.locator('.preview-open').press('Enter'), settled: '[role=dialog] .viewer-stage' },
   { label: 'board-empty', path: '/board', responses: { '/board/api/boards': collection([]) }, sentinel: 'main :text-is("no boards yet.")', setup: page => page.locator('#board-title').fill(board.title) },
   { label: 'board-editor', path: boardPath, responses: editor, sentinel: '.board-connection.live', content: [board.title], wideShot: true, boardPresence: true },
-  { label: 'board-history', path: boardPath, responses: editor, sentinel: '.board-canvas .excalidraw', setup: click('button', 'history'), settled: '[role=dialog] .board-history li', boardPresence: true },
+  { label: 'board-history', path: boardPath, responses: editor, sentinel: '.board-canvas .excalidraw', setup: async page => { await click('button', 'board actions')(page); await click('menuitem', 'history…')(page) }, settled: '[role=dialog] .board-history li', boardPresence: true },
   { label: 'board-loading', path: boardPath, responses: editor, hold: `${boardApi}/scene`, boardPresence: true, sentinel: '.board-loading' },
   { label: 'board-error', path: boardPath, responses: { [`${boardApi}/scene`]: failed }, boardPresence: true, sentinel: 'h1:text-is("board unavailable")' },
   { label: 'board-trashed', path: boardPath, responses: { [`${boardApi}/scene`]: { status: 410, json: { code: 'board_trashed', detail: 'board is in trash' } } }, boardPresence: true, sentinel: 'main :text("restore it from trash to keep working")' },
@@ -458,6 +458,14 @@ const fixtures = [
   { label: 'tasks-create', path: '/tasks?view=tickets&project=ARC&id=new', responses: tasks, sentinel: '#ticket-title:visible' },
   { label: 'tasks-history', path: '/tasks?view=history&project=ARC', responses: { ...tasks, '/tasks/api/tickets': { ...tasks['/tasks/api/tickets'], items: [{ ...ticket, status: 'done' }] } }, sentinel: '.list-column .row' },
   { label: 'tasks-ticket-detail', path: '/tasks?view=tickets&project=ARC&id=ARC-247', responses: tasks, sentinel: '.detail-panel .markdown table', content: [...cells, line], split: 'ordinary', wideShot: true },
+  { label: 'accounts', path: '/accounts', sentinel: 'main button:text-is("disconnect")', responses: { '/accounts/api/connections': {
+    key: 'ok', setup: [{ provider: 'linear', command: 'bin/nm accounts-import linear', revoke: 'Linear settings' }],
+    connections: [{ id: 'con_0123456789abcdef', provider: 'linear', account: 'route-width-workspace-with-a-long-name', account_id: 'org-1',
+      identity: { user: 'Sam Example', workspace: 'Route Width', admin: true }, status: 'connected',
+      scopes: Array.from({ length: 43 }, (_, index) => `users.profile:read-scope-${index}`), expires_at: '2099-12-01T10:00:00Z',
+      created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:00:00Z', last_used_at: '2026-12-01T10:00:00Z',
+      clients: [{ client: 'activity', last_used_at: '2026-12-01T10:00:00Z' }] }],
+  } } },
   { label: 'timeline-feed', path: '/timeline', responses: timelineResponses, sentinel: 'main h1:text-is("timeline")' },
   { label: 'timeline-profile', path: '/timeline/profile/alpha', responses: timelineResponses, sentinel: 'main h1:text-is("Alpha Agent")' },
   { label: 'timeline-post', path: `/timeline/post/${timelinePostId}`, responses: timelineResponses, sentinel: 'main h2:text-is("replies")' },
@@ -484,7 +492,7 @@ const fixtures = [
 // Keep the proof tied to main's declarations, including named detail routes and the wildcard.
 const main = await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8')
 const inventory = [...main.matchAll(/path: '(\/[^']*|\*)', (?:name|Component):/g)].map(([, path]) => ({ path }))
-const representatives = ['home-services', 'activity-list', 'agent-transcript', 'artifacts-root', 'board-index',
+const representatives = ['home-services', 'accounts', 'activity-list', 'agent-transcript', 'artifacts-root', 'board-index',
   'documents-setup', 'health-machines', 'media-review', 'pages-library-series-continue', 'relay-conversations', 'tasks-tickets',
   'timeline-feed', 'timeline-profile', 'timeline-post', 'artifact-text', 'board-trash', 'board-editor', 'pages-reader', 'not-found', 'board-history']
 const routeFor = fixture => matchRoutes(inventory, fixture.path)?.at(-1)?.route.path
