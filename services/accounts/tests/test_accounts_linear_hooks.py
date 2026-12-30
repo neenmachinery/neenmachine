@@ -173,12 +173,10 @@ def test_reconcile_makes_public_and_private_team_hooks_and_leaves_foreign_ones(
 
     # Disconnect deletes ours (by stored id) and nothing else.
     monkeypatch.setattr(accounts_app.vault, "key", key)
-    assert (
-        TestClient(accounts_app.app)
-        .delete(f"/accounts/api/connections/{connection.id}")
-        .status_code
-        == 204
+    gone = TestClient(accounts_app.app).delete(
+        f"/accounts/api/connections/{connection.id}"
     )
+    assert (gone.status_code, gone.json()) == (200, {"notice": None})
     assert list(stand_in.hooks) == ["h-foreign"]
     assert store.connections_of("linear") == []
 
