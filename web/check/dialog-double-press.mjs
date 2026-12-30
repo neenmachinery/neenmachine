@@ -74,7 +74,6 @@ const trashed = { id: hex(3), root_type: 'file', root_id: file.id, name: file.na
 const published = { id: 'ux-page', title: 'ux page', url: 'https://pages.invalid/ux/', updated_at: now, version: 1, size: 1, file_count: 1,
   subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null,
   last_opened_at: null, done_at: null, progress: null, series: null }
-const boards = [1, 2, 3].map(n => ({ id: `board-${n}`, title: `board ${n}`, revision: 1, updated_at: now }))
 const note = { id: 7, page_id: published.id, version: 1, section: null, media: null, at: null, body: 'ux note', author: null, created_at: now,
   status: 'open', resolved_at: null, resolved_by: null, resolved_version: null }
 const resolvedNote = { ...note, status: 'resolved', resolved_at: now }
@@ -170,10 +169,6 @@ const rows = [
   { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, hold: 220, rule: 'held Enter: 1 write, no menu', run: heldEnter },
   // At 390 publish page sits at the spot of continue: the late-press rows cover it.
   { ...primaries.find(row => row.dialog === 'publish page'), data: writeFixtures, desktop: true, rule: 'publish 500-501 ms after continue: 1 write', run: pressAfterWindow },
-  // Not a dialog: two write buttons at two spots. The server holds the first write, so no row leaves in between.
-  { dialog: 'board list', path: '/board', hold: 1000, rule: 'two rows 300 ms apart: 2 writes', run: twoRows,
-    data: { ...writeFixtures, '/board/api/boards': { items: boards, total: boards.length, limit: 50, offset: 0 } },
-    replies: Object.fromEntries(boards.map(board => [`DELETE /board/api/boards/${board.id}`, { ...board, deleted_at: now, purge_at: '2099-01-01T00:00:00Z' }])) },
   // A toggle does not advance a flow: reopen right after resolve, on the same button, is a deliberate press (NM-210).
   { dialog: 'page notes', path: `/pages/${published.id}`, rule: 'resolve, then reopen at 600, 900 ms: 2 writes', run: toggleTwice,
     data: { ...writeFixtures, '/artifacts/api/page-notes': { notes: [note], next_after: note.id, has_more: false, reset_required: false } },
@@ -686,24 +681,6 @@ async function pressAfterWindow(first, row, touch) {
     aim += doublePress + 0.5 - gap
   }
   return `no gap of 500-501 ms: ${gaps.join(', ')}`
-}
-
-// Trash board 1, then board 2 (the next row down) 300 ms later, by pointer: another control at another spot is a new
-// press, not the second half of a double press.
-async function twoRows(page, row, touch) {
-  await page.goto(base + row.path)
-  const buttons = ['board 1', 'board 2'].map(title => page.getByRole('button', { name: `move ${title} to trash`, exact: true }))
-  await buttons[1].waitFor()
-  await page.waitForTimeout(doublePress + 100)
-  const [first, second] = [await boxOf(page, buttons[0]), await boxOf(page, buttons[1])]
-  const start = Date.now()
-  await press(page, touch, first.x + first.width / 2, first.y + first.height / 2, 1)
-  await page.waitForTimeout(Math.max(0, 300 - (Date.now() - start)))
-  await press(page, touch, second.x + second.width / 2, second.y + second.height / 2, 1)
-  if (Date.now() - start >= doublePress) return 'not within the window: the second press came too late'
-  await page.waitForTimeout(row.hold + 800)
-  const expected = boards.slice(0, 2).map(board => `DELETE /board/api/boards/${board.id}`)
-  return page.writes.join(', ') === expected.join(', ') ? 'ok' : `writes: ${page.writes.join(', ') || 'none'}`
 }
 
 // resolve on a note, then the same button (now reopen) `gap` ms later, the gap taken between the two presses. Each gap

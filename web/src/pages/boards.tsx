@@ -1,9 +1,8 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { Link, useLoaderData, useNavigate } from 'react-router'
 import { ListMore, ListRows } from '../ListDetail'
-import { actsOnOnePress } from '../onePress'
 import { Ago } from '../Time'
-import { buttonStyle, Button, Glyph, IconButton, NameField, ListRow, Note, PageHeader } from '../ui'
+import { buttonStyle, Button, Glyph, IconButton, Menu, NameField, ListRow, Note, PageHeader } from '../ui'
 import { createBoard, listBoards, type loadBoards, PAGE_SIZE, type BoardSummary } from './boardApi'
 import { boardTrashPath, moveBoardToTrash, usePages, useRowFocus } from './boardTrash'
 
@@ -83,10 +82,12 @@ export function Component() {
                 <span className="min-w-0 wrap-anywhere font-mono text-md/[1.35]">{board.title}</span>
                 <span className="flex-none whitespace-nowrap font-mono text-2xs text-muted"><Ago iso={board.updated_at} /></span>
               </ListRow>
-              <IconButton ref={actsOnOnePress} className="flex-none max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover/board:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/board:opacity-100" aria-label={`move ${board.title} to trash`} title="move to trash"
-                aria-disabled={trashing.has(board.id) || undefined} failed={trashFailed === board.id} onClick={() => { if (!trashing.has(board.id)) void trash(board) }}>
-                <Glyph name="trash" />
-              </IconButton>
+              {/* Row details (revision) and the row's one action sit behind one quiet menu. */}
+              <Menu label={`${board.title} actions`} note={`revision ${board.revision}`} trigger={
+                <IconButton className="flex-none max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover/board:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/board:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:data-[popup-open]:opacity-100" aria-label={`${board.title} actions`} title="board actions"
+                  aria-disabled={trashing.has(board.id) || undefined} failed={trashFailed === board.id}><Glyph name="more" /></IconButton>}>
+                <button type="button" className="danger" disabled={trashing.has(board.id)} onClick={() => void trash(board)}>move to trash</button>
+              </Menu>
             </li>
           ))}
         </ul>

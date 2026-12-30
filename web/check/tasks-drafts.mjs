@@ -852,7 +852,7 @@ for (const [engine, type] of Object.entries(only && !dual ? { chromium } : { chr
       await equals(comment, 'unsent comment', 'comment survives reload')
       await page.getByRole('region', { name: 'comments' }).getByRole('button', { name: 'discard draft' }).click()
       await button('save').click()
-      await page.getByText('could not save NM-1: fixture refused the save.', { exact: true }).waitFor()
+      await page.getByText('fixture refused the save', { exact: true }).waitFor()
       await equals(text('ticket-body'), 'ticket draft one', 'failed ticket save keeps draft')
       response = 'wrong'
       await button('save').click()

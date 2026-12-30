@@ -36,9 +36,9 @@ function usePaging<T extends { id: string }>(first: Page<T> | null, path: string
   return { ...state, more, loadMore }
 }
 
-// `left` is the count still to load, or null when the list has more but does not count them.
-function More({ left, more, loadMore }: { left: number | null; more: string; loadMore: () => void }) {
-  return <ListMore more={left !== null && left <= 0 ? 'done' : more} label={left === null ? 'show more' : `show more (${left} left)`} onLoad={loadMore} />
+// `left` (the count still to load) is filter feedback: pass it only while a search or filter is active.
+function More({ hasMore, left, more, loadMore }: { hasMore: boolean; left?: number; more: string; loadMore: () => void }) {
+  return <ListMore more={hasMore ? more : 'done'} label={left === undefined ? 'show more' : `show more (${left} left)`} onLoad={loadMore} />
 }
 
 function Cell({ iso }: { iso: string }) {
@@ -74,7 +74,7 @@ export function Projects({ data, path, q, filterControl, backFocus, onCreated, o
         ? <ProjectForm onSaved={onCreated} />
         : <ProjectPanel key={id} projectKey={id} item={row?.project} onChanged={onChanged} onDeleted={onDeleted} />}>
       {rows.length === 0 && <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted">{q ? 'no projects match.' : 'no projects yet. choose new project to start one.'}</p>}
-      <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
+      <More hasMore={paging.items.length < paging.total} left={q ? paging.total - paging.items.length : undefined} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )
 }
@@ -96,10 +96,9 @@ export function Tickets({ path, filters, projects, arcs, anchor, filterControl, 
     if (list && row) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - anchor.current!.top
   }, [paging.items])
   const filtered = filters.arc || filters.status.length || filters.priority.length || filters.labels.some(validLabel) || filters.q
-  // Keep each ticket one hit target; the title moves below the key on narrow lists.
+  // Keep each ticket one hit target; the title moves below key and priority on narrow lists.
   return (<div ref={box} className={`tasks-tickets contents [&_.list-detail]:grid-rows-[minmax(0,1fr)_auto] [&_.list-column]:[grid-area:1/1] [&_.list-bulk]:static [&_.list-bulk]:[grid-area:2/1] [&_.list-bulk_.button]:min-w-target-pointer [&_.list-detail]:border [&_.list-detail]:border-line-strong [&_.list-bulk]:border-t [&_.list-bulk]:border-line-strong [&_.list-bulk]:bg-toolbar [&_.list-bulk]:pb-[max(6px,env(safe-area-inset-bottom))] [&_.list-select-mode]:border [&_.list-select-mode]:border-line-control max-[350px]:[&_.list-bulk:not([data-idle])]:gap-1 max-[350px]:[&_.list-bulk:not([data-idle])]:px-1.5 max-[350px]:[&_.list-bulk:not([data-idle])]:text-2xs/[15px] max-[350px]:[&_.list-bulk:not([data-idle])_.button]:px-[5px] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-touch-callout:none] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-tap-highlight-color:transparent] [@media(min-width:1101px)]:[&_.detail-panel]:[grid-row:1/3] [@media(max-width:1100px)]:[&_.list-detail.open>.detail-panel]:[grid-row:1/3]
-    [&_.row]:grid-cols-[minmax(0,1fr)_124px]! [&_.row>[data-id]]:box-border [&_.row>[data-id]]:grid [&_.row>[data-id]]:grid-cols-[104px_minmax(0,1fr)] [&_.row>[data-id]]:gap-x-[16px] [&_.row>[data-id]]:py-[12.5px]
-    [@container(max-width:600px)]:[&_.row]:grid-cols-[minmax(0,1fr)_auto]! [@container(max-width:600px)]:[&_.tasks-priority-cell]:self-start [@container(max-width:600px)]:[&_.tasks-priority-cell]:pt-[12px]
+    [&_.row]:grid-cols-1 [&_.row>[data-id]]:box-border [&_.row>[data-id]]:grid [&_.row>[data-id]]:grid-cols-[104px_minmax(0,1fr)_108px] [&_.row>[data-id]]:gap-x-[16px] [&_.row>[data-id]]:py-[12.5px]
     [@container(max-width:600px)]:[&_.row>[data-id]]:grid-cols-[auto_minmax(0,1fr)] [@container(max-width:600px)]:[&_.row>[data-id]]:gap-y-1 [@container(max-width:600px)]:[&_.row>[data-id]]:px-[11px] [@container(max-width:600px)]:[&_.row>[data-id]>span[aria-hidden=true]:first-child]:w-[11px]`}>
     <ListDetail items={rows} busy={paging.stale} backLabel="back to tickets" backFocus={backFocus} group={({ ticket }) => statusName(ticket.queueStatus)}
       renderGroupHeader={(name, rows, first) => <>
@@ -112,13 +111,14 @@ export function Tickets({ path, filters, projects, arcs, anchor, filterControl, 
       title={({ ticket }) => <>
         <span className="tasks-key font-mono text-(length:--text-2xs) text-muted tabular-nums">{ticket.key}</span>
         <span className="row-title min-w-0 font-mono text-sm/[1.45] whitespace-normal wrap-anywhere [@container(max-width:600px)]:col-span-full [@container(max-width:600px)]:row-start-2">{ticket.title}{ticket.status !== ticket.queueStatus && <span className="ml-2 font-mono text-2xs/[15px] text-muted"><StatusBadge>{statusName(ticket.status)}</StatusBadge></span>}</span>
+        {/* One priority label inside the focus target, so focus reads it ("high priority"). */}
+        <span className="flex items-center">
+          <StatusBadge tone={ticket.priority === 'urgent' ? 'bad' : ticket.priority === 'high' ? 'warn' : 'neutral'}>
+            <span className="tasks-priority">{ticket.priority === 'none' ? 'no priority' : ticket.priority}</span>{ticket.priority !== 'none' && <span className="sr-only"> priority</span>}
+          </StatusBadge>
+        </span>
       </>}
-      // One priority label: row metadata beside the hit target, so it is not part of the link name. Screen readers hear "high priority".
-      meta={({ ticket }) => <span className="tasks-priority-cell flex items-center">
-        <StatusBadge tone={ticket.priority === 'urgent' ? 'bad' : ticket.priority === 'high' ? 'warn' : 'neutral'}>
-          <span className="tasks-priority">{ticket.priority === 'none' ? 'no priority' : ticket.priority}</span>{ticket.priority !== 'none' && <span className="sr-only"> priority</span>}
-        </StatusBadge>
-      </span>}
+      meta={() => null}
       href={() => null}
       panel={(id) => id === NEW
         ? <TicketForm key={JSON.stringify([filters.project, filters.arc])} projects={projects} project={filters.project} arcs={arcs} arc={filters.arc} onSaved={onCreated} />
@@ -133,7 +133,7 @@ export function Tickets({ path, filters, projects, arcs, anchor, filterControl, 
             <p>no projects yet. create a project first, then add tickets to it.</p>
             <span className="empty-actions flex flex-wrap gap-2"><Link data-primitive="" className={`${buttonStyle} button  h-control`} data-panel-opener="empty-tickets" to={`/tasks?view=projects&id=${NEW}`}>new project</Link></span>
           </div>)}
-      <More left={paging.hasMore ? null : 0} more={paging.more} loadMore={() => void paging.loadMore()} />
+      <More hasMore={paging.hasMore} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   </div>)
 }
@@ -244,7 +244,7 @@ export function Docs({ data, path, filters, project, missing, filterControl, bac
       {!filters.project ? <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted">docs belong to a project. choose one above or <Link to="/tasks?view=projects">browse projects</Link>.</p>
         : missing ? <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted"><InTrashOrWrongLink what={`project ${filters.project}`} q={filters.project} />.</p>
         : paging.items.length === 0 && <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}
-      <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
+      <More hasMore={paging.items.length < paging.total} left={filters.q ? paging.total - paging.items.length : undefined} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )
 }

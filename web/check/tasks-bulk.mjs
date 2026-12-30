@@ -14,6 +14,8 @@ const make = (n) => ({ ...audit, project, number: n, id: n.toString(16).padStart
   version: 1, priority: 'none', labels: [], body: '', links: [], arc: null, comment_count: 0 })
 const delay = () => { let release; return { promise: new Promise(resolve => { release = resolve }), release } }
 const display = (index) => `UX-${index} ticket ${index}`
+// A ticket row's name is its key and title, then its priority.
+const named = (index) => new RegExp(`^${display(index)} .*priority$`)
 
 // Every ListDetail focus path in one table: each row acts, then names the ticket that must have focus (or, for a
 // deep link, be in view). Each path finds its row through ListDetail's row locator, by ticket.
@@ -58,7 +60,7 @@ async function focusPaths(engine, type) {
     rank = rank.filter(i => i !== ticket.number - 1)
     return reply({ id: 'b'.repeat(32), root_id: ticket.id, root_type: 'ticket', key: ticket.key, title: ticket.title, project, deleted_at: time, deleted_by: null, counts: { arcs: 0, tickets: 1, docs: 0 } })
   })
-  const row = (n) => page.getByRole('link', { name: display(n), exact: true })
+  const row = (n) => page.getByRole('link', { name: named(n) })
   const button = (name) => page.getByRole('button', { name, exact: true })
   const opened = (n) => page.waitForFunction((key) => new URL(location.href).searchParams.get('id') === key, `UX-${n}`)
   const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 100)))))
@@ -297,7 +299,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         }
       })
       const scroller = page.locator('.tasks-tickets .list-column')
-      const row = (n) => page.getByRole('link', { name: display(n), exact: true })
+      const row = (n) => page.getByRole('link', { name: named(n) })
       // A fine pointer hides the empty bar, so 0 selected there is no bar; touch keeps `select` and names no count.
       const selected = (n) => n === 0 ? (touch ? page.waitForFunction(() => document.querySelector('.list-bulk [role=status]')?.textContent === '')
         : page.getByRole('group', { name: 'selection', exact: true }).waitFor({ state: 'hidden' }))
@@ -436,7 +438,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await page.evaluate(() => {
           const read = () => {
             const link = document.querySelector('.tasks-tickets [data-id="UX-200"]')
-            const value = link?.parentElement?.querySelector('.tasks-priority')?.textContent
+            const value = link?.querySelector('.tasks-priority')?.textContent
             if (value !== undefined && window.trail.at(-1) !== value) window.trail.push(value)
           }
           window.trail = []
@@ -449,7 +451,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // The rows change at apply, while the dialog is still closing.
         const atApply = await page.waitForFunction(() => {
           const link = document.querySelector('.tasks-tickets [data-id="UX-200"]')
-          return link?.parentElement?.querySelector('.tasks-priority')?.textContent === 'urgent' && { dialog: !!document.querySelector('.tasks-bulk-dialog') }
+          return link?.querySelector('.tasks-priority')?.textContent === 'urgent' && { dialog: !!document.querySelector('.tasks-bulk-dialog') }
         }).then(handle => handle.jsonValue())
         const optimistic = Math.round(performance.now() - start)
         await page.getByRole('status').getByText('applying changes to 200 tickets.', { exact: true }).waitFor()
