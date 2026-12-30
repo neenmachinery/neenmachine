@@ -18,12 +18,14 @@ import threading
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 from media_upload_env import Env, make_app, make_env
-from nm_svc_media import links, storage
+from nm_svc_media import links, storage, uploads
 from nm_svc_media.discovery import classify_filename, scan_incoming
+from nm_svc_media.fs import PosixMediaFilesystem
 from nm_svc_media.jellyfin import (
     JellyfinClient,
     JellyfinMovieItem,
@@ -270,14 +272,109 @@ def test_finalize_imports_exactly_once_with_a_jellyfin_link(rig: Rig):
     assert item["jellyfin_url"].endswith(f"id={ITEM}")
 
 
-def test_kill_after_rename_before_commit_is_recorded_on_retry(rig: Rig):
-    uid = rig.create(3).json()["id"]
-    rig.patch(uid, 0, b"xyz")
-    (partial,) = _partials(rig.env)
-    os.rename(rig.env.private / partial, rig.env.incoming / NAME)  # the rename ran
+def _kill_at_rename(rig: Rig, uid: str, *, after: bool) -> None:
+    """Run the real `complete` in a child process that exits at the rename boundary:
+    just before the rename, or just after it (before the row records the outcome)."""
+    script = f"""
+import os, sys, threading
+sys.path.insert(0, {str(TESTS)!r})
+from pathlib import Path
+from media_upload_env import make_env
+from nm_svc_media import uploads
+from nm_svc_media.fs import PosixMediaFilesystem
+env = make_env(Path({str(rig.env.tmp)!r}), init=False)
+real = PosixMediaFilesystem.rename_exclusive
+def boundary(self, *args):
+    if {after!r}:
+        real(self, *args)
+    os._exit(9)
+PosixMediaFilesystem.rename_exclusive = boundary
+u = uploads.UploadAuthority(config_loader=lambda: env.cfg, mount_guard_factory=env.guard,
+    database=env.db, owner=threading.Lock(), body=threading.Lock())
+u.complete({uid!r})
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, timeout=60, check=False
+    )
+    assert proc.returncode == 9, proc.stderr.decode()
+
+
+def _full_upload(rig: Rig) -> tuple[str, str]:
+    cid = str(uuid.uuid4())
+    uid = rig.create(6, cid=cid).json()["id"]
+    assert rig.patch(uid, 0, b"abcdef").json()["offset"] == 6
+    return cid, uid
+
+
+def test_kill_after_rename_then_restart_and_import_never_makes_a_second_copy(rig: Rig):
+    cid, uid = _full_upload(rig)
+    _kill_at_rename(rig, uid, after=True)
+    assert (rig.env.incoming / NAME).read_bytes() == b"abcdef"
+    rig.restart()  # startup sweep keeps the in-doubt session
+    t0 = _two_passes(rig, execute=True)  # C1/C2 import the published file first
+    rig.reconcile(t0 + timedelta(seconds=180), execute=True)
+    (cand,) = _cands(rig.env)
+    # The browser retries complete, then (as after a lost session) the same UUID.
+    done = rig.complete(uid)
+    assert done.status_code == 200, done.json()
+    assert (done.json()["state"], done.json()["candidate_id"]) == (
+        "complete",
+        cand["id"],
+    )
+    again = rig.create(6, cid=cid)
+    assert (again.status_code, again.json()["state"]) == (200, "complete")
+    assert _partials(rig.env) == []
+    _two_passes(rig, execute=True)
+    assert [(c["id"], c["state"]) for c in _cands(rig.env)] == [
+        (cand["id"], "imported")
+    ]
+
+
+def test_kill_after_rename_with_the_file_gone_is_a_terminal_unknown(rig: Rig):
+    cid, uid = _full_upload(rig)
+    _kill_at_rename(rig, uid, after=True)
+    (rig.env.incoming / NAME).unlink()  # removed before anything saw it
+    rig.restart()
+    again = rig.create(6, cid=cid)
+    assert (again.status_code, again.json()["state"]) == (200, "outcome_unknown")
+    assert rig.complete(uid).json()["state"] == "outcome_unknown"
+    refused = rig.cancel(cid)  # nothing to cancel that can be proved
+    assert (refused.status_code, refused.json()["code"]) == (409, "outcome_unknown")
+    assert _partials(rig.env) == [] and _cands(rig.env) == []
+    _expire_all(rig.env)
+    rig.restart()
+    assert rig.create(6, cid=cid).json()["state"] == "outcome_unknown"
+
+
+@pytest.mark.parametrize("recovery", ["startup", "complete_retry"])
+def test_kill_before_rename_redoes_it_once(rig: Rig, recovery: str):
+    cid, uid = _full_upload(rig)
+    _kill_at_rename(rig, uid, after=False)
+    assert not (rig.env.incoming / NAME).exists()
+    if recovery == "startup":
+        rig.restart()  # the startup sweep redoes the rename
+        assert (rig.env.incoming / NAME).read_bytes() == b"abcdef"
     assert rig.complete(uid).json()["state"] == "complete"
+    assert (rig.env.incoming / NAME).read_bytes() == b"abcdef"
+    assert rig.create(6, cid=cid).json()["state"] == "complete"
     _two_passes(rig)
     assert len(_cands(rig.env)) == 1
+
+
+def test_c1_in_the_gap_before_the_row_update_gives_one_row_and_the_receipt(rig: Rig):
+    _cid, uid = _full_upload(rig)
+    real = PosixMediaFilesystem.rename_exclusive
+
+    def then_c1(self, *args):
+        real(self, *args)
+        rig.reconcile(datetime.now(UTC))  # C1 registers the file before the commit
+
+    with patch.object(PosixMediaFilesystem, "rename_exclusive", then_c1):
+        done = rig.complete(uid)
+    (cand,) = _cands(rig.env)
+    assert done.json()["candidate_id"] == cand["id"]
+    items = rig.c.get(f"{API}/library").json()["library"]["items"]
+    assert [(i["id"], i["state"]) for i in items] == [(cand["id"], "importing")]
 
 
 def test_name_taken_in_intake_keeps_the_partial_until_retry(rig: Rig):
@@ -301,6 +398,24 @@ def test_cancel_before_admission_fences_the_uuid(rig: Rig):
     assert late.status_code == 410 and late.json()["code"] == "upload_canceled"
     assert _partials(rig.env) == []
     assert [r["phase"] for r in _rows(rig.env)] == ["canceled"]
+
+
+def test_cancel_fence_outlives_restart_and_retention(rig: Rig):
+    cid = str(uuid.uuid4())
+    assert rig.cancel(cid).status_code == 204  # before its create arrives
+    rig.restart()
+    later = uploads.UploadAuthority(
+        config_loader=lambda: rig.env.cfg,
+        mount_guard_factory=rig.env.guard,
+        database=rig.env.db,
+        owner=rig.owner,
+        body=rig.body,
+        now_fn=lambda: datetime.now(UTC) + timedelta(hours=25),
+    )
+    later.sweep()
+    late = rig.create(3, cid=cid)
+    assert late.status_code == 410 and late.json()["code"] == "upload_canceled"
+    assert _partials(rig.env) == []
 
 
 def test_lost_cancel_reply_retry_is_idempotent(rig: Rig):

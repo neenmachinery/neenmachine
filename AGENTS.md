@@ -182,11 +182,10 @@ from deploy, restore only the affected database:
 
 1. choose `<name>.db` from a complete set and run `sqlite3 -readonly "$snapshot" 'PRAGMA integrity_check;'`; proceed only if it returns exactly `ok`.
 2. run `bin/nm down <name>` and confirm the service is stopped. move its old database and any `-wal`, `-shm`, or `-journal` files aside together so no old SQLite journal can be replayed against the restored database.
-3. copy the verified snapshot to `$NM_DATA_DIR/<name>/<name>.db` (default data root `~/.neenmachine/data`). run `bin/nm up <name>`, then verify health with `bin/nm status`.
+3. `media.db` only, before any start: run `sqlite3 -readonly "$snapshot" "SELECT count(*) FROM candidates WHERE state IN ('queued','staging','publishing','blocked_space')"`. if it is not `0`, stop here and keep media stopped: startup runs those import plans first, and this release has no tool that reconciles them against the current tree, so resolve them offline first.
+4. copy the verified snapshot to `$NM_DATA_DIR/<name>/<name>.db` (default data root `~/.neenmachine/data`). run `bin/nm up <name>`, then verify health with `bin/nm status`.
 
-`media.db` needs no upload step: a browser upload stages as `.staging/.web-uploads/.<id>.nmpart` (a dot-file with a non-media extension that discovery in every release ignores, wherever it is moved) and becomes a real name in `incoming/` only once complete. at start and each minute, media drops upload rows whose partial is gone and deletes `.nmpart` files in that directory with no live row.
-
-stop condition: do not start media after restoring `media.db` while the restored copy holds unsettled import plans (`sqlite3 -readonly <restored media.db> "SELECT count(*) FROM candidates WHERE state IN ('queued','staging','publishing','blocked_space')"` is not `0`). startup runs those plans first, and this release has no tool that reconciles them against the current tree: keep media stopped and resolve them offline first.
+`media.db` needs no upload step: a browser upload stages as `.staging/.web-uploads/.<id>.nmpart` (a dot-file with a non-media extension that discovery in every release ignores, wherever it is moved) and becomes a real name in `incoming/` only once complete. at start and each minute, media settles any interrupted finish (by the file identity it recorded before the rename: done, redone, or `outcome_unknown`, never a second copy), drops idle upload rows and rows whose partial is gone, and deletes `.nmpart` files in that directory with no live row.
 
 a restored `artifacts.db` can list page versions whose blobs were deleted after the backup; restoring such a version returns 409 and the background startup scan reports missing blobs in `bin/nm logs artifacts`. `/artifacts/healthz` does not wait for the scan.
 
@@ -273,7 +272,8 @@ the `media` service (`/media`, loopback `127.0.0.1:8109`, declared secret `JELLY
   - `reserve <= free < reserve + warning`: warning (`warning`); `bin/nm doctor` prints a capacity warning without failing (exit stays `0` if no other check fails); importer may still work.
   - `free < reserve`: blocked (`blocked`); `bin/nm doctor` fails `media capacity`; importer performs no capture, review placement, or publish rename.
   - unknown free space, invalid reserve/warning config, unmounted volume, wrong UUID, boot volume, or missing/wrong root or layout: blocked; `bin/nm doctor` fails `media root` and `media capacity`; importer performs no filesystem mutation and never creates paths or falls back to the boot volume.
-- **external-copy limit:** the reserve protects importer work only. **copies made outside the importer (Finder, `cp`, `rsync`, or another process) can still fill the disk**; no capacity floor can prevent external writers from consuming space.
+- **browser upload:** `/media` upload admission and every chunk write also keep `reserve` free (plus the bytes other unfinished uploads may still write); a refusal is `space_reserve` (507).
+- **external-copy limit:** the reserve protects importer and browser-upload work only. **copies made outside the importer (Finder, `cp`, `rsync`, or another process) can still fill the disk**; no capacity floor can prevent external writers from consuming space.
 
 ### jellyfin host setup, launchagent, and private runtime upgrade
 
