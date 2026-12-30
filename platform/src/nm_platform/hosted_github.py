@@ -1,16 +1,16 @@
 """The hosted agent's own GitHub credential (NM-300).
 
-`bin/nm agent-github-token` checks one fine-grained token with GET-only calls
-and saves it, with its non-secret identity, in the owner-only
-`$NM_DATA_DIR/agent/github/`. Provisioning (`bin/nm up agent`) writes the
+`bin/nm agent-github-token` checks one personal access token (classic `ghp_`
+or fine-grained `github_pat_`) with one GET-only call and saves it, with its
+non-secret identity, in the owner-only `$NM_DATA_DIR/agent/github/`. Provisioning (`bin/nm up agent`) writes the
 hosted git and gh configuration next to it. Nothing puts the token in an
 environment variable of the engine, a config file, a prompt, or a log: two
 small programs read the file only when git or gh needs it.
 
 - `git-credential-nm`: the only git credential helper of the hosted engine
   (`zeta_environment` turns off the system config and resets every other
-  helper). It answers `get` for exactly https://github.com/<CODE_REPO>(.git)
-  and nothing for any other host or path.
+  helper). It answers `get` for https://github.com (any repository the
+  account can reach) and nothing for any other host or protocol.
 - `gh`: earlier in the hosted PATH than the real gh. It sets GH_TOKEN in the
   real gh's process only and refuses `gh auth`, which could print the token.
 
@@ -28,18 +28,16 @@ import sys
 from pathlib import Path
 
 from nm_core import agent_github
-from nm_core.agent import CODE_REPO, GITHUB_BIN, GITHUB_GH_CONFIG, GITHUB_GITCONFIG
+from nm_core.agent import GITHUB_BIN, GITHUB_GH_CONFIG, GITHUB_GITCONFIG
 
-# A fine-grained personal access token. Classic tokens are refused: they cannot
-# be limited to one repository.
-_TOKEN = re.compile(r"github_pat_[A-Za-z0-9_]{20,240}")
+# A classic (ghp_) or fine-grained (github_pat_) personal access token.
+_TOKEN = re.compile(r"ghp_[A-Za-z0-9]{20,251}|github_pat_[A-Za-z0-9_]{20,240}")
 API = "api.github.com"
 _MAX_RESPONSE = 1024 * 1024
 # gh reads a token from its config before the keychain. This placeholder makes
 # a direct call of the real gh fail to authenticate instead of falling back to
 # another login; the wrapper's GH_TOKEN wins over it.
 PLACEHOLDER = "nm-hosted-no-token"
-_ALLOWED_PATHS = {CODE_REPO, f"{CODE_REPO}.git"}
 _TOKEN_ENV = (
     "GH_TOKEN",
     "GITHUB_TOKEN",
@@ -55,7 +53,7 @@ class TokenError(ValueError):
 def check_shape(token):
     if not _TOKEN.fullmatch(token):
         raise TokenError(
-            "expected one fine-grained personal access token (github_pat_...)"
+            "expected one personal access token (ghp_... or github_pat_...)"
         )
 
 
@@ -88,7 +86,7 @@ def _get(path, token):
 
 
 def validate(token):
-    """The token's (login, id) when it can push to CODE_REPO. GET only."""
+    """The token's (login, id) when GitHub accepts it. GET only."""
     check_shape(token)
     status, user = _get("/user", token)
     if status != 200 or not isinstance(user, dict):
@@ -96,12 +94,6 @@ def validate(token):
     login, number = user.get("login"), user.get("id")
     if not isinstance(login, str) or type(number) is not int or number <= 0:
         raise TokenError("GitHub returned an unexpected user")
-    status, repo = _get(f"/repos/{CODE_REPO}", token)
-    if status != 200 or not isinstance(repo, dict):
-        raise TokenError(f"the token cannot read {CODE_REPO} (HTTP {status})")
-    permissions = repo.get("permissions")
-    if not isinstance(permissions, dict) or permissions.get("push") is not True:
-        raise TokenError(f"the token cannot push to {CODE_REPO}")
     return login, number
 
 
@@ -161,7 +153,7 @@ def provision(data, python):
 
 def credential(data, operation, stream):
     """git credential helper output for one request: the token only for
-    `get` on exactly https://github.com/<CODE_REPO>(.git), else nothing."""
+    `get` over https to exactly github.com (any path), else nothing."""
     if operation != "get":
         return ""
     request = {}
@@ -172,11 +164,7 @@ def credential(data, operation, stream):
         key, sep, value = line.partition("=")
         if sep:
             request[key] = value
-    if (
-        request.get("protocol") != "https"
-        or request.get("host") != "github.com"
-        or request.get("path") not in _ALLOWED_PATHS
-    ):
+    if request.get("protocol") != "https" or request.get("host") != "github.com":
         return ""
     token = agent_github.read(data)
     if token is None:
