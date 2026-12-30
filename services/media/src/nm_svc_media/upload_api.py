@@ -35,6 +35,7 @@ from .model import (
     candidate_can_manual_import,
     candidate_display_name,
 )
+from .removals import removable
 from .uploads import (
     MAX_CHUNK_BYTES,
     WRITE_SLICE_BYTES,
@@ -157,7 +158,9 @@ def _decode_cursor(raw: str | None) -> tuple[str, str] | None:
     return seen, cid
 
 
-def _issue(detail: CandidateDetailRecord) -> str | None:
+def _issue(detail: CandidateDetailRecord, removal: str | None) -> str | None:
+    if removal is not None:
+        return "media_changed" if removal == "conflict" else "removal_pending"
     cand = detail.candidate
     if cand.state == "blocked_space":
         return "space_reserve"
@@ -167,7 +170,10 @@ def _issue(detail: CandidateDetailRecord) -> str | None:
 
 
 def library_row(
-    detail: CandidateDetailRecord, item_id: str | None, cfg: MediaConfig
+    detail: CandidateDetailRecord,
+    item_id: str | None,
+    removal: str | None,
+    cfg: MediaConfig,
 ) -> dict:
     cand = detail.candidate
     imported = detail.import_record
@@ -191,7 +197,7 @@ def library_row(
     )
     link_state = None
     url = None
-    if state == "imported":
+    if state == "imported" and removal is None:
         if cfg.jellyfin_web_url_state != "configured":
             link_state = "unavailable"
         else:
@@ -202,9 +208,11 @@ def library_row(
         "title": title,
         "year": year,
         "state": state,
-        "issue": _issue(detail),
+        "issue": _issue(detail, removal),
         "version": cand.version,
-        "can_manual_import": candidate_can_manual_import(cand, detail.plan),
+        "can_manual_import": removal is None
+        and candidate_can_manual_import(cand, detail.plan),
+        "can_remove": removal != "conflict" and removable(detail) is not None,
         "link_state": link_state,
         "jellyfin_url": url,
     }
@@ -345,11 +353,11 @@ def build_upload_router(
         return JSONResponse(
             {
                 "review": {
-                    "items": [library_row(d, i, cfg) for d, i in r_rows],
+                    "items": [library_row(d, i, h, cfg) for d, i, h in r_rows],
                     "next_after": _encode_cursor(r_next),
                 },
                 "library": {
-                    "items": [library_row(d, i, cfg) for d, i in l_rows],
+                    "items": [library_row(d, i, h, cfg) for d, i, h in l_rows],
                     "next_after": _encode_cursor(l_next),
                 },
                 "jellyfin_home_url": home,

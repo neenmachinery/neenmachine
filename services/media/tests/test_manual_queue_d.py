@@ -772,7 +772,6 @@ def test_http_manual_import_route_202_no_fs_work_guards_and_privacy(
         # Forbidden / unimplemented routes must not exist.
         for method, path in (
             ("POST", "/media/api/reconcile"),
-            ("DELETE", f"/media/api/candidates/{cand.id}"),
             ("GET", "/media/api/search"),
         ):
             r = client.request(method, path)

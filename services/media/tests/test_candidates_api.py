@@ -420,7 +420,6 @@ def test_candidate_detail_privacy_bounded_files_and_delivery_states(
 
         # Disallowed surface checks: no delete, no search, no raw path endpoints.
         for method, path in [
-            ("DELETE", f"/media/api/candidates/{c_many.id}"),
             ("GET", "/media/api/search"),
             ("POST", "/media/api/candidates"),
         ]:

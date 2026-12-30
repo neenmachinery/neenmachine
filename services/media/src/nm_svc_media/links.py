@@ -147,7 +147,10 @@ def refresh_links(
         _sync_rows(db, now_iso)
         due = db.execute(
             "SELECT import_id, video_relpath, attempts FROM media_links"
-            " WHERE next_check_at <= ? ORDER BY next_check_at ASC, import_id ASC LIMIT ?",
+            " WHERE next_check_at <= ? AND import_id NOT IN ("
+            "SELECT i.id FROM imports i JOIN media_removals r"
+            " ON r.candidate_id = i.candidate_id)"
+            " ORDER BY next_check_at ASC, import_id ASC LIMIT ?",
             (now_iso, MAX_DUE_PER_TICK),
         ).fetchall()
     if not due:

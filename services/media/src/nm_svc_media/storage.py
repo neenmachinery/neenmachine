@@ -69,6 +69,8 @@ V1_TABLES: frozenset[str] = frozenset(
         "delivery_outbox",
         "web_uploads",
         "media_links",
+        "media_removals",
+        "library_dirty",
     }
 )
 
@@ -286,6 +288,40 @@ CREATE TABLE IF NOT EXISTS media_links (
 """,
     """
 CREATE INDEX IF NOT EXISTS candidates_first_seen_idx ON candidates(first_seen_at DESC, id DESC)
+""",
+    # NM-309: confirmed removal intents. A row is the hold on its candidate and member
+    # identities from claim until the final commit (or offline resolution). No foreign
+    # key: the final transaction deletes the candidate and this row together.
+    """
+CREATE TABLE IF NOT EXISTS media_removals (
+  candidate_id TEXT PRIMARY KEY
+    CHECK (length(candidate_id) = 32 AND candidate_id NOT GLOB '*[^0-9a-f]*'),
+  slot TEXT NOT NULL UNIQUE
+    CHECK (length(slot) = 32 AND slot NOT GLOB '*[^0-9a-f]*'),
+  phase TEXT NOT NULL CHECK (phase IN ('claimed', 'captured')),
+  conflict INTEGER NOT NULL DEFAULT 0 CHECK (conflict IN (0, 1)),
+  confirmed_version INTEGER NOT NULL CHECK (confirmed_version > 0),
+  published INTEGER NOT NULL CHECK (published IN (0, 1)),
+  volume_dev INTEGER NOT NULL CHECK (volume_dev >= 0),
+  private_ino INTEGER NOT NULL CHECK (private_ino >= 0),
+  parent_ino INTEGER NOT NULL CHECK (parent_ino >= 0),
+  source_leaf TEXT NOT NULL CHECK (length(source_leaf) > 0 AND instr(source_leaf, '/') = 0),
+  dir_ino INTEGER NOT NULL CHECK (dir_ino >= 0),
+  manifest TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+)
+""",
+    # NM-309: one durable "library changed" generation for the post-delete refresh.
+    """
+CREATE TABLE IF NOT EXISTS library_dirty (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  generation INTEGER NOT NULL CHECK (generation > 0),
+  pending INTEGER NOT NULL CHECK (pending IN (0, 1)),
+  due_at TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  last_error TEXT
+)
 """,
 )
 
@@ -1415,6 +1451,10 @@ def _check_review_queue_preconditions(
         raise ConflictError(
             "plan_already_exists", "Candidate already has an import plan."
         )
+    if db.execute(
+        "SELECT 1 FROM media_removals WHERE candidate_id = ?", (candidate_id,)
+    ).fetchone():
+        raise ConflictError("item_busy", "This item is being removed.")
 
 
 def queue_review_import(
@@ -1559,6 +1599,7 @@ def list_c2_candidates(
             SELECT id
             FROM candidates
             WHERE state IN ('publishing', 'staging', 'queued', 'blocked_space')
+              AND id NOT IN (SELECT candidate_id FROM media_removals)
             ORDER BY
               CASE state
                 WHEN 'publishing' THEN 0
@@ -2218,6 +2259,7 @@ def list_pending_outbox_items(
             WHERE o.state = 'pending'
               AND c.state = 'imported'
               AND c.location = 'movies'
+              AND c.id NOT IN (SELECT candidate_id FROM media_removals)
             ORDER BY o.next_attempt_at ASC, o.import_id ASC, o.kind ASC
             """
         ).fetchall()
@@ -2465,11 +2507,14 @@ def list_library_section(
     after: tuple[str, str] | None,
     limit: int,
     database: Path | None = None,
-) -> tuple[list[tuple[CandidateDetailRecord, str | None]], tuple[str, str] | None]:
+) -> tuple[
+    list[tuple[CandidateDetailRecord, str | None, str | None]], tuple[str, str] | None
+]:
     """Keyset page (newest first by immutable first-seen time, then id) with link item ids.
 
     Returns `(rows, next_after)`; each row carries the cached native Jellyfin item id
-    (or None). `next_after` is `(first_seen_at, id)` of the last row when more exist.
+    (or None) and its removal hold (`pending`, `conflict`, or None). `next_after` is
+    `(first_seen_at, id)` of the last row when more exist.
     """
     marks = ", ".join("?" for _ in states)
     params: list[object] = list(states)
@@ -2486,7 +2531,7 @@ def list_library_section(
                 (*params, limit + 1),
             ).fetchall()
         ]
-        rows: list[tuple[CandidateDetailRecord, str | None]] = []
+        rows: list[tuple[CandidateDetailRecord, str | None, str | None]] = []
         for cid in ids[:limit]:
             cand = _load_candidate_with_files(db, cid)
             if cand is None:
@@ -2499,7 +2544,11 @@ def list_library_section(
                     (detail.import_record.id,),
                 ).fetchone()
                 item_id = None if link is None else link["item_id"]
-            rows.append((detail, item_id))
+            hold = db.execute(
+                "SELECT conflict FROM media_removals WHERE candidate_id = ?", (cid,)
+            ).fetchone()
+            removal = None if hold is None else ("conflict" if hold[0] else "pending")
+            rows.append((detail, item_id, removal))
     next_after = None
     if len(ids) > limit and rows:
         last = rows[-1][0].candidate

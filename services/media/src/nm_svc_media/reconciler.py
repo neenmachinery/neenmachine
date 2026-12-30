@@ -44,6 +44,7 @@ from .matching import (
 from .model import CandidateFileInput, CandidateRecord, ConflictError
 from .mount import MountGuard, VerifiedMount
 from .outbox import C3Summary, DeliveryHook, RandomFn, deliver_pending_outboxes
+from .removals import Removals, refresh_dirty_library
 from .timeline_client import TimelineClient
 from .uploads import UPLOAD_OWNER, Uploads
 
@@ -230,14 +231,18 @@ def _files_match_observed(
 def _reconcile_review_dirs(
     mount,
     *,
+    held_ids: frozenset[str],
     now_iso: str,
     database: Path | None,
 ) -> tuple[int, int]:
-    """Verify importer-owned `review/<id>/` directories without creating new candidates."""
+    """Verify importer-owned `review/<id>/` directories without creating new candidates.
+
+    Groups held by a removal intent are skipped: their directory is being removed.
+    """
     active_review = [
         c
         for c in storage.list_active_candidates(location="review", database=database)
-        if c.state == "review"
+        if c.state == "review" and c.id not in held_ids
     ]
     if not active_review:
         return 0, 0
@@ -903,7 +908,7 @@ def reconcile_once(
         now_iso = _format_utc(now_dt)
 
         # Phase 0a: settle durable browser-upload handoffs and read their intake holds.
-        held = Uploads(
+        upload_held = Uploads(
             config_loader=lambda: cfg,
             mount_guard_factory=mount_guard_factory,
             database=database,
@@ -911,6 +916,20 @@ def reconcile_once(
             reconcile=active_lock,
             now_fn=lambda: now_dt,
         ).reconcile_pass()
+        # Phase 0b: drive unfinished removals; their holds gate C1, C2, C3 and links.
+        removal_holds = Removals(
+            config_loader=lambda: cfg,
+            mount_guard_factory=mount_guard_factory,
+            database=database,
+            reconcile=active_lock,
+            fs=fs,
+            now_fn=lambda: now_dt,
+        ).replay_pass()
+        held = (
+            None
+            if upload_held is None or removal_holds is None
+            else upload_held | removal_holds.identities
+        )
 
         # Phase 0: recover and execute any already-durable C2 plans before scanning incoming/review.
         c2_pre = (
@@ -984,8 +1003,15 @@ def reconcile_once(
             )
 
             # Phase 1: verify importer-owned `review/<id>/` directories.
-            review_verified, review_conflicts = _reconcile_review_dirs(
-                mount, now_iso=now_iso, database=database
+            review_verified, review_conflicts = (
+                (0, 0)
+                if removal_holds is None
+                else _reconcile_review_dirs(
+                    mount,
+                    held_ids=removal_holds.candidate_ids,
+                    now_iso=now_iso,
+                    database=database,
+                )
             )
 
             if held is None:
@@ -1130,7 +1156,15 @@ def reconcile_scheduled() -> None:
     if summary.skipped_reason is not None:
         logger.info("media reconcile skipped: reason=%s", summary.skipped_reason)
     # Native item links: bounded network lookup outside the reconcile lock.
+    cfg = load_config()
     try:
-        refresh_links(load_config(), JellyfinClient())
+        refresh_links(cfg, JellyfinClient())
     except Exception as exc:  # noqa: BLE001 - links never break reconciliation
         logger.warning("media: link_refresh_failed error_type=%s", type(exc).__name__)
+    # Post-delete library refresh: one due dirty generation, outside the lock.
+    try:
+        refresh_dirty_library(cfg, JellyfinClient())
+    except Exception as exc:  # noqa: BLE001 - never breaks reconciliation
+        logger.warning(
+            "media: library_refresh_failed error_type=%s", type(exc).__name__
+        )

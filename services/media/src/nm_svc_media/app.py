@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from asyncio import to_thread
 from collections.abc import Callable
@@ -11,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, cast
 
-from fastapi import APIRouter, FastAPI, Query, Request
+from fastapi import APIRouter, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from nm_core.manifest import load_manifest
@@ -70,7 +71,8 @@ from .model import (
 )
 from .mount import MountCheckResult, MountGuard
 from .reconciler import _RECONCILE_LOCK
-from .upload_api import build_upload_router
+from .removals import Removals
+from .upload_api import _bad, _read_bounded, _single, build_upload_router
 from .uploads import UPLOAD_OWNER, UploadError, Uploads
 
 logger = logging.getLogger("nm_core.media")
@@ -91,6 +93,8 @@ JellyfinProber = Callable[[MediaConfig], JellyfinProbeResult]
 MountGuardFactory = Callable[[MediaConfig], MountGuard]
 
 _GATE_WAIT_SECONDS = 2.0
+_STRONG_VERSION = re.compile(r'"([1-9][0-9]{0,17})"')
+_HEX32 = re.compile(r"[0-9a-f]{32}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -335,6 +339,7 @@ def _build_api_router(
     jellyfin_prober: JellyfinProber,
     database: Path | None,
     reconcile_lock: threading.Lock,
+    removals: Removals,
 ) -> APIRouter:
     api = APIRouter(prefix=f"{manifest.route}/api")
 
@@ -459,6 +464,22 @@ def _build_api_router(
             updated_at=cand.updated_at,
         )
 
+    @api.delete("/candidates/{candidate_id}", status_code=204)
+    async def remove_candidate(candidate_id: str, request: Request) -> Response:
+        """Confirmed permanent removal: 204 only once the bytes and the record are gone."""
+        if not _HEX32.fullmatch(candidate_id):
+            raise _bad("invalid_id")
+        if_match = _single(request, "if-match")
+        if if_match is None:
+            raise UploadError(428, "version_required", "A version is required.")
+        version = _STRONG_VERSION.fullmatch(if_match.strip())
+        if version is None:
+            raise _bad("invalid_version")
+        if await _read_bounded(request, 0):
+            raise _bad()
+        await to_thread(removals.remove, candidate_id, int(version.group(1)))
+        return Response(status_code=204)
+
     return api
 
 
@@ -571,6 +592,12 @@ def create_app(
             jellyfin_prober=jellyfin_prober,
             database=database,
             reconcile_lock=reconcile_lock,
+            removals=Removals(
+                config_loader=config_loader,
+                mount_guard_factory=mount_guard_factory,
+                database=database,
+                reconcile=reconcile_lock,
+            ),
         )
     )
     application.include_router(
