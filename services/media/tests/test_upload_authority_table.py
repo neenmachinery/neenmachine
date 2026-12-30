@@ -450,6 +450,22 @@ def test_name_taken_at_finish_publishes_under_the_next_name_once(rig: Rig):
     assert _partials(rig.env) == []
 
 
+def test_a_collision_renamed_upload_imports_under_its_original_title(rig: Rig):
+    (rig.env.incoming / NAME).mkdir()  # not a movie: only the name is taken
+    _, uid = _full_upload(rig)
+    assert rig.complete(uid).json()["state"] == "complete"
+    (rig.env.incoming / "Clip (2020) (3).mkv").write_bytes(b"other")  # no upload's
+    t0 = _two_passes(rig, execute=True)
+    rig.reconcile(t0 + timedelta(seconds=180), execute=True)
+    sections = rig.c.get(f"{API}/library").json()
+    got = {
+        (i["title"], i["state"], i["issue"])
+        for section in ("library", "review")
+        for i in sections[section]["items"]
+    }
+    assert got == {("Clip", "imported", None), ("Clip (3)", "review", "no_match")}
+
+
 def test_every_name_taken_at_finish_keeps_the_partial_and_the_fence(rig: Rig):
     taken = {NAME} | {f"Clip (2020) ({n}).mkv" for n in range(2, 101)}
     for name in taken:

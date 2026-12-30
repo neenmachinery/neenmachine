@@ -273,6 +273,18 @@ class GroupValidationResult:
     current_group: DiscoveredGroup | None = None
 
 
+def _parse_primary(
+    group: DiscoveredGroup, *, now_dt: datetime, database: Path | None
+) -> ParsedFilename:
+    """Parse the primary's name; a browser upload renamed only to avoid a taken name
+    parses as the name it was sent under, so the collision suffix is not its title."""
+    primary = group.primary
+    sent = storage.renamed_upload_name(
+        primary.basename, primary.stat_tuple, database=database
+    )
+    return parse_movie_filename(sent or primary.basename, current_year=now_dt.year)
+
+
 def _validate_current_incoming_group(
     mount: VerifiedMount,
     expected: DiscoveredGroup,
@@ -496,7 +508,7 @@ def _plan_stable_candidate(
 
     if group.group_kind == "ambiguous_subtitle" or group.has_ambiguous_subtitle_claim:
         parsed = (
-            parse_movie_filename(group.primary.basename, current_year=now_dt.year)
+            _parse_primary(group, now_dt=now_dt, database=database)
             if group.primary.kind == "video"
             else ParsedFilename(None, None, None)
         )
@@ -511,7 +523,7 @@ def _plan_stable_candidate(
     if group.group_kind == "orphan_subtitle":
         return _commit_review("no_match")
 
-    parsed = parse_movie_filename(group.primary.basename, current_year=now_dt.year)
+    parsed = _parse_primary(group, now_dt=now_dt, database=database)
     if parsed.title is None:
         return _commit_review(
             "title_missing",

@@ -779,8 +779,11 @@ class UploadAuthority:
         now = self._now()
         with storage._tx(self._db, write=True) as db:
             if phase == "complete":
+                # The sent name stays only when a collision renamed the file: C1
+                # parses that file under it (`storage.renamed_upload_name`).
                 db.execute(
-                    "UPDATE web_uploads SET phase = 'complete', name = NULL,"
+                    "UPDATE web_uploads SET phase = 'complete',"
+                    " name = CASE WHEN final_leaf = name THEN NULL ELSE name END,"
                     " committed = NULL, updated_at = ?, expires_at = ?,"
                     f" candidate_id = ({_CANDIDATE_OF})"
                     " WHERE id = ? AND phase = 'publishing'",

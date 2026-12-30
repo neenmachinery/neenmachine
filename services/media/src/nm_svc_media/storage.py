@@ -2414,6 +2414,28 @@ UPLOAD_CANDIDATE_MATCH = (
 """The one rule tying a published upload `w` to C1's candidate file `f`: the exact file
 identity recorded before the rename. No time bound, so C1 may observe it at any time."""
 
+
+def renamed_upload_name(
+    basename: str,
+    identity: tuple[int, int, int, int],
+    *,
+    database: Path | None = None,
+) -> str | None:
+    """The name a browser upload was sent under, when publication renamed it.
+
+    Only for the exact file the journal published to `basename` under another name
+    (a collision name), proven by its recorded (dev, ino, size, mtime_ns); else None.
+    """
+    with _tx(database) as db:
+        row = db.execute(
+            "SELECT name FROM web_uploads WHERE phase IN ('publishing', 'complete')"
+            " AND final_leaf = ? AND final_leaf <> name AND volume_dev = ?"
+            " AND file_ino = ? AND size = ? AND mtime_ns = ?",
+            (basename, *identity),
+        ).fetchone()
+    return None if row is None else str(row["name"])
+
+
 _WAITING_KEYS = (
     " UNION ALL SELECT w.updated_at, w.id, 'upload' FROM web_uploads w"
     " WHERE w.phase = 'complete' AND w.expires_at > ? AND w.candidate_id IS NULL"
