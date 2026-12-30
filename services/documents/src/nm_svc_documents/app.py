@@ -12,6 +12,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from nm_core.db import DatabaseBusy
+from nm_core.keychain import KeyAdapter
 from nm_core.manifest import load_manifest
 from nm_core.scheduler import scheduled
 from nm_core.web import install_guard
@@ -40,7 +41,6 @@ from .errors import (
 )
 from .intake import parse_intake_request, read_bounded_body, validate_magic_bytes
 from .keychain import default_key_adapter
-from .keys import KeyAdapter
 from .ocr import CancellableOCRBackend
 from .processor import ClassifierFn, DocumentProcessor
 from .reminders import (

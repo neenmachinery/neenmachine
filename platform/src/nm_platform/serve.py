@@ -5,9 +5,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from nm_core.agent import LINQ_WEBHOOK_PATH, WEBHOOK_HTTPS
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_core.pages import pages_origins
+from nm_core.webhooks import LINQ_WEBHOOK_PATH, WEBHOOK_HTTPS
 
 from .ports import GATEWAY_HTTPS, PAGES_HTTPS, gateway_port, listener_ports
 

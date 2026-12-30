@@ -12,8 +12,8 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx2
 import pytest
-from nm_core.agent import WEBHOOK_PORT_ENV
 from nm_core.db import connect, transaction
+from nm_core.webhooks import WEBHOOK_PORT_ENV
 from nm_svc_agent import imessage, main_thread
 from nm_svc_agent.imessage import (
     Config,

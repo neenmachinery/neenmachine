@@ -6,11 +6,12 @@ import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from nm_core.agent import WEBHOOK_PORT_ENV, socket_path, webhook_port
+from nm_core.agent import socket_path
 from nm_core.config import data_dir
 from nm_core.manifest import LOOPBACK, discover
 from nm_core.scheduler import scheduled
 from nm_core.web import REPO_ROOT, install_guard
+from nm_core.webhooks import WEBHOOK_PORT_ENV, webhook_port
 
 from . import automations, improvements, personal_manager, redaction, watchers
 from .imessage import API_KEY_ENV, ENABLED_ENV, LINE_ENV, SENDERS_ENV
