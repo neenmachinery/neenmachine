@@ -244,9 +244,9 @@ function MediaRow({
   )
   return (
     <li className="border-b border-line-soft">
-      <div className="flex min-w-0 items-center justify-between gap-3 px-3 py-1.5 font-mono">
+      <div className="flex min-w-0 items-center justify-between gap-3 px-3 py-1.5 font-mono max-[480px]:flex-col max-[480px]:items-stretch max-[480px]:gap-1">
         {main}
-        <span className="flex shrink-0 items-center gap-2 text-xs">
+        <span className="flex shrink-0 items-center gap-2 text-xs max-[480px]:justify-end">
           {review && (
             <Button className="max-[700px]:min-h-target-coarse" aria-expanded={open} aria-controls={paneId} onClick={onToggle}>
               {open ? 'Close' : 'Review'}
