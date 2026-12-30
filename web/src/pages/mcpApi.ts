@@ -8,7 +8,10 @@ export type Client = {
   id: string; name: string; loopback: boolean; enrolled: boolean; grants: Grants
   created_at: string; enrolled_at: string | null; last_used_at: string | null
 }
-export type Call = { id: number; at: string; client_id: string; server: string; tool: string; class: Access; outcome: string; ms: number }
+// `unknown`: a call to a tool the catalog does not hold (a typo, a stale name, a server without its credential).
+export type Call = { id: number; at: string; client_id: string; server: string; tool: string; class: Access | 'unknown'; outcome: string; ms: number }
+// `skipped`: rows the page could not read. The rest still show.
+export type Calls = { calls: Call[]; skipped: number }
 // A one-time enrollment code. It lives only in page state: never in the query cache, storage, or a log.
 export type Code = { client: string; name: string; loopback: boolean; code: string; expires_at: string }
 
@@ -25,18 +28,32 @@ const validServer = (s: any) => typeof s?.valid === 'boolean' && text(s.state) &
 const validClient = (c: any) => id(c?.id) && text(c.name) && typeof c.loopback === 'boolean' && typeof c.enrolled === 'boolean' &&
   validGrants(c.grants) && when(c.created_at) && maybeWhen(c.enrolled_at) && maybeWhen(c.last_used_at)
 const validCall = (c: any) => Number.isInteger(c?.id) && when(c.at) && text(c.client_id) && text(c.server) && text(c.tool) &&
-  access(c.class) && text(c.outcome) && Number.isFinite(c.ms)
+  (access(c.class) || c.class === 'unknown') && text(c.outcome) && Number.isFinite(c.ms)
 const validServers = (body: any) => !!body?.servers && typeof body.servers === 'object' && Object.values(body.servers).every(validServer)
 const validCode = (body: any) => text(body?.code) && when(body.code_expires_at)
 
-// 403: the Serve login is not NM_ADMIN_LOGIN.
+const reason = (status: number, code?: string) => `(${code ? code.replaceAll('_', ' ') : status})`
+
+// A 4xx is the gateway's answer; a 5xx means it did not answer (busy, down, or broken). 403: the Serve login is not NM_ADMIN_LOGIN.
 export class Refusal extends Error {
   constructor(readonly status: number, readonly code?: string) {
     super(status === 403 ? 'not the admin login.' : code === 'client_name_in_use' ? 'a client with that name already exists.'
-      : code === 'client_not_found' ? 'that client is gone. the list is refreshed.' : `the gateway refused the request (${code ?? status}).`)
+      : code === 'client_not_found' ? 'that client is gone. the list is refreshed.'
+      : status >= 500 ? `the gateway did not answer ${reason(status, code)}.` : `the gateway rejected the request ${reason(status, code)}.`)
   }
 }
 export const forbidden = (error: unknown) => error instanceof Refusal && error.status === 403
+// A read that failed for a reason a retry can fix: no answer or a 5xx.
+export const transient = (error: unknown) => !(error instanceof Refusal) || error.status >= 500
+
+// A write with no answer may have applied. The page says so and how to check; the dialog blocks a second try (useUnknownResult).
+class UnknownChange extends UnknownWrite {
+  constructor(cause: unknown) {
+    super(cause)
+    const said = cause instanceof Refusal ? cause.message : cause instanceof Error && !(cause instanceof TypeError) ? 'the gateway sent a reply the page cannot read.' : 'the gateway did not answer.'
+    this.message = `${said} the change may or may not have applied: reload the page to check, then try again.`
+  }
+}
 
 async function call<T>(path: string, valid: (body: any) => boolean, init: RequestInit = {}) {
   // no-store: admin replies never enter the HTTP cache (the service also sends no-store).
@@ -55,7 +72,7 @@ async function write<T>(path: string, valid: (body: any) => boolean, method: 'PO
   } catch (error) {
     if (error instanceof Refusal && isWriteRefusal(error.status)) throw error
     // Neither a broken response nor a server error proves rejection. Never retry automatically.
-    throw new UnknownWrite(error)
+    throw new UnknownChange(error)
   }
 }
 
@@ -69,11 +86,15 @@ const read = <T>(key: readonly string[], path: string, valid: (body: any) => boo
 export function useMcp() {
   const client = useQueryClient()
   const servers = useQuery(read(keys.servers, 'servers', validServers, body => body.servers as Record<string, Server>))
-  const admin = !servers.error || !forbidden(servers.error)
+  // Clients and calls load beside the servers; a 403 on servers stops them (the same login gets 403 everywhere).
+  const admin = !forbidden(servers.error)
   const clients = useQuery({ ...read(keys.clients, 'clients', body => Array.isArray(body?.clients) && body.clients.every(validClient),
-    body => body.clients as Client[]), enabled: admin && servers.isSuccess })
-  const calls = useQuery({ ...read(keys.calls, 'calls?limit=100', body => Array.isArray(body?.calls) && body.calls.every(validCall),
-    body => body.calls as Call[]), enabled: admin && servers.isSuccess })
+    body => body.clients as Client[]), enabled: admin })
+  // Each audit row stands alone: one row the page cannot read never hides the others.
+  const calls = useQuery({ ...read(keys.calls, 'calls?limit=100', body => Array.isArray(body?.calls), (body): Calls => {
+    const rows = (body.calls as unknown[]).filter(validCall) as Call[]
+    return { calls: rows, skipped: body.calls.length - rows.length }
+  }), enabled: admin })
   const settle = () => { void client.invalidateQueries({ queryKey: ['mcp'] }) }
 
   const refresh = useMutation({
@@ -109,13 +130,14 @@ export function useMcp() {
 
 const level = (value: Access) => value === 'write' ? 'read+write' : 'read only'
 
-// "all servers, read+write" is the default a new client gets; anything else is a narrowed grant.
+// Every named server shows, even one at the base level: it keeps that level when the base changes later.
 export function grantSummary(grants: Grants) {
   const base = grants[ALL]
-  const named = Object.entries(grants).filter(([server, value]) => server !== ALL && value !== base).sort(([a], [b]) => a.localeCompare(b))
-  const parts = named.map(([server, value]) => `${server} ${level(value)}`)
+  const named = Object.entries(grants).filter(([server]) => server !== ALL).sort(([a], [b]) => a.localeCompare(b))
+  const parts = named.map(([server, value]) => `${server} ${level(value)}${value === base ? ' (pinned)' : ''}`)
   if (base) return [`all servers, ${level(base)}`, ...parts].join(' · ')
   return parts.length ? `only ${parts.join(' · ')}` : 'no servers'
 }
 
-export const isDefault = (grants: Grants) => grantSummary(grants) === 'all servers, read+write'
+// "all servers, read+write" is the default a new client gets; less than that anywhere is a narrowed grant.
+export const isDefault = (grants: Grants) => grants[ALL] === 'write' && Object.values(grants).every(value => value === 'write')

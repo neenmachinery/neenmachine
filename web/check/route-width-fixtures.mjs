@@ -229,7 +229,8 @@ const mcpClient = { id: uid(7), name: `client-${digest.slice(0, 26)}`, loopback:
 const mcpResponses = {
   '/mcp/api/admin/servers': { servers: { exa: { valid: true, state: 'ready', tools: 2, built_at: now }, github: { valid: true, state: 'credential_unavailable', tools: 41, built_at: now }, linear: { valid: false, state: 'invalid', tools: 0 } } },
   '/mcp/api/admin/clients': { clients: [mcpClient] },
-  '/mcp/api/admin/calls': { calls: [{ id: 1, at: now, client_id: mcpClient.id, server: 'github', tool: `search_${digest.slice(0, 40)}`, class: 'read', outcome: 'upstream_error', ms: 60000, bytes_in: 120, bytes_out: 4096 }] },
+  '/mcp/api/admin/calls': { calls: [{ id: 1, at: now, client_id: mcpClient.id, server: 'github', tool: `search_${digest.slice(0, 40)}`, class: 'read', outcome: 'upstream_error', ms: 60000, bytes_in: 120, bytes_out: 4096 },
+    { id: 2, at: now, client_id: mcpClient.id, server: 'github', tool: `github__${digest.slice(0, 40)}`, class: 'unknown', outcome: 'unknown_tool', ms: 0, bytes_in: 90, bytes_out: 0 }] },
 }
 const boardPath = `/board/${board.id}`
 const boardApi = `/board/api/boards/${board.id}`
@@ -425,8 +426,8 @@ const fixtures = [
   { label: 'health-empty', path: '/health', responses: { '/api/machines': { machines: [] } }, sentinel: 'main :text("no reports yet")' },
   { label: 'health-error', path: '/health', responses: { '/api/machines': failed }, sentinel: 'main [role=alert]' },
   { label: 'health-machines', path: '/health', responses: health, sentinel: 'main article', wideShot: true },
-  { label: 'mcp-gateway', path: '/mcp', responses: mcpResponses, sentinel: 'main table', wideShot: true },
-  { label: 'mcp-read-only', path: '/mcp', responses: { '/mcp/api/admin/servers': { status: 403, json: { code: 'forbidden' } } }, sentinel: 'main :text("managing the gateway needs the admin login")' },
+  { label: 'mcp-gateway', path: '/mcp', responses: mcpResponses, sentinel: 'main .mcp-calls:visible', wideShot: true },
+  { label: 'mcp-read-only', path: '/mcp', responses: Object.fromEntries(['servers', 'clients', 'calls'].map(name => [`/mcp/api/admin/${name}`, { status: 403, json: { code: 'forbidden' } }])), sentinel: 'main :text("managing the gateway needs the admin login")' },
   { label: 'media-review', path: '/media', responses: mediaResponses, sentinel: '.list-column .row', wideShot: true },
   { label: 'media-review-detail', path: `/media?id=${mediaCandidateId}`, responses: mediaResponses, sentinel: '.detail-panel form button[type="submit"]' },
   { label: 'media-blocked', path: '/media', responses: { ...mediaResponses, '/media/api/status': { ...mediaStatusBase, readiness: 'blocked', reasons: ['capacity', 'below_reserve'], capacity: { ...mediaStatusBase.capacity, state: 'blocked', free_bytes: 161_061_273_600, headroom_bytes: -53_687_091_200 } }, '/media/api/candidates': { items: [], total: 0, limit: 50, offset: 0, has_more: false, states: ['review', 'queued', 'blocked_space', 'conflict'] } }, sentinel: 'main [role=alert]' },

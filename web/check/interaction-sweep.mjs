@@ -149,7 +149,8 @@ const fixtures = [
       '/mcp/api/admin/servers': { servers: { exa: { valid: true, state: 'ready', tools: 2, built_at: now }, github: { valid: true, state: 'credential_unavailable', tools: 0, built_at: null } } },
       '/mcp/api/admin/clients': { clients: [{ id: 'c'.repeat(32), name: 'ux-laptop', loopback: false, enrolled: true, login_bound: true, grants: { '*': 'write' },
         created_at: now, enrolled_at: now, last_used_at: now, revoked_at: null }] },
-      '/mcp/api/admin/calls': { calls: [{ id: 1, at: now, client_id: 'c'.repeat(32), server: 'exa', tool: 'web_search_exa', class: 'read', outcome: 'ok', ms: 812, bytes_in: 120, bytes_out: 4096 }] },
+      '/mcp/api/admin/calls': { calls: [{ id: 1, at: now, client_id: 'c'.repeat(32), server: 'exa', tool: 'web_search_exa', class: 'read', outcome: 'ok', ms: 812, bytes_in: 120, bytes_out: 4096 },
+        { id: 2, at: now, client_id: 'c'.repeat(32), server: 'nope', tool: 'nope__x', class: 'unknown', outcome: 'unknown_tool', ms: 0, bytes_in: 90, bytes_out: 0 }] },
     },
   },
   {

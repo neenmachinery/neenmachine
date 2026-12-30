@@ -58,8 +58,9 @@ export async function copyText(text: string, failed = 'cannot copy here. select 
   }
 }
 
-export function CopyButton({ text, label = 'copy', className = 'ghost copy px-1.5 text-(length:--text-2xs) pointer-coarse:px-3 pointer-coarse:text-(length:--text-base)', id }: { text: string; label?: string; className?: string; id?: string }) {
-  return <Button id={id} className={className} onClick={event => { event.currentTarget.focus({ preventScroll: true }); void copyText(text) }}>{label}</Button>
+// `name`: an accessible name when several buttons on a page copy the same kind of text (it starts with the visible label).
+export function CopyButton({ text, label = 'copy', name, className = 'ghost copy px-1.5 text-(length:--text-2xs) pointer-coarse:px-3 pointer-coarse:text-(length:--text-base)', id }: { text: string; label?: string; name?: string; className?: string; id?: string }) {
+  return <Button id={id} aria-label={name} className={className} onClick={event => { event.currentTarget.focus({ preventScroll: true }); void copyText(text) }}>{label}</Button>
 }
 
 // Upload and download recipes use the same terminal surface and keep the literal copy text.
