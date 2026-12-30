@@ -1,10 +1,11 @@
 // NM-260: the engine's MCP servers. Writes are compare-and-set on the list's revision and run one at a time; a stale one
 // asks for a reload. A test does not change the revision, so it runs beside writes and only holds its own row.
 import { type FormEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from 'react'
-import { Button, Checkbox, Input, Note, Segmented, StateMessage, StatusBadge } from '../ui'
+import { Button, Checkbox, Input, Segmented, StateMessage, StatusBadge } from '../ui'
 import { addMcp, enableMcp, logoutMcp, type McpAdd, type McpList, type McpRestart, type McpServer, type McpWrite, MainRefusal, readMcp, removeMcp,
   testMcp } from './agentMainApi'
 import { type SignIn, SignInPanel, useMcpSignIn } from './AgentToolsSignIn'
+import { AgentDetails } from './AgentDetails'
 import { usePanelLanding } from './agentPanels'
 
 const errorText = 'm-0 wrap-anywhere text-(length:--text-2xs) text-danger'
@@ -23,7 +24,6 @@ const headerLine = new RegExp(String.raw`^([A-Za-z0-9-]{1,64}):\s*((?:Bearer )?$
 const namePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const unconfirmed = 'the change was not confirmed. reload the list before retrying.'
 const staleText = 'the server list changed since it loaded. reload it and check before you retry.'
-const restartText = 'a change reaches the main agent when the engine restarts (bin/nm up agent); new sessions use it at once.'
 const lockId = 'agent-tools-lock'
 const signInLockId = 'agent-tools-sign-in-lock'
 
@@ -81,18 +81,12 @@ function restartNote(verb: string, restart: McpRestart) {
 }
 
 const broken = new Set(['failed', 'timed-out', 'malformed'])
-function Status({ server }: { server: McpServer }) {
-  if (!server.enabled) return <StatusBadge subdued>disabled</StatusBadge>
-  if (broken.has(server.status)) return <StatusBadge tone="bad">{server.status}</StatusBadge>
-  // zeta's list does not read the credential store (it always reports `unauthorized`): say only that it signs in.
-  if (server.oauth) return <StatusBadge>oauth</StatusBadge>
-  return <StatusBadge>{server.status}</StatusBadge>
-}
 
-// An OAuth row's listed tool count is not a fact (see Status); its `test` line gives the real one.
+// The row's quiet details. zeta's list does not read the credential store (it always reports `unauthorized`), so an
+// OAuth row says only that it signs in, and its listed tool count is not a fact: its `test` line gives the real one.
 function facts(server: McpServer) {
-  return [server.reserved && 'managed, read-only', server.transport === 'streamable-http' ? 'http' : server.transport,
-    !server.oauth && plural(server.tool_count, 'tool'), server.oauth && (!server.enabled || broken.has(server.status)) && 'oauth'].filter(Boolean).join(' · ')
+  return [server.reserved && 'managed, read-only', !server.enabled && 'disabled', server.transport === 'streamable-http' ? 'http' : server.transport,
+    server.oauth ? 'oauth' : plural(server.tool_count, 'tool'), server.enabled && !server.oauth && !broken.has(server.status) && server.status].filter(Boolean).join(' · ')
 }
 
 type Kind = 'command' | 'url'
@@ -234,12 +228,9 @@ function Row({ server, busy, locked, testing, tested, confirming, signIn, onTest
   const own = signIn.attempt?.name === server.name
   return <li className="grid min-w-0 gap-1 px-gutter py-2 odd:bg-stripe outline-none focus-visible:focus-indicator" data-server={server.name} tabIndex={-1}>
     <span className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3">
-      <strong className="min-w-0 font-mono text-base/[21px] font-normal wrap-anywhere">{server.name}</strong>
-      <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 font-mono text-2xs text-muted tabular-nums wrap-anywhere"><Status server={server} />{facts(server)}</span>
+      <strong className={`min-w-0 font-mono text-base/[21px] font-normal wrap-anywhere ${server.enabled ? '' : 'text-muted'}`}>{server.name}</strong>
+      {server.enabled && broken.has(server.status) && <StatusBadge tone="bad">{server.status}</StatusBadge>}
     </span>
-    {(server.env.length > 0 || server.headers.length > 0) && <span className="font-mono text-2xs text-muted wrap-anywhere">
-      {server.env.length > 0 && `env: ${server.env.join(', ')}`}{server.env.length > 0 && server.headers.length > 0 && ' · '}{server.headers.length > 0 && `headers: ${server.headers.join(', ')}`}
-    </span>}
     {!server.reserved && <span role="status" className={`font-mono text-2xs wrap-anywhere empty:hidden ${tested?.tone === 'danger' ? 'text-danger' : testing ? 'text-muted' : ''}`}>
       {testing ? `testing “${server.name}”…` : tested?.text}</span>}
     {!server.reserved && <div className="flex flex-wrap items-center gap-1">
@@ -252,6 +243,11 @@ function Row({ server, busy, locked, testing, tested, confirming, signIn, onTest
       <Button ref={remove} className="ghost agent-account-remove ms-auto" disabled={confirming} busy={busy || testing} aria-label={`remove ${label}`} onClick={onRemove}>remove</Button>
     </div>}
     {own && <SignInPanel signIn={signIn} />}
+    <AgentDetails>
+      <span className="tabular-nums">{facts(server)}</span>
+      {server.env.length > 0 && <span>env: {server.env.join(', ')}</span>}
+      {server.headers.length > 0 && <span>headers: {server.headers.join(', ')}</span>}
+    </AgentDetails>
     {confirming && <form className="grid gap-2 rounded-panel border border-line-soft p-[8px]" aria-label={`remove ${label}`}
       onSubmit={(event) => { event.preventDefault(); onConfirm() }}
       onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); onBack() } }}>
@@ -381,7 +377,7 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
   return <section ref={section} className="flex min-h-0 flex-1 flex-col" aria-labelledby="agent-tools-title">
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-gutter py-2">
       <h2 id="agent-tools-title" ref={heading} tabIndex={-1} className="m-0 font-mono text-base/[21px] font-normal outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
-        tools <span className="text-(length:--text-2xs) text-muted">mcp servers</span>
+        tools
       </h2>
       <div className="flex flex-wrap items-center gap-1">
         <Button ref={addButton} aria-expanded={adding} disabled={!list} onClick={() => { if (adding) closeForm(); else { setOutcome(undefined); setAdding(true) } }}>add server</Button>
@@ -390,7 +386,6 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
       </div>
     </div>
     <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-label="mcp servers" tabIndex={0}>
-      <Note className="mx-gutter! my-3! max-w-none! text-xs!">servers the agent engine can use. nm is the agent’s own server and stays as provisioned. {restartText}</Note>
       {readFailed && list && <p role="alert" className={`${errorText} px-gutter pb-2`}>cannot reload the mcp servers. the list below may be out of date.</p>}
       {adding && list && <AddForm servers={list.servers} locked={locked && writing?.target !== 'add'} busy={writing?.target === 'add'} onAdd={add} onStart={() => setOutcome(undefined)} onCancel={closeForm} onReload={reload} />}
       {readFailed && !list ? <StateMessage role="alert" message="cannot load the mcp servers." action={<Button onClick={reload}>retry</Button>} />

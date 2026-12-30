@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { Dialog, openDialog } from '../Dialog'
+import { Dialog } from '../Dialog'
 import { Button, Facts, Glyph, Icon, Meter, StatusBadge } from '../ui'
 import { type Account, type Accounts, AgentRefusal, changeAccount, type EngineDetails, holdAccounts, readEngine } from './agentApi'
 import { useAgentLogin, AgentLogin } from './AgentLogin'
@@ -28,7 +28,7 @@ function EngineFacts({ details, engine }: { details?: Partial<EngineDetails>; en
   const resident = details?.resident
   return <>
     <details className="border-t border-line-soft py-[12px] [&_p]:my-[6px] [&_dt]:text-muted">
-      <summary className="flex min-h-target-pointer cursor-pointer list-none items-center gap-[6px] font-medium pointer-coarse:min-h-target-coarse [&::-webkit-details-marker]:hidden [&>.glyph]:size-[13px] [&>.glyph]:flex-none [details[open]>&>.glyph]:rotate-90 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:transition-transform motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:duration-150 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:ease-out"><Glyph name="chevron" /> Engine diagnostics <StatusBadge>{engine ?? 'checking'}</StatusBadge></summary>
+      <summary className="flex min-h-target-pointer cursor-pointer list-none items-center gap-[6px] font-medium pointer-coarse:min-h-target-coarse [&::-webkit-details-marker]:hidden [&>.glyph]:size-[13px] [&>.glyph]:flex-none [details[open]>&>.glyph]:rotate-90 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:transition-transform motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:duration-150 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:ease-out"><Glyph name="chevron" /> Engine diagnostics {engine !== 'ready' && <StatusBadge tone="warn">{engine}</StatusBadge>}</summary>
       <Facts className="my-0! mt-2! tabular-nums" rows={[
         ['degraded cause', details?.degraded_cause?.replaceAll('_', ' ')],
         ['revision / protocol', <><code title={details?.zeta_revision ?? undefined}>{details?.zeta_revision?.slice(0, 8) ?? 'unknown'}</code> · {details?.protocol_version ?? 'unknown'}</>],
@@ -47,14 +47,17 @@ function Usage({ usage }: { usage: Account['usage'] }) {
       <div className="col-span-full"><Meter value={window.used_percent} warn={80} danger={95} label={windowLabel(window.window_minutes, window.kind)} /></div>
       {window.resets_at && <span className="col-span-full text-2xs/normal text-muted">Resets <AgentTime at={window.resets_at} /></span>}
     </div>)}
-    <div className="text-2xs/normal text-muted">{usage.freshness === 'now' ? 'Usage up to date' : usage.freshness === 'stale' ? 'Usage stale' : 'Usage unknown'}{usage.snapshot && <> · updated <AgentTime at={usage.snapshot.captured_at} /></>}</div>
+    {usage.freshness !== 'now' && <div className="text-2xs/normal text-muted">{usage.freshness === 'stale' ? 'Usage stale' : 'Usage unknown'}{usage.snapshot && <> · updated <AgentTime at={usage.snapshot.captured_at} /></>}</div>}
     {usage.error && <div className="text-2xs/normal text-muted">latest usage refresh failed; showing last known usage if available.</div>}
   </div>
 }
 
 type Confirmation = { action: 'switch' | 'logout'; account: Account }
 
-export function AgentAccounts({ thread }: { thread: MainThread }) {
+// Opened from the agent settings menu; focus goes back to `returnFocus` when it closes.
+export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
+  thread: MainThread; open: boolean; onOpenChange: (open: boolean) => void; returnFocus: () => HTMLElement | null
+}) {
   const { conversationId: id } = thread
   const [accounts, setAccounts] = useState<Accounts>()
   const [accountsError, setAccountsError] = useState(false)
@@ -62,14 +65,12 @@ export function AgentAccounts({ thread }: { thread: MainThread }) {
   const [attempt, retry] = useState(0)
   const checkAccounts = () => retry((n) => n + 1)
   const engine = thread.kind === 'ready' && id ? 'ready' : 'unavailable'
-  const [open, setOpen] = useState(false)
   const [confirmation, confirm] = useState<Confirmation>()
   const [busy, setBusy] = useState(false)
   const [fault, setFault] = useState('')
   const [notice, setNotice] = useState('')
   const writing = useRef(false)
   const safe = useRef<HTMLButtonElement>(null)
-  const button = useRef<HTMLButtonElement>(null)
   const confirmationHeading = useId()
   const accountsHeading = useRef<HTMLHeadingElement>(null)
   const login = useAgentLogin(open, checkAccounts)
@@ -84,7 +85,7 @@ export function AgentAccounts({ thread }: { thread: MainThread }) {
     }
   }, [])
   useEffect(() => {
-    if (!open && !id) return
+    if (!open) return
     const ctrl = new AbortController()
     void accountsRead.current!.read(id ?? null, ctrl.signal).then((value) => {
       if (!ctrl.signal.aborted) { setAccounts(value); setAccountsError(false) }
@@ -117,35 +118,21 @@ export function AgentAccounts({ thread }: { thread: MainThread }) {
   }
 
   const summary = current ?? accounts?.accounts.find((account) => account.default)
-  const provider = summary && accountProvider[summary.id.split(':', 1)[0]]
-  // With more than one window, surface the one closest to its limit.
-  const percent = summary?.usage.snapshot?.windows.reduce<number | undefined>((max, window) =>
-    Math.max(max ?? 0, window.used_percent), undefined)
-  const usageLabel = provider && (percent === undefined ? `${provider}, usage unknown` :
-    `${provider}, ${percent}% used${summary.usage.freshness === 'stale' ? ', stale' : ''}`)
 
   return <>
-    <Button ref={button} className="ghost flex-none px-[2px]" aria-haspopup="dialog"
-      aria-label={usageLabel ? `accounts and limits: ${usageLabel}` : 'accounts and limits'} title="accounts and limits"
-      onClick={(event) => openDialog(event, () => setOpen(true))}>
-      {provider ? <span className="agent-usage-pill inline-flex items-center gap-[5px] whitespace-nowrap rounded-control bg-canvas px-[7px] py-[3px] text-2xs/normal tabular-nums">{provider}
-        {percent !== undefined && <span className="w-7 [&>span]:h-1" aria-hidden="true"><Meter value={percent} warn={80} danger={95} label="usage" /></span>}<span>{percent === undefined ? '—' : `${percent}%`}</span>
-      </span> : <Glyph name="account" />}
-    </Button>
     <Dialog open={open} onOpenChange={(next) => {
-      setOpen(next)
+      onOpenChange(next)
       if (!next) { confirm(undefined); setFault(''); setNotice('') }
     }} title="accounts and limits" className="agent-settings [box-shadow:none] [&>.dialog-title]:pe-[48px] [&>.dialog-title]:text-(length:--text-lg) [&>.dialog-title]:capitalize" initialFocus="title"
-      finalFocus={() => (button.current?.getClientRects().length ? button.current : false) ?? false}
+      finalFocus={() => { const target = returnFocus(); return target?.getClientRects().length ? target : false }}
       closeLabel="Close" closeIcon={<Icon name="close" />} busy={busy || login.busy}>
       {(close) => <>
         <div className="absolute end-[max(4px,env(safe-area-inset-right))] top-[4px]">{close}</div>
         <section className="border-t border-line-soft py-[12px] [&_p]:my-[6px]">
           <div className="flex items-baseline justify-between gap-[8px]"><h3 className="mx-0 mt-0 mb-[6px] text-(length:--text-xs)" ref={accountsHeading} tabIndex={-1}>accounts</h3><Button disabled={locked || !accounts?.accounts.length || !!confirmation} busy={busy && !confirmation} onClick={() => void change('usage/refresh')}>refresh usage</Button></div>
           {accountsError ? <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">could not read accounts.</p><Button onClick={checkAccounts}>retry list</Button></div>
-            : !accounts ? <p role="status">loading accounts…</p> : !accounts.accounts.length ? <p>no accounts. sign in below.</p>
-            : !current && <p className="text-2xs/normal text-muted">current account is shown when the main thread is connected.</p>}
-          {locked && <p className="text-2xs/normal text-muted">wait for the main thread to be idle to switch, remove, or refresh accounts.</p>}
+            : !accounts ? <p role="status">loading accounts…</p> : !accounts.accounts.length && <p>no accounts. sign in below.</p>}
+          {locked && !!accounts?.accounts.length && <p className="text-2xs/normal text-muted">wait for the main thread to be idle to switch, remove, or refresh accounts.</p>}
           {accounts?.accounts.map((account) => {
             const provider = accountProvider[account.id.split(':', 1)[0]] ?? ''
             const providerId = accounts.providers.find((item) => item.id === provider)?.id

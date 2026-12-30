@@ -78,9 +78,6 @@ function PersonFactsCard({
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {bdaySoon && <StatusBadge tone="warn">{bdaySoon}</StatusBadge>}
         {cadence.urgent && <StatusBadge tone={cadence.state === 'lapsed' ? 'warn' : 'neutral'}>{cadence.label}</StatusBadge>}
-        <StatusBadge tone="neutral">
-          {person.active_commitments} active {person.active_commitments === 1 ? 'commitment' : 'commitments'}
-        </StatusBadge>
       </div>
 
       <Facts className="my-0!" rows={[

@@ -2,6 +2,7 @@
 import { useId, useRef, useState } from 'react'
 import { Ago } from '../Time'
 import { Button, focusLanding, StateMessage } from '../ui'
+import { AgentDetails } from './AgentDetails'
 import { useRead } from './AgentHistory'
 import { MainRefusal, type MemoryCompaction, type MemoryCompactions, readMemoryCompactions } from './agentMainApi'
 
@@ -16,11 +17,10 @@ function CompactionRow({ row }: { row: MemoryCompaction }) {
     <span className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5 tabular-nums">
       <span className="text-fg [&_time]:text-sm"><Ago iso={row.ended_at} /></span>
       <span className="text-muted">{formatTokens(row.token_count)}</span>
-      {row.cause ? <span className="text-xs text-muted">{row.cause === 'idle' ? 'while idle' : 'requested'}</span>
-        : row.turn !== null && <span className="text-xs text-muted">turn {row.turn}</span>}
       {row.outcome && row.outcome !== 'committed' && <span className="text-xs text-muted">{outcomes[row.outcome]}</span>}
     </span>
-    <code title={row.session_id} className="shrink-0 font-mono text-xs text-muted">{shortSession(row.session_id)}</code>
+    <span className="shrink-0 text-xs text-muted">{row.cause ? (row.cause === 'idle' ? 'while idle' : 'requested') : row.turn !== null && `turn ${row.turn}`}
+      {' · '}<code title={row.session_id} className="font-mono text-xs">{shortSession(row.session_id)}</code></span>
   </li>
 }
 
@@ -41,20 +41,14 @@ export function AgentCompactions() {
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
         <h2 id={headingId} ref={headingRef} tabIndex={-1}
           className="m-0 font-mono text-sm font-medium text-fg outline-none focus-visible:focus-indicator">
-          compactions {data && <span className="font-normal text-muted tabular-nums">{data.total_90d} in last 90 days</span>}
+          compactions
         </h2>
-        <span className="min-w-0 text-xs text-muted wrap-anywhere max-[700px]:hidden">
-          newest first. tokens are after compaction; kept for 90 days.
-        </span>
       </div>
       <Button className="max-[700px]:min-h-target-coarse" busy={!error && !value && !!data}
         onClick={() => setAttempt((n) => n + 1)}>
         refresh
       </Button>
     </div>
-    <p className="m-0 hidden border-b border-line-soft bg-stripe px-gutter py-1.5 text-xs text-muted wrap-anywhere max-[700px]:block">
-      newest first. tokens are after compaction; kept for 90 days.
-    </p>
     {error ? <StateMessage role="alert"
       message={failure(cause, 'cannot load compactions right now. try again in a moment.')}
       action={<Button className="max-[700px]:min-h-target-coarse" onClick={() => { focusHeading(); retry() }}>retry</Button>} />
@@ -64,9 +58,10 @@ export function AgentCompactions() {
         <ol className="m-0 list-none p-0">
           {data.items.map((row) => <CompactionRow key={row.id} row={row} />)}
         </ol>
-        {data.total_90d > data.items.length && <p className="m-0 px-gutter py-2 font-mono text-xs text-muted tabular-nums">
-          showing newest {data.items.length} of {data.total_90d} in the last 90 days.
-        </p>}
+        <AgentDetails className="px-gutter">
+          <span>newest first. tokens are after compaction; kept for 90 days.</span>
+          {data.total_90d > data.items.length && <span className="tabular-nums">showing newest {data.items.length} of {data.total_90d} in the last 90 days.</span>}
+        </AgentDetails>
       </>}
   </section>
 }

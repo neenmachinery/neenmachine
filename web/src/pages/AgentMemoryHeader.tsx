@@ -10,7 +10,7 @@ export function AgentMemoryHeader() {
   return <>
     <title>{view === 'people' ? 'people · memory · main agent · neenmachine' : 'memory · main agent · neenmachine'}</title>
     <div className="mb-2 shrink-0 max-[700px]:px-gutter">
-      <PageHeader title="memory" description="what the agent saves about you on this host."
+      <PageHeader title="memory"
         action={<Button className="max-[700px]:min-h-target-coarse" onClick={() => navigate('/agent')}>back to main agent</Button>} />
     </div>
   </>

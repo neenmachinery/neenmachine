@@ -33,6 +33,7 @@ import {
   rollbackImprovement,
   sendMain,
 } from './agentMainApi'
+import { AgentDetails } from './AgentDetails'
 import { usePanelLanding } from './agentPanels'
 
 type Tab = 'proposals' | 'batches' | 'corrections'
@@ -325,23 +326,16 @@ function CorrectionRow({ item, detailUrl, onOpenProposal }: {
   onOpenProposal?: (id: string) => void
 }) {
   return <li data-seq={item.seq} className="grid min-w-0 gap-1.5 px-gutter py-2.5 odd:bg-stripe">
+    <p className="m-0 font-mono text-sm/[20px] text-fg wrap-anywhere">{item.summary}</p>
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
-      <span className="font-medium text-fg">{item.id}</span>
-      <StatusBadge tone={item.confirmed ? 'good' : 'warn'}>{item.confirmed ? 'confirmed' : 'unconfirmed'}</StatusBadge>
-      <StatusBadge tone="neutral">{label(item.source)}</StatusBadge>
-      <StatusBadge tone={severityTone[item.severity] ?? 'neutral'}>{item.severity}</StatusBadge>
-      <StatusBadge tone="neutral">{item.area}</StatusBadge>
       <StatusBadge tone={item.state === 'resolved' ? 'good' : item.state === 'pending' ? 'warn' : 'neutral'}>{item.state}</StatusBadge>
-      <span className="min-w-0 wrap-anywhere">{item.channel}</span>
+      {(item.severity === 'high' || item.severity === 'critical') && <StatusBadge tone={severityTone[item.severity]}>{item.severity}</StatusBadge>}
       <Ago iso={item.event_at} />
     </div>
-    <p className="m-0 font-mono text-sm/[20px] text-fg wrap-anywhere">{item.summary}</p>
     <p className="m-0 font-mono text-xs/[18px] text-muted wrap-anywhere">
       <span className="text-fg">expected:</span> {item.expected}
     </p>
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 font-mono text-2xs text-muted">
-      <span className="min-w-0 wrap-anywhere">class {item.class_key}</span>
-      <span className="min-w-0 wrap-anywhere">event {item.event_id}</span>
       {item.linked_proposals.length > 0 && <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
         <span>proposals:</span>
         {item.linked_proposals.map((proposalId) => <Link key={proposalId} to={detailUrl(proposalId)}
@@ -351,6 +345,10 @@ function CorrectionRow({ item, detailUrl, onOpenProposal }: {
         </Link>)}
       </span>}
     </div>
+    <AgentDetails>
+      <span>{item.id} · {item.confirmed ? 'confirmed' : 'unconfirmed'} · {label(item.source)} · severity {item.severity} · {item.area} · {item.channel}</span>
+      <span>class {item.class_key} · event {item.event_id}</span>
+    </AgentDetails>
   </li>
 }
 
@@ -479,13 +477,12 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
       <div className={`grid min-w-0 gap-4 pb-6 ${refreshing ? 'opacity-60' : ''}`}>
         <div className="grid min-w-0 gap-3 px-gutter pt-3">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
+            {/* What a reviewer approves: the state, the target, the risk, the privacy check, and the exact revision. */}
             <StatusBadge tone={proposalStateTone[shown.state]}>{label(shown.state)}</StatusBadge>
             <StatusBadge tone="neutral">{`${shown.target_kind}: ${shown.target_name}`}</StatusBadge>
             <StatusBadge tone={riskTone[shown.risk]}>{`risk: ${shown.risk}`}</StatusBadge>
             <StatusBadge tone={privacyTone[shown.privacy_check] ?? 'neutral'}>{`privacy: ${shown.privacy_check}`}</StatusBadge>
             <span>revision r{shown.revision}</span>
-            <span>created <Ago iso={shown.created_at} /></span>
-            <span>updated <Ago iso={shown.updated_at} /></span>
           </div>
 
           {shown.state === 'needs_revision' && <Note tone="warn" className="my-0! max-w-none! text-xs!">
@@ -518,14 +515,6 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
               <dt>rollback plan</dt>
               <dd className="m-0 whitespace-pre-wrap text-fg wrap-anywhere">{shown.rollback_plan}</dd>
             </>}
-            {shown.base_revision && <>
-              <dt>base revision</dt>
-              <dd className="m-0 text-fg wrap-anywhere">{shown.base_revision}</dd>
-            </>}
-            {shown.content_hash && <>
-              <dt>content hash</dt>
-              <dd className="m-0 text-fg wrap-anywhere">{shown.content_hash}</dd>
-            </>}
             {shown.checks.length > 0 && <>
               <dt>checks</dt>
               <dd className="m-0">
@@ -548,10 +537,6 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
               <dd className="m-0 text-fg wrap-anywhere">
                 {shown.target_name}
               </dd>
-              {shown.library.installed_revision && <>
-                <dt>installed revision</dt>
-                <dd className="m-0 text-fg wrap-anywhere">{shown.library.installed_revision}</dd>
-              </>}
               {shown.state === 'applied' && shown.library.activation_scope && <>
                 <dt>activates</dt>
                 <dd className="m-0 text-fg wrap-anywhere">{label(shown.library.activation_scope)}</dd>
@@ -565,18 +550,21 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
                 }[shown.library.activation]}</dd>
               </>}
             </>}
-            {shown.batch && <>
-              <dt className="min-[701px]:leading-target-pointer pointer-coarse:min-[701px]:leading-target-coarse">review batch</dt>
-              <dd className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-fg wrap-anywhere">
-                <span>{shown.batch.id} ({shown.batch.slot})</span>
-                <StatusBadge tone={deliveryTone[shown.batch.delivery_state]}>{shown.batch.delivery_state}</StatusBadge>
-                <span className="text-muted">at r{shown.batch.proposal_revision} · <Ago iso={shown.batch.created_at} /></span>
-                <Link to={batchesUrl} className={inlineLink}>
-                  all batches
-                </Link>
-              </dd>
-            </>}
           </dl>
+
+          {/* The proposal's provenance and integrity facts: kept, not shown by default. */}
+          <AgentDetails>
+            <span>{shown.id} · created <Ago iso={shown.created_at} /> · updated <Ago iso={shown.updated_at} /></span>
+            {shown.base_revision && <span>base revision {shown.base_revision}</span>}
+            {shown.content_hash && <span>content hash {shown.content_hash}</span>}
+            {shown.library?.installed_revision && <span>installed revision {shown.library.installed_revision}</span>}
+            {shown.batch && <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span>review batch {shown.batch.id} ({shown.batch.slot})</span>
+              <StatusBadge tone={deliveryTone[shown.batch.delivery_state]}>{shown.batch.delivery_state}</StatusBadge>
+              <span>at r{shown.batch.proposal_revision} · <Ago iso={shown.batch.created_at} /></span>
+              <Link to={batchesUrl} className={inlineLink}>all batches</Link>
+            </span>}
+          </AgentDetails>
 
           {blockedReason && <Note tone="warn" className="my-0! max-w-none! text-xs!">
             <p className="m-0">blocked: {blockedReason}{gateClosed ? '' : ' send the approval again to retry once.'}</p>
@@ -730,7 +718,7 @@ function ProposalsTab({ filter, attempt, onFilterChange, onOpenProposal, detailU
         aria-pressed={filter === choice.value}
         onClick={() => onFilterChange(choice.value)}>
         <span>{choice.label}</span>
-        {choice.count !== undefined && <span className="text-muted tabular-nums">{choice.count}</span>}
+        {choice.value !== 'all' && !!choice.count && <span className="text-muted tabular-nums">{choice.count}</span>}
       </Button>)}
     </div>
 
@@ -749,18 +737,15 @@ function ProposalsTab({ filter, attempt, onFilterChange, onOpenProposal, detailU
         <ol ref={listRef} className="m-0 list-none p-0">
           {list.items.map((row) => <li key={row.id} data-seq={row.seq} className="odd:bg-stripe">
             <Link to={detailUrl(row.id)} data-proposal={row.id} className={rowLink} onClick={() => onOpenProposal(row.id)}>
+              {/* Title and state; a raised risk or an unpassed privacy check is a reason to look first. Ids, revision,
+                  target, batch, and evidence are on the proposal itself. */}
+              <span className="min-w-0 font-mono text-sm/[20px] text-fg wrap-anywhere">{row.title}</span>
               <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
-                <span className="font-medium text-fg">{row.id}</span>
-                <span>r{row.revision}</span>
                 <StatusBadge tone={proposalStateTone[row.state]}>{label(row.state)}</StatusBadge>
-                <StatusBadge tone="neutral">{`${row.target_kind}: ${row.target_name}`}</StatusBadge>
-                <StatusBadge tone={riskTone[row.risk]}>{`risk: ${row.risk}`}</StatusBadge>
+                {row.risk !== 'low' && <StatusBadge tone={riskTone[row.risk]}>{`risk: ${row.risk}`}</StatusBadge>}
                 {row.privacy_check !== 'passed' && <StatusBadge tone={privacyTone[row.privacy_check] ?? 'neutral'}>{`privacy: ${row.privacy_check}`}</StatusBadge>}
-                {row.batch_id && <span>batch {row.batch_id}</span>}
-                <span className="tabular-nums">{row.evidence_count} {row.evidence_count === 1 ? 'correction' : 'corrections'}</span>
                 <Ago iso={row.updated_at} />
               </span>
-              <span className="min-w-0 font-mono text-sm/[20px] text-fg wrap-anywhere">{row.title}</span>
               <span className="min-w-0 font-mono text-xs/[18px] text-muted wrap-anywhere">{row.rationale}</span>
             </Link>
           </li>)}
@@ -976,7 +961,7 @@ export function AgentImprovements({ onClose }: { onClose: () => void }) {
     <div className={`flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-gutter py-2 ${openProposal ? 'hidden' : ''}`}>
       <h2 id="agent-improvements-title" ref={heading} tabIndex={-1}
         className="m-0 font-mono text-base/[21px] font-normal outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
-        improvements <span className="text-(length:--text-2xs) text-muted">read-only review</span>
+        improvements
       </h2>
       <div className="flex flex-wrap items-center gap-1">
         <Button onClick={() => setAttempt((n) => n + 1)}>refresh</Button>

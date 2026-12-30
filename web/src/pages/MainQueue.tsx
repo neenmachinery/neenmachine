@@ -43,7 +43,7 @@ function Row({ item, thread, act }: { item: QueueItem; thread: MainThread; act: 
 // `collapsed`: the phone summary row stands for the list; notices and errors still show.
 // `hideHeading`: the phone summary row already names the queue counts; omit the duplicate heading.
 export function MainQueue({ thread, collapsed, hideHeading, fallback }: { thread: MainThread; collapsed: boolean; hideHeading?: boolean; fallback: () => HTMLElement | null }) {
-  const { active, queue, stoppedFromWeb, queueError, conversationId } = thread
+  const { active, queue, stoppedFromWeb, queueError } = thread
   const waiting = queue.filter((item) => item.event_id !== active?.event_id)
   const section = useRef<HTMLElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
@@ -59,8 +59,9 @@ export function MainQueue({ thread, collapsed, hideHeading, fallback }: { thread
     {/* First, so the phone shows it right below the summary row. */}
     {queueError && <Note tone="danger" className="my-0! max-w-none! text-xs!"><p className="m-0" role="alert">{queueError}</p></Note>}
     {!collapsed && <>
-      {!hideHeading && <h2 ref={heading} tabIndex={-1} className="m-0 flex flex-wrap items-baseline gap-x-2 font-mono text-xs font-normal text-muted outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
-        queue {conversationId && <span className="tabular-nums">{active || waiting.length ? `${active ? 'running 1' : 'idle'} · waiting ${waiting.length}` : 'idle'}</span>}
+      {/* An idle queue shows nothing; the heading names the queue only while a turn runs or waits. */}
+      {!hideHeading && (active || waiting.length > 0) && <h2 ref={heading} tabIndex={-1} className="m-0 flex flex-wrap items-baseline gap-x-2 font-mono text-xs font-normal text-muted outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
+        queue
       </h2>}
       {(active || waiting.length > 0) && <ol className="m-0 grid list-none border border-line-soft p-0" role="list">
         {active && <Row item={active} thread={thread} act={act} />}

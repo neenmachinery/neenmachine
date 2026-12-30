@@ -2,8 +2,7 @@
 // and generation-safe paginated people and commitments lists (NM-267 S4).
 import { type ReactNode, type RefObject, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { Ago } from '../Time'
-import { Button, focusLanding, Note, SearchField, StateMessage, StatusBadge } from '../ui'
+import { Button, focusLanding, SearchField, StateMessage, StatusBadge } from '../ui'
 import {
   type CommitmentRecord,
   type CommitmentsPage,
@@ -75,9 +74,6 @@ function PersonRow({ person, hostToday, onOpen, registerLink }: {
           </span>}
         </span>
         <span className="flex shrink-0 flex-wrap items-center gap-1.5 font-mono text-2xs text-muted tabular-nums">
-          {person.active_commitments > 0 && <StatusBadge tone="neutral">
-            {person.active_commitments} active {person.active_commitments === 1 ? 'commitment' : 'commitments'}
-          </StatusBadge>}
           {bdaySoon && <StatusBadge tone="warn">{bdaySoon}</StatusBadge>}
           {cadence.urgent && <StatusBadge tone={cadenceTone}>{cadence.label}</StatusBadge>}
         </span>
@@ -90,9 +86,6 @@ function PersonRow({ person, hostToday, onOpen, registerLink }: {
             ? `${formatCalendarDate(person.last_contact_date, hostToday)}${person.last_contact_source ? ` (${sourceChannelLabel(person.last_contact_source)})` : ''}`
             : 'none'}
         </span>
-        <span>cadence: {person.contact_interval_days !== null ? `every ${person.contact_interval_days}d` : 'off (opt-in)'}</span>
-        <span>updated <Ago iso={person.updated_at} /></span>
-        <span className="tabular-nums">v{person.version}</span>
       </span>
     </Link>
   </li>
@@ -694,9 +687,7 @@ export function PeopleOverview({
       registerRow={registerCommitmentRow} />
 
     {showCompleteEmptyNote && due.data && (
-      <Note className="mx-gutter! my-3! max-w-none! text-xs!">
-        nothing due soon across {due.data.total_people} {due.data.total_people === 1 ? 'person' : 'people'} and {due.data.total_active_commitments} active {due.data.total_active_commitments === 1 ? 'commitment' : 'commitments'}.
-      </Note>
+      <p className="m-0 px-gutter py-3 text-sm text-muted">nothing due soon.</p>
     )}
   </div>
 }

@@ -5,8 +5,9 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useId, useMemo,
 import { useNavigate, useNavigationType } from 'react-router'
 import { Dialog, openDialog } from '../Dialog'
 import { Ago } from '../Time'
-import { Button, focusLanding, Glyph, Meter, Note, SearchField, Segmented, StateMessage } from '../ui'
+import { Button, focusLanding, Glyph, Meter, SearchField, Segmented, StateMessage } from '../ui'
 import { useUrlParams } from '../urlParams'
+import { AgentDetails } from './AgentDetails'
 import { useRead } from './AgentHistory'
 import { AgentCompactions } from './AgentCompactions'
 import {
@@ -565,11 +566,8 @@ function PromptBody({ value, showBlock, onToggleBlock, blockId, refresh }: {
 }) {
   const percent = value.bytes === null ? 0 : Math.round(value.bytes / value.cap * 100)
   return <div className="grid gap-2.5 px-gutter py-3">
-    <p className="m-0 text-sm text-muted wrap-anywhere">
-      the memory block included in the agent&apos;s current prompt (up to {kib(value.cap)}, refreshed when the session resumes).
-    </p>
     {value.block === null ? <>
-      <Note className="my-0! max-w-none! text-sm!">no memory block is loaded in the current prompt yet.</Note>
+      <p className="m-0 text-sm text-muted">no memory block in the current prompt yet.</p>
       <div>{refresh}</div>
     </> : <>
       <div className="grid max-w-reading gap-1.5">
@@ -1079,18 +1077,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
     </div>
   } else {
     body = <div className="grid gap-0 pb-6">
-      {total > 0 && !trimmed && <p role="status" aria-live="polite"
-        className="m-0 hidden px-gutter py-1.5 font-mono text-xs text-muted tabular-nums max-[700px]:block">
-        {`${total} saved ${total === 1 ? 'entry' : 'entries'}`}
-      </p>}
-      {overview.automatic === false && <Note className="mx-gutter! my-3! max-w-none! text-sm!">
-        automatic memory is off on this host, so the agent saves nothing on its own yet; existing entries stay.
-      </Note>}
-      {overview.automatic !== false && total === 0 && <Note className="mx-gutter! my-3! max-w-none! text-sm!">
-        {overview.automatic === true
-          ? 'nothing is saved yet. as you talk with the agent, it saves facts about you here on this host only.'
-          : 'nothing is saved yet. saved facts stay on this host only.'}
-      </Note>}
+      {total === 0 && <p className="m-0 px-gutter pt-3 pb-1 text-sm text-muted">nothing is saved yet.</p>}
       {trimmed && matched === 0 && !inlineDeleted && !editor.editing && !editor.adding ? <StateMessage message={`no saved entries match “${trimmed}”.`}
         action={<Button onClick={() => setQuery('')}>clear search</Button>} />
         : groups.map((kind) => {
@@ -1136,9 +1123,8 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
             <div className={sectionHeaderStyle}>
               <h2 id={`memory-kind-${kind.key}`} ref={(el) => registerKindHeading(kind.key, el)} tabIndex={-1}
                 className="m-0 shrink-0 font-mono text-sm font-medium text-fg outline-none scroll-mt-[60px] max-[700px]:scroll-mt-16 focus-visible:focus-indicator">
-                {kind.name} <span className="font-normal text-muted tabular-nums">{kind.matchCount}</span>
+                {kind.name}{trimmed && <span className="font-normal text-muted tabular-nums"> {kind.matchCount}</span>}
               </h2>
-              {kind.description && <span className="min-w-0 text-xs text-muted wrap-anywhere max-[700px]:hidden">{kind.description}</span>}
               {kind.addable && <Button ref={(el) => registerAddButton(kind.key, el)}
                 className={headerAddButtonStyle}
                 aria-pressed={!!addingHere}
@@ -1149,9 +1135,6 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
                 add
               </Button>}
             </div>
-            {kind.description && <p className="m-0 hidden border-b border-line-soft bg-stripe px-gutter py-1.5 text-xs text-muted wrap-anywhere max-[700px]:block">
-              {kind.description}
-            </p>}
             {addingHere && <AddEntryForm adding={addingHere}
               onMountChange={editor.setOpenEditorMounted}
               onDraftChange={editor.onDraftChangeAdd}
@@ -1164,6 +1147,11 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
               : !addingHere && <p className="m-0 px-gutter py-2.5 text-sm text-muted wrap-anywhere">nothing saved.</p>}
           </section>
         })}
+      {/* Host config and what each kind holds: rarely needed, so behind the one quiet entry. */}
+      <AgentDetails className="px-gutter pt-3">
+        <span>automatic saving: {overview.automatic === false ? 'off on this host; the agent saves nothing on its own, existing entries stay' : overview.automatic ? 'on' : 'unknown'}. saved facts stay on this host only.</span>
+        {groups.filter((kind) => kind.description).map((kind) => <span key={kind.key}>{kind.name}: {kind.description}</span>)}
+      </AgentDetails>
     </div>
   }
 
@@ -1178,7 +1166,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
           <SearchField label="search saved memory" placeholder="search" value={query} onChange={setQuery} />
         </div>
         <span role="status" aria-live="polite" className="font-mono text-xs text-muted tabular-nums whitespace-nowrap max-[700px]:hidden">
-          {trimmed ? `${matched} of ${total} ${total === 1 ? 'entry' : 'entries'}` : `${total} saved ${total === 1 ? 'entry' : 'entries'}`}
+          {trimmed && `${matched} of ${total} ${total === 1 ? 'entry' : 'entries'}`}
         </span>
       </div>}
       {showSearch && trimmed && <span role="status" aria-live="polite" className="hidden basis-full font-mono text-xs text-muted tabular-nums max-[700px]:block">

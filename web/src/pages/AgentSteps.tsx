@@ -324,12 +324,18 @@ export function ActivityGroup({ steps, streaming, read, cache, disclosures }: {
   // A closed running group still shows how long its oldest running step has run.
   const since = steps.find((step): step is Extract<StepRow, { kind: 'tool' }> => step.kind === 'tool' && step.tool.status === 'running'
     && !!step.tool.started_at && Number.isFinite(Date.parse(step.tool.started_at)))?.tool.started_at
+  // A finished turn's work is quiet: `details`, or what failed or stopped. Its time and counts are the first line inside.
+  const failed = steps.filter((step) => step.kind === 'tool' && step.tool.status === 'error').length
+  const live = status === 'running'
+  const quiet = live ? null : status === 'error' ? `${failed} failed` : status === 'canceled' ? 'stopped' : 'details'
+  const summary = [head, ...tail].join(' · ')
   return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-xs text-muted"><details open={open} onToggle={(event) => disclosures.setGroupOpen(members, event.currentTarget.open)}>
-    <summary className={summaryStyle} data-disclosure={disclosureId.group(members)}>
-      <Mark status={status} />
-      <span className="min-w-0 flex-1 wrap-anywhere tabular-nums">{head}{since && <span aria-hidden="true"> · <Elapsed since={since} /></span>}{tail.length > 0 && ` · ${tail.join(' · ')}`}</span>
+    <summary className={summaryStyle} data-disclosure={disclosureId.group(members)} aria-label={quiet && quiet !== summary ? `${quiet}: ${summary}` : undefined}>
+      {(live || status === 'error') && <Mark status={status} />}
+      <span className={`min-w-0 wrap-anywhere tabular-nums ${quiet ? '' : 'flex-1'} ${status === 'error' ? 'text-danger' : ''}`}>{quiet ?? <>{head}{since && <span aria-hidden="true"> · <Elapsed since={since} /></span>}{tail.length > 0 && ` · ${tail.join(' · ')}`}</>}</span>
       <Glyph name="chevron" />
     </summary>
+    {open && quiet && <p className="agent-group-summary m-0 px-[4px] pb-[6px] tabular-nums">{summary}</p>}
     {/* A closed group renders no steps: a 256-step turn costs nothing until it is opened. */}
     {open && <ol className="m-0 list-none border-s border-line-soft ps-2 [&>li+li]:border-t [&>li+li]:border-line-soft" role="list">
       {steps.map((step) => step.kind === 'tool'

@@ -3,9 +3,11 @@ import { Link } from 'react-router'
 import { Markdown } from '../Markdown'
 import { notice } from '../notice'
 import { size } from '../size'
-import { Glyph, Icon, IconButton, Note, StateMessage } from '../ui'
+import { Glyph, IconButton, Note, StateMessage } from '../ui'
 import { copiedStatus, useCopy } from '../useCopy'
 import { type Attachment, type Message, type Step } from './agentApi'
+import { AgentDetails } from './AgentDetails'
+import { hostEvent } from './hostEvent'
 import { ActivityGroup, detailCache, type Readers } from './AgentSteps'
 import { useTranscriptDisclosures } from './useTranscriptDisclosures'
 type Row = { type: 'message'; message: Message } | { type: 'steps'; key: string; steps: Step[] }
@@ -118,18 +120,16 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
       {rows.map((row) => {
         if (row.type === 'steps') return <ActivityGroup key={row.key} steps={row.steps} streaming={streaming} read={read} cache={cache} disclosures={disclosures} />
         const { message } = row
-        // state 'sent': the agent texted it to the operator with message().
-        const texted = message.state === 'sent' && <span className="inline-flex items-center gap-1 font-mono text-2xs text-muted [&_.icon]:size-3" aria-hidden="true"><Icon name="agent" />imessage</span>
+        // state 'sent': the agent texted it to the operator with message(); the turn's `message` step shows the call.
+        const texted = message.state === 'sent'
         if (message.role === 'assistant' && message.attachment) return <li className="agent-assistant grid min-w-0 gap-[4px]" key={message.id} data-row={message.id}>
           <span className="sr-only">{texted ? 'Assistant attached via imessage' : 'Assistant attached'}</span>
-          {texted}
           <AttachedFile file={message.attachment} />
         </li>
         if (message.role === 'assistant') {
           const streaming = message.id === partial?.id
           return <li className="agent-assistant group w-full min-w-0" key={message.id} data-row={message.id}>
             <span className="sr-only">{texted ? 'Assistant via imessage' : 'Assistant'}</span>
-            {texted && <div className="mb-0.5 flex items-center gap-2">{texted}</div>}
             <div className="relative box-border w-full min-w-0 pe-9 [&>.markdown]:leading-(--text-base--line-height)!">
               <Markdown text={message.text} agent streaming={streaming} onRender={rendered} />
               {!streaming && message.text && <MessageCopy source={message.text} />}
@@ -138,6 +138,12 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
         }
         if (message.role === 'notice') return <li className="agent-notice min-w-0" key={message.id} data-row={message.id}>
           <Note tone="warn" label="notice" className="my-0! w-full max-w-none! leading-(--text-base--line-height)! [&>:first-child]:text-xs! [&>:first-child]:tracking-normal! [&>:first-child]:normal-case!"><p className="whitespace-pre-wrap">{message.text}</p></Note>
+        </li>
+        const host = message.role === 'user' ? hostEvent(message.text) : null
+        if (host) return <li className="agent-host min-w-0" key={message.id} data-row={message.id}>
+          <AgentDetails label={<span className="wrap-anywhere">{host.line}</span>}>
+            <pre className="m-0 max-h-[24rem] overflow-auto whitespace-pre-wrap bg-stripe p-2 font-mono text-xs/[18px] text-fg wrap-anywhere">{host.payload}</pre>
+          </AgentDetails>
         </li>
         return <li className="agent-user grid min-w-0 max-w-[min(82%,38rem)] justify-items-end gap-[4px] self-end wrap-anywhere" key={message.id} data-row={message.id}>
           <span className="sr-only">You</span>

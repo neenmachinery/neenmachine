@@ -4,13 +4,14 @@ import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } fr
 import { Link, useLocation, useNavigate } from 'react-router'
 import { kindLabel } from '../activityKinds'
 import { Ago } from '../Time'
-import { Button, Checkbox, Input, Note, StateMessage, StatusBadge, buttonStyle } from '../ui'
+import { Button, Checkbox, Input, StateMessage, StatusBadge, buttonStyle } from '../ui'
 import { useUrlParams } from '../urlParams'
 import { useRead } from './AgentHistory'
 import {
   createWatcher, deleteWatcher, type DryRun, type HitMessage, MainRefusal, pauseWatcher, readWatcher, readWatchers, readWatchHits, replaceWatcher,
   testWatcher, type WatchHit, type Watcher, type WatcherFilter, type WatcherRow, type WatcherSpec,
 } from './agentMainApi'
+import { AgentDetails } from './AgentDetails'
 import { usePanelLanding } from './agentPanels'
 
 const panel = (params: Record<string, string> = {}) => `/agent?${new URLSearchParams({ watchers: '', ...params })}`
@@ -358,11 +359,7 @@ function Detail({ id, onBack }: { id: number; onBack: (notice?: string) => void 
         setShown(saved); setEditing(false); write.clear()
         requestAnimationFrame(home)
       }} /> : <div className="grid gap-3 px-gutter py-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-2 font-mono text-2xs text-muted">
-          <StatusBadge tone={watcher.enabled ? 'good' : 'warn'}>{watcher.enabled ? 'enabled' : 'paused'}</StatusBadge>
-          <StatusBadge>{`by ${watcher.created_by}`}</StatusBadge>
-          <span>version {watcher.version}</span><span>updated <Ago iso={watcher.updated_at} /></span>
-        </div>
+        {!watcher.enabled && <div className="flex min-w-0 font-mono text-2xs"><StatusBadge tone="warn">paused</StatusBadge></div>}
         <dl className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 font-mono text-xs max-[700px]:grid-cols-[minmax(0,1fr)] [&_dt]:text-muted max-[700px]:[&_dd+dt]:mt-1.5">
           <dt>source</dt><dd className="m-0 wrap-anywhere">{watcher.filter.source}</dd>
           <dt>kinds</dt><dd className="m-0 wrap-anywhere">{watcher.filter.kinds.join(', ') || <span className="text-muted">any</span>}</dd>
@@ -384,6 +381,9 @@ function Detail({ id, onBack }: { id: number; onBack: (notice?: string) => void 
           </> : <Button ref={deleter} className="danger" aria-label={`delete ${watcher.name}`} onClick={() => setConfirming(true)}>delete</Button>}
         </div>
       </div>}
+      <AgentDetails className="px-gutter" label="details">
+        <span>by {watcher.created_by} · version {watcher.version} · updated <Ago iso={watcher.updated_at} /></span>
+      </AgentDetails>
       <Hits id={watcher.id} name={watcher.name} version={watcher.version} attempt={attempt} />
     </div>
   </>
@@ -400,9 +400,7 @@ function WatcherList({ source, kind, attempt, returnTo, home }: {
     && (!kind || !row.filter.kinds.length || row.filter.kinds.includes(kind)))
   const scope = [source, kind].filter(Boolean).join(' · ')
   return <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-label="watchers" tabIndex={0}>
-    <Note className="mx-gutter! my-3! max-w-none! text-xs!">a watcher reads new activity events. a hit is handed to the main agent as an event,
-      and the agent decides whether to text you. a watcher never texts by itself.</Note>
-    {scope && <p className="m-0 flex flex-wrap items-center gap-x-3 px-gutter pb-2 font-mono text-xs text-muted">
+    {scope && <p className="m-0 flex flex-wrap items-center gap-x-3 px-gutter py-2 font-mono text-xs text-muted">
       <span className="wrap-anywhere">watchers for {scope}</span>
       <Link to={panel()} replace className={`${linkButton} ghost`} onClick={() => requestAnimationFrame(home)}>show all</Link></p>}
     {error ? <StateMessage role="alert" message="cannot load watchers." action={<Button onClick={() => { home(); retry() }}>retry</Button>} />
@@ -413,13 +411,10 @@ function WatcherList({ source, kind, attempt, returnTo, home }: {
           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
             <span className="min-w-0 font-mono text-sm wrap-anywhere">{row.name}</span>
             {!row.enabled && <StatusBadge tone="warn">paused</StatusBadge>}
-            <StatusBadge>{`by ${row.created_by}`}</StatusBadge>
           </span>
           <span className="flex min-w-0 flex-wrap gap-x-[1.5ch] font-mono text-2xs text-muted tabular-nums">
             <span className="wrap-anywhere">{row.filter.source}{row.filter.kinds.length ? ` · ${row.filter.kinds.join(', ')}` : ''}</span>
-            <span>{row.last_hit_at ? <>last hit <Ago iso={row.last_hit_at} /></> : 'no hits'}</span>
-            <span>{row.hits_24h} in 24 h</span>
-            {row.judge && <span>judged</span>}
+            {row.last_hit_at && <span>last hit <Ago iso={row.last_hit_at} /></span>}
           </span>
         </Link></li>)}</ol>}
   </div>
