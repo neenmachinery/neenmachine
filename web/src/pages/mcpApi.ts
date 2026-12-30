@@ -187,7 +187,3 @@ export function grantSummary(grants: Grants, names?: string[]) {
   if (base) return [`all servers, ${level(base)}`, ...parts, ...dead].join(' · ')
   return [parts.length ? `only ${parts.join(' · ')}` : 'no servers', ...dead].join(' · ')
 }
-
-// "all servers, read+write" is the default a new client gets; less than that on a current server is a narrowed grant.
-export const isDefault = (grants: Grants, names?: string[]) => grants[ALL] === 'write' &&
-  Object.entries(grants).every(([server, value]) => value === 'write' || (server !== ALL && !!names && !names.includes(server)))
