@@ -740,10 +740,12 @@ class _Interrupt(Exception):
     pass
 
 
-def test_restore_keeps_a_partly_captured_group_out_of_intake(env, lock, tmp_path):
+@pytest.mark.parametrize("case", ["same_inode", "replaced_inode"])
+def test_restore_keeps_a_partly_captured_group_out_of_intake(env, lock, tmp_path, case):
     """The backup predates the whole C2 group. C2 stopped after capturing the subtitle,
     leaving the video in `incoming/`. The restore must not let that video come back as
-    a new drop without its subtitle."""
+    a new drop without its subtitle. A byte-identical file that replaced the video at
+    its recorded intake path is not proven owned or new: it is unresolved."""
     stem = "Amber.Horizon.2001"
     video = env.incoming / f"{stem}.mkv"
     video.write_bytes(b"v" * 4096)
@@ -772,6 +774,11 @@ def test_restore_keeps_a_partly_captured_group_out_of_intake(env, lock, tmp_path
         )
     assert captured == [f"incoming/{stem}.en.srt"]
     assert sorted(p.name for p in env.incoming.iterdir()) == [video.name]
+    replaced = case == "replaced_inode"
+    if replaced:
+        replacement = tmp_path / "replacement.mkv"
+        replacement.write_bytes(video.read_bytes())
+        replacement.replace(video)  # atomic, same bytes, new inode
 
     def restore(*args: str) -> tuple[int, str]:
         out = io.StringIO()
@@ -786,9 +793,16 @@ def test_restore_keeps_a_partly_captured_group_out_of_intake(env, lock, tmp_path
     code, out = restore("--apply")
     assert code == 2, out
     assert "unfinished imports in current: 1" in out
-    assert "unfinished import inputs in intake: 1" in out
+    assert f"unfinished import inputs in intake: {int(not replaced)}" in out
+    assert f"unresolved intake entries: {int(replaced)}" in out
     assert video.exists()
-    code, out = restore("--apply", "--retire-unsettled-imports")
+    flags = ["--apply", "--retire-unsettled-imports"]
+    if replaced:
+        code, out = restore(*flags)
+        assert code == 2, out  # ambiguous at a recorded input path: keep media stopped
+        assert video.exists()
+        flags.append("--quarantine-unresolved")
+    code, out = restore(*flags)
     assert code == 0, out
     assert "moved out of intake: 1" in out
     assert list(env.incoming.iterdir()) == []
@@ -884,3 +898,59 @@ def test_failed_first_parent_sync_is_retried_by_the_next_claim(
     assert _delete(client, movie, _version(env, movie)).status_code == 204
     assert staging_syncs[:2] == [False, True]
     assert not (env.root / MOVIE).exists() and _gone(env, movie)
+
+
+@pytest.mark.parametrize("parent", [".staging", ".web-uploads"])
+def test_restore_quarantine_retries_a_failed_first_parent_sync(
+    env, tmp_path, monkeypatch, parent
+):
+    """`mkdir` of a private directory succeeded but syncing its parent failed: the
+    entry may not be durable. The rerun finds the directory and must sync the parent
+    again before it moves any file out of intake."""
+    drop = env.incoming / "Drop.2001.mkv"
+    drop.write_bytes(b"d" * 512)
+    working = tmp_path / "working.db"
+    shutil.copy2(env.db, working)
+    garbage = tmp_path / "garbage.db"
+    garbage.write_bytes(b"not a database")  # unreadable current: the drop is unresolved
+    private = env.root / ".staging" / ".web-uploads"
+    shutil.rmtree(private, ignore_errors=True)
+    parent_path = env.root / ".staging" if parent == ".staging" else private
+    real_fsync = os.fsync
+    syncs: list[bool] = []
+
+    def fsync(fd: int) -> None:
+        if parent_path.exists() and os.fstat(fd).st_ino == parent_path.stat().st_ino:
+            fail = not syncs
+            syncs.append(not fail)
+            if fail:
+                raise OSError(5, "simulated EIO")
+        real_fsync(fd)
+
+    monkeypatch.setattr(restore_cli.os, "fsync", fsync)
+
+    def restore() -> tuple[int, str]:
+        out = io.StringIO()
+        code = restore_cli.run_cli(
+            [
+                "--working",
+                str(working),
+                "--current",
+                str(garbage),
+                "--apply",
+                "--quarantine-unresolved",
+            ],
+            config_loader=lambda: env.cfg,
+            guard_factory=env.guard,
+            stdout=out,
+        )
+        return code, out.getvalue()
+
+    code, out = restore()
+    assert code == 3, out
+    assert drop.read_bytes() == b"d" * 512  # nothing moved past the failed sync
+    code, out = restore()
+    assert code == 0, out
+    assert syncs[:2] == [False, True]
+    held = private / restore_cli.HELD_DIR / drop.name
+    assert held.read_bytes() == b"d" * 512 and not drop.exists()

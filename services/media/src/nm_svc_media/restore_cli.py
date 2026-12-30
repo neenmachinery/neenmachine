@@ -37,10 +37,13 @@ would take it as a fresh drop. This step compares both journals with the actual 
   group of either DB owns out of intake to the same held directory (bytes kept),
   then moves the backup's unfinished candidates to terminal `conflict` (plan rows
   kept as evidence). captured members stay inert in `.staging/`. an intake file
-  with an owned device and inode but a changed size or mtime is unresolved, and so
-  is, with an unreadable current DB, a file of a backup group that is no longer
-  whole in intake. settled imports and review groups are checked against the tree
-  and the mismatches are counted.
+  with an owned device and inode but a changed size or mtime is unresolved, so is any
+  other file at an intake path an unfinished member was recorded at (a different
+  identity proves neither ownership nor newness), and so is, with an unreadable
+  current DB, a file of a backup group that is no longer whole in intake. the
+  private directories' parents are synced on every apply before anything moves.
+  settled imports and review groups are checked against the tree and the
+  mismatches are counted.
 
 Prints counts only (no paths, names, or identifiers). Exit 0 done/clean, 1 dry run
 with actions pending, 2 unresolved intake (keep media stopped), 3 error.
@@ -149,25 +152,44 @@ Identity = tuple[int, int, int, int]
 
 
 @dataclass(frozen=True, slots=True)
+class _Unsettled:
+    """Unfinished C2 groups: their count, the recorded identity of every member, and
+    every intake name a member was recorded at."""
+
+    groups: int
+    members: set[Identity]
+    intake_names: set[str]
+
+
+@dataclass(frozen=True, slots=True)
 class _Evidence:
     """What the preserved current DB knows that the snapshot may not."""
 
     journal: set[tuple[int, int]]
-    unsettled_groups: int
-    unsettled_members: set[Identity]
+    unsettled: _Unsettled
 
 
-def _unsettled(db: sqlite3.Connection) -> tuple[int, set[Identity]]:
-    """Unfinished C2 groups and the recorded identity of every member, captured or not
-    (a captured member is renamed, so its identity is the same inode in `.staging/`)."""
+def _unsettled(db: sqlite3.Connection) -> _Unsettled:
+    """A captured member is renamed, so its identity is the same inode in `.staging/`;
+    its intake name stays in `source_relpath`. An uncaptured one is still at
+    `current_relpath`."""
     groups = db.execute(
         f"SELECT count(*) FROM candidates WHERE state IN {_UNSETTLED}"
     ).fetchone()[0]
     rows = db.execute(
-        "SELECT f.source_dev, f.source_ino, f.size, f.mtime_ns FROM candidate_files f"
+        "SELECT f.source_dev, f.source_ino, f.size, f.mtime_ns, f.current_relpath,"
+        " f.source_relpath FROM candidate_files f"
         f" JOIN candidates c ON c.id = f.candidate_id WHERE c.state IN {_UNSETTLED}"
     ).fetchall()
-    return int(groups), {(int(a), int(b), int(c), int(d)) for a, b, c, d in rows}
+    members: set[Identity] = set()
+    names: set[str] = set()
+    for dev, ino, size, mtime, current, source in rows:
+        members.add((int(dev), int(ino), int(size), int(mtime)))
+        for rel in (current, source):
+            parts = str(rel).split("/") if rel is not None else []
+            if len(parts) == 2 and parts[0] == "incoming":
+                names.add(parts[1])
+    return _Unsettled(int(groups), members, names)
 
 
 def _read_current(current: Path | None) -> _Evidence | None:
@@ -187,8 +209,7 @@ def _read_current(current: Path | None) -> _Evidence | None:
                 # An empty or unrelated SQLite file is not evidence of "no holds".
                 if media_schema(db) is None:
                     return None
-                groups, members = _unsettled(db)
-                return _Evidence(_read_journal(db), groups, members)
+                return _Evidence(_read_journal(db), _unsettled(db))
             finally:
                 db.close()
         except OSError, sqlite3.Error:
@@ -296,10 +317,13 @@ def take_inventory(
             "SELECT count(*) FROM media_removals"
         ).fetchone()[0]
     inv.removal_slots = _removal_slots(mount)
-    inv.unsettled_imports, members = _unsettled(working)
+    unsettled = _unsettled(working)
+    inv.unsettled_imports = unsettled.groups
+    members, recorded_names = set(unsettled.members), set(unsettled.intake_names)
     if evidence is not None:
-        inv.current_unsettled_imports = evidence.unsettled_groups
-        members |= evidence.unsettled_members
+        inv.current_unsettled_imports = evidence.unsettled.groups
+        members |= evidence.unsettled.members
+        recorded_names |= evidence.unsettled.intake_names
     member_inodes = {(dev, ino) for dev, ino, _size, _mtime in members}
     inv.settled_mismatches = _settled_mismatches(mount, working)
     owned = _snapshot_owned(working)
@@ -314,6 +338,10 @@ def take_inventory(
             inv.group_inputs.append(name)
         elif (st.st_dev, st.st_ino) in member_inodes:
             inv.unresolved.append(name)  # an owned inode that changed since
+        elif name in recorded_names:
+            # Another file at an unfinished member's intake path: a different identity
+            # proves neither that the group owns it nor that it is a new drop.
+            inv.unresolved.append(name)
         elif evidence is None and (
             (f"incoming/{name}", st.st_dev, st.st_ino) not in owned or name in partial
         ):
@@ -321,24 +349,30 @@ def take_inventory(
     return inv
 
 
-def _move_out_of_intake(mount: VerifiedMount, names: list[str]) -> None:
-    staging_fd = mount.child_fds[".staging"]
+def _open_child(parent_fd: int, name: str, root_dev: int) -> int:
+    """Open (creating if needed) a private child directory, verify it, then sync the
+    parent whether or not this run created it: a rerun after a failed parent sync
+    must not move files into a directory entry that may not be durable."""
     try:
-        os.mkdir(PRIVATE_DIR, 0o700, dir_fd=staging_fd)
-        os.fsync(staging_fd)
+        os.mkdir(name, 0o700, dir_fd=parent_fd)
     except FileExistsError:
         pass
-    private_fd = os.open(PRIVATE_DIR, _O_DIR, dir_fd=staging_fd)
+    fd = os.open(name, _O_DIR, dir_fd=parent_fd)
     try:
+        if os.fstat(fd).st_dev != root_dev:
+            raise OSError("private directory crossed device")
+        os.fsync(parent_fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _move_out_of_intake(mount: VerifiedMount, names: list[str]) -> None:
+    private_fd = _open_child(mount.child_fds[".staging"], PRIVATE_DIR, mount.root_dev)
+    try:
+        held_fd = _open_child(private_fd, HELD_DIR, mount.root_dev)
         try:
-            os.mkdir(HELD_DIR, 0o700, dir_fd=private_fd)
-            os.fsync(private_fd)
-        except FileExistsError:
-            pass
-        held_fd = os.open(HELD_DIR, _O_DIR, dir_fd=private_fd)
-        try:
-            if os.fstat(held_fd).st_dev != mount.root_dev:
-                raise OSError("held directory crossed device")
             fs = PosixMediaFilesystem()
             incoming_fd = mount.child_fds["incoming"]
             for name in names:
