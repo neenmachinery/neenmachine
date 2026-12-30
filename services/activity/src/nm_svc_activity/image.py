@@ -16,6 +16,7 @@ from urllib.parse import urljoin, urlsplit
 from nm_core.github import GitHub, GitHubError
 
 from . import detail, linear
+from .model import NotConfigured
 
 MAX_BYTES = 20 * 1024 * 1024
 # Raster types only: SVG can carry script, and an <img> never needs it from these hosts.
@@ -144,9 +145,15 @@ def fetch(
 
     headers = {"Accept": ", ".join(sorted(TYPES))}
     if host == _LINEAR_HOST:
-        if not (key := linear.api_key()):
-            raise ImageError(503, "Linear is not configured")
-        headers["Authorization"] = key
+        workspace = re.match(r"https://linear\.app/([^/#?]+)/", event["url"] or "")
+        try:
+            if workspace is None:
+                raise NotConfigured
+            headers["Authorization"] = linear.key(workspace[1])
+        except NotConfigured:
+            raise ImageError(503, "Linear is not configured") from None
+        except RuntimeError:
+            raise ImageError(503, "Linear account unavailable") from None
     elif host == "github.com":
         try:
             signed = _signed_urls(event, repo_root).get(

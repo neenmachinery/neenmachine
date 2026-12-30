@@ -32,11 +32,11 @@ class _Response:
 
 
 @pytest.fixture
-def proxy(tmp_path, monkeypatch):
+def proxy(tmp_path, monkeypatch, linear_broker):
     """Serve two stored events and record every outgoing image request."""
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
-    monkeypatch.setenv("LINEAR_API_KEY", "lin-key")
+    linear_broker({"example": "lin-key"})
     monkeypatch.setattr(detail, "_cache", {})
     monkeypatch.setattr(image, "_signed", {})
     gh_calls, sent, replies = [], [], {}
@@ -82,7 +82,9 @@ def proxy(tmp_path, monkeypatch):
             pass
 
     monkeypatch.setattr(github, "_get", gh_get)
-    monkeypatch.setattr(linear, "issue_detail", lambda identifier, *, deadline: data)
+    monkeypatch.setattr(
+        linear, "issue_detail", lambda workspace, identifier, *, deadline: data
+    )
     monkeypatch.setattr(image, "HTTPSConnection", Connection)
     store.initialize()
     with closing(connect("activity")) as db, db:

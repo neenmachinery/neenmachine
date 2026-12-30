@@ -555,7 +555,11 @@ def test_only_the_deploy_checkout_changes_live_state(
         "run_command",
         lambda *, verify_only=False: live.append(("media-init", verify_only)) or 0,
     )
+    monkeypatch.setattr(
+        cli.accounts_cli, "run_import", lambda kind: live.append(("import", kind)) or 0
+    )
     extra = {
+        "accounts-import": ["linear"],
         "agent-login": ["codex"],
         "agent-relay-enroll": ["--machine", "neenmachine-agent"],
         "agent-mcp-secret": ["API_KEY"],
