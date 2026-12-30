@@ -119,7 +119,7 @@ const fixtures = [
     label: 'media', path: '/media', sentinel: (page) => page.getByRole('heading', { name: 'Media', exact: true }),
     responses: {
       '/media/api/library': {
-        review: { items: [{ id: 'b'.repeat(32), title: 'UX Route Movie', year: null, state: 'review', issue: 'year_missing', version: 2, can_remove: true, link_state: null, jellyfin_url: null, file_count: 1, total_bytes: 1024 }], next_after: null },
+        review: { items: [{ id: 'b'.repeat(32), title: 'UX Route Movie', year: null, state: 'review', issue: 'year_missing', version: 2, can_remove: true, link_state: null, jellyfin_url: null, file_count: 1, total_bytes: 1024, folder: null, imported_at: null, files: [], files_truncated: false, delivery_problems: [] }], next_after: null },
         library: { items: [], next_after: null },
         jellyfin_home_url: null,
       },

@@ -65,6 +65,7 @@ from .model import (
     candidate_display_name,
     cast_candidate_state,
     parse_candidate_state_filter,
+    proposed_target,
     safe_display_name,
     summarize_delivery_state,
     validate_list_bounds,
@@ -155,14 +156,6 @@ def _default_mount_check(cfg: MediaConfig) -> MountCheckResult:
     return MountGuard(cfg).check()
 
 
-def _proposed_target(detail: CandidateDetailRecord) -> str | None:
-    if detail.import_record is not None:
-        return detail.import_record.target_relpath
-    if detail.plan is not None:
-        return detail.plan.target_relpath
-    return None
-
-
 def _to_candidate_summary(detail: CandidateDetailRecord) -> CandidateSummaryResponse:
     cand = detail.candidate
     subtitle_count = sum(1 for item in cand.files if item.kind == "subtitle")
@@ -178,7 +171,7 @@ def _to_candidate_summary(detail: CandidateDetailRecord) -> CandidateSummaryResp
         proposed_title=cand.proposed_title,
         proposed_year=cand.proposed_year,
         review_reason=cast(ReviewReason | None, cand.review_reason),
-        proposed_target=_proposed_target(detail),
+        proposed_target=proposed_target(detail),
         can_manual_import=candidate_can_manual_import(cand, detail.plan),
         file_count=len(cand.files),
         subtitle_count=subtitle_count,
@@ -245,7 +238,7 @@ def _to_candidate_detail(detail: CandidateDetailRecord) -> CandidateDetailRespon
         proposed_title=cand.proposed_title,
         proposed_year=cand.proposed_year,
         review_reason=cast(ReviewReason | None, cand.review_reason),
-        proposed_target=_proposed_target(detail),
+        proposed_target=proposed_target(detail),
         can_manual_import=candidate_can_manual_import(cand, detail.plan),
         file_count=len(cand.files),
         files_truncated=len(cand.files) > MAX_DETAIL_FILES,

@@ -353,6 +353,14 @@ export type LibraryRow = {
   jellyfin_url: string | null
   file_count: number
   total_bytes: number
+  /** The library folder (imported) or the planned one (importing); null on review and waiting rows. */
+  folder: string | null
+  imported_at: string | null
+  /** Importing and imported rows only: their pane-less row lists the files. */
+  files: { kind: CandidateFileKind; name: string }[]
+  files_truncated: boolean
+  /** Each post-import delivery still pending after a failed attempt. */
+  delivery_problems: { kind: OutboxKind; code: string; next_attempt_at: string }[]
 }
 
 type LibrarySection = { items: LibraryRow[]; next_after: string | null }

@@ -357,3 +357,41 @@ def test_find_movies_sends_one_bounded_targeted_items_query(env, monkeypatch):
     assert limit == 20
     assert query.startswith("/Items?Recursive=true&IncludeItemTypes=Movie&Fields=Path")
     assert "&searchTerm=Am%C3%A9lie%20%26%20Co%2F1&Limit=20" in query
+
+
+def test_an_imported_row_shows_its_folder_files_and_delivery_problems(env):
+    """Imported rows have no pane: the row itself carries what the pane used to show."""
+    seen = "2026-01-01T00:00:00.000000Z"
+    _cand, imp = _imported(env, "Dune", seen=seen)
+    retry = "2026-01-01T00:05:00.000000Z"
+    with storage._tx(env.db, write=True) as db:
+        db.executemany(
+            "INSERT INTO delivery_outbox (import_id, kind, state, attempts,"
+            " next_attempt_at, last_error_code, delivered_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    imp,
+                    "jellyfin_refresh",
+                    "pending",
+                    3,
+                    retry,
+                    "destination_mismatch",
+                    None,
+                ),
+                (imp, "timeline_post", "pending", 0, retry, None, None),
+            ],
+        )
+    with TestClient(_app(env)) as c:
+        (row,) = c.get("/media/api/library").json()["library"]["items"]
+    assert row["folder"] == "Movies/Dune (2001)"
+    assert row["imported_at"] == seen
+    assert row["files"] == [{"kind": "video", "name": "Dune (2001).mkv"}]
+    assert row["files_truncated"] is False
+    # A pending delivery that has not failed yet is not a problem.
+    assert row["delivery_problems"] == [
+        {
+            "kind": "jellyfin_refresh",
+            "code": "destination_mismatch",
+            "next_attempt_at": retry,
+        }
+    ]

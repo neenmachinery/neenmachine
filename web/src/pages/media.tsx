@@ -2,7 +2,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type DragEvent, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { UnknownWrite } from '../api'
 import { Dialog } from '../Dialog'
-import { Button, Glyph, IconButton, Menu, Note, PageHeader } from '../ui'
+import { Ago, Until } from '../Time'
+import { Button, Glyph, IconButton, Menu, Note, PageHeader, StatusBadge } from '../ui'
 import { setUrlParams, useUrlParams } from '../urlParams'
 import {
   fetchCandidateDetail,
@@ -17,6 +18,8 @@ import {
   MediaApiError,
   mediaErrorMessage,
   mediaProblems,
+  outboxErrorLabel,
+  outboxKindLabel,
   readUpload,
   removeCandidate,
 } from './mediaApi'
@@ -83,6 +86,8 @@ function UploadRow({ item, onCancel, onRetry, onDismiss }: { item: UploadItem; o
 /** A removal that did not finish; `version` is the confirmed version a retry re-sends, or null for no retry.
  * `at` is the row it belongs to when that is not the removed one (a waiting upload the importer claimed). */
 type RemoveFailure = { message: string; version: number | null; at?: string }
+/** A failure as the page keeps it: with the removed item's title, so it can still be named once its row is gone. */
+type KeptFailure = RemoveFailure & { title: string }
 
 /** Send the confirmed removal; on a lost reply read the exact item before saying anything. */
 async function settleRemove(id: string, version: number): Promise<RemoveFailure | null> {
@@ -103,7 +108,9 @@ async function settleRemove(id: string, version: number): Promise<RemoveFailure 
         case 'import_started': {
           // The upload is an import now: name the next step on the row it became.
           const at = await readUpload(id).then((view) => view.candidate_id, () => null)
-          return { message: 'Import started. Remove it here to delete it.', version: null, at: at ?? undefined }
+          return at
+            ? { message: 'Import started. Remove it here to delete it.', version: null, at }
+            : { message: 'Import started. Remove it from its row in Library to delete it.', version: null }
         }
         case 'media_changed':
           return {
@@ -174,6 +181,8 @@ function MediaRow({
   const blocked = row.issue === 'space_reserve' || row.issue === 'removal_pending' || row.issue === 'media_changed'
   const retryVersion = failure ? failure.version : row.issue === 'removal_pending' ? row.version : null
   const review = row.state === 'review'
+  // An imported row's time sits next to its state, unless a hold names the state.
+  const importedAt = row.state === 'imported' && row.issue === null ? row.imported_at : null
   const facts = (
     <>
       <span className="min-w-0 text-sm text-fg wrap-anywhere">
@@ -182,8 +191,34 @@ function MediaRow({
       </span>
       <span className="text-xs text-muted">
         <span className={blocked || review ? 'text-orange' : undefined}>{rowState(row)}</span>
+        {importedAt && <> <Ago iso={importedAt} /></>}
         <span className="tabular-nums"> · {fileSummary(row)}</span>
       </span>
+      {row.delivery_problems.map((problem) => (
+        <span key={problem.kind} className="text-xs text-danger wrap-anywhere">
+          {outboxKindLabel(problem.kind)}: {outboxErrorLabel(problem.code)} · next retry <Until iso={problem.next_attempt_at} />
+        </span>
+      ))}
+      {row.folder && (
+        <span className="text-xs text-muted wrap-anywhere">
+          {row.state === 'imported' ? 'Library folder' : 'Planned folder'} <code className="text-fg">{row.folder}</code>
+        </span>
+      )}
+      {row.files.length > 0 && (
+        <ul className="m-0 mt-0.5 flex list-none flex-wrap gap-x-3 gap-y-1 p-0 text-xs" aria-label="Files">
+          {row.files.map((file, index) => (
+            <li key={`${file.kind}-${file.name}-${index}`} className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-fg">
+              <StatusBadge tone="neutral">{file.kind}</StatusBadge>
+              <span className="min-w-0 wrap-anywhere">{file.name}</span>
+            </li>
+          ))}
+          {row.files_truncated && (
+            <li className="text-muted tabular-nums">
+              first {row.files.length} of {row.file_count}
+            </li>
+          )}
+        </ul>
+      )}
     </>
   )
   // Review rows open their import editor; every other row shows all it has here.
@@ -362,7 +397,7 @@ export function Component() {
   const fileInput = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
   const [confirming, setConfirming] = useState<LibraryRow | null>(null)
-  const [failures, setFailures] = useState<Record<string, RemoveFailure>>({})
+  const [failures, setFailures] = useState<Record<string, KeptFailure>>({})
   const [retrying, setRetrying] = useState<string | null>(null)
   const landOn = useRef<string | null>(null)
 
@@ -370,9 +405,9 @@ export function Component() {
     void queryClient.invalidateQueries({ queryKey: ['media', 'library'] })
   }, [queryClient])
 
-  const removed = (id: string, failure: RemoveFailure | null) => {
+  const removed = ({ id, title }: LibraryRow, failure: RemoveFailure | null) => {
     const at = failure?.at ?? id
-    setFailures(({ [id]: _old, [at]: _other, ...rest }) => (failure ? { ...rest, [at]: failure } : rest))
+    setFailures(({ [id]: _old, [at]: _other, ...rest }) => (failure ? { ...rest, [at]: { ...failure, title } } : rest))
     if (at !== id) {
       // The row was replaced by the import it became: land on that row once it shows.
       landOn.current = at
@@ -389,12 +424,12 @@ export function Component() {
     refresh()
   }
 
-  const retryRemove = async (id: string, version: number) => {
-    setRetrying(id)
-    const failure = await settleRemove(id, version)
+  const retryRemove = async (row: LibraryRow, version: number) => {
+    setRetrying(row.id)
+    const failure = await settleRemove(row.id, version)
     setRetrying(null)
-    if (!failure) focusAfter(id)?.focus()
-    removed(id, failure)
+    if (!failure) focusAfter(row.id)?.focus()
+    removed(row, failure)
   }
 
   const uploads = useUploadQueue(refresh)
@@ -462,6 +497,10 @@ export function Component() {
   )
 
   const known = sections.review.some((r) => r.id === selected) || sections.library.some((r) => r.id === selected)
+  // A removal message whose row is gone from the loaded rows (the import it became is not
+  // loaded yet, or could not be read) stays on the page, so its next step is never lost.
+  const shown = (id: string) => sections.review.some((r) => r.id === id) || sections.library.some((r) => r.id === id)
+  const orphaned = loaded ? Object.entries(failures).filter(([id]) => !shown(id)) : []
   const empty = loaded && !anyUploads && sections.review.length === 0 && sections.library.length === 0
 
   const renderSection = (key: SectionKey, title: string, section: ReturnType<typeof useLibrarySection>) => {
@@ -484,7 +523,7 @@ export function Component() {
                 failure={failures[row.id]}
                 retrying={retrying === row.id}
                 onRemove={() => setConfirming(row)}
-                onRetryRemove={(version) => void retryRemove(row.id, version)}
+                onRetryRemove={(version) => void retryRemove(row, version)}
               />
             ))}
           </ul>
@@ -522,7 +561,7 @@ export function Component() {
         title="Media"
         description={
           <>
-            Or copy each video with its subtitles into <code>incoming</code> on the media drive.
+            Or copy each video with its subtitles into <code>incoming</code> on the media drive; each file imports after it stops changing.
           </>
         }
         action={headerActions}
@@ -553,6 +592,26 @@ export function Component() {
             ))}
           </ul>
         </section>
+      )}
+
+      {orphaned.length > 0 && (
+        <Note tone="danger" className="mt-5 max-w-none!">
+          <ul className="m-0 flex list-none flex-col gap-1 p-0 text-xs">
+            {orphaned.map(([id, failure]) => (
+              <li key={id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="min-w-0 wrap-anywhere">
+                  {failure.title}: {failure.message}
+                </span>
+                <Button
+                  className="ghost max-[700px]:min-h-target-coarse"
+                  onClick={() => setFailures(({ [id]: _gone, ...rest }) => rest)}
+                >
+                  Dismiss
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Note>
       )}
 
       {selected && loaded && !known && (
@@ -589,7 +648,7 @@ export function Component() {
           key={confirming.id}
           row={confirming}
           onClose={() => setConfirming(null)}
-          onDone={(failure) => removed(confirming.id, failure)}
+          onDone={(failure) => removed(confirming, failure)}
         />
       )}
     </main>

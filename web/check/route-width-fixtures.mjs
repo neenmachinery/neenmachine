@@ -213,16 +213,37 @@ const mediaDetail = {
   stable_since: now,
   updated_at: now,
 }
-const mediaRow = (id, title, year, state, issue, link, files = 2) => ({
+const mediaRow = (id, title, year, state, issue, link, files = 2, extra = {}) => ({
   id, title, year, state, issue, version: 1, can_remove: true, file_count: files, total_bytes: 4_500_000_000,
   link_state: state === 'imported' ? (link ? 'ready' : 'pending') : null, jellyfin_url: link,
+  folder: null, imported_at: null, files: [], files_truncated: false, delivery_problems: [], ...extra,
 })
+// An imported row has no pane: its folder, files, and failed deliveries are on the row itself.
+const archiveTitle = `The Long Archive ${digest.slice(0, 48)}`
+const archiveFolder = `Movies/${archiveTitle} (2011)`
+const archiveSubtitle = `the_long_archive_${digest.slice(0, 96)}.en.srt`
+const nextRetry = new Date(Date.now() + 30 * 60_000).toISOString()
+const mediaRowProblems = [
+  'Jellyfin library refresh: Published folder could not be verified · next retry in',
+  'Timeline post: Timeline rejected the request · next retry in',
+]
 const mediaLibrary = {
   review: { items: [mediaRow(mediaCandidateId, `Synthetic Harbor Cut ${digest.slice(0, 40)}`, null, 'review', 'year_missing', null)], next_after: null },
   library: { items: [
     mediaRow(uid(21), `harbor_cut_upload_${digest.slice(0, 40)}.mkv`, null, 'waiting', null, null, 1),
-    mediaRow(uid(19), 'Night Train', 1998, 'importing', null, null),
-    mediaRow(uid(20), `The Long Archive ${digest.slice(0, 48)}`, 2011, 'imported', null, 'https://jellyfin.example.invalid/web/#/details?id=abc'),
+    mediaRow(uid(19), 'Night Train', 1998, 'importing', null, null, 2, {
+      folder: 'Movies/Night Train (1998)',
+      files: [{ kind: 'video', name: 'night.train.1998.mkv' }, { kind: 'subtitle', name: 'night.train.1998.en.srt' }],
+    }),
+    mediaRow(uid(20), archiveTitle, 2011, 'imported', null, 'https://jellyfin.example.invalid/web/#/details?id=abc', 2, {
+      folder: archiveFolder,
+      imported_at: now,
+      files: [{ kind: 'video', name: `${archiveTitle} (2011).mkv` }, { kind: 'subtitle', name: archiveSubtitle }],
+      delivery_problems: [
+        { kind: 'jellyfin_refresh', code: 'destination_mismatch', next_attempt_at: nextRetry },
+        { kind: 'timeline_post', code: 'timeline_rejected', next_attempt_at: nextRetry },
+      ],
+    }),
   ], next_after: null },
   jellyfin_home_url: 'https://jellyfin.example.invalid/web/',
 }
@@ -442,7 +463,9 @@ const fixtures = [
   { label: 'mcp-gateway', path: '/mcp', responses: mcpResponses, sentinel: 'main .mcp-calls:visible', wideShot: true },
   { label: 'mcp-read-only', path: '/mcp', responses: Object.fromEntries(['servers', 'clients', 'calls'].map(name => [`/mcp/api/admin/${name}`, { status: 403, json: { code: 'forbidden' } }])), sentinel: 'main :text("managing the gateway needs the admin login")' },
   { label: 'media-review', path: '/media', responses: mediaResponses, sentinel: 'main li button[aria-expanded]', wideShot: true,
-    content: ['Jellyfin', 'into incoming on the media drive', 'Needs a year · 2 files · 4.2 GiB', 'Waiting to import · 1 file · 4.2 GiB', 'Importing · 2 files', 'Imported · 2 files'],
+    content: ['Jellyfin', 'into incoming on the media drive; each file imports after it stops changing.', 'Needs a year · 2 files · 4.2 GiB', 'Waiting to import · 1 file · 4.2 GiB', 'Importing · 2 files',
+      'Planned folder Movies/Night Train (1998)', 'night.train.1998.en.srt', 'Imported just now · 2 files', ...mediaRowProblems, `Library folder ${archiveFolder}`, archiveSubtitle],
+    chips: 'main li ul[aria-label="Files"] span.border',
     absentContent: ['Media details'] },
   { label: 'media-problems', path: '/media', sentinel: 'main [role=alert]',
     responses: { ...mediaResponses, '/media/api/status': { root: { readiness: 'ready' }, capacity: { state: 'blocked', free_bytes: 100 * 2 ** 30, reserve_bytes: 200 * 2 ** 30 }, jellyfin: { state: 'unreachable', web_url_state: 'missing' } } },

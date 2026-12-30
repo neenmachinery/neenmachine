@@ -348,6 +348,15 @@ def summarize_delivery_state(
     return "delivered"
 
 
+def proposed_target(detail: CandidateDetailRecord) -> str | None:
+    """The library folder: the imported one, else the one the plan claims."""
+    if detail.import_record is not None:
+        return detail.import_record.target_relpath
+    if detail.plan is not None:
+        return detail.plan.target_relpath
+    return None
+
+
 def candidate_display_name(candidate: CandidateRecord) -> str:
     """Return a bounded primary basename suitable for UI lists and detail headers."""
     for item in candidate.files:

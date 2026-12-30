@@ -30,8 +30,11 @@ from . import storage
 from .config import MediaConfig
 from .links import item_url
 from .model import (
+    MAX_DETAIL_FILES,
     CandidateDetailRecord,
     candidate_display_name,
+    proposed_target,
+    safe_display_name,
 )
 from .removals import UPLOAD_VERSION, removable
 from .uploads import (
@@ -183,7 +186,25 @@ def waiting_row(row: storage.WaitingUpload) -> dict:
         "total_bytes": row.size,
         "link_state": None,
         "jellyfin_url": None,
+        "folder": None,
+        "imported_at": None,
+        "files": [],
+        "files_truncated": False,
+        "delivery_problems": [],
     }
+
+
+def _delivery_problems(detail: CandidateDetailRecord) -> list[dict]:
+    """Each post-import delivery still pending after a failed attempt, with its next retry."""
+    return [
+        {
+            "kind": item.kind,
+            "code": item.last_error_code,
+            "next_attempt_at": item.next_attempt_at,
+        }
+        for item in detail.deliveries
+        if item.state == "pending" and item.last_error_code is not None
+    ]
 
 
 def library_row(
@@ -233,6 +254,17 @@ def library_row(
         "total_bytes": sum(f.size for f in cand.files),
         "link_state": link_state,
         "jellyfin_url": url,
+        # Review rows open their pane, which shows all of this; other rows show it inline.
+        "folder": None if state == "review" else proposed_target(detail),
+        "imported_at": None if imported is None else imported.imported_at,
+        "files": []
+        if state == "review"
+        else [
+            {"kind": f.kind, "name": safe_display_name(f.current_relpath)}
+            for f in cand.files[:MAX_DETAIL_FILES]
+        ],
+        "files_truncated": state != "review" and len(cand.files) > MAX_DETAIL_FILES,
+        "delivery_problems": _delivery_problems(detail),
     }
 
 
