@@ -136,8 +136,8 @@ def poll_github() -> None:
 
 
 # A webhook wake runs the source's poll this long after the first wake, so a burst
-# of deliveries (a matrix of finished CI runs) is one poll.
-WAKE_SECONDS = 5.0
+# of deliveries (a matrix of finished CI runs, a busy minute of CI) is one poll.
+WAKE_SECONDS = 60.0
 _woken: set[str] = set()
 _woken_guard = threading.Lock()
 _WAKES = {"github": poll_github}

@@ -10,7 +10,6 @@ from typing import Annotated, Literal
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from nm_core.manifest import load_manifest
-from nm_core.redaction import redact_secrets
 from nm_core.scheduler import scheduled
 from nm_core.web import install_guard
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -206,12 +205,6 @@ def ingest(body: IngestEvent, response: Response):
     extra = json.dumps(body.extra, separators=(",", ":"), allow_nan=False)
     if len(extra.encode()) > MAX_EXTRA_BYTES:
         raise HTTPException(422, f"extra is over {MAX_EXTRA_BYTES} bytes")
-    # The serialized form keeps each key next to its value, as in "api_key":"...".
-    texts = [body.title, body.url or "", body.external_id, extra]
-    texts += [*body.extra]
-    texts += [value for value in body.extra.values() if isinstance(value, str)]
-    if any(redact_secrets(text) != text for text in texts):
-        raise HTTPException(422, "event holds a secret-looking value")
     event = Event(
         body.source,
         body.kind,

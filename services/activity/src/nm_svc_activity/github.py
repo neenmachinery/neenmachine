@@ -677,8 +677,9 @@ def _stored_ids(db: sqlite3.Connection, rows: list[dict]) -> set[str]:
 @dataclass(frozen=True)
 class _Hooks:
     """From the accounts metadata, lower-case: the account's login, orgs with our
-    org hook, repos with our repo hook, and reached repos with no hook (newest push
-    first). An unreadable broker knows no hook, so every listed repo is read."""
+    org hook, repos with our repo hook, and reached repos no healthy hook covers
+    (newest push first; a failing hook's repos are there too). An unreadable broker
+    knows no hook, so every listed repo is read."""
 
     login: str | None = None
     orgs: frozenset[str] = frozenset()
@@ -686,6 +687,10 @@ class _Hooks:
     poll: tuple[str, ...] = ()
 
     def covers(self, repo: str) -> bool:
+        """A healthy hook delivers this repo's events, whatever its name's case."""
+        repo = repo.lower()
+        if repo in self.poll:
+            return False
         return repo.split("/")[0] in self.orgs or repo in self.repos
 
 
@@ -707,7 +712,7 @@ def _hooks() -> _Hooks:
             _text(identity.get("login")),
             frozenset(_lower_names(hooks.get("orgs"))),
             frozenset(_lower_names(hooks.get("repos"))),
-            tuple(_lower_names(hooks.get("poll")))[:_POLL_REPOS],
+            tuple(_lower_names(hooks.get("poll"))),
         )
     return _Hooks()
 
@@ -737,8 +742,8 @@ def _red(ci: dict) -> list[str]:
 def poll(cursor: str | None) -> tuple[list[Event], str | None]:
     """The backstop. CI rows of every active repo and every repo with a red
     workflow; Events API items of those and of the reached repos accounts lists
-    with no hook, skipping hooked ones (they arrive by webhook, and accounts
-    redelivers failed deliveries)."""
+    with no healthy hook, skipping repos a healthy hook covers (they arrive by
+    webhook; accounts redelivers what failed once the hook is healthy again)."""
     repo_cursors, ci, runs = _cursor(cursor)
     github = GitHub(_CLIENT)
     try:
@@ -753,7 +758,11 @@ def poll(cursor: str | None) -> tuple[list[Event], str | None]:
     events: list[Event] = []
     with closing(connect("activity")) as db:
         pulls = _Pulls(db)
-        for repo in dict.fromkeys([*ci_repos, *hooks.poll]):
+        # Each repo once whatever its name's case; at most _POLL_REPOS of `poll`.
+        read: dict[str, str] = {}
+        for repo in [*ci_repos, *hooks.poll[:_POLL_REPOS]]:
+            read.setdefault(repo.lower(), repo)
+        for repo in read.values():
             if hooks.covers(repo):
                 continue
             try:

@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime, timedelta
 
 from nm_core.db import connect, transaction
+from nm_core.redaction import REDACTED, redact_secrets
 
 from .model import EXTRA_KEYS, INGEST_KINDS, KINDS, Event, utc_timestamp
 
@@ -110,17 +111,37 @@ _INSERT = """
 """
 
 
+def _clean(text: str | None) -> str | None:
+    return None if text is None else redact_secrets(text)
+
+
+def _clean_extra(extra: dict) -> dict:
+    """Each string value with its secrets redacted, whole under a secret-named key
+    (`api_key`, `password`, ...); a key that is itself a secret goes."""
+    clean = {}
+    for key, value in extra.items():
+        if redact_secrets(key) != key:
+            continue
+        if isinstance(value, str):
+            named = redact_secrets(f"{key}=x") != f"{key}=x"
+            value = REDACTED if named else redact_secrets(value)
+        clean[key] = value
+    return clean
+
+
 def _row(e: Event, received_at: str) -> tuple:
+    """The stored row: every text the event carries, from any writer (webhook,
+    poll, ingest), passes `redact_secrets` here, the one place it is checked."""
     return (
         e.source,
         e.kind,
-        e.title,
-        e.url,
+        _clean(e.title),
+        _clean(e.url),
         e.scope,
         e.actor,
         utc_timestamp(datetime.fromisoformat(e.occurred_at)),
-        e.external_id,
-        json.dumps(e.extra, separators=(",", ":"), allow_nan=False),
+        redact_secrets(e.external_id),
+        json.dumps(_clean_extra(e.extra), separators=(",", ":"), allow_nan=False),
         received_at,
     )
 
@@ -183,7 +204,7 @@ def ingest_event(event: Event) -> tuple[int, bool]:
     with closing(connect("activity")) as db, transaction(db, write=True):
         existing = db.execute(
             "SELECT id FROM events WHERE source = ? AND external_id = ?",
-            (event.source, event.external_id),
+            (event.source, redact_secrets(event.external_id)),
         ).fetchone()
         if existing is not None:
             return existing[0], False

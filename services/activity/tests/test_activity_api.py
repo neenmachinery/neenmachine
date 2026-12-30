@@ -125,11 +125,6 @@ def test_documents_ingest_kinds_dedupe_and_filter(
             "kind": "tax_packet_due",
             "extra": {"nested": {"a": 1}},
         },
-        {
-            "source": "documents",
-            "kind": "expiry_due",
-            "extra": {"secret_token": "ghp_" + "a" * 30},
-        },
     ],
 )
 def test_documents_ingest_rejects_invalid_kind_source_or_extra(

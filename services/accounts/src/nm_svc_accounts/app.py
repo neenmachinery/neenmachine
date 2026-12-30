@@ -67,24 +67,28 @@ async def connections(response: Response):
     }
 
 
-def _remove_hooks(connection_id: str) -> None:
-    """Delete the hooks a GitHub connection made before its row goes; best effort,
-    so a GitHub outage never blocks a disconnect (a later import adopts any hook
-    left behind, since ours are matched by URL)."""
-    try:
-        connection = store.get_connection(connection_id)
-        if connection.provider == "github" and vault.key is not None:
-            github_hooks.remove(vault.key, connection)
-    except Exception as exc:  # noqa: BLE001 - the disconnect goes on
-        _LOG.warning("github hooks not removed on disconnect: %s", type(exc).__name__)
+def _disconnect(connection_id: str) -> bool:
+    """Delete the hooks a GitHub connection made, then its row, with no reconcile
+    between them. The hooks go best effort, so a GitHub outage never blocks a
+    disconnect (a later import adopts any hook left behind, since ours are matched
+    by URL)."""
+    with github_hooks.run_lock:
+        try:
+            connection = store.get_connection(connection_id)
+            if connection.provider == "github" and vault.key is not None:
+                github_hooks.remove(vault.key, connection)
+        except Exception as exc:  # noqa: BLE001 - the disconnect goes on
+            _LOG.warning(
+                "github hooks not removed on disconnect: %s", type(exc).__name__
+            )
+        return store.delete_connection(connection_id)
 
 
 @app.delete(f"{manifest.route}/api/connections/{{connection_id}}", status_code=204)
 async def disconnect(connection_id: str):
     if not _CONNECTION_ID.fullmatch(connection_id):
         raise HTTPException(404, "connection not found")
-    await to_thread(_remove_hooks, connection_id)
-    if not await to_thread(store.delete_connection, connection_id):
+    if not await to_thread(_disconnect, connection_id):
         raise HTTPException(404, "connection not found")
     _LOG.info("accounts connection removed")
     return Response(status_code=204)

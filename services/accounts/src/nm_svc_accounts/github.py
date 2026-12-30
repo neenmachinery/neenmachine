@@ -130,8 +130,9 @@ class Api:
             raise ApiError(status) from None
         return payload, _next_path(link)
 
-    def list_all(self, path: str, *, pages: int = 10) -> list:
-        """Every item of a paginated list, following `rel="next"`, at most `pages`."""
+    def list_all(self, path: str, *, pages: int = 10) -> tuple[list, bool]:
+        """The items of a paginated list, following `rel="next"` for at most `pages`
+        pages, and whether that was every page."""
         items: list = []
         for _ in range(pages):
             payload, path = self.call("GET", path)
@@ -139,8 +140,8 @@ class Api:
                 raise ApiError(200)
             items += payload
             if path is None:
-                break
-        return items
+                return items, True
+        return items, False
 
 
 def _next_path(link: str) -> str | None:

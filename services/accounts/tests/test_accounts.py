@@ -435,6 +435,8 @@ class _StandInGitHub:
             return 200, self.deliveries.get(hook["id"], [])
         if method == "POST" and tail.endswith("/attempts"):
             return 202, {}
+        if method == "POST" and tail == "pings":
+            return 204, None
         raise AssertionError(f"unexpected {method} {route}")
 
     def connection(self, host, timeout):
@@ -464,10 +466,9 @@ class _StandInGitHub:
         return Connection()
 
 
-def test_reconcile_creates_patches_ignores_foreign_hooks_and_redelivers(
-    monkeypatch, tmp_path
-):
-    from nm_svc_accounts import github_hooks, store
+def _connected(monkeypatch, tmp_path):
+    """A stand-in GitHub and one saved GitHub connection: (stand-in, key, connection)."""
+    from nm_svc_accounts import store
 
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("NM_PAGES_ORIGIN", ORIGIN)
@@ -485,8 +486,15 @@ def test_reconcile_creates_patches_ignores_foreign_hooks_and_redelivers(
         kind="classic",
         value=GITHUB_CANARY,
     )
-    connection = store.get_connection(saved["id"])
+    return stand_in, key, store.get_connection(saved["id"])
 
+
+def test_reconcile_creates_patches_ignores_foreign_hooks_and_redelivers(
+    monkeypatch, tmp_path
+):
+    from nm_svc_accounts import github_hooks, store
+
+    stand_in, key, connection = _connected(monkeypatch, tmp_path)
     summary = github_hooks.reconcile(key, connection)
     secret = store.webhook_secret(key, connection)
     wanted = {"active": True, "events": list(github_hooks.EVENTS)}
@@ -507,8 +515,9 @@ def test_reconcile_creates_patches_ignores_foreign_hooks_and_redelivers(
     )
     assert summary["poll"] == ["member-org/readonly"]
 
-    # Deliveries since that reconcile: one failed (redelivered once), one whose
-    # redelivery already ran, one that succeeded.
+    # Deliveries in GitHub's window: one that succeeded; three whose every attempt
+    # failed, asked for again (by the original id), however old and however often
+    # already asked for, below the limit.
     stand_in.writes.clear()
     late = "2999-01-01T00:00:00Z"
     stand_in.deliveries[2] = [
@@ -530,10 +539,78 @@ def test_reconcile_creates_patches_ignores_foreign_hooks_and_redelivers(
         },
     ]
     github_hooks.reconcile(key, connection)
-    assert stand_in.writes == [
-        ("POST", "/repos/member-org/drifted/hooks/2/deliveries/6/attempts", None)
+    assert _attempts(stand_in) == [
+        f"/repos/member-org/drifted/hooks/2/deliveries/{n}/attempts" for n in (7, 6, 5)
     ]
     listed = {item["id"]: item for item in store.list_connections()}[connection.id]
     assert listed["webhooks"]["ok"] == 3 and listed["webhooks"]["failing"] == 0
     assert listed["webhooks"]["last_delivery_at"] == late
     assert secret not in json.dumps(listed) and GITHUB_CANARY not in json.dumps(listed)
+
+
+def _attempts(stand_in) -> list[str]:
+    return [path for method, path, _ in stand_in.writes if path.endswith("/attempts")]
+
+
+def test_a_delivery_missed_in_an_outage_is_redelivered_once_the_endpoint_is_back(
+    monkeypatch, tmp_path
+):
+    """GitHub never retries. A delivery whose first redelivery also failed (the
+    listener was down across a reconcile) is asked for again once a delivery to the
+    hook succeeds, at most three times per delivery; while the newest delivery
+    fails, the reconcile only pings the hook."""
+    from nm_svc_accounts import github_hooks
+
+    stand_in, key, connection = _connected(monkeypatch, tmp_path)
+    github_hooks.reconcile(key, connection)
+    at = "2026-12-01T03:00:00Z"
+    down = [
+        {
+            "id": 7,
+            "guid": "g1",
+            "delivered_at": at,
+            "status_code": 502,
+            "redelivery": True,
+        },
+        {"id": 6, "guid": "g1", "delivered_at": at, "status_code": 502},
+    ]
+    spent = [
+        {
+            "id": n,
+            "guid": "g0",
+            "delivered_at": at,
+            "status_code": 0,
+            "redelivery": True,
+        }
+        for n in (5, 4, 3)
+    ] + [{"id": 2, "guid": "g0", "delivered_at": at, "status_code": 0}]
+    stand_in.deliveries[2] = down + spent
+    stand_in.writes.clear()
+    github_hooks.reconcile(key, connection)  # still down: no redelivery
+    assert _attempts(stand_in) == []
+
+    ok = {"id": 20, "guid": "g9", "delivered_at": at, "status_code": 200}
+    stand_in.deliveries[2] = [ok, *down, *spent]
+    stand_in.writes.clear()
+    github_hooks.reconcile(key, connection)
+    assert _attempts(stand_in) == [
+        "/repos/member-org/drifted/hooks/2/deliveries/6/attempts"
+    ]
+
+
+def test_repos_under_a_failing_hook_go_back_to_the_poll(monkeypatch, tmp_path):
+    from nm_svc_accounts import github_hooks
+
+    stand_in, key, connection = _connected(monkeypatch, tmp_path)
+    github_hooks.reconcile(key, connection)
+    org_hook = stand_in.hooks["/orgs/own-org"][0]["id"]
+    stand_in.deliveries[org_hook] = [
+        {
+            "id": 1,
+            "guid": "g1",
+            "delivered_at": "2026-12-01T03:00:00Z",
+            "status_code": 0,
+        }
+    ]
+    summary = github_hooks.reconcile(key, connection)
+    assert summary["poll"] == ["own-org/covered", "member-org/readonly"]
