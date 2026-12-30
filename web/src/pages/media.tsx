@@ -272,9 +272,8 @@ export function Component() {
   const known = sections.review.some((r) => r.id === selected) || sections.library.some((r) => r.id === selected)
   const empty = loaded && !anyUploads && sections.review.length === 0 && sections.library.length === 0 && !review.query.data?.incomplete.length
 
-  const renderSection = (key: SectionKey, title: string, section: ReturnType<typeof useLibrarySection>) => {
+  const renderSection = (key: SectionKey, title: string, section: ReturnType<typeof useLibrarySection>, incomplete: string[] = []) => {
     const rows = section.rows
-    const incomplete = key === 'review' ? (section.query.data?.incomplete ?? []) : []
     return (
       (rows.length > 0 || incomplete.length > 0) && (
         <section aria-labelledby={`media-${key}`} className="mt-5">
@@ -372,7 +371,7 @@ export function Component() {
 
       {empty && <p className="mt-8 px-3 font-mono text-sm text-muted">No media yet. Add a video, or drop one here.</p>}
 
-      {renderSection('review', 'Needs review', review)}
+      {renderSection('review', 'Needs review', review, review.query.data?.incomplete)}
       {renderSection('library', 'Library', library)}
     </main>
   )
