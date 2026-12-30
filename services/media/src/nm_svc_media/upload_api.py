@@ -31,7 +31,6 @@ from .config import MediaConfig
 from .links import item_url
 from .model import (
     CandidateDetailRecord,
-    MediaError,
     candidate_can_manual_import,
     candidate_display_name,
 )
@@ -122,9 +121,9 @@ async def _read_bounded(request: Request, limit: int) -> bytes:
         raise UploadError(413, "body_too_large", "Request body is too large.")
     buf = bytearray()
     async for part in request.stream():
-        buf += part
-        if len(buf) > limit:
+        if len(buf) + len(part) > limit:
             raise UploadError(413, "body_too_large", "Request body is too large.")
+        buf += part
     return bytes(buf)
 
 
@@ -248,7 +247,7 @@ def build_upload_router(
         raw = await _read_bounded(request, MAX_CREATE_BODY_BYTES)
         try:
             payload = json.loads(raw)
-        except ValueError:
+        except ValueError, RecursionError:
             raise _bad("invalid_json") from None
         if not isinstance(payload, dict) or set(payload) != {
             "client_id",
@@ -293,7 +292,13 @@ def build_upload_router(
         )
         _OWNERS.add(owner)
         owner.add_done_callback(_OWNERS.discard)
-        new_offset = await asyncio.shield(owner)
+        try:
+            new_offset = await asyncio.shield(owner)
+        except asyncio.CancelledError:
+            # The route is gone: ask the owner to stop receiving. It joins any in-flight
+            # write or commit and settles the durable offset before releasing ownership.
+            owner.cancel()
+            raise
         row = await to_thread(storage_read, clean)
         if row is None:
             raise UploadError(
@@ -367,6 +372,30 @@ def build_upload_router(
     return api
 
 
+async def _join(fn, *args, release=None, **kwargs):
+    """Run one blocking step; a cancellation waits for the step to finish, then raises.
+
+    The fd, the stage file, and the owner lock are never touched by a settle step while
+    an earlier write or commit is still running in its thread. `release` disposes of a
+    result produced after the caller was canceled. An exception of the step itself is
+    dropped there: the settle step decides from durable state.
+    """
+    fut = asyncio.ensure_future(to_thread(fn, *args, **kwargs))
+    try:
+        return await asyncio.shield(fut)
+    except asyncio.CancelledError:
+        while not fut.done():
+            try:
+                await asyncio.wait({fut})
+            except asyncio.CancelledError:
+                continue
+        if not fut.cancelled() and fut.exception() is None and release is not None:
+            await to_thread(
+                release, fut.result()
+            )  # e.g. close a writer nobody will use
+        raise
+
+
 async def _own_chunk(
     uploads: Uploads, request: Request, upload_id: str, offset: int, length: int
 ) -> int:
@@ -374,7 +403,13 @@ async def _own_chunk(
     writer: ChunkWriter | None = None
     committed = False
     try:
-        writer = await to_thread(uploads.begin_chunk, upload_id, offset, length)
+        writer = await _join(
+            uploads.begin_chunk,
+            upload_id,
+            offset,
+            length,
+            release=lambda w: w.close(committed=False),
+        )
         deadline = time.monotonic() + CHUNK_TOTAL_SECONDS
         stream = request.stream().__aiter__()
         pending = bytearray()
@@ -402,10 +437,10 @@ async def _own_chunk(
             while len(pending) >= WRITE_SLICE_BYTES:
                 piece = bytes(pending[:WRITE_SLICE_BYTES])
                 del pending[:WRITE_SLICE_BYTES]
-                await to_thread(writer.write, piece)
+                await _join(writer.write, piece)
         if pending:
-            await to_thread(writer.write, bytes(pending))
-        new = await to_thread(writer.commit)
+            await _join(writer.write, bytes(pending))
+        new = await _join(writer.commit)
         committed = True
         return new
     except ClientDisconnect:
@@ -414,11 +449,9 @@ async def _own_chunk(
         raise UploadError(
             503, "media_unavailable", "Media storage is not available."
         ) from None
-    except MediaError:
-        raise
     finally:
         try:
             if writer is not None:
-                await to_thread(writer.close, committed=committed)
+                await _join(writer.close, committed=committed)
         finally:
             uploads.owner.release()

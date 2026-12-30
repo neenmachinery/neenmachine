@@ -52,7 +52,6 @@ METADATA_ALLOWANCE_BYTES = 4 * 1024 * 1024
 MAX_UPLOAD_BYTES = 1 << 50
 MAX_NAME_BYTES = 255
 IDLE_EXPIRY = timedelta(hours=24)
-SUPERSEDE_IDLE = timedelta(minutes=10)
 COMPLETE_KEEP = timedelta(hours=1)
 
 _ADMITTED_PHASES = ("creating", "receiving", "finalizing", "aborting")
@@ -430,7 +429,7 @@ class Uploads:
             if row.phase != "complete" and (row.name, row.size) != (name, size):
                 raise UploadError(409, "client_id_conflict", "Bad request.")
             if row.phase == "creating":
-                row = self._finish_creating(cfg, row, now)
+                row = self._finish_creating(cfg, row)
             return view_of(row), False
 
         place = _open_place(cfg, self._guards, create=True)
@@ -484,7 +483,8 @@ class Uploads:
     def _make_room_for_admission(
         self, cfg: MediaConfig, place: _Place, now: datetime
     ) -> None:
-        """One admitted session: a long-idle receiving session is superseded, else busy."""
+        """One admitted session. Another admitted upload is never superseded before its
+        durable idle expiry (24 h); only an expired private partial is cleaned here."""
         with storage._tx(self._db) as db:
             rows = [
                 _row(r)
@@ -494,8 +494,9 @@ class Uploads:
                 ).fetchall()
             ]
         for row in rows:
-            idle = now - _parse_iso(row.updated_at)
-            if row.phase in ("creating", "receiving") and idle >= SUPERSEDE_IDLE:
+            expired = _parse_iso(row.expires_at) <= now
+            if row.phase in ("creating", "receiving") and expired:
+                _check_place(place, row)
                 self._abort_private(place, row)
                 continue
             raise UploadError(
@@ -559,9 +560,7 @@ class Uploads:
             raise _integrity()
         return fd
 
-    def _finish_creating(
-        self, cfg: MediaConfig, row: UploadRow, now: datetime
-    ) -> UploadRow:
+    def _finish_creating(self, cfg: MediaConfig, row: UploadRow) -> UploadRow:
         place = _open_place(cfg, self._guards)
         try:
             return self._create_slot(place, row)
@@ -736,6 +735,16 @@ class Uploads:
         )
         if group is None:
             return self._record_issue(row, "busy")
+        # The scan is a fresh read: the inode it found must still be the durable target
+        # (same leaf, size, and mtime), else an edit or rename happened since the check.
+        primary = group.primary
+        if primary.relpath != f"incoming/{row.target_leaf}" or (
+            primary.source_dev,
+            primary.source_ino,
+            primary.size,
+            primary.mtime_ns,
+        ) != (row.volume_dev, row.stage_ino, row.size, row.target_mtime_ns):
+            return self._record_issue(row, "integrity")
         now = _iso(self._now())
         for members in (group.members, (group.primary,)):
             try:
@@ -900,24 +909,34 @@ class Uploads:
     def reconcile_pass(self) -> HeldIdentities | None:
         """Reconcile lock held: settle handoffs, expire, finish creates; return holds.
 
-        Returns None when the journal cannot be read (C1 then skips discovery).
+        Every recovery decision runs inside the owner lifetime that performs it: rows
+        are loaded only after the owner is taken, so a chunk that commits just before
+        acquisition is seen at its new offset. A busy owner skips recovery this pass and
+        only reads the holds. Returns None when the journal cannot be read (C1 then
+        skips discovery).
         """
-        try:
-            with storage._tx(self._db) as db:
-                rows = [
-                    _row(r) for r in db.execute("SELECT * FROM web_uploads").fetchall()
-                ]
-        except sqlite3.Error:
-            logger.warning("media: upload_journal_unreadable")
-            return None
         if self.owner.acquire(blocking=False):
             try:
+                try:
+                    rows = self._load_all()
+                except sqlite3.Error:
+                    logger.warning("media: upload_journal_unreadable")
+                    return None
                 self._recover_rows(rows)
+                return self._holds()
             finally:
                 self.owner.release()
+        return self._holds()
+
+    def _load_all(self) -> list[UploadRow]:
+        with storage._tx(self._db) as db:
+            return [_row(r) for r in db.execute("SELECT * FROM web_uploads").fetchall()]
+
+    def _holds(self) -> HeldIdentities | None:
         try:
             return held_identities(database=self._db)
         except sqlite3.Error:
+            logger.warning("media: upload_journal_unreadable")
             return None
 
     def _recover_rows(self, rows: list[UploadRow]) -> None:

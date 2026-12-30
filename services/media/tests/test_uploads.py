@@ -13,14 +13,14 @@ import subprocess
 import sys
 import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from media_upload_env import RESERVE, Env, make_env
-from nm_svc_media import storage, uploads
+from nm_svc_media import storage, upload_api, uploads
 from nm_svc_media.app import create_app
 from nm_svc_media.jellyfin import (
     JellyfinClient,
@@ -167,6 +167,12 @@ def test_create_body_is_bounded_and_strict(client):
     )
     bad_id = {"client_id": "not-a-uuid", "name": "a.mkv", "size": 1}
     assert client.post(f"{API}/uploads", json=bad_id).status_code == 400
+    deep = client.post(
+        f"{API}/uploads",
+        content=b"[" * 2000 + b"]" * 2000,
+        headers={"content-type": "application/json"},
+    )
+    assert deep.status_code == 400 and deep.json()["code"] == "invalid_json"
 
 
 def test_create_is_idempotent_per_tab_uuid_and_journals_private_slot(client, env):
@@ -186,7 +192,7 @@ def test_create_is_idempotent_per_tab_uuid_and_journals_private_slot(client, env
     assert _row(env, body["id"]).stage_ino == sst.st_ino
 
 
-def test_one_admitted_session_and_long_idle_session_is_superseded(env, locks):
+def test_one_admitted_session_is_kept_until_its_durable_idle_expiry(env, locks):
     clock = [datetime(2026, 6, 1, tzinfo=UTC)]
     u = Uploads(
         config_loader=lambda: env.cfg,
@@ -197,10 +203,14 @@ def test_one_admitted_session_and_long_idle_session_is_superseded(env, locks):
         now_fn=lambda: clock[0],
     )
     first, _ = u.create(str(uuid.uuid4()), "a.mkv", 5)
-    with pytest.raises(uploads.UploadError) as exc:
-        u.create(str(uuid.uuid4()), "b.mkv", 5)
-    assert exc.value.code == "upload_busy"
-    clock[0] += uploads.SUPERSEDE_IDLE
+    # A second tab during a long network pause of the first: busy, never a supersede.
+    for later in (timedelta(minutes=11), uploads.IDLE_EXPIRY - timedelta(seconds=1)):
+        clock[0] = datetime(2026, 6, 1, tzinfo=UTC) + later
+        with pytest.raises(uploads.UploadError) as exc:
+            u.create(str(uuid.uuid4()), "b.mkv", 5)
+        assert exc.value.code == "upload_busy"
+        assert _row(env, first.id).phase == "receiving"
+    clock[0] = datetime(2026, 6, 1, tzinfo=UTC) + uploads.IDLE_EXPIRY
     second, created = u.create(str(uuid.uuid4()), "b.mkv", 5)
     assert created and _row(env, first.id) is None
     assert os.listdir(env.private) == [f"{second.id}.part"]
@@ -573,6 +583,102 @@ def test_unprovable_finalizing_location_publishes_nothing(client, env, locks):
     assert len(_candidates(env)) == 1  # the foreign file is an ordinary drop
 
 
+class _BarrierLock:
+    """Owner lock with a one-shot hook that runs right before an acquisition."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.hook = None
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        hook, self.hook = self.hook, None
+        if hook is not None:
+            hook()
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+
+def test_recovery_reads_rows_only_after_taking_the_owner(env):
+    owner = _BarrierLock()
+    locks = (threading.Lock(), owner)
+    with TestClient(_app(env, locks)) as c:
+        uid = _create(c, size=12).json()["id"]
+        assert _patch(c, uid, 0, b"abcd").json()["offset"] == 4
+        acked: list[int] = []
+        # A chunk commits and releases the owner just before recovery acquires it.
+        owner.hook = lambda: acked.append(_patch(c, uid, 4, b"efgh").json()["offset"])
+        _reconcile(env, locks)
+        assert acked == [8] and owner.hook is None
+        assert _row(env, uid).committed == 8
+        assert (env.private / f"{uid}.part").read_bytes() == b"abcdefgh"
+        assert _patch(c, uid, 8, b"ijkl").json()["offset"] == 12
+        assert (env.private / f"{uid}.part").read_bytes() == b"abcdefghijkl"
+
+
+def test_expiry_decides_on_the_row_read_under_the_owner(env):
+    owner = _BarrierLock()
+    locks = (threading.Lock(), owner)
+    with TestClient(_app(env, locks)) as c:
+        uid = _create(c, size=8).json()["id"]
+        assert _patch(c, uid, 0, b"abcd").json()["offset"] == 4
+        with storage._tx(env.db, write=True) as db:
+            db.execute(
+                "UPDATE web_uploads SET expires_at = ? WHERE id = ?",
+                ("2000-01-01T00:00:00.000000Z", uid),
+            )
+        # The refreshing chunk lands at the barrier: the session is no longer idle.
+        owner.hook = lambda: _patch(c, uid, 4, b"efgh")
+        _reconcile(env, locks)
+        row = _row(env, uid)
+        assert row is not None and row.phase == "receiving" and row.committed == 8
+        assert (env.private / f"{uid}.part").read_bytes() == b"abcdefgh"
+
+
+def _finalizing(client, env, locks, name="Clip (2020).mkv") -> str:
+    uid = _create(client, name=name, size=3).json()["id"]
+    _patch(client, uid, 0, b"xyz")
+    assert locks[0].acquire(blocking=False)
+    try:
+        assert (
+            client.post(f"{API}/uploads/{uid}/complete").json()["state"] == "finalizing"
+        )
+    finally:
+        locks[0].release()
+    return uid
+
+
+@pytest.mark.parametrize("change", ["rename", "same_inode_write"])
+def test_registration_refuses_a_target_changed_after_the_check(
+    client, env, locks, monkeypatch, change
+):
+    uid = _finalizing(client, env, locks)
+    real_scan = uploads.scan_incoming
+    target = env.incoming / "Clip (2020).mkv"
+
+    def scan_after_change(mount, *, held):
+        monkeypatch.setattr(uploads, "scan_incoming", real_scan)
+        if change == "rename":
+            target.rename(env.incoming / "Other (2021).mkv")
+        else:
+            with open(target, "ab") as f:
+                f.write(b"!")
+        return real_scan(mount, held=held)
+
+    monkeypatch.setattr(uploads, "scan_incoming", scan_after_change)
+    _reconcile(env, locks)
+    row = _row(env, uid)
+    assert row.phase == "finalizing" and row.error == "integrity"
+    # The hold stays: the changed inode is never discovered as a fresh drop.
+    assert _candidates(env) == []
+    _reconcile(env, locks)
+    assert _row(env, uid).phase == "finalizing" and _candidates(env) == []
+
+
 # --- intake holds at every C1 scan site --------------------------------------------
 
 
@@ -614,72 +720,120 @@ def test_held_identity_excluded_before_grouping_at_every_scan_site(client, env, 
 
 # --- concurrency -------------------------------------------------------------------
 
+HANG_GUARD = 10.0
+
+
+def _scope(method: str, path: str, headers) -> dict:
+    return {
+        "type": "http",
+        "method": method,
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "headers": [(k.encode(), v.encode()) for k, v in headers],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 80),
+        "scheme": "http",
+        "http_version": "1.1",
+        "root_path": "",
+        "asgi": {"version": "3.0"},
+    }
+
+
+def _chunk_headers(offset: int, length: int):
+    return [
+        ("content-type", "application/octet-stream"),
+        ("upload-offset", str(offset)),
+        ("upload-length", str(length)),
+    ]
+
+
+async def _asgi(app, method, path, headers=(), parts=(b"",), *, hold=None, held=None):
+    """One ASGI request; with `hold`, `held` is set when the body waits before its last part."""
+    parts = list(parts)
+    out: list[dict] = []
+
+    async def receive():
+        if hold is not None and len(parts) == 1:
+            held.set()
+            await hold.wait()
+        if parts:
+            p = parts.pop(0)
+            return {"type": "http.request", "body": p, "more_body": bool(parts)}
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    async def send(msg):
+        out.append(msg)
+
+    await app(_scope(method, path, headers), receive, send)
+    return out[0]["status"]
+
+
+async def _until(event: asyncio.Event, task: asyncio.Task) -> None:
+    """Wait for `event`, surfacing the request's own outcome if it ends first."""
+    waiter = asyncio.ensure_future(event.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {waiter, task}, timeout=HANG_GUARD, return_when=asyncio.FIRST_COMPLETED
+        )
+    finally:
+        waiter.cancel()
+    if waiter not in done:
+        if task in done:
+            pytest.fail(f"request ended before the barrier: {task.result()!r}")
+        pytest.fail("barrier not reached")
+
+
+async def _drain(*tasks: asyncio.Task) -> None:
+    for t in tasks:
+        t.cancel()
+    await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), HANG_GUARD)
+    owners = list(upload_api._OWNERS)
+    if owners:
+        await asyncio.wait_for(
+            asyncio.gather(*owners, return_exceptions=True), HANG_GUARD
+        )
+
 
 def test_one_active_body_and_reads_stay_responsive(env, locks):
     app = _app(env, locks)
     with TestClient(app) as c:
         uid = _create(c, size=8).json()["id"]
+    path = f"{API}/uploads/{uid}"
 
     async def run():
         gate = asyncio.Event()
-        sent: list[dict] = []
-
-        def scope(method, path, headers):
-            return {
-                "type": "http",
-                "method": method,
-                "path": path,
-                "raw_path": path.encode(),
-                "query_string": b"",
-                "headers": [(k.encode(), v.encode()) for k, v in headers],
-                "client": ("127.0.0.1", 1),
-                "server": ("127.0.0.1", 80),
-                "scheme": "http",
-                "http_version": "1.1",
-                "root_path": "",
-                "asgi": {"version": "3.0"},
-            }
-
-        async def call(method, path, headers=(), body_parts=(b"",), hold=None):
-            parts = list(body_parts)
-            out: list[dict] = []
-
-            async def receive():
-                if hold is not None and len(parts) == 1:
-                    await hold.wait()
-                if parts:
-                    p = parts.pop(0)
-                    return {"type": "http.request", "body": p, "more_body": bool(parts)}
-                await asyncio.Event().wait()
-                return {"type": "http.disconnect"}
-
-            async def send(msg):
-                out.append(msg)
-                sent.append(msg)
-
-            await app(scope(method, path, headers), receive, send)
-            return out[0]["status"]
-
-        hdrs = [
-            ("content-type", "application/octet-stream"),
-            ("upload-offset", "0"),
-            ("upload-length", "8"),
-        ]
+        in_body = asyncio.Event()
         first = asyncio.create_task(
-            call("PATCH", f"{API}/uploads/{uid}", hdrs, [b"abcd", b"efgh"], hold=gate)
-        )
-        while not locks[1].locked():
-            await asyncio.sleep(0)
-        assert await asyncio.wait_for(call("GET", f"{API}/library"), 10) == 200
-        assert await asyncio.wait_for(call("GET", "/media/healthz"), 10) == 200
-        assert (
-            await asyncio.wait_for(
-                call("PATCH", f"{API}/uploads/{uid}", hdrs, [b"abcdefgh"]), 10
+            _asgi(
+                app,
+                "PATCH",
+                path,
+                _chunk_headers(0, 8),
+                [b"abcd", b"efgh"],
+                hold=gate,
+                held=in_body,
             )
-            == 409
         )
-        gate.set()
-        assert await asyncio.wait_for(first, 10) == 200
+        try:
+            await _until(in_body, first)
+            assert locks[1].locked()
+            assert (
+                await asyncio.wait_for(_asgi(app, "GET", f"{API}/library"), HANG_GUARD)
+                == 200
+            )
+            assert (
+                await asyncio.wait_for(_asgi(app, "GET", "/media/healthz"), HANG_GUARD)
+                == 200
+            )
+            second = _asgi(app, "PATCH", path, _chunk_headers(0, 8), [b"abcdefgh"])
+            assert await asyncio.wait_for(second, HANG_GUARD) == 409
+            gate.set()
+            assert await asyncio.wait_for(asyncio.shield(first), HANG_GUARD) == 200
+        finally:
+            gate.set()
+            await _drain(first)
 
     asyncio.run(run())
     assert _row(env, uid).committed == 8
@@ -702,31 +856,102 @@ def test_disconnect_mid_body_settles_and_releases_owner(env, locks):
         async def send(_m):
             pass
 
-        hdrs = [
-            (b"content-type", b"application/octet-stream"),
-            (b"upload-offset", b"0"),
-            (b"upload-length", b"8"),
-        ]
-        await app(
-            {
-                "type": "http",
-                "method": "PATCH",
-                "path": f"{API}/uploads/{uid}",
-                "raw_path": b"",
-                "query_string": b"",
-                "headers": hdrs,
-                "client": ("127.0.0.1", 1),
-                "server": ("127.0.0.1", 80),
-                "scheme": "http",
-                "http_version": "1.1",
-                "root_path": "",
-                "asgi": {"version": "3.0"},
-            },
-            receive,
-            send,
+        await asyncio.wait_for(
+            app(
+                _scope("PATCH", f"{API}/uploads/{uid}", _chunk_headers(0, 8)),
+                receive,
+                send,
+            ),
+            HANG_GUARD,
         )
 
     asyncio.run(run())
     assert not locks[1].locked()
     assert _row(env, uid).committed == 0
     assert os.path.getsize(env.private / f"{uid}.part") == 0
+
+
+def _blocking_step(monkeypatch, name: str):
+    """Hold `ChunkWriter.<name>` in its worker thread until `go` is set."""
+    entered, go = threading.Event(), threading.Event()
+    real = getattr(uploads.ChunkWriter, name)
+
+    def step(self, *args, **kwargs):
+        entered.set()
+        assert go.wait(HANG_GUARD)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(uploads.ChunkWriter, name, step)
+    return entered, go
+
+
+def _cancel_route_while(app, path, entered: threading.Event, go: threading.Event):
+    async def run():
+        route = asyncio.create_task(
+            _asgi(app, "PATCH", path, _chunk_headers(0, 8), [b"abcdefgh"])
+        )
+        try:
+            assert await asyncio.wait_for(
+                asyncio.to_thread(entered.wait, HANG_GUARD), HANG_GUARD + 1
+            )
+            owners = list(upload_api._OWNERS)
+            assert len(owners) == 1
+            route.cancel()
+            await asyncio.gather(route, return_exceptions=True)
+            # The owner keeps the upload until its in-flight step returns.
+            assert not owners[0].done()
+            go.set()
+            await asyncio.wait_for(
+                asyncio.gather(*owners, return_exceptions=True), HANG_GUARD
+            )
+        finally:
+            go.set()
+            await _drain(route)
+
+    asyncio.run(run())
+
+
+def test_route_cancel_during_write_stops_receiving_and_drops_the_tail(
+    env, locks, monkeypatch
+):
+    app = _app(env, locks)
+    with TestClient(app) as c:
+        uid = _create(c, size=12).json()["id"]
+    entered, go = _blocking_step(monkeypatch, "write")
+    _cancel_route_while(app, f"{API}/uploads/{uid}", entered, go)
+    assert not locks[1].locked()
+    assert _row(env, uid).committed == 0
+    assert os.path.getsize(env.private / f"{uid}.part") == 0
+    monkeypatch.undo()
+    with TestClient(app) as c:
+        assert _patch(c, uid, 0, b"abcdefgh").json()["offset"] == 8
+
+
+@pytest.mark.parametrize(
+    "outcome", ["committed", "unknown_committed", "unknown_rolled_back"]
+)
+def test_route_cancel_during_commit_keeps_the_durable_offset(
+    env, locks, monkeypatch, outcome
+):
+    app = _app(env, locks)
+    with TestClient(app) as c:
+        uid = _create(c, size=12).json()["id"]
+    entered, go = _blocking_step(monkeypatch, "commit")
+    if outcome != "committed":
+        # The commit reports an error and the fresh read cannot settle it.
+        monkeypatch.setattr(uploads.ChunkWriter, "_reread", lambda self: None)
+        failing = _failing_commit(env, after_commit=outcome == "unknown_committed")
+    else:
+        failing = nullcontext()
+    with failing:
+        _cancel_route_while(app, f"{API}/uploads/{uid}", entered, go)
+    assert not locks[1].locked()
+    durable = _row(env, uid).committed
+    assert durable == (0 if outcome == "unknown_rolled_back" else 8)
+    # Unknown outcomes keep the tail; the durable offset alone decides what stays.
+    assert os.path.getsize(env.private / f"{uid}.part") == 8
+    monkeypatch.undo()
+    with TestClient(app) as c:
+        rest = b"abcdefghijkl"[durable:]
+        assert _patch(c, uid, durable, rest).json()["offset"] == 12
+    assert (env.private / f"{uid}.part").read_bytes() == b"abcdefghijkl"
