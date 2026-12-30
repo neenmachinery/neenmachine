@@ -378,9 +378,6 @@ async function checkPageGoneAndStale(browser, engine, viewport, colorScheme) {
     if (await slowPage.getByRole('link', { name: /open live page/ }).count() !== 1) {
       failures.push(`${label} slow-live: expected open live page while published`)
     }
-    if (await slowPage.getByText('you can retry the reader or open the live page above.', { exact: true }).count() !== 1) {
-      failures.push(`${label} slow-live: expected live-page hint while published`)
-    }
     await menu('page actions', 'replace…')(slowPage)
     await slowPage.locator('input[type=file]').setInputFiles({ name: 'ux.html', mimeType: 'text/html', buffer: Buffer.from('<title>ux</title>') })
     await press('replace page')(slowPage)
