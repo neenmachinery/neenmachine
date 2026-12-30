@@ -64,8 +64,19 @@ jobs:
         working-directory: web
       # The page kit mermaid check and the interaction sweep run on Chromium only here; WebKit and the other web/check scripts stay manual.
       # No browser cache: apt deps, not the 5s download, take most of this step's ~20s.
-      - run: ./node_modules/.bin/playwright install --with-deps --only-shell chromium
+      # Slow apt mirrors occasionally stall this step past 5 min and time out the job; bound each attempt to 90s and retry up to 3 times.
+      - name: install chromium
         working-directory: web
+        run: |
+          for attempt in 1 2 3; do
+            rc=0
+            timeout 90 ./node_modules/.bin/playwright install --with-deps --only-shell chromium || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              exit 0
+            fi
+            echo "playwright install attempt $attempt failed (exit $rc)" >&2
+          done
+          exit 1
       - name: page kit mermaid (chromium)
         working-directory: web
         env:
