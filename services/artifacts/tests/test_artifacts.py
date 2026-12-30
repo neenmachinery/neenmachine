@@ -1,5 +1,6 @@
 import asyncio
 import json
+import random
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
@@ -668,139 +669,6 @@ def test_exclude_page_without_total_keeps_order_and_visibility(artifacts):
         assert (counted["items"], counted["total"]) == (items, 2)
         page = client.get(_FILES, params={**params, "include_total": "0"}).json()
         assert page == {**counted, "total": None}
-
-
-def test_after_cursor_filters_newer_files_across_exclude_and_trash(artifacts):
-    client, _ = artifacts
-    scratch = create_folder(client, "scratch")
-    nested = create_folder(client, "nested", scratch["id"])
-    docs = create_folder(client, "docs")
-
-    def upload_in(folder, name, data):
-        response = client.post(
-            _FILES,
-            params={"folder": folder["id"]},
-            files={"file": (name, data, "text/plain")},
-        )
-        assert response.status_code == 201, response.text
-        return response.json()
-
-    first = upload(client, "first.txt", b"1")
-    second = upload_in(docs, "second.html", b"2")
-    s1 = upload_in(scratch, "s1.txt", b"s1")
-    s2 = upload_in(nested, "s2.txt", b"s2")
-    third = upload(client, "third.txt", b"3")
-    trashed_cursor = upload_in(docs, "trashed.txt", b"t")
-    fourth = upload_in(docs, "fourth.html", b"4")
-    s3 = upload_in(scratch, "s3.txt", b"s3")
-
-    trash_batch = client.delete(f"{_FILES}/{trashed_cursor['id']}").json()["id"]
-
-    # Newer only, preserving response keys and rowid DESC order.
-    newer_all = client.get(_FILES, params={"after": second["id"]}).json()
-    assert set(newer_all) == {"folders", "items", "path", "total", "limit", "offset"}
-    assert [item["id"] for item in newer_all["items"]] == [
-        s3["id"],
-        fourth["id"],
-        third["id"],
-        s2["id"],
-        s1["id"],
-    ]
-    assert newer_all["total"] == 5
-
-    # Combined with exclude (both counted and include_total=0 fast path).
-    for include_total in (None, "0"):
-        params = {"after": second["id"], "exclude": scratch["id"]}
-        if include_total is not None:
-            params["include_total"] = include_total
-        res = client.get(_FILES, params=params).json()
-        assert [item["id"] for item in res["items"]] == [fourth["id"], third["id"]]
-        assert res["total"] == (None if include_total == "0" else 2)
-
-    # Pagination with after + exclude + include_total=0.
-    paged = client.get(
-        _FILES,
-        params={
-            "after": second["id"],
-            "exclude": scratch["id"],
-            "limit": 1,
-            "offset": 1,
-            "include_total": "0",
-        },
-    ).json()
-    assert [item["id"] for item in paged["items"]] == [third["id"]]
-    assert paged["total"] is None
-
-    # Trashed (soft-deleted) cursor file still resolves its rowid.
-    after_trashed = client.get(
-        _FILES,
-        params={
-            "after": trashed_cursor["id"],
-            "exclude": scratch["id"],
-            "include_total": "0",
-        },
-    ).json()
-    assert [item["id"] for item in after_trashed["items"]] == [fourth["id"]]
-
-    # Cursor at the newest file (even inside scratch) yields empty results.
-    after_head = client.get(
-        _FILES,
-        params={"after": s3["id"], "exclude": scratch["id"], "include_total": "0"},
-    ).json()
-    assert after_head["items"] == []
-
-    # Scoped folder and search/publishable filters honor after too.
-    scoped = client.get(
-        _FILES, params={"folder": docs["id"], "after": second["id"]}
-    ).json()
-    assert [item["id"] for item in scoped["items"]] == [fourth["id"]]
-    searched = client.get(
-        _FILES,
-        params={"everywhere": "1", "publishable": "1", "after": second["id"]},
-    ).json()
-    assert [item["id"] for item in searched["items"]] == [fourth["id"]]
-    no_old_match = client.get(
-        _FILES, params={"everywhere": "1", "q": "first", "after": second["id"]}
-    ).json()
-    assert no_old_match["items"] == []
-    assert first["id"] not in [item["id"] for item in newer_all["items"]]
-
-    # Permanently purged or unknown cursor ids return 422.
-    assert client.delete(f"/artifacts/api/trash/{trash_batch}").status_code == 204
-    for bad in (trashed_cursor["id"], "0" * 32, "", "not-a-file"):
-        response = client.get(_FILES, params={"after": bad})
-        assert response.status_code == 422
-        assert response.json() == {"detail": "Unknown after cursor"}
-
-
-def test_after_and_exclude_fallback_with_many_non_excluded_folders(artifacts):
-    client, _ = artifacts
-    scratch = create_folder(client, "scratch")
-    folders = [create_folder(client, f"dir-{i:02d}") for i in range(66)]
-    older = upload(client, "older.txt", b"1")
-    response = client.post(
-        _FILES,
-        params={"folder": scratch["id"]},
-        files={"file": ("ignored.txt", b"s")},
-    )
-    assert response.status_code == 201
-    response = client.post(
-        _FILES,
-        params={"folder": folders[-1]["id"]},
-        files={"file": ("newer.txt", b"2")},
-    )
-    assert response.status_code == 201
-    newer = response.json()
-
-    listing = client.get(
-        _FILES,
-        params={
-            "after": older["id"],
-            "exclude": scratch["id"],
-            "include_total": "0",
-        },
-    ).json()
-    assert [item["id"] for item in listing["items"]] == [newer["id"]]
 
 
 def test_publishable_search_lists_only_page_sources_everywhere(artifacts):
@@ -1934,3 +1802,111 @@ def test_folder_name_search_everywhere_response_size(artifacts):
     assert len(response.content) < 65_536, (
         f"response size {len(response.content)} bytes"
     )
+
+
+def _listing_store(tmp_path, folders, files):
+    """A Storage over raw folder and file rows, for listing work and order checks."""
+    db = sqlite3.connect(tmp_path / "list.db", check_same_thread=False)
+    store = storage.Storage(db, tmp_path / "blobs")
+    with db:
+        db.executemany(
+            "INSERT INTO folders (id, parent_id, name, created_at, deleted_at) VALUES (?, ?, ?, '', ?)",
+            folders,
+        )
+        db.executemany(
+            "INSERT INTO files (id, name, mime, size, sha256, created_at, folder_id, deleted_at)"
+            " VALUES (?, ?, 'text/plain', 1, '', '', ?, ?)",
+            files,
+        )
+    return db, store
+
+
+def _reference_listing(db, exclude, limit, offset):
+    """The listing as one plain query: every active file outside exclude's tree, newest first."""
+    where = """deleted_at IS NULL AND (folder_id IS NULL OR folder_id NOT IN (
+        WITH RECURSIVE tree(id) AS (SELECT ? UNION ALL
+        SELECT f.id FROM folders f JOIN tree ON f.parent_id = tree.id) SELECT id FROM tree))"""
+    total = db.execute(f"SELECT count(*) FROM files WHERE {where}", (exclude,))
+    rows = db.execute(
+        f"SELECT id FROM files WHERE {where} ORDER BY rowid DESC LIMIT ? OFFSET ?",
+        (exclude, limit, offset),
+    )
+    return [row[0] for row in rows], total.fetchone()[0]
+
+
+def test_excluded_listing_work_follows_the_kept_side(tmp_path):
+    # Live shape: synced scratch dwarfs real uploads, which are older than the sync.
+    folders = [("scratch", None, "scratch", None)]
+    folders += [(f"s{i}", "scratch", f"s{i}", None) for i in range(300)]
+    folders += [(f"k{i}", None, f"k{i}", None) for i in range(5)]
+    kept = [(f"u{i}", "u", f"k{i % 5}" if i % 3 else None, None) for i in range(300)]
+    synced = [(f"x{i}", "x", f"s{i % 300}", None) for i in range(20_000)]
+    db, store = _listing_store(tmp_path, folders, kept + synced)
+    steps = 0
+
+    def step():
+        nonlocal steps
+        steps += 1
+
+    try:
+        db.set_progress_handler(step, 1)
+        for limit, offset in ((50, 0), (200, 0), (200, 100)):
+            steps = 0
+            rows = store.list("", limit, offset, None, False, "scratch", False, False)[
+                0
+            ]
+            # Reading the kept side costs tens of VM steps per row; the synced side is never read.
+            assert steps < 60 * (limit + offset + len(folders) // 50), steps
+            db.set_progress_handler(None, 1)
+            assert [row["id"] for row in rows] == _reference_listing(
+                db, "scratch", limit, offset
+            )[0]
+            db.set_progress_handler(step, 1)
+    finally:
+        db.close()
+
+
+def test_excluded_listing_matches_one_plain_query(tmp_path):
+    rng = random.Random(308)
+    for case in range(30):
+        folders, ids = [], []
+        for i in range(rng.randrange(1, 40)):
+            parent = rng.choice([None, *ids]) if ids else None
+            trashed = "t" if rng.random() < 0.1 else None
+            folders.append((f"d{i}", parent, f"d{i}", trashed))
+            ids.append(f"d{i}")
+        files = [
+            (
+                f"f{n}",
+                rng.choice(["a", "b"]),
+                rng.choice([None, *ids]),
+                "t" if rng.random() < 0.15 else None,
+            )
+            for n in range(rng.randrange(0, 120))
+        ]
+        directory = tmp_path / str(case)
+        directory.mkdir()
+        db, store = _listing_store(directory, folders, files)
+        try:
+            for exclude in rng.sample(ids, min(4, len(ids))):
+                if store.db.execute(
+                    "SELECT deleted_at FROM folders WHERE id = ?", (exclude,)
+                ).fetchone()[0]:
+                    continue
+                for limit, offset in ((1, 0), (7, 3), (50, 0), (200, 40), (5, 500)):
+                    want, total = _reference_listing(db, exclude, limit, offset)
+                    for include_total in (True, False):
+                        rows, got_total, _, _ = store.list(
+                            "",
+                            limit,
+                            offset,
+                            None,
+                            False,
+                            exclude,
+                            False,
+                            include_total,
+                        )
+                        assert [row["id"] for row in rows] == want
+                        assert got_total == (total if include_total else None)
+        finally:
+            db.close()

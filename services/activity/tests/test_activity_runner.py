@@ -154,9 +154,7 @@ def test_page_note_reaches_a_waiter_within_the_feed_interval(monkeypatch, tmp_pa
     monkeypatch.setattr(neenmachine, "_poll_pages", pages)
     monkeypatch.setattr(neenmachine, "_poll_tasks", tasks_down)
     monkeypatch.setattr(neenmachine, "_poll_boards", lambda after: ([], after))
-    monkeypatch.setattr(
-        neenmachine, "_poll_artifacts", lambda cursor=None: ([], cursor)
-    )
+    monkeypatch.setattr(neenmachine, "_poll_artifacts", list)
     stop = runner.start_feeds()
     try:
         assert first_read.wait(5)

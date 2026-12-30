@@ -1,5 +1,6 @@
 """Own the relationship between SQLite artifacts and content-addressed blobs."""
 
+import heapq
 import json
 import logging
 import os
@@ -10,7 +11,7 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from itertools import count
+from itertools import count, islice
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Event
@@ -676,14 +677,6 @@ class TrashConflict(Exception):
     pass
 
 
-class InvalidCursor(ValueError):
-    pass
-
-
-_EXCLUDE_INDEX_MAX_FOLDERS = 64
-_EXCLUDE_INDEX_WINDOW = 2000
-
-
 def _created_at():
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
@@ -1049,13 +1042,14 @@ class Storage:
     def _folder_paths(self, ids: set[str | None]) -> dict[str | None, list[dict]]:
         """The crumbs from the top down to each active folder, from one walk up the tree."""
         # UNION reads each ancestor once, however many of the folders share it.
+        # CROSS JOIN keeps the walk outer: else the planner can scan every folder.
         rows = self.db.execute(
             """WITH RECURSIVE up(id) AS (
                    SELECT value FROM json_each(?)
                    UNION
                    SELECT f.parent_id FROM folders f JOIN up ON f.id = up.id
                    WHERE f.deleted_at IS NULL AND f.parent_id IS NOT NULL)
-               SELECT f.id, f.parent_id, f.name FROM up JOIN folders f ON f.id = up.id
+               SELECT f.id, f.parent_id, f.name FROM up CROSS JOIN folders f ON f.id = up.id
                WHERE f.deleted_at IS NULL""",
             (json.dumps([id for id in ids if id is not None]),),
         )
@@ -1164,17 +1158,6 @@ class Storage:
             )
         ]
 
-    def _after_rowid(self, after: str | None) -> int | None:
-        if after is None:
-            return None
-        # Resolve even soft-deleted (trashed) files so a trashed cursor keeps working.
-        row = self.db.execute(
-            "SELECT rowid FROM files WHERE id = ?", (after,)
-        ).fetchone()
-        if row is None:
-            raise InvalidCursor("Unknown after cursor")
-        return row[0]
-
     def _search_files(
         self,
         q: str,
@@ -1183,7 +1166,6 @@ class Storage:
         exclude: str | None,
         publishable: bool,
         include_total: bool,
-        after_rowid: int | None = None,
     ):
         """Search every folder on the name index alone: files_name holds only active rows."""
         source, pattern = _name_matches("files", q)
@@ -1193,9 +1175,6 @@ class Storage:
             params.append(pattern)
         if publishable:
             clauses.append(_PUBLISHABLE)
-        if after_rowid is not None:
-            clauses.append("rowid > ?")
-            params.append(after_rowid)
         if exclude is not None:
             clauses.append(
                 "rowid NOT IN (SELECT rowid FROM files WHERE folder_id IN (WITH RECURSIVE tree(id) AS ("
@@ -1221,44 +1200,65 @@ class Storage:
         ]
         return rows, total
 
-    def _list_excluded_by_folder(
-        self,
-        exclude: str,
-        after_rowid: int | None,
-        limit: int,
-        offset: int,
-    ) -> list[dict] | None:
-        """Read top rows per non-excluded folder via files_folder_id when few folders sit outside exclude."""
-        allowed = [
+    def _folders_outside(self, exclude: str) -> list[str | None] | None:
+        """The folder ids outside exclude's tree (None: the root), or None when the tree is the smaller side.
+
+        Walks only the outside forest, stopping past half of all folders, so the cost follows the smaller side.
+        """
+        total = self.db.execute("SELECT count(*) FROM folders").fetchone()[0]
+        # Trashed folders count too: the scan in _list_files does not filter them either.
+        outside = [
             row[0]
             for row in self.db.execute(
-                """WITH RECURSIVE tree(id) AS (
-                       SELECT ? UNION ALL SELECT f.id FROM folders f JOIN tree ON f.parent_id = tree.id
-                   )
-                   SELECT id FROM folders WHERE id NOT IN (SELECT id FROM tree) LIMIT ?""",
-                (exclude, _EXCLUDE_INDEX_MAX_FOLDERS + 1),
+                """WITH RECURSIVE outside(id) AS (
+                       SELECT id FROM folders WHERE parent_id IS NULL AND id != :exclude
+                       UNION ALL
+                       SELECT f.id FROM folders f JOIN outside o ON f.parent_id = o.id
+                       WHERE f.id != :exclude LIMIT :cap
+                   ) SELECT id FROM outside""",
+                {"exclude": exclude, "cap": total // 2 + 1},
             )
         ]
-        if len(allowed) > _EXCLUDE_INDEX_MAX_FOLDERS:
+        # The root bucket (folder_id NULL) is one more walk outside the tree.
+        if len(outside) + 1 >= total - len(outside):
             return None
-        window = limit + offset
-        after_clause = " AND rowid > ?" if after_rowid is not None else ""
-        sql = (
-            f"SELECT rowid AS _rid, {_FILE_COLUMNS} FROM files INDEXED BY files_folder_id"
-            f" WHERE folder_id IS ? AND deleted_at IS NULL{after_clause}"
-            f" ORDER BY rowid DESC LIMIT ?"
-        )
-        candidates: list[tuple[int, dict]] = []
-        for fid in (None, *allowed):
-            query_params = (
-                (fid, after_rowid, window) if after_rowid is not None else (fid, window)
+        return [None, *outside]
+
+    def _merge_folders(
+        self,
+        folders: list[str | None],
+        limit: int,
+        offset: int,
+        include_total: bool,
+    ):
+        """Newest files across a few folders: merge each folder's files_folder_id walk, reading about offset + limit rows."""
+        total = None
+        if include_total:
+            total = sum(
+                self.db.execute(
+                    "SELECT count(*) FROM files WHERE folder_id IS ? AND deleted_at IS NULL",
+                    (folder_id,),
+                ).fetchone()[0]
+                for folder_id in folders
             )
-            for row in self.db.execute(sql, query_params):
-                item = dict(row)
-                rid = item.pop("_rid")
-                candidates.append((rid, item))
-        candidates.sort(key=lambda pair: pair[0], reverse=True)
-        return [item for _, item in candidates[offset : offset + limit]]
+            offset = min(offset, total)
+        cursors = [
+            self.db.execute(
+                f"SELECT rowid AS _rowid, {_FILE_COLUMNS} FROM files INDEXED BY files_folder_id"
+                " WHERE folder_id IS ? AND deleted_at IS NULL ORDER BY rowid DESC",
+                (folder_id,),
+            )
+            for folder_id in folders
+        ]
+        try:
+            merged = heapq.merge(*cursors, key=lambda row: -row["_rowid"])
+            rows = [dict(row) for row in islice(merged, offset, offset + limit)]
+        finally:
+            for cursor in cursors:
+                cursor.close()
+        for row in rows:
+            del row["_rowid"]
+        return rows, total
 
     def _list_files(
         self,
@@ -1270,27 +1270,16 @@ class Storage:
         exclude: str | None,
         publishable: bool,
         include_total: bool,
-        after_rowid: int | None = None,
     ):
         """Every file, or one folder's files with its search and publishable filters; _search_files searches everywhere."""
-        if (
-            not scoped
-            and exclude is not None
-            and not q
-            and not publishable
-            and not include_total
-            and limit + offset <= _EXCLUDE_INDEX_WINDOW
-        ):
-            indexed = self._list_excluded_by_folder(exclude, after_rowid, limit, offset)
-            if indexed is not None:
-                return indexed, None
+        if not scoped and exclude is not None and not q and not publishable:
+            outside = self._folders_outside(exclude)
+            if outside is not None:
+                return self._merge_folders(outside, limit, offset, include_total)
         clauses, params = ["deleted_at IS NULL"], []
         if scoped:
             clauses.append("folder_id IS ?")
             params.append(folder_id)
-        if after_rowid is not None:
-            clauses.append("rowid > ?")
-            params.append(after_rowid)
         if exclude is not None:
             clauses.append(
                 "(folder_id IS NULL OR folder_id NOT IN (WITH RECURSIVE tree(id) AS ("
@@ -1334,13 +1323,11 @@ class Storage:
         exclude: str | None,
         publishable: bool,
         include_total: bool = True,
-        after: str | None = None,
     ):
         folder_id = folder or None
         path = self._folder_path(folder_id)
         if exclude is not None:
             self.get_folder(exclude)
-        after_rowid = self._after_rowid(after)
         if "\0" in q:
             return [], 0 if include_total else None, [], path
         folders = self._list_folders(q, folder_id, everywhere, exclude, publishable)
@@ -1351,19 +1338,11 @@ class Storage:
         offset = min(offset, (1 << 63) - 1)
         if not scoped and (q or publishable):
             rows, total = self._search_files(
-                q, limit, offset, exclude, publishable, include_total, after_rowid
+                q, limit, offset, exclude, publishable, include_total
             )
         else:
             rows, total = self._list_files(
-                q,
-                limit,
-                offset,
-                folder_id,
-                scoped,
-                exclude,
-                publishable,
-                include_total,
-                after_rowid,
+                q, limit, offset, folder_id, scoped, exclude, publishable, include_total
             )
         if everywhere:
             paths = self._folder_paths(

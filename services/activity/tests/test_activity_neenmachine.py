@@ -194,20 +194,18 @@ def test_upload_burst_between_polls_is_paged_back_to_the_last_seen_upload(
 
     monkeypatch.setattr(neenmachine.http.client, "HTTPConnection", Connection)
     # The first run takes only the newest page and does not backfill history.
-    events, cursor = neenmachine._poll_artifacts()
-    assert len(events) == 50
-    assert cursor == files[0]["id"]
+    assert len(neenmachine._poll_artifacts()) == 50
     with closing(connect("activity")) as db, db:
         store.upsert_events(db, _artifact_events({"items": files[-1:]}, "/artifacts"))
 
-    events, cursor = neenmachine._poll_artifacts()
+    events = neenmachine._poll_artifacts()
     with closing(connect("activity")) as db, db:
         store.upsert_events(db, events)
     stored = store.external_ids("neenmachine", "artifact_uploaded", 1000)
     assert len(stored) == len(set(stored)) == 401
 
     # The next poll sees nothing new and adds no duplicates.
-    events, _ = neenmachine._poll_artifacts(cursor)
+    events = neenmachine._poll_artifacts()
     with closing(connect("activity")) as db, db:
         store.upsert_events(db, events)
     assert len(store.external_ids("neenmachine", "artifact_uploaded", 1000)) == 401
@@ -234,9 +232,9 @@ def test_scratch_uploads_stay_out_of_activity(tmp_path, monkeypatch):
 
         def request(self, method, path):
             query = dict(p.split("=") for p in path.split("?")[1].split("&"))
-            if "exclude" not in query and query.get("limit") == "1":
+            if "folder" in query:
                 self.body = {
-                    "items": files[:1],
+                    "items": [],
                     "folders": [{"id": scratch, "name": "scratch"}],
                 }
                 return
@@ -254,140 +252,11 @@ def test_scratch_uploads_stay_out_of_activity(tmp_path, monkeypatch):
             pass
 
     monkeypatch.setattr(neenmachine.http.client, "HTTPConnection", Connection)
-    events, cursor = neenmachine._poll_artifacts()
-    assert cursor == f"{1502:032x}"
+    events = neenmachine._poll_artifacts()
     new = {event.external_id for event in events} - set(
         store.external_ids("neenmachine", "artifact_uploaded", 10)
     )
     assert new == {f"artifact_uploaded:{2:032x}"}
-
-
-def test_artifact_poll_tracks_cursor_and_passes_after(tmp_path, monkeypatch):
-    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
-    store.initialize()
-    scratch = "5" * 32
-
-    def file(seq, folder):
-        return {
-            "id": f"{seq:032x}",
-            "name": f"f{seq}",
-            "created_at": "2026-12-01T06:30:00+00:00",
-            "f": folder,
-            "rowid": seq,
-        }
-
-    # Newest first: a scratch burst sits above the initial real upload.
-    files = [file(5, scratch), file(4, scratch), file(1, None)]
-    purged: set[str] = set()
-    requests: list[dict[str, str]] = []
-
-    class Connection:
-        def __init__(self, host, port, timeout):
-            pass
-
-        def request(self, method, path):
-            assert method == "GET"
-            query = dict(p.split("=") for p in path.split("?")[1].split("&"))
-            requests.append(query)
-            self.status = 200
-            if "folder" in query or (
-                "exclude" not in query and query.get("limit") == "1"
-            ):
-                self.body = {
-                    "items": files[:1],
-                    "folders": [{"id": scratch, "name": "scratch"}],
-                }
-                return
-            kept = list(files)
-            if query.get("exclude") == scratch:
-                kept = [f for f in kept if f["f"] != scratch]
-            if "after" in query:
-                after_id = query["after"]
-                if after_id in purged:
-                    self.status = 422
-                    self.body = {"detail": "Unknown after cursor"}
-                    return
-                match = next((f["rowid"] for f in files if f["id"] == after_id), None)
-                if match is None:
-                    self.status = 422
-                    self.body = {"detail": "Unknown after cursor"}
-                    return
-                kept = [f for f in kept if f["rowid"] > match]
-            offset = int(query.get("offset", 0))
-            self.body = {"items": kept[offset : offset + int(query["limit"])]}
-
-        def getresponse(self):
-            response = io.BytesIO(json.dumps(self.body).encode())
-            response.status = self.status
-            return response
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(neenmachine.http.client, "HTTPConnection", Connection)
-
-    # First run: bounded initial fetch returns the real upload and advances cursor past scratch.
-    events, cursor = neenmachine.poll_uploads(None)
-    assert [e.external_id for e in events] == [f"artifact_uploaded:{1:032x}"]
-    assert cursor == f"{5:032x}"
-    with closing(connect("activity")) as db, db:
-        store.upsert_events(db, events)
-
-    # Steady state with no new files: probe sees unchanged head and skips the exclude listing.
-    requests.clear()
-    events, cursor = neenmachine.poll_uploads(cursor)
-    assert events == []
-    assert cursor == f"{5:032x}"
-    assert len(requests) == 1
-
-    # New uploads land (one real upload followed by scratch): poller passes after=<cursor>.
-    files = [file(7, scratch), file(6, None), *files]
-    requests.clear()
-    events, cursor = neenmachine.poll_uploads(cursor)
-    assert [e.external_id for e in events] == [f"artifact_uploaded:{6:032x}"]
-    assert cursor == f"{7:032x}"
-    listing_queries = [q for q in requests if "exclude" in q]
-    assert listing_queries == [
-        {
-            "limit": "200",
-            "include_total": "0",
-            "exclude": scratch,
-            "after": f"{5:032x}",
-            "offset": "0",
-        }
-    ]
-    with closing(connect("activity")) as db, db:
-        store.upsert_events(db, events)
-
-    # Purged cursor (422): poller falls back cleanly without after, stops at seen, updates cursor.
-    purged.add(cursor)
-    files = [file(8, None), *files]
-    requests.clear()
-    events, cursor = neenmachine.poll_uploads(cursor)
-    assert {e.external_id for e in events} >= {f"artifact_uploaded:{8:032x}"}
-    assert cursor == f"{8:032x}"
-    listing_queries = [q for q in requests if "exclude" in q]
-    assert any(q.get("after") == f"{7:032x}" for q in listing_queries)
-    assert any("after" not in q for q in listing_queries)
-    with closing(connect("activity")) as db, db:
-        store.upsert_events(db, events)
-
-    # Upgrade path (cursor=None with existing seen events): falls back to newest seen id and saves head.
-    files = [file(10, scratch), file(9, None), *files]
-    requests.clear()
-    events, cursor = neenmachine.poll_uploads(None)
-    assert [e.external_id for e in events] == [f"artifact_uploaded:{9:032x}"]
-    assert cursor == f"{10:032x}"
-    listing_queries = [q for q in requests if "exclude" in q]
-    assert listing_queries == [
-        {
-            "limit": "200",
-            "include_total": "0",
-            "exclude": scratch,
-            "after": f"{8:032x}",
-            "offset": "0",
-        }
-    ]
 
 
 _TASK_AT = "2026-12-01T06:30:00.000000Z"

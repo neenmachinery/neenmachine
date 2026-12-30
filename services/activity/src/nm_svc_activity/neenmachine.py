@@ -207,95 +207,42 @@ def _scratch_folder(body: object) -> str | None:
     return None
 
 
-def _head_artifact(body: object) -> str | None:
-    """The id of the newest active file across all folders, from a limit=1 listing."""
-    if not isinstance(body, dict) or not isinstance(body.get("items"), list):
-        raise TypeError("invalid artifacts listing")
-    if not body["items"]:
-        return None
-    item = body["items"][0]
-    if not isinstance(item, dict):
-        raise TypeError("invalid artifacts listing")
-    artifact_id = item.get("id")
-    if not isinstance(artifact_id, str) or not _HEX32_RE.fullmatch(artifact_id):
-        raise TypeError("invalid artifact id")
-    return artifact_id
-
-
-def _newest_seen_artifact(seen_ids: list[str]) -> str | None:
-    prefix = "artifact_uploaded:"
-    for external_id in seen_ids:
-        artifact_id = external_id.removeprefix(prefix)
-        if _HEX32_RE.fullmatch(artifact_id):
-            return artifact_id
-    return None
-
-
-def _poll_artifacts(cursor: str | None = None) -> tuple[list[Event], str | None]:
-    if cursor is not None and (
-        not isinstance(cursor, str) or not _HEX32_RE.fullmatch(cursor)
-    ):
-        cursor = None
-    seen_ids = store.external_ids("neenmachine", "artifact_uploaded", _PRUNE_LIMIT)
-    seen = set(seen_ids)
-    first_run = cursor is None and not seen
+def _poll_artifacts() -> list[Event]:
+    seen = set(store.external_ids("neenmachine", "artifact_uploaded", _PRUNE_LIMIT))
     # The first run takes only the newest uploads; it does not backfill history.
-    limit = _ARTIFACT_LIMIT if first_run else _ARTIFACT_PAGE
-    after = cursor if cursor is not None else _newest_seen_artifact(seen_ids)
+    limit = _ARTIFACT_PAGE if seen else _ARTIFACT_LIMIT
     events: list[Event] = []
-    next_cursor = cursor
     try:
         manifest = load_manifest(_ARTIFACTS_MANIFEST)
         with closing(
             http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=5)
         ) as conn:
-            # One cheap limit=1 read returns both root folders (for scratch) and
-            # the global newest active file id (high-water mark past scratch).
-            conn.request("GET", f"{manifest.route}/api/files?limit=1&include_total=0")
+            # The poll stops on a short page or a known item; it doesn't need a total.
+            files = f"{manifest.route}/api/files?limit={limit}&include_total=0"
+            # Synced scratch files would flood the feed and push real uploads past the bound.
+            conn.request(
+                "GET", f"{manifest.route}/api/files?folder=&limit=1&include_total=0"
+            )
             response = conn.getresponse()
             if response.status != 200:
                 raise ValueError("artifacts is unavailable")
-            probe = json.load(response)
-            scratch = _scratch_folder(probe)
-            head = _head_artifact(probe)
-            if head is None or (cursor is not None and head == cursor):
-                return [], cursor
-            next_cursor = head
-            # The poll stops on a short page or a known item; it doesn't need a total.
-            base = f"{manifest.route}/api/files?limit={limit}&include_total=0"
-            # Synced scratch files would flood the feed and push real uploads past the bound.
+            scratch = _scratch_folder(json.load(response))
             if scratch:
-                base += f"&exclude={scratch}"
-
-            def fetch_pages(after_id: str | None) -> list[Event] | None:
-                files = f"{base}&after={after_id}" if after_id else base
-                collected: list[Event] = []
-                for offset in range(0, _ARTIFACT_BOUND, limit):
-                    conn.request("GET", f"{files}&offset={offset}")
-                    response = conn.getresponse()
-                    if response.status == 422 and after_id is not None:
-                        response.read()
-                        return None
-                    if response.status != 200:
-                        raise ValueError("artifacts is unavailable")
-                    body = json.load(response)
-                    page = _artifact_events(body, manifest.route)
-                    collected += page
-                    if (
-                        first_run
-                        or len(body["items"]) < limit
-                        or any(event.external_id in seen for event in page)
-                    ):
-                        break
-                return collected
-
-            fetched = fetch_pages(after)
-            if fetched is None:
-                # Cursor file was permanently purged; fall back to bounded scan.
-                fetched = fetch_pages(None)
-                if fetched is None:
+                files += f"&exclude={scratch}"
+            for offset in range(0, _ARTIFACT_BOUND, limit):
+                conn.request("GET", f"{files}&offset={offset}")
+                response = conn.getresponse()
+                if response.status != 200:
                     raise ValueError("artifacts is unavailable")
-            events = fetched
+                body = json.load(response)
+                page = _artifact_events(body, manifest.route)
+                events += page
+                if (
+                    not seen
+                    or len(body["items"]) < limit
+                    or any(event.external_id in seen for event in page)
+                ):
+                    break
     except OSError, http.client.HTTPException, TypeError, ValueError:
         # A partial burst would hide its older pages behind the newer ones next poll.
         raise FeedUnavailable(
@@ -303,7 +250,7 @@ def _poll_artifacts(cursor: str | None = None) -> tuple[list[Event], str | None]
         ) from None
     # Pruning removes these; inserting them again would repeat them with new ids.
     cutoff = store.retention_cutoff()
-    return [event for event in events if event.occurred_at >= cutoff], next_cursor
+    return [event for event in events if event.occurred_at >= cutoff]
 
 
 def _artifact_gone(conn: http.client.HTTPConnection, route: str, artifact_id: str):
@@ -976,9 +923,9 @@ def poll_boards(cursor: str | None) -> tuple[list[Event], str]:
     return _sequence_feed(_poll_boards, cursor)
 
 
-def poll_uploads(cursor: str | None) -> tuple[list[Event], str | None]:
-    """Advance the artifacts listing cursor past seen files and synced scratch."""
-    return _poll_artifacts(cursor)
+def poll_uploads(cursor: str | None) -> tuple[list[Event], None]:
+    """Upload rows dedupe on their stored external ids; there is no cursor."""
+    return _poll_artifacts(), None
 
 
 # Local feeds the runner reads every few seconds, each under its own cursor row:
