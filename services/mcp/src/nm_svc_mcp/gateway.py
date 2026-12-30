@@ -12,6 +12,7 @@ from httpx2 import AsyncClient
 
 from . import credentials
 from .servers import Server, expand
+from .signals import Signals
 from .store import ALL, Store
 from .upstream import MAX_RESULT, Upstream, UpstreamError
 
@@ -89,6 +90,7 @@ class Gateway:
         self.definitions = definitions
         self.invalid = invalid
         self.http = AsyncClient(trust_env=False, follow_redirects=False, timeout=None)
+        self.signals = Signals(self.http, store.clock)
         self.servers: dict[str, Server] = {}
         self.upstreams: dict[str, Upstream] = {}
         self._expand(None)
@@ -102,6 +104,7 @@ class Gateway:
             self.retrying.cancel()
             with suppress(asyncio.CancelledError):
                 await self.retrying
+        await self.signals.close()
         await self.http.aclose()
 
     # catalog
@@ -169,12 +172,18 @@ class Gateway:
                     }
                 )
         except UpstreamError as exc:
+            self._credential_signal(name, exc.code)
             await asyncio.to_thread(self.store.catalog_failed, name, exc.code)
             _LOG.warning("catalog failed server=%s code=%s", log_name(name), exc.code)
             return exc.code
         await asyncio.to_thread(self.store.save_catalog, name, entries)
         _LOG.info("catalog built server=%s tools=%d", log_name(name), len(entries))
         return "ready"
+
+    def _credential_signal(self, server: str, code: str) -> None:
+        if code == "credential_unavailable":
+            # The definition only (as `Server.definition`): never the account slug.
+            self.signals.credential_failed(server.split("_", 1)[0])
 
     def states(self, catalog: dict[str, dict] | None = None) -> dict[str, dict]:
         catalog = self.store.catalog() if catalog is None else catalog
@@ -291,11 +300,18 @@ class Gateway:
         size_in = len(json.dumps(arguments, separators=(",", ":")).encode())
         resolved = await asyncio.to_thread(self.resolve, server, key, tool)
         tool, kind = (tool if isinstance(tool, str) else "?"), "unknown"
+        audited = tool
         if resolved is None:
             outcome = failure("unknown_tool", None, tool)
+            # The audit's tool column holds tool names, as on resolved rows: an
+            # exposed name whose prefix is a known server or definition loses it.
+            prefix, sep, rest = tool.partition("__")
+            if key == "name" and sep and rest and self._known(prefix):
+                audited = rest
         else:
             found, entry = resolved
             server, tool, kind = found.name, entry["upstream"], entry["class"]
+            audited = tool
             if not allowed(client["grants"], found, kind):
                 outcome = failure("not_granted", server, tool)
             else:
@@ -308,7 +324,7 @@ class Gateway:
             self.store.record_call,
             client["id"],
             server[:64],
-            tool[:128],
+            audited[:128],
             kind,
             outcome.code,
             ms,
@@ -320,6 +336,9 @@ class Gateway:
         )
         return outcome
 
+    def _known(self, name: str) -> bool:
+        return name in self.servers or name in self.definitions
+
     async def _forward(self, server: str, tool: str, arguments) -> Outcome:
         params = {"name": tool}
         if arguments is not None:
@@ -327,6 +346,7 @@ class Gateway:
         try:
             result = await self.upstreams[server].request("tools/call", params)
         except UpstreamError as exc:
+            self._credential_signal(server, exc.code)
             return failure(exc.code, server, tool, exc.detail)
         except Exception as exc:  # noqa: BLE001 - any other failure is upstream_error
             # No exception text: it could hold the injected credential.

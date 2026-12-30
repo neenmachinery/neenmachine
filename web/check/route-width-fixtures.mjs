@@ -231,6 +231,13 @@ const mediaResponses = {
 }
 const absent = { status: 404, json: { detail: 'fixture not found' } }
 const failed = { status: 503, json: { detail: 'fixture unavailable' } }
+const mcpClient = { id: uid(7), name: `client-${digest.slice(0, 26)}`, loopback: true, enrolled: false, login_bound: false, grants: { '*': 'read', exa: 'write' }, created_at: now, enrolled_at: null, last_used_at: null, revoked_at: null }
+const mcpResponses = {
+  '/mcp/api/admin/servers': { servers: { exa: { valid: true, state: 'ready', tools: 2, built_at: now }, github: { valid: true, state: 'credential_unavailable', tools: 41, built_at: now }, linear: { valid: false, state: 'invalid', tools: 0 } } },
+  '/mcp/api/admin/clients': { clients: [mcpClient] },
+  '/mcp/api/admin/calls': { calls: [{ id: 1, at: now, client_id: mcpClient.id, server: 'github', tool: `search_${digest.slice(0, 40)}`, class: 'read', outcome: 'upstream_error', ms: 60000, bytes_in: 120, bytes_out: 4096 },
+    { id: 2, at: now, client_id: mcpClient.id, server: 'github', tool: `github__${digest.slice(0, 40)}`, class: 'unknown', outcome: 'unknown_tool', ms: 0, bytes_in: 90, bytes_out: 0 }] },
+}
 const boardPath = `/board/${board.id}`
 const boardApi = `/board/api/boards/${board.id}`
 const presence = { presence_id: uid(11), actor: { ...author, kind: 'human' }, connected: true, status: 'editing', focus: [], target: null }
@@ -427,6 +434,8 @@ const fixtures = [
   { label: 'health-empty', path: '/health', responses: { '/api/machines': { machines: [] } }, sentinel: 'main :text("no reports yet")' },
   { label: 'health-error', path: '/health', responses: { '/api/machines': failed }, sentinel: 'main [role=alert]' },
   { label: 'health-machines', path: '/health', responses: health, sentinel: 'main ul.machines li', wideShot: true },
+  { label: 'mcp-gateway', path: '/mcp', responses: mcpResponses, sentinel: 'main .mcp-calls:visible', wideShot: true },
+  { label: 'mcp-read-only', path: '/mcp', responses: Object.fromEntries(['servers', 'clients', 'calls'].map(name => [`/mcp/api/admin/${name}`, { status: 403, json: { code: 'forbidden' } }])), sentinel: 'main :text("managing the gateway needs the admin login")' },
   { label: 'media-review', path: '/media', responses: mediaResponses, sentinel: 'main li button[aria-expanded]', wideShot: true },
   { label: 'media-review-detail', path: `/media?id=${mediaCandidateId}`, responses: mediaResponses, sentinel: 'main form button[type="submit"]' },
   { label: 'media-empty', path: '/media', responses: { '/media/api/library': { review: { items: [], next_after: null }, library: { items: [], next_after: null }, jellyfin_home_url: null } }, sentinel: 'main :text("No media yet")' },
@@ -471,7 +480,12 @@ const fixtures = [
       identity: { user: 'Sam Example', workspace: 'Route Width', admin: true }, status: 'connected',
       scopes: Array.from({ length: 43 }, (_, index) => `users.profile:read-scope-${index}`), expires_at: '2099-12-01T10:00:00Z',
       created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:00:00Z', last_used_at: '2026-12-01T10:00:00Z',
-      clients: [{ client: 'activity', last_used_at: '2026-12-01T10:00:00Z' }] }],
+      clients: [{ client: 'activity', last_used_at: '2026-12-01T10:00:00Z' }] },
+    { id: 'con_fedcba9876543210', provider: 'google', account: 'route.width.account.with.a.long.name@example.com', account_id: 'g-1',
+      identity: { email: 'route.width.account.with.a.long.name@example.com' }, status: 'missing_scopes', missing_scopes: ['https://www.googleapis.com/auth/calendar'],
+      scopes: ['https://mail.google.com/', 'https://www.googleapis.com/auth/gmail.settings.basic', 'openid', 'email'], expires_at: '2099-12-01T10:00:00Z',
+      created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:00:00Z', last_used_at: null, clients: [],
+      push: { state: 'failed', error: 'push_not_supported_for_this_calendar', calendars: 12, poll_only: [], renew_at: null } }],
   } } },
   { label: 'timeline-feed', path: '/timeline', responses: timelineResponses, sentinel: 'main h1:text-is("timeline")' },
   { label: 'timeline-profile', path: '/timeline/profile/alpha', responses: timelineResponses, sentinel: 'main h1:text-is("Alpha Agent")' },
@@ -500,7 +514,7 @@ const fixtures = [
 const main = await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8')
 const inventory = [...main.matchAll(/path: '(\/[^']*|\*)', (?:name|Component):/g)].map(([, path]) => ({ path }))
 const representatives = ['home-services', 'accounts', 'activity-list', 'agent-transcript', 'artifacts-root', 'board-index',
-  'documents-list', 'health-machines', 'media-review', 'pages-library-series-continue', 'relay-conversations', 'tasks-tickets',
+  'documents-list', 'health-machines', 'mcp-gateway', 'media-review', 'pages-library-series-continue', 'relay-conversations', 'tasks-tickets',
   'timeline-feed', 'timeline-profile', 'timeline-post', 'artifact-text', 'board-trash', 'board-editor', 'pages-reader', 'not-found', 'board-history']
 const routeFor = fixture => matchRoutes(inventory, fixture.path)?.at(-1)?.route.path
 assert.deepEqual(new Set(fixtures.filter(f => representatives.includes(f.label)).map(routeFor)), new Set(inventory.map(r => r.path)),
