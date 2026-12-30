@@ -7,6 +7,7 @@ via `os._exit` in a child process, and deterministic barriers (no sleeps).
 from __future__ import annotations
 
 import io
+import json
 import os
 import shutil
 import sqlite3
@@ -868,6 +869,35 @@ def _escaping_settled_path(env: Env, lock, tmp: Path) -> set[str]:
     return set()
 
 
+def _malformed_removal(edit):
+    """The backup predates the movie; a removal of it was killed after the capture
+    move and the captured video was moved back into intake. Then the current DB's
+    manifest is edited by `edit`: it no longer proves which inodes it holds."""
+
+    def setup(env: Env, lock, tmp: Path) -> set[str]:
+        _backup(env, tmp)
+        movie, _clip = _place(env, lock)
+        _killed(env, movie, _version(env, movie), KILL_AFTER_MOVE)
+        (slot,) = list(_private(env).iterdir())
+        (video,) = slot.glob("*.mkv")
+        video.rename(env.incoming / FRAGMENT)
+        with closing(sqlite3.connect(env.db)) as db, db:
+            (raw,) = db.execute("SELECT manifest FROM media_removals").fetchone()
+            manifest = json.dumps(edit(json.loads(raw)))
+            db.execute("UPDATE media_removals SET manifest = ?", (manifest,))
+        return set()
+
+    return setup
+
+
+def _escaping_staging_path(env: Env, _tmp: Path) -> None:
+    with closing(sqlite3.connect(env.db)) as db, db:
+        db.execute(
+            "UPDATE candidate_files SET current_relpath = '.staging/../wrong'"
+            " WHERE capture_phase = 'captured'"
+        )
+
+
 def _case_insensitive(directory: Path) -> bool:
     probe = directory / "CaseProbe"
     probe.write_bytes(b"")
@@ -877,8 +907,12 @@ def _case_insensitive(directory: Path) -> bool:
         probe.unlink()
 
 
+SETTLED_MISMATCH = "settled files not matching the tree: 1"
+INVALID_RECORD = "invalid records: 1"
+
 # (id, setup -> candidate ids whose rows are dropped, flags that resolve the first
-#  exit 2 (None: nothing resolves it), moved out of intake, left untouched)
+#  exit 2 (a report line instead: nothing resolves it), moved out of intake, left
+#  untouched)
 _RESTORE_ROWS = [
     ("replaced_same_name", _c2(_replace_same_name), [QUARANTINE], {VIDEO}, set()),
     (
@@ -907,7 +941,35 @@ _RESTORE_ROWS = [
         set(),
     ),
     ("stale_row_after_removal", _stale_row_after_removal, [DROP_ROWS], set(), set()),
-    ("escaping_settled_path", _escaping_settled_path, None, set(), set()),
+    ("escaping_settled_path", _escaping_settled_path, SETTLED_MISMATCH, set(), set()),
+    (
+        "removal_empty_manifest",
+        _malformed_removal(lambda ms: []),
+        INVALID_RECORD,
+        set(),
+        set(),
+    ),
+    (
+        "removal_string_inode",
+        _malformed_removal(lambda ms: [{**m, "ino": str(m["ino"])} for m in ms]),
+        INVALID_RECORD,
+        set(),
+        set(),
+    ),
+    (
+        "removal_null_name",
+        _malformed_removal(lambda ms: [{**ms[0], "name": None}, *ms[1:]]),
+        INVALID_RECORD,
+        set(),
+        set(),
+    ),
+    (
+        "c2_escaping_staging_path",
+        _c2(_escaping_staging_path),
+        INVALID_RECORD,
+        set(),
+        set(),
+    ),
 ]
 _UNSETTLED_STATES = {"queued", "staging", "publishing", "blocked_space"}
 
@@ -987,21 +1049,33 @@ def test_restore_table(
         assert dump() == rows and tree(env.root / "Movies") == movies
 
     flags = ["--apply", "--retire-unsettled-imports"]
+    unwaivable = isinstance(resolve, str)
     if resolve != []:
         code, out = restore(*flags)
         assert code == 2, out
-        if resolve is None:
-            assert "settled files not matching the tree: 1" in out, out
+        if unwaivable:
+            assert resolve in out, out
         unchanged()
     every = [QUARANTINE, DROP_ROWS]
-    for missing in every if resolve is None else resolve:
+    for missing in every if unwaivable else resolve:
         code, out = restore(*flags, *(f for f in every if f != missing))
         assert code == 2, out  # each resolving flag is needed on its own
         unchanged()
-    if resolve is None:
+    if unwaivable:
         code, out = restore(*flags, *every)
-        assert code == 2 and "settled files not matching the tree: 1" in out, out
+        assert code == 2 and resolve in out, out
         unchanged()
+        # Media restarted on the current DB instead: the live code fails closed on
+        # the same record, so no intake file comes back as a new drop.
+        known = set(states(env.db))
+        _reconcile(env, lock, T0 + timedelta(seconds=400))
+        _reconcile(env, lock, T0 + timedelta(seconds=520))
+        intake_inodes = {ino for ino, _bytes in before.values()}
+        with storage._tx(env.db) as db:
+            files = db.execute(
+                "SELECT candidate_id, source_ino FROM candidate_files"
+            ).fetchall()
+        assert not [c for c, ino in files if c not in known and ino in intake_inodes]
         return
     code, out = restore(*flags, *resolve)
     assert code == 0, out

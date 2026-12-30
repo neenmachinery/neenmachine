@@ -11,9 +11,11 @@ partial is an inert `.nmpart` dot-file, and only a complete file has a real name
 
 One evidence model owns every decision (`Evidence`, read the same way from both DBs):
 every member of an unfinished C2 group (queued, staging, publishing, blocked on
-space) and every member of a removal intent (its validated manifest) is a `Held`
-record with its recorded identity, tagged with its owner. A DB path that fails the
-removal/rebind basename validation is an invalid record, never a lookup.
+space) and every member of a removal intent (its manifest, decoded by the live
+removal decoder) is a `Held` record with its recorded identity, tagged with its
+owner. A recorded path that fails full-path and basename validation, an identity
+that is not integers, or a malformed manifest (empty, wrong types, invalid names)
+is an invalid record, never a lookup: it always exits 2, and no flag waives it.
 
 - intake (`classify_intake`): the filesystem is read once (inode only, no-follow,
   relative to the verified `incoming` descriptor), then `precedence` decides over the
@@ -63,10 +65,10 @@ from typing import Literal, TextIO
 
 from .config import MediaConfig, load_config
 from .fs import PosixMediaFilesystem
-from .model import ValidationError, validate_basename
+from .model import ValidationError, validate_basename, validate_relpath
 from .mount import MountGuard, VerifiedMount
 from .removals import PRIVATE_DIR as REMOVAL_DIR
-from .removals import mark_library_dirty, read_intents
+from .removals import MalformedIntent, mark_library_dirty, read_intents
 from .storage import utc_now
 
 HELD_DIR = ".restore-held"
@@ -146,20 +148,37 @@ class _Invalid(Exception):
 
 
 def _basename(name: object) -> str:
+    if not isinstance(name, str):
+        raise _Invalid
     try:
-        return str(validate_basename(name if isinstance(name, str) else None))
+        validate_basename(name)
     except ValidationError:
         raise _Invalid from None
+    return name
 
 
 def _intake_name(relpath: object) -> str | None:
-    """The `incoming/` name of a recorded path; None for any other area."""
-    parts = str(relpath).split("/") if relpath is not None else []
-    if not parts or parts[0] != "incoming":
+    """The `incoming/` name of a recorded path, validated whole first; None for a
+    valid path in any other area (never looked up in intake)."""
+    if not isinstance(relpath, str):
+        raise _Invalid
+    try:
+        validate_relpath(relpath)
+    except ValidationError:
+        raise _Invalid from None
+    parts = relpath.split("/")
+    if parts[0] != "incoming":
         return None
     if len(parts) != 2:
         raise _Invalid
     return _basename(parts[1])
+
+
+def _identity_of(dev: object, ino: object, size: object, mtime: object) -> Identity:
+    ints = type(dev) is int and type(ino) is int and type(size) is int
+    if ints and type(mtime) is int:
+        return (dev, ino, size, mtime)
+    raise _Invalid
 
 
 def read_evidence(db: sqlite3.Connection) -> Evidence:
@@ -178,9 +197,11 @@ def read_evidence(db: sqlite3.Connection) -> Evidence:
         " f.source_relpath FROM candidate_files f"
         f" JOIN candidates c ON c.id = f.candidate_id WHERE c.state IN {_UNSETTLED}"
     ).fetchall():
-        ident = (int(dev), int(ino), int(size), int(mtime))
+        # `source_relpath` is the only path the schema lets be absent.
+        paths = (current,) if source is None else (current, source)
         try:
-            names = {n for n in map(_intake_name, (current, source)) if n is not None}
+            ident = _identity_of(dev, ino, size, mtime)
+            names = {n for n in map(_intake_name, paths) if n is not None}
         except _Invalid:
             ev.invalid += 1
             continue
@@ -190,23 +211,17 @@ def read_evidence(db: sqlite3.Connection) -> Evidence:
     ev.removal_intents = db.execute("SELECT count(*) FROM media_removals").fetchone()[0]
     db.row_factory = sqlite3.Row
     try:
-        intents = read_intents(db)
-    except ValueError, KeyError, TypeError:
-        ev.invalid += ev.removal_intents  # an unreadable manifest holds unknown bytes
+        intents = read_intents(db)  # the live decoder: strict manifest and leaf
+    except MalformedIntent:
+        ev.invalid += ev.removal_intents  # a malformed manifest holds unknown bytes
         return ev
     finally:
         db.row_factory = None
-    for intent in intents:
-        try:
-            _basename(intent.source_leaf)
-            for m in intent.members:
-                _basename(m.name)
-        except _Invalid:
-            ev.invalid += 1
-            continue
-        ev.held += [
-            Held("removal", (m.dev, m.ino, m.size, m.mtime_ns)) for m in intent.members
-        ]
+    ev.held += [
+        Held("removal", (m.dev, m.ino, m.size, m.mtime_ns))
+        for intent in intents
+        for m in intent.members
+    ]
     return ev
 
 
@@ -244,11 +259,11 @@ def _snapshot_groups(db: sqlite3.Connection) -> list[list[Recorded]]:
     ):
         try:
             name = _intake_name(rel)
+            ident = _identity_of(dev, ino, size, mtime)
         except _Invalid:
             invalid.add(str(cid))
             continue
         if name is not None:
-            ident = (int(dev), int(ino), int(size), int(mtime))
             groups.setdefault(str(cid), []).append((name, ident))
     return [g for cid, g in groups.items() if cid not in invalid]
 
@@ -267,20 +282,23 @@ class IntakeView:
 
     listed: dict[str, Identity]
     occupants: dict[str, Identity | None]
+    by_inode: dict[tuple[int, int], set[str]]  # listed names per (dev, ino)
 
     def names_of(self, occupant: Identity | None) -> set[str]:
         """The listed names of an occupant's inode (more than one for hardlinks)."""
         if occupant is None:
             return set()
-        return {n for n, ident in self.listed.items() if ident[:2] == occupant[:2]}
+        return self.by_inode.get(occupant[:2], set())
 
 
 def read_intake(incoming_fd: int, names: Iterable[str]) -> IntakeView:
     listed: dict[str, Identity] = {}
+    by_inode: dict[tuple[int, int], set[str]] = {}
     for name in sorted(os.listdir(incoming_fd)):
         st = os.stat(name, dir_fd=incoming_fd, follow_symlinks=False)
         if stat.S_ISREG(st.st_mode):
             listed[name] = _identity(st)
+            by_inode.setdefault(listed[name][:2], set()).add(name)
     occupants: dict[str, Identity | None] = {}
     for name in set(names):
         try:
@@ -289,7 +307,7 @@ def read_intake(incoming_fd: int, names: Iterable[str]) -> IntakeView:
             occupants[name] = None
             continue
         occupants[name] = _identity(st) if stat.S_ISREG(st.st_mode) else None
-    return IntakeView(listed, occupants)
+    return IntakeView(listed, occupants, by_inode)
 
 
 @dataclass(slots=True)
@@ -385,7 +403,7 @@ class Settled:
     at any recorded path (the only ones `--drop-missing-library-rows` may drop)."""
 
     mismatched_files: int = 0
-    missing: dict[str, bool] = field(default_factory=dict)  # candidate id -> published
+    missing: set[str] = field(default_factory=set)  # candidate ids
     other_mismatches: int = 0  # mismatched files of groups that are not missing
 
 
@@ -427,18 +445,17 @@ def check_settled(mount: VerifiedMount, working: sqlite3.Connection) -> Settled:
         " OR (c.state = 'review' AND c.location = 'review'))"
         " ORDER BY c.id"
     ).fetchall()
-    groups: dict[str, tuple[bool, list[str]]] = {}
+    groups: dict[str, list[str]] = {}
     for cid, state, relpath, dev, ino in rows:
-        published = state == "imported"
-        parent = "Movies" if published else "review"
+        parent = "Movies" if state == "imported" else "review"
         result = _settled_file(mount, parent, relpath, (dev, ino))
-        groups.setdefault(str(cid), (published, []))[1].append(result)
+        groups.setdefault(str(cid), []).append(result)
     out = Settled()
-    for cid, (published, results) in groups.items():
+    for cid, results in groups.items():
         bad = sum(r != "ok" for r in results)
         out.mismatched_files += bad
         if all(r == "absent" for r in results):
-            out.missing[cid] = published
+            out.missing.add(cid)
         else:
             out.other_mismatches += bad
     return out
@@ -585,7 +602,7 @@ def _quarantine(mount: VerifiedMount, entries: list[Entry]) -> None:
             os.close(held_fd)
 
 
-def _rewrite(working: sqlite3.Connection, missing: dict[str, bool]) -> None:
+def _rewrite(working: sqlite3.Connection, missing: set[str]) -> None:
     """One transaction: retire unfinished imports (terminal conflict, so no C2 pass
     replays them), strip every removal intent, drop the missing settled groups'
     rows (the import first: it cascades deliveries and links; the candidate cascades
@@ -600,7 +617,7 @@ def _rewrite(working: sqlite3.Connection, missing: dict[str, bool]) -> None:
         )
         if _has_table(working, "media_removals"):
             working.execute("DELETE FROM media_removals")
-        for cid in missing:
+        for cid in sorted(missing):
             working.execute("DELETE FROM imports WHERE candidate_id = ?", (cid,))
             working.execute("DELETE FROM candidates WHERE id = ?", (cid,))
         if _has_table(working, "library_dirty"):

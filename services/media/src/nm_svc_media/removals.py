@@ -187,8 +187,62 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
+class MalformedIntent(ValueError):
+    """A journal row whose manifest or leaf fails validation: which bytes it holds is
+    unknown, so every reader fails closed (the row and its hold stay)."""
+
+
+_MEMBER_KEYS = frozenset({"name", "dev", "ino", "size", "mtime_ns", "sha256"})
+
+
+def _json_int(value: object, *, signed: bool = False) -> int:
+    # A JSON int only: bool is an int subclass, and a string never compares equal.
+    if type(value) is not int or (not signed and value < 0):
+        raise MalformedIntent
+    return value
+
+
+def _name(value: object) -> str:
+    if not isinstance(value, str):
+        raise MalformedIntent
+    try:
+        validate_basename(value)
+    except ValidationError:
+        raise MalformedIntent from None
+    return value
+
+
+def _member(m: object) -> Member:
+    if not isinstance(m, dict) or m.keys() != _MEMBER_KEYS:
+        raise MalformedIntent
+    if not isinstance(m["sha256"], str):
+        raise MalformedIntent
+    return Member(
+        _name(m["name"]),
+        _json_int(m["dev"]),
+        _json_int(m["ino"]),
+        _json_int(m["size"]),
+        _json_int(m["mtime_ns"], signed=True),
+        m["sha256"],
+    )
+
+
+def _decode_manifest(raw: object) -> tuple[Member, ...]:
+    """The one strict manifest decoder: a nonempty JSON list of exact members."""
+    if not isinstance(raw, str):
+        raise MalformedIntent
+    try:
+        data = json.loads(raw)
+    except ValueError, RecursionError:
+        raise MalformedIntent from None
+    if not isinstance(data, list) or not data:
+        raise MalformedIntent
+    return tuple(_member(m) for m in data)
+
+
 def _intent(r: sqlite3.Row) -> Intent:
-    members = tuple(Member(**m) for m in json.loads(r["manifest"]))
+    """Decode one journal row; MalformedIntent if its manifest or leaf is invalid."""
+    members = _decode_manifest(r["manifest"])
     return Intent(
         candidate_id=r["candidate_id"],
         slot=r["slot"],
@@ -199,7 +253,7 @@ def _intent(r: sqlite3.Row) -> Intent:
         volume_dev=r["volume_dev"],
         private_ino=r["private_ino"],
         parent_ino=r["parent_ino"],
-        source_leaf=r["source_leaf"],
+        source_leaf=_name(r["source_leaf"]),
         dir_ino=r["dir_ino"],
         members=members,
     )
@@ -236,13 +290,17 @@ def read_holds(*, database: Path | None) -> Holds | None:
 
     Read inside the reconcile gate by C1, both C2 passes, the manual queue, and a new
     removal, so each leaves a group alone from claim until the final commit. None when
-    the journal cannot be read; the caller then mutates nothing in that scope.
+    the journal cannot be read or a row is malformed; the caller then mutates nothing
+    in that scope.
     """
     try:
         with storage._tx(database) as db:
             intents = read_intents(db)
     except sqlite3.Error:
         logger.warning("media: removal_journal_unreadable")
+        return None
+    except MalformedIntent:
+        logger.warning("media: removal_journal_malformed")
         return None
     return Holds(
         identities=frozenset((m.dev, m.ino) for i in intents for m in i.members)
@@ -364,6 +422,9 @@ class Removals:
                 return  # already removed; ids are never reused
         except sqlite3.Error:
             raise _unavailable() from None
+        except MalformedIntent:
+            logger.warning("media: removal_journal_malformed")
+            raise _unavailable() from None
         if detail.candidate.version != expected_version:
             raise ConflictError("version_conflict", "This item changed.")
         source = removable(detail)
@@ -458,14 +519,17 @@ class Removals:
     def replay_pass(self) -> None:
         """Reconcile lock held: drive unfinished intents read inside it.
 
-        An unreadable journal is logged only; the hold view then reads None and the
-        pass mutates nothing in C1 or C2.
+        An unreadable or malformed journal is logged only; the hold view then reads
+        None and the pass mutates nothing in C1 or C2.
         """
         try:
             with storage._tx(self._db) as db:
                 intents = read_intents(db)
         except sqlite3.Error:
             logger.warning("media: removal_journal_unreadable")
+            return
+        except MalformedIntent:
+            logger.warning("media: removal_journal_malformed")
             return
         for intent in intents:
             if intent.conflict:
