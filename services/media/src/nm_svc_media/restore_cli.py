@@ -36,12 +36,12 @@ would take it as a fresh drop. This step compares both journals with the actual 
   file whose exact recorded identity (device, inode, size, mtime) an unfinished
   group of either DB owns out of intake to the same held directory (bytes kept),
   then moves the backup's unfinished candidates to terminal `conflict` (plan rows
-  kept as evidence). captured members stay inert in `.staging/`. an intake file
-  with an owned device and inode but a changed size or mtime is unresolved, so is any
-  other file at an intake path an unfinished member was recorded at (a different
-  identity proves neither ownership nor newness), and so is, with an unreadable
-  current DB, a file of a backup group that is no longer whole in intake. the
-  private directories' parents are synced on every apply before anything moves.
+  kept as evidence). captured members stay inert in `.staging/`. names are not
+  identities: `classify_intake` resolves every recorded path on the volume itself
+  and compares inodes, so a different identity at a recorded path (also through a
+  case or normalization alias) is unresolved before any member match; see it for
+  the full order. the private directories' parents are synced on every apply
+  before anything moves, and each move re-checks the listed entry's inode.
   settled imports and review groups are checked against the tree and the
   mismatches are counted.
 
@@ -75,18 +75,30 @@ HELD_DIR = "restore-held"
 _O_DIR = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
 
 
+# (device, inode, size, mtime_ns): the identity a C2 member was recorded with.
+Identity = tuple[int, int, int, int]
+# A listed intake entry: its name in the listing and the identity it had there.
+Entry = tuple[str, Identity]
+
+
+@dataclass(slots=True)
+class Intake:
+    """Listed `incoming/` entries by class. Anything not listed stays untouched."""
+
+    held: list[Entry] = field(default_factory=list)  # an upload handoff's inode
+    group_inputs: list[Entry] = field(default_factory=list)  # a proven C2 member
+    unresolved: list[Entry] = field(default_factory=list)
+
+
 @dataclass(slots=True)
 class Inventory:
     current_readable: bool
-    pending_identities: set[tuple[int, int]] = field(default_factory=set)
-    held_in_intake: list[str] = field(default_factory=list)
-    unresolved: list[str] = field(default_factory=list)
+    intake: Intake = field(default_factory=Intake)
     working_upload_rows: int = 0
     working_removal_rows: int = 0
     removal_slots: int = 0
     unsettled_imports: int = 0
     current_unsettled_imports: int = 0
-    group_inputs: list[str] = field(default_factory=list)
     settled_mismatches: int = 0
 
 
@@ -146,19 +158,20 @@ def _read_journal(db: sqlite3.Connection) -> set[tuple[int, int]]:
 
 
 _UNSETTLED = "('queued', 'staging', 'publishing', 'blocked_space')"
-
-# (device, inode, size, mtime_ns): the identity a C2 member was recorded with.
-Identity = tuple[int, int, int, int]
+# An intake path as a DB recorded it (one name under `incoming/`) and the identity
+# recorded there. The name is only a lookup key: what it resolves to on this volume
+# (case folding, normalization) decides which entry it is.
+Recorded = tuple[str, Identity]
 
 
 @dataclass(frozen=True, slots=True)
 class _Unsettled:
     """Unfinished C2 groups: their count, the recorded identity of every member, and
-    every intake name a member was recorded at."""
+    every intake path a member was recorded at."""
 
     groups: int
     members: set[Identity]
-    intake_names: set[str]
+    paths: set[Recorded]
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,14 +195,22 @@ def _unsettled(db: sqlite3.Connection) -> _Unsettled:
         f" JOIN candidates c ON c.id = f.candidate_id WHERE c.state IN {_UNSETTLED}"
     ).fetchall()
     members: set[Identity] = set()
-    names: set[str] = set()
+    paths: set[Recorded] = set()
     for dev, ino, size, mtime, current, source in rows:
-        members.add((int(dev), int(ino), int(size), int(mtime)))
+        ident = (int(dev), int(ino), int(size), int(mtime))
+        members.add(ident)
         for rel in (current, source):
-            parts = str(rel).split("/") if rel is not None else []
-            if len(parts) == 2 and parts[0] == "incoming":
-                names.add(parts[1])
-    return _Unsettled(int(groups), members, names)
+            name = _intake_name(rel)
+            if name is not None:
+                paths.add((name, ident))
+    return _Unsettled(int(groups), members, paths)
+
+
+def _intake_name(relpath: object) -> str | None:
+    parts = str(relpath).split("/") if relpath is not None else []
+    if len(parts) == 2 and parts[0] == "incoming" and parts[1] not in ("", ".", ".."):
+        return parts[1]
+    return None
 
 
 def _read_current(current: Path | None) -> _Evidence | None:
@@ -216,48 +237,95 @@ def _read_current(current: Path | None) -> _Evidence | None:
             return None
 
 
-def _snapshot_owned(db: sqlite3.Connection) -> set[tuple[str, int, int]]:
-    rows = db.execute(
-        "SELECT current_relpath, source_dev, source_ino FROM candidate_files"
-    ).fetchall()
-    return {(str(r[0]), int(r[1]), int(r[2])) for r in rows}
-
-
-def _partial_intake_groups(
-    db: sqlite3.Connection, present: dict[str, os.stat_result]
-) -> set[str]:
-    """Intake names of snapshot groups that are no longer whole in intake. Without the
-    current DB nothing proves where the missing members went, so the rest must not
-    come back as a smaller drop."""
-    groups: dict[str, list[tuple[str, Identity]]] = {}
+def _snapshot_groups(db: sqlite3.Connection) -> list[list[Recorded]]:
+    """Every snapshot group's members recorded in intake."""
+    groups: dict[str, list[Recorded]] = {}
     for cid, rel, dev, ino, size, mtime in db.execute(
         "SELECT candidate_id, current_relpath, source_dev, source_ino, size, mtime_ns"
-        " FROM candidate_files WHERE current_relpath LIKE 'incoming/%'"
+        " FROM candidate_files"
     ):
-        ident = (int(dev), int(ino), int(size), int(mtime))
-        groups.setdefault(str(cid), []).append((str(rel)[len("incoming/") :], ident))
-    partial: set[str] = set()
-    for members in groups.values():
-        whole = all(
-            name in present and _identity(present[name]) == ident
-            for name, ident in members
-        )
-        if not whole:
-            partial.update(name for name, _ident in members if name in present)
-    return partial
+        name = _intake_name(rel)
+        if name is not None:
+            ident = (int(dev), int(ino), int(size), int(mtime))
+            groups.setdefault(str(cid), []).append((name, ident))
+    return list(groups.values())
 
 
 def _identity(st: os.stat_result) -> Identity:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
-def _incoming(mount: VerifiedMount) -> list[tuple[str, os.stat_result]]:
-    fd = mount.child_fds["incoming"]
-    out = []
-    for name in sorted(os.listdir(fd)):
-        st = os.lstat(name, dir_fd=fd)
+def _occupant(fd: int, name: str) -> Identity | None:
+    """What a recorded name resolves to on this volume (no-follow), if a regular file."""
+    try:
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError, NotADirectoryError:
+        return None
+    return _identity(st) if stat.S_ISREG(st.st_mode) else None
+
+
+def classify_intake(
+    incoming_fd: int,
+    *,
+    unsettled: _Unsettled,
+    pending: set[tuple[int, int]],
+    snapshot_groups: list[list[Recorded]] | None,
+) -> Intake:
+    """Classify every listed `incoming/` entry by inode, never by name.
+
+    Each recorded path is resolved relative to the verified `incoming` descriptor; the
+    entry it resolves to (its occupant) is matched to the listing by device and inode.
+    In order: an entry occupying a recorded path whose recorded identity differs is
+    unresolved (this wins over every match below); one occupying a recorded path
+    with that identity is a proven member; an upload handoff's inode is held; an
+    exact member identity at no recorded path is a proven renamed member; a member's
+    inode with a changed size or mtime is unresolved. With no current DB
+    (`snapshot_groups` given) every other entry is unresolved unless it occupies a
+    path of a snapshot group whose members all occupy their recorded paths with
+    their recorded identities. Everything else is unrelated and stays.
+    """
+    listed: dict[str, Identity] = {}
+    by_inode: dict[tuple[int, int], list[str]] = {}
+    for name in sorted(os.listdir(incoming_fd)):
+        st = os.stat(name, dir_fd=incoming_fd, follow_symlinks=False)
         if stat.S_ISREG(st.st_mode):
-            out.append((name, st))
+            listed[name] = _identity(st)
+            by_inode.setdefault((st.st_dev, st.st_ino), []).append(name)
+
+    def entries(occupant: Identity | None) -> list[str]:
+        return by_inode.get(occupant[:2], []) if occupant is not None else []
+
+    expected: dict[str, set[Identity]] = {}
+    for name, ident in unsettled.paths:
+        expected.setdefault(name, set()).add(ident)
+    mismatched: set[str] = set()
+    at_path: set[str] = set()
+    for name, idents in expected.items():
+        occupant = _occupant(incoming_fd, name)
+        (at_path if occupant in idents else mismatched).update(entries(occupant))
+    accepted: set[str] = set()
+    for group in snapshot_groups or []:
+        occupants = [(_occupant(incoming_fd, name), ident) for name, ident in group]
+        if all(occupant == ident for occupant, ident in occupants):
+            for occupant, _ident in occupants:
+                accepted.update(entries(occupant))
+    member_inodes = {ident[:2] for ident in unsettled.members}
+
+    out = Intake()
+    for name, ident in listed.items():
+        entry = (name, ident)
+        if name in mismatched:
+            out.unresolved.append(entry)
+        elif name in at_path:
+            out.group_inputs.append(entry)
+        elif ident[:2] in pending:
+            out.held.append(entry)
+        elif ident in unsettled.members:
+            out.group_inputs.append(entry)
+        elif ident[:2] in member_inodes:
+            out.unresolved.append(entry)  # an owned inode that changed since
+        elif snapshot_groups is not None and name not in accepted:
+            out.unresolved.append(entry)
     return out
 
 
@@ -305,9 +373,6 @@ def take_inventory(
 ) -> Inventory:
     evidence = _read_current(current)
     inv = Inventory(current_readable=evidence is not None)
-    inv.pending_identities = _read_journal(working) | (
-        evidence.journal if evidence else set()
-    )
     if _has_table(working, "web_uploads"):
         inv.working_upload_rows = working.execute(
             "SELECT count(*) FROM web_uploads"
@@ -319,33 +384,22 @@ def take_inventory(
     inv.removal_slots = _removal_slots(mount)
     unsettled = _unsettled(working)
     inv.unsettled_imports = unsettled.groups
-    members, recorded_names = set(unsettled.members), set(unsettled.intake_names)
+    pending = _read_journal(working)
     if evidence is not None:
         inv.current_unsettled_imports = evidence.unsettled.groups
-        members |= evidence.unsettled.members
-        recorded_names |= evidence.unsettled.intake_names
-    member_inodes = {(dev, ino) for dev, ino, _size, _mtime in members}
+        pending |= evidence.journal
+        unsettled = _Unsettled(
+            unsettled.groups,
+            unsettled.members | evidence.unsettled.members,
+            unsettled.paths | evidence.unsettled.paths,
+        )
     inv.settled_mismatches = _settled_mismatches(mount, working)
-    owned = _snapshot_owned(working)
-    intake = _incoming(mount)
-    partial = (
-        _partial_intake_groups(working, dict(intake)) if evidence is None else set()
+    inv.intake = classify_intake(
+        mount.child_fds["incoming"],
+        unsettled=unsettled,
+        pending=pending,
+        snapshot_groups=_snapshot_groups(working) if evidence is None else None,
     )
-    for name, st in intake:
-        if (st.st_dev, st.st_ino) in inv.pending_identities:
-            inv.held_in_intake.append(name)
-        elif _identity(st) in members:
-            inv.group_inputs.append(name)
-        elif (st.st_dev, st.st_ino) in member_inodes:
-            inv.unresolved.append(name)  # an owned inode that changed since
-        elif name in recorded_names:
-            # Another file at an unfinished member's intake path: a different identity
-            # proves neither that the group owns it nor that it is a new drop.
-            inv.unresolved.append(name)
-        elif evidence is None and (
-            (f"incoming/{name}", st.st_dev, st.st_ino) not in owned or name in partial
-        ):
-            inv.unresolved.append(name)
     return inv
 
 
@@ -368,14 +422,18 @@ def _open_child(parent_fd: int, name: str, root_dev: int) -> int:
     return fd
 
 
-def _move_out_of_intake(mount: VerifiedMount, names: list[str]) -> None:
+def _move_out_of_intake(mount: VerifiedMount, entries: list[Entry]) -> None:
     private_fd = _open_child(mount.child_fds[".staging"], PRIVATE_DIR, mount.root_dev)
     try:
         held_fd = _open_child(private_fd, HELD_DIR, mount.root_dev)
         try:
             fs = PosixMediaFilesystem()
             incoming_fd = mount.child_fds["incoming"]
-            for name in names:
+            for name, ident in entries:
+                # The listed entry itself, still the inode it was classified as.
+                st = os.stat(name, dir_fd=incoming_fd, follow_symlinks=False)
+                if (st.st_dev, st.st_ino) != ident[:2]:
+                    raise OSError("intake changed since it was classified")
                 fs.rename_exclusive(incoming_fd, name, held_fd, name)
             os.fsync(incoming_fd)
             os.fsync(held_fd)
@@ -439,10 +497,10 @@ def run_cli(
                 file=out,
             )
             print(
-                f"pending upload handoffs in intake: {len(inv.held_in_intake)}",
+                f"pending upload handoffs in intake: {len(inv.intake.held)}",
                 file=out,
             )
-            print(f"unresolved intake entries: {len(inv.unresolved)}", file=out)
+            print(f"unresolved intake entries: {len(inv.intake.unresolved)}", file=out)
             print(f"upload rows to strip: {inv.working_upload_rows}", file=out)
             print(f"removal intents to strip: {inv.working_removal_rows}", file=out)
             print(f"removal slots kept: {inv.removal_slots}", file=out)
@@ -452,14 +510,14 @@ def run_cli(
                 file=out,
             )
             print(
-                f"unfinished import inputs in intake: {len(inv.group_inputs)}",
+                f"unfinished import inputs in intake: {len(inv.intake.group_inputs)}",
                 file=out,
             )
             print(
                 f"settled files not matching the tree: {inv.settled_mismatches}",
                 file=out,
             )
-            if inv.unresolved and not args.quarantine_unresolved:
+            if inv.intake.unresolved and not args.quarantine_unresolved:
                 print(
                     "keep media stopped: intake cannot be classified safely", file=out
                 )
@@ -471,9 +529,9 @@ def run_cli(
             # Inputs of unfinished groups leave intake before their authority is
             # retired, so no part of a group can come back as a new drop.
             to_move = (
-                inv.held_in_intake
-                + inv.group_inputs
-                + (inv.unresolved if args.quarantine_unresolved else [])
+                inv.intake.held
+                + inv.intake.group_inputs
+                + (inv.intake.unresolved if args.quarantine_unresolved else [])
             )
             if not args.apply:
                 pending = bool(

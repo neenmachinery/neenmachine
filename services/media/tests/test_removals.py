@@ -740,45 +740,108 @@ class _Interrupt(Exception):
     pass
 
 
-@pytest.mark.parametrize("case", ["same_inode", "replaced_inode"])
-def test_restore_keeps_a_partly_captured_group_out_of_intake(env, lock, tmp_path, case):
-    """The backup predates the whole C2 group. C2 stopped after capturing the subtitle,
-    leaving the video in `incoming/`. The restore must not let that video come back as
-    a new drop without its subtitle. A byte-identical file that replaced the video at
-    its recorded intake path is not proven owned or new: it is unresolved."""
-    stem = "Amber.Horizon.2001"
-    video = env.incoming / f"{stem}.mkv"
-    video.write_bytes(b"v" * 4096)
-    (env.incoming / f"{stem}.en.srt").write_bytes(b"subtitle")
+STEM = "Amber.Horizon.2001"
+VIDEO = f"{STEM}.mkv"
+DROP = "Other.Film.1999.mkv"
+RENAMED = "zz-renamed.mkv"
+
+
+def _replace_same_name(env: Env, tmp: Path) -> None:
+    replacement = tmp / "replacement.mkv"
+    replacement.write_bytes((env.incoming / VIDEO).read_bytes())
+    replacement.replace(env.incoming / VIDEO)  # atomic, same bytes, new inode
+
+
+def _replace_case_alias(env: Env, tmp: Path) -> None:
+    replacement = tmp / "replacement.mkv"
+    replacement.write_bytes((env.incoming / VIDEO).read_bytes())
+    (env.incoming / VIDEO).unlink()
+    replacement.replace(env.incoming / VIDEO.lower())
+
+
+def _member_at_other_path(env: Env, _tmp: Path) -> None:
+    (staged,) = [p for p in (env.root / ".staging").rglob("*.srt") if p.is_file()]
+    staged.replace(env.incoming / VIDEO)  # the captured subtitle, at the video's path
+
+
+def _member_renamed(env: Env, _tmp: Path) -> None:
+    os.rename(env.incoming / VIDEO, env.incoming / RENAMED)
+
+
+def _unrelated_drop(env: Env, _tmp: Path) -> None:
+    (env.incoming / DROP).write_bytes(b"d" * 512)
+
+
+def _case_insensitive(directory: Path) -> bool:
+    probe = directory / "CaseProbe"
+    probe.write_bytes(b"")
+    try:
+        return (directory / "caseprobe").exists()
+    finally:
+        probe.unlink()
+
+
+# (id, C2 group interrupted mid-capture, change before restore, needs
+#  --quarantine-unresolved, moved out of intake, left untouched)
+_INTAKE_ROWS = [
+    ("replaced_same_name", True, _replace_same_name, True, {VIDEO}, set()),
+    ("replaced_case_alias", True, _replace_case_alias, True, {VIDEO.lower()}, set()),
+    ("member_at_other_path", True, _member_at_other_path, True, {VIDEO}, set()),
+    ("member_renamed", True, _member_renamed, False, {RENAMED}, set()),
+    ("unrelated_drop", True, _unrelated_drop, False, {VIDEO}, {DROP}),
+    ("no_unfinished_groups", False, _unrelated_drop, False, set(), {DROP}),
+]
+
+
+@pytest.mark.parametrize(
+    "group,change,quarantine,moved,untouched",
+    [row[1:] for row in _INTAKE_ROWS],
+    ids=[row[0] for row in _INTAKE_ROWS],
+)
+def test_restore_classifies_intake_by_inode(
+    env, lock, tmp_path, group, change, quarantine, moved, untouched
+):
+    """The backup predates the whole C2 group; C2 stopped after capturing the subtitle,
+    leaving the video in `incoming/`. Restore classifies intake by what each recorded
+    path resolves to, never by name: a different identity at a recorded path is
+    unresolved (exit 2 unless quarantined), an exact member anywhere else is a proven
+    input that leaves intake, anything else stays. No part of the group may come back
+    as a new drop."""
+    if change is _replace_case_alias and not _case_insensitive(env.incoming):
+        pytest.skip("test volume is case-sensitive: a case alias is another path")
+    if group:
+        (env.incoming / VIDEO).write_bytes(b"v" * 4096)
+        (env.incoming / f"{STEM}.en.srt").write_bytes(b"subtitle")
     working = tmp_path / "working.db"
     with (
         closing(sqlite3.connect(env.db)) as src,
         closing(sqlite3.connect(working)) as dst,
     ):
         src.backup(dst)  # before C1 saw the drop
+    if group:
+        _reconcile(env, lock, T0)
 
-    _reconcile(env, lock, T0)
-    captured: list[str] = []
+        def stop_after_first_capture(step, _cid, _detail):
+            if step == "after_capture_member_commit":
+                raise _Interrupt
 
-    def stop_after_first_capture(step, _cid, detail):
-        if step == "after_capture_member_commit":
-            captured.append(detail)
-            raise _Interrupt
+        with pytest.raises(_Interrupt):
+            _reconcile(
+                env,
+                lock,
+                T0 + timedelta(seconds=61),
+                on_transition=stop_after_first_capture,
+            )
+        assert [p.name for p in env.incoming.iterdir()] == [VIDEO]
+    change(env, tmp_path)
 
-    with pytest.raises(_Interrupt):
-        _reconcile(
-            env,
-            lock,
-            T0 + timedelta(seconds=61),
-            on_transition=stop_after_first_capture,
-        )
-    assert captured == [f"incoming/{stem}.en.srt"]
-    assert sorted(p.name for p in env.incoming.iterdir()) == [video.name]
-    replaced = case == "replaced_inode"
-    if replaced:
-        replacement = tmp_path / "replacement.mkv"
-        replacement.write_bytes(video.read_bytes())
-        replacement.replace(video)  # atomic, same bytes, new inode
+    def tree(directory: Path) -> dict[str, tuple[int, bytes]]:
+        if not directory.is_dir():
+            return {}
+        return {p.name: (p.stat().st_ino, p.read_bytes()) for p in directory.iterdir()}
+
+    before = tree(env.incoming)
+    held_dir = env.root / ".staging" / ".web-uploads" / restore_cli.HELD_DIR
 
     def restore(*args: str) -> tuple[int, str]:
         out = io.StringIO()
@@ -790,36 +853,28 @@ def test_restore_keeps_a_partly_captured_group_out_of_intake(env, lock, tmp_path
         )
         return code, out.getvalue()
 
-    code, out = restore("--apply")
-    assert code == 2, out
-    assert "unfinished imports in current: 1" in out
-    assert f"unfinished import inputs in intake: {int(not replaced)}" in out
-    assert f"unresolved intake entries: {int(replaced)}" in out
-    assert video.exists()
     flags = ["--apply", "--retire-unsettled-imports"]
-    if replaced:
-        code, out = restore(*flags)
-        assert code == 2, out  # ambiguous at a recorded input path: keep media stopped
-        assert video.exists()
-        flags.append("--quarantine-unresolved")
     code, out = restore(*flags)
+    if quarantine:
+        assert code == 2, out  # a recorded path holds another identity
+        assert "unresolved intake entries: 1" in out
+        assert tree(env.incoming) == before and tree(held_dir) == {}
+        code, out = restore(*flags, "--quarantine-unresolved")
     assert code == 0, out
-    assert "moved out of intake: 1" in out
-    assert list(env.incoming.iterdir()) == []
-    held = env.root / ".staging" / ".web-uploads" / restore_cli.HELD_DIR / video.name
-    assert held.read_bytes() == b"v" * 4096
+    assert f"moved out of intake: {len(moved)}" in out
+    assert tree(held_dir) == {name: before[name] for name in moved}
+    assert tree(env.incoming) == {name: before[name] for name in untouched}
 
     _install(env, working)
     _reconcile(env, lock, T0 + timedelta(seconds=180))
     _reconcile(env, lock, T0 + timedelta(seconds=300))
     with storage._tx(env.db) as db:
-        assert db.execute("SELECT count(*) FROM candidates").fetchone()[0] == 0
+        paths = db.execute(
+            "SELECT current_relpath, source_relpath FROM candidate_files"
+        ).fetchall()
+    assert not [p for row in paths for p in row if p and STEM.lower() in p.lower()]
     assert not any(p.is_file() for p in (env.root / "Movies").rglob("*"))
-    assert held.read_bytes() == b"v" * 4096
-    # The captured subtitle stays where C2 left it, inert.
-    assert [p.read_bytes() for p in (env.root / ".staging").rglob("*.srt")] == [
-        b"subtitle"
-    ]
+    assert tree(held_dir) == {name: before[name] for name in moved}
 
 
 @pytest.mark.parametrize("case", ["current_unreadable", "video_touched"])
