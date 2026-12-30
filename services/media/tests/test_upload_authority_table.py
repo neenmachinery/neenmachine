@@ -1,5 +1,6 @@
-"""One table through the public interface: HTTP upload routes, the reconcile pass, and
-the manual review queue route, on real SQLite and a scratch volume.
+"""One table through the public interface: HTTP upload routes, the confirmed removal
+route, the reconcile pass, and the manual review queue route, on real SQLite and a
+scratch volume.
 
 Each row drives a whole flow and checks the durable outcome. Faults and barriers sit at
 the OS and storage seams (`os.pwrite`, `os.fsync`, `os.open`, `os.unlink`, the exclusive
@@ -796,5 +797,242 @@ def test_cancel_decides_on_the_row_read_after_acquisition(tmp_path: Path):
         assert hooks.hook is None
         assert r.status_code == 409 and r.json()["code"] == "already_complete", r.text
         _finished(rig, uid)
+    finally:
+        rig.close()
+
+
+# --- rows: confirmed removal (DELETE /candidates/{id}) --------------------------------
+#
+# The removal shares the reconcile gate and the one hold view: its intent's members are
+# in the view from claim to final commit, so C2 and the manual queue leave the group
+# alone, and every decision is made on rows read inside the gate.
+
+
+def _remove(rig: Rig, cid: str, version: int):
+    return rig.c.delete(f"{API}/candidates/{cid}", headers={"if-match": f'"{version}"'})
+
+
+def _removal_rows(env: Env) -> list[sqlite3.Row]:
+    with storage._tx(env.db) as db:
+        return db.execute("SELECT * FROM media_removals").fetchall()
+
+
+def _removed(rig: Rig, cid: str) -> None:
+    """The one acceptable end: no group dir, no record, no intent, no slot.
+
+    A review group was never in the library: no Jellyfin refresh is made due.
+    """
+    assert not (rig.env.root / "review" / cid).exists()
+    assert _cands(rig.env) == [] and _removal_rows(rig.env) == []
+    assert os.listdir(rig.env.root / ".staging" / ".web-removals") == []
+    with storage._tx(rig.env.db) as db:
+        assert db.execute("SELECT count(*) FROM library_dirty").fetchone()[0] == 0
+
+
+def _queue(rig: Rig, cid: str, version: int):
+    return rig.c.post(
+        f"{API}/candidates/{cid}/import",
+        json={"expected_version": version, "title": "Other", "year": 2019},
+    )
+
+
+def test_removal_success(rig: Rig):
+    cid, _dev, _ino, version = _place_in_review(rig)
+    assert _remove(rig, cid, version).status_code == 204
+    _removed(rig, cid)
+
+
+def test_removal_duplicate_delete(rig: Rig):
+    cid, _dev, _ino, version = _place_in_review(rig)
+    assert _remove(rig, cid, version).status_code == 204
+    assert _remove(rig, cid, version).status_code == 204  # ids are never reused
+    _removed(rig, cid)
+
+
+def test_removal_stale_version_and_upload_hold(rig: Rig):
+    cid, dev, ino, version = _place_in_review(rig)
+    r = _remove(rig, cid, version + 1)
+    assert (r.status_code, r.json()["code"]) == (409, "version_conflict")
+    _hold(rig, dev, ino)  # an upload intent owns a member: the hold view refuses
+    r = _remove(rig, cid, version)
+    assert (r.status_code, r.json()["code"]) == (409, "item_busy")
+    assert (rig.env.root / "review" / cid / "Other (2019).mkv").read_bytes() == b"movie"
+    assert _removal_rows(rig.env) == []
+
+
+def test_removal_foreign_bytes_are_kept(rig: Rig):
+    cid, _dev, _ino, version = _place_in_review(rig)
+    (rig.env.root / "review" / cid / "notes.txt").write_bytes(b"foreign")
+    r = _remove(rig, cid, version)
+    assert (r.status_code, r.json()["code"]) == (409, "media_changed")
+    group = rig.env.root / "review" / cid
+    assert (group / "notes.txt").read_bytes() == b"foreign"
+    assert (group / "Other (2019).mkv").read_bytes() == b"movie"
+    assert _removal_rows(rig.env) == []  # refused before any claim
+
+
+def _is_member_unlink(name, *a, **k) -> bool:
+    return k.get("dir_fd") is not None and name == "Other (2019).mkv"
+
+
+def _is_slot_rmdir(name, *a, **k) -> bool:
+    return k.get("dir_fd") is not None and len(str(name)) == 32
+
+
+@pytest.mark.parametrize("where", ["capture", "unlink", "rmdir"])
+def test_removal_cancel_at_each_await(rig: Rig, where: str):
+    cid, _dev, _ino, version = _place_in_review(rig)
+    target, name, pred = {
+        "capture": (PosixMediaFilesystem, "rename_exclusive", lambda *a, **k: True),
+        "unlink": (os, "unlink", _is_member_unlink),
+        "rmdir": (os, "rmdir", _is_slot_rmdir),
+    }[where]
+    barrier = Barrier(pred)
+    headers = [("if-match", f'"{version}"')]
+    with _patched(target, name, barrier.make):
+        _cancel_route_during(
+            rig, barrier, "DELETE", f"{API}/candidates/{cid}", headers, b""
+        )
+    # The worker owned the whole lifetime: a cancelled request still settles once.
+    _removed(rig, cid)
+    assert _remove(rig, cid, version).status_code == 204
+
+
+@pytest.mark.parametrize(
+    "where", ["capture", "capture_sync", "unlink", "rmdir", "final_commit"]
+)
+def test_removal_failure_at_each_step(rig: Rig, where: str):
+    cid, _dev, _ino, version = _place_in_review(rig)
+    io = OSError(errno.EIO, "io")
+    if where == "final_commit":
+        ctx = _db_write_fails_on(lambda db: _removal_phase(db) == "captured")
+    else:
+        target, name, pred = {
+            "capture": (PosixMediaFilesystem, "rename_exclusive", lambda *a, **k: True),
+            "capture_sync": (os, "fsync", lambda fd: _is_removal_slot_fd(rig, fd)),
+            "unlink": (os, "unlink", _is_member_unlink),
+            "rmdir": (os, "rmdir", _is_slot_rmdir),
+        }[where]
+        ctx = _patched(target, name, _fail_once(pred, io))
+    with ctx:
+        r = _remove(rig, cid, version)
+    assert (r.status_code, r.json()["code"]) == (503, "removal_pending"), r.text
+    # The intent holds the group: the manual queue leaves it alone until it settles.
+    r = _queue(rig, cid, version)
+    assert r.status_code == 409, r.text
+    # The same confirmed request settles it; nothing else was deleted.
+    assert _remove(rig, cid, version).status_code == 204
+    _removed(rig, cid)
+
+
+def _is_removal_slot_fd(rig: Rig, fd: int) -> bool:
+    try:
+        st = os.fstat(fd)
+    except OSError:
+        return False
+    private = rig.env.root / ".staging" / ".web-removals"
+    return private.exists() and st.st_ino == os.lstat(private).st_ino
+
+
+def _removal_phase(db: sqlite3.Connection) -> str | None:
+    row = db.execute("SELECT phase FROM media_removals").fetchone()
+    return None if row is None else row[0]
+
+
+@contextmanager
+def _db_write_fails_on(pred: Callable[[sqlite3.Connection], bool]):
+    """Roll back the first write transaction whose pre-commit state matches `pred`."""
+    real = storage._tx
+    fired = [False]
+
+    @contextmanager
+    def tx(database=None, *, write=False):
+        with real(database, write=write) as db:
+            armed = write and not fired[0] and pred(db)
+            yield db
+            if armed:
+                fired[0] = True
+                raise sqlite3.OperationalError("disk I/O error")
+
+    storage._tx = tx
+    try:
+        yield
+    finally:
+        storage._tx = real
+
+
+_REMOVE_FLOW = """
+c.delete(f"/media/api/candidates/{CID}", headers={"if-match": f'"{VERSION}"'})
+"""
+
+# Kill right after a durable removal step: a committed journal state or an FS call.
+_REMOVAL_DB_KILL = """
+real_tx = storage._tx
+@contextlib.contextmanager
+def tx(database=None, *, write=False):
+    with real_tx(database, write=write) as db:
+        yield db
+    if write:
+        with real_tx(database) as db:
+            if PRED(db):
+                os._exit(9)
+storage._tx = tx
+"""
+
+_REMOVAL_FS_KILL = """
+real = getattr(TARGET, NAME_)
+def killed(*a, **k):
+    out = real(*a, **k)
+    if PRED(*a, **k):
+        os._exit(9)
+    return out
+setattr(TARGET, NAME_, killed)
+"""
+
+_PHASE = "(db.execute('SELECT phase FROM media_removals').fetchone() or [None])[0]"
+_REMOVAL_KILLS = {
+    "claimed": (_REMOVAL_DB_KILL, f"lambda db: {_PHASE} == 'claimed'"),
+    "moved_to_slot": (
+        _REMOVAL_FS_KILL,
+        ("PosixMediaFilesystem", "rename_exclusive", "lambda *a, **k: True"),
+    ),
+    "captured": (_REMOVAL_DB_KILL, f"lambda db: {_PHASE} == 'captured'"),
+    "member_unlinked": (
+        _REMOVAL_FS_KILL,
+        ("os", "unlink", "lambda n, *a, **k: k.get('dir_fd') is not None"),
+    ),
+    "slot_removed": (
+        _REMOVAL_FS_KILL,
+        ("os", "rmdir", "lambda n, *a, **k: k.get('dir_fd') is not None"),
+    ),
+    "committed": (
+        _REMOVAL_DB_KILL,
+        "lambda db: db.execute('SELECT count(*) FROM candidates').fetchone()[0] == 0",
+    ),
+}
+
+
+@pytest.mark.parametrize("step", list(_REMOVAL_KILLS))
+def test_removal_kill_and_restart_at_each_durable_step(tmp_path: Path, step: str):
+    env = make_env(tmp_path)
+    rig = Rig(env)
+    try:
+        cid, _dev, _ino, version = _place_in_review(rig)
+    finally:
+        rig.close()
+    hook, pred = _REMOVAL_KILLS[step]
+    flow = _REMOVE_FLOW.replace("{CID}", cid).replace("{VERSION}", str(version))
+    _run_killed(env, flow, hook, pred)
+    rig = Rig(env)
+    try:
+        if _removal_rows(env):
+            # A durable intent holds the group in the one hold view.
+            assert _queue(rig, cid, version).status_code == 409
+            plans_before = storage.list_c2_candidates(database=env.db)
+            assert all(c.id != cid for c, _p in plans_before)
+        # Restart: the next pass replays the intent; the same request then confirms.
+        rig.reconcile(execute=True)
+        assert _remove(rig, cid, version).status_code == 204
+        _removed(rig, cid)
     finally:
         rig.close()
