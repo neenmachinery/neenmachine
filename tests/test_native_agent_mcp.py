@@ -193,17 +193,48 @@ def test_mcp_env_parses_names_and_values(tmp_path):
         f"API_KEY={SECRET}\nAPI_KEY={SECRET}\n",
         f"ZETA_MCP_CONFIG={SECRET}\n",
         f"PATH={SECRET}\n",
+        f"GIT_CONFIG_GLOBAL={SECRET}\n",
+        f"GH_TOKEN={SECRET}\n",
+        f"GITHUB_TOKEN={SECRET}\n",
+        f"SSH_AUTH_SOCK={SECRET}\n",
         f"lower={SECRET}\n",
         f"{SECRET}\n",
         "EMPTY=\n",
     ],
-    ids=["duplicate", "zeta-prefix", "path", "lowercase", "no-equals", "empty"],
+    ids=[
+        "duplicate",
+        "zeta-prefix",
+        "path",
+        "git-prefix",
+        "gh-prefix",
+        "github-token",
+        "ssh-agent",
+        "lowercase",
+        "no-equals",
+        "empty",
+    ],
 )
 def test_mcp_env_refuses_bad_lines_without_echoing_values(tmp_path, text):
     path = _file(tmp_path, text)
     with pytest.raises(ValueError, match="line") as error:
         mcp_env.read(path)
     assert SECRET not in str(error.value)
+
+
+def test_mcp_env_loader_drops_the_inherited_ssh_agent(tmp_path, monkeypatch):
+    """launchd gives the job the operator's ssh-agent socket; zeta never gets it."""
+    path = _file(tmp_path, f"API_KEY={SECRET}\n")
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/private/tmp/agent.sock")
+    calls = []
+    monkeypatch.setattr(mcp_env.os, "execve", lambda *args: calls.append(args))
+    mcp_env.main([str(path), "--", "/bin/zeta", "serve"])
+    [(program, argv, env)] = calls
+    assert (
+        program == "/bin/zeta"
+        and argv == ["/bin/zeta", "serve"]
+        and env["API_KEY"] == SECRET
+    )
+    assert "SSH_AUTH_SOCK" not in env
 
 
 def test_mcp_env_write_sets_one_value_owner_only(tmp_path):

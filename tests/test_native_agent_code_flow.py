@@ -66,6 +66,7 @@ FETCHES: list[str] = []
 def credential(tmp_path, mode=0o600):
     path = agent_github.token_path(tmp_path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.chmod(0o700)
     path.write_text("never read")
     os.chmod(path, mode)
     return path

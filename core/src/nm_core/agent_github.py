@@ -75,16 +75,16 @@ def inspect(data) -> list[str] | None:
 
 
 def present(data) -> bool:
-    """True for an owner-only regular token file (presence only, never read)."""
-    try:
-        info = token_path(data).lstat()
-    except OSError:
-        return False
-    return stat.S_ISREG(info.st_mode) and not info.st_mode & 0o077
+    """True when the token file passes `inspect` (presence only, never read):
+    the gate, status, doctor, and the helper apply one rule."""
+    return inspect(data) == []
 
 
 def read(data) -> str | None:
-    """The token, or None when it is missing, unsafe, or malformed."""
+    """The token, or None when it is missing, unsafe (`present` is false), or
+    malformed."""
+    if not present(data):
+        return None
     try:
         fd = os.open(token_path(data), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
@@ -141,13 +141,13 @@ def replace_file(path: Path, content: bytes, mode: int = 0o600) -> None:
 
 
 def save(data, token: str, login: str, number: int) -> None:
-    """Replace the token and its identity (both 0600, atomic)."""
+    """Replace the token, then its identity (both 0600, atomic)."""
     if not _TOKEN_TEXT.fullmatch(token):
         raise ValueError("the token is malformed")
     if not _LOGIN.fullmatch(login) or type(number) is not int or number <= 0:
         raise ValueError("the GitHub identity is malformed")
     folder = ensure_directory(data)
+    replace_file(folder / _TOKEN, token.encode())
     replace_file(
         folder / _IDENTITY, json.dumps({"login": login, "id": number}).encode()
     )
-    replace_file(folder / _TOKEN, token.encode())

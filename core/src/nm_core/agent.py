@@ -18,6 +18,9 @@ def socket_path(data):
 GITHUB_BIN = "bin"
 GITHUB_GH_CONFIG = "gh"
 GITHUB_GITCONFIG = "gitconfig"
+# Inherited variables the engine launcher drops: launchd gives every job in
+# the GUI domain the operator's ssh-agent socket.
+ZETA_UNSET = ("SSH_AUTH_SOCK",)
 
 
 def zeta_environment(data):
@@ -26,9 +29,12 @@ def zeta_environment(data):
 
     git and gh use only the hosted GitHub token: no system git config (the
     macOS one names the keychain helper), every other credential helper reset
-    in the command scope (it wins over repository config), and the token
-    helper and the `gh` wrapper read the token file only when called. The
-    token itself is never in this environment."""
+    in the command scope (it wins over repository config), the ssh transport
+    refused (OpenSSH reads the operator's ~/.ssh from the passwd home, so an
+    ssh remote or `insteadOf` rewrite would push with the operator's key), and
+    the token helper and the `gh` wrapper read the token file only when
+    called. The token itself is never in this environment; the launcher drops
+    `ZETA_UNSET` from what it inherits."""
     bun_bin = str(Path.home() / ".bun" / "bin")
     github = agent_github.directory(data)
     helper = github / GITHUB_BIN / "git-credential-nm"
@@ -36,6 +42,7 @@ def zeta_environment(data):
         ("credential.helper", ""),
         ("credential.helper", f"!{shlex.quote(str(helper))}"),
         ("credential.useHttpPath", "true"),
+        ("protocol.ssh.allow", "never"),
     )
     return {
         "ZETA_HOME": str(data / "agent" / "zeta"),

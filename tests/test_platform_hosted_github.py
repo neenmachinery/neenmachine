@@ -345,3 +345,57 @@ def test_hosted_git_uses_only_the_token_helper_for_the_code_repository(tmp_path)
         result = git("credential", "fill", stdin=f"url={url}\n\n")
         assert (f"password={TOKEN}" in result.stdout) is answers, url
         assert (result.returncode == 0) is answers, "no other helper or prompt"
+
+    # The ssh transport is refused before any connection, also through an
+    # `insteadOf` rewrite of the code repository (the operator's ssh key and
+    # agent are reachable from the host).
+    repo = tmp_path / "repo"
+    assert git("init", "-q", str(repo)).returncode == 0
+    assert (
+        git("-C", str(repo), "commit", "-q", "--allow-empty", "-m", "x").returncode == 0
+    )
+    for args in (
+        ("-C", str(repo), "fetch", "git@github.com:neenmachinery/neenmachine.git"),
+        ("-C", str(repo), "push", "ssh://git@github.com/neenmachinery/x.git", "HEAD"),
+        (
+            "-C",
+            str(repo),
+            "-c",
+            "url.git@github.com:.insteadOf=https://github.com/",
+            "push",
+            "https://github.com/neenmachinery/neenmachine.git",
+            "HEAD",
+        ),
+    ):
+        result = git(*args)
+        assert result.returncode != 0, args
+        assert "transport 'ssh' not allowed" in result.stderr, args
+
+
+def test_one_rule_decides_whether_the_token_is_usable(tmp_path):
+    """The gate and status (`present`), doctor (`inspect`), and the helper
+    (`read`) agree: a token in a shared directory is unusable for all."""
+    data = _saved(tmp_path)
+    assert agent_github.inspect(data) == [] and agent_github.present(data)
+    assert agent_github.read(data) == TOKEN
+    agent_github.directory(data).chmod(0o755)
+    assert agent_github.inspect(data) == ["its directory is not owner-only (0700)"]
+    assert not agent_github.present(data) and agent_github.read(data) is None
+
+
+def test_save_writes_the_token_before_its_identity(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    (data / "agent").mkdir(parents=True)
+    written = []
+    real = agent_github.replace_file
+    monkeypatch.setattr(
+        agent_github,
+        "replace_file",
+        lambda path, content, mode=0o600: (
+            written.append(path.name),
+            real(path, content, mode),
+        ),
+    )
+    agent_github.save(data, TOKEN, "octo-bot", 42)
+    assert written == ["token", "identity.json"]
+    assert agent_github.identity(data) == ("octo-bot", 42)

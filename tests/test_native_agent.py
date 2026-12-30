@@ -362,13 +362,15 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": "/scratch/data/agent/github/gitconfig",
         "GIT_TERMINAL_PROMPT": "0",
-        "GIT_CONFIG_COUNT": "3",
+        "GIT_CONFIG_COUNT": "4",
         "GIT_CONFIG_KEY_0": "credential.helper",
         "GIT_CONFIG_VALUE_0": "",
         "GIT_CONFIG_KEY_1": "credential.helper",
         "GIT_CONFIG_VALUE_1": "!/scratch/data/agent/github/bin/git-credential-nm",
         "GIT_CONFIG_KEY_2": "credential.useHttpPath",
         "GIT_CONFIG_VALUE_2": "true",
+        "GIT_CONFIG_KEY_3": "protocol.ssh.allow",
+        "GIT_CONFIG_VALUE_3": "never",
     }
 
     def render(provider):
