@@ -155,7 +155,14 @@ def _search(db, conversation, q):
         FROM message_text JOIN messages m ON m.rowid=message_text.rowid
         LEFT JOIN main_thread_events e ON e.delivery_id=m.delivery_id AND m.role='user'
         WHERE message_text MATCH ? AND m.conversation_id=? ORDER BY rank,m.id LIMIT 50""",
-        (start, end, start, end, " ".join(f'"{term}"*' for term in terms), conversation),
+        (
+            start,
+            end,
+            start,
+            end,
+            " ".join(f'"{term}"*' for term in terms),
+            conversation,
+        ),
     )
     return [
         {
