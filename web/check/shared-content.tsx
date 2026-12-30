@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { Preview } from '../src/ArtifactPreview'
 import type { Artifact } from '../src/pages/artifactsApi'
 import { CodeBlock, DiffBlock, Markdown, Terminal } from '../src/Markdown'
-import { Facts, Meter, Note, PageHeader, ReadingHeading, StatGrid, StatusBadge } from '../src/ui'
+import { Facts, Meter, Note, PageHeader, ReadingHeading, StatusBadge } from '../src/ui'
 
 const long = 'snapshot-0123456789abcdef'.repeat(8)
 const command = `const snapshot = "${long}";`
@@ -44,7 +44,6 @@ createRoot(document.getElementById('root')!).render(<MemoryRouter>
       <StatusBadge tone="good">{long}</StatusBadge>
     </div>
     <Facts rows={[[`digest-${long}`, long], ['encoded size', '8.2 MiB'], ['retained copies', 2]]} />
-    <StatGrid rows={ [['files checked', '72'], ['retries', '0'], [`export-${long}`, long]] } />
     <div className="my-4 grid gap-2">
       {[50, 82, 96].map(value => <Meter key={value} value={value} label={`usage ${value}%`} />)}
     </div>
@@ -65,7 +64,7 @@ createRoot(document.getElementById('root')!).render(<MemoryRouter>
       { kind: 'prompt', text: '$ verify export.csv' }, { text: long }, { kind: 'good', text: 'digest matches' }, { kind: 'bad', text: 'remote copy unavailable' },
     ]} /></section>
     <section id="fallback"><h2>Plain text</h2><Markdown text={fallback} /><Markdown text={fallback} agent /></section>
-    <section id="empty"><h2>Empty</h2><StatusBadge>{''}</StatusBadge><Facts rows={[]} /><Note>{null}</Note><StatGrid rows={[]} />
+    <section id="empty"><h2>Empty</h2><StatusBadge>{''}</StatusBadge><Facts rows={[]} /><Note>{null}</Note>
       <Meter label="no measurement" value={NaN} /><Markdown text="" /><Markdown text="" agent />
       <CodeBlock>{''}</CodeBlock><DiffBlock patch="" label="empty diff" /><Terminal lines={[]} />
       <Preview artifact={file('empty.csv', 'csv', 0)} />

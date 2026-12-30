@@ -41,8 +41,11 @@ const activity = {
   '/activity/api/events/247/detail': { event, detail: pr, error: null },
 }
 
-const service = { name: 'archive-maintenance', route: '/archive', health: { state: 'up', latency_ms: 2, detail: url }, schedule: [] }
-const home = { '/api/services': { checked_at: now, error: null, revision: digest.slice(0, 40), storage: { data: null, artifacts: null, shared: false }, services: [service] } }
+const service = { name: 'archive-maintenance', route: '/archive', health: { state: 'down', latency_ms: 2, detail: url }, schedule: [
+  { name: `archive-reconcile-${digest}`, cron: '*/5 * * * *', last_run_at: now, status: 'failed', next_run_at: now },
+  { name: 'archive-prune', cron: '0 3 * * *', last_run_at: null, status: 'unreadable', next_run_at: null },
+] }
+const home = { '/api/services': { checked_at: now, error: null, revision: digest.slice(0, 40), storage: { data: { total: 250e9, free: 82e9 }, artifacts: null, shared: false }, services: [service] } }
 const row = { id: 'archive', title: `${title}: snapshot-${digest}`, updated_at: now, archived_at: null, running: false, preview: `Compare the archived manifest at ${url} with today’s release.` }
 const agent = {
   '/agent/api/accounts': { revision: 1, accounts: [], providers: [], resident_conversation_id: null },
@@ -394,7 +397,6 @@ const fixtures = [
   { label: 'activity-upstream-error', path: '/activity?id=247', responses: activityReply(502, 'GitHub did not return this object'), sentinel: '.detail-panel [role=alert]', content: ['details are unavailable: github did not return this object.', 'retry'] },
   { label: 'activity-list', path: '/activity', responses: activity, sentinel: '.list-column .row', content: [title] },
   { label: 'home-services', path: '/', responses: home, sentinel: 'main.home .rows .row', content: [service.name] },
-  { label: 'home-details', path: '/', responses: home, sentinel: 'main.home details > summary', setup: page => page.locator('main.home details > summary').press('Enter'), settled: 'main.home details[open] dd code' },
   { label: 'home-empty', path: '/', responses: { '/api/services': { ...home['/api/services'], services: [] } }, sentinel: 'main :text("no services yet")' },
   { label: 'home-error', path: '/', responses: { '/api/services': failed }, sentinel: 'main [role=alert]' },
   { label: 'agent-history', path: '/agent?history', responses: agent, sentinel: '[data-conversation]', content: [row.title, row.preview], wideShot: true },
@@ -430,10 +432,10 @@ const fixtures = [
   { label: 'documents-list', path: '/documents', responses: documents, sentinel: '.list-column .row', content: [documentRow.display_name] },
   { label: 'documents-detail', path: `/documents?id=${documentRow.id}`, responses: documents, sentinel: '.detail-panel h2', setup: click('button', 'Details'), settled: '.detail-panel form' },
   { label: 'documents-setup', path: '/documents', responses: { '/documents/api/documents': { status: 503, json: { code: 'setup_required', detail: 'Vault setup is required.' } } }, sentinel: 'main [role=alert]' },
-  { label: 'health-retired', path: '/health', responses: health, sentinel: 'main ul.machines li', setup: page => page.locator('main details > summary').press('Enter'), settled: 'main details[open] article h2:text("fixture retired")' },
+  { label: 'health-retired', path: '/health', responses: { '/api/machines': { machines: health['/api/machines'].machines.map(machine => ({ ...machine, state: 'retired', warnings: [] })) } }, sentinel: 'main section.machines article h3:text("fixture retired")', content: ['no active machines. restore a retired machine below.'] },
   { label: 'health-empty', path: '/health', responses: { '/api/machines': { machines: [] } }, sentinel: 'main :text("no reports yet")' },
   { label: 'health-error', path: '/health', responses: { '/api/machines': failed }, sentinel: 'main [role=alert]' },
-  { label: 'health-machines', path: '/health', responses: health, sentinel: 'main ul.machines li', wideShot: true },
+  { label: 'health-machines', path: '/health', responses: health, sentinel: 'main section.machines article', wideShot: true },
   { label: 'mcp-gateway', path: '/mcp', responses: mcpResponses, sentinel: 'main .mcp-calls:visible', wideShot: true },
   { label: 'mcp-read-only', path: '/mcp', responses: Object.fromEntries(['servers', 'clients', 'calls'].map(name => [`/mcp/api/admin/${name}`, { status: 403, json: { code: 'forbidden' } }])), sentinel: 'main :text("managing the gateway needs the admin login")' },
   { label: 'media-review', path: '/media', responses: mediaResponses, sentinel: 'main li button[aria-expanded]', wideShot: true },
