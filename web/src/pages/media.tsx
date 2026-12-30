@@ -187,7 +187,8 @@ function MediaRow({
   const menu = row.can_remove && retryVersion === null
   const link = row.state === 'imported' && (url !== null || row.link_state === 'pending')
   // On a phone a row's actions take their own line only when there are several; one stays beside the facts.
-  const stack = [review, link, retryVersion !== null, menu].filter(Boolean).length > 1
+  const actions = [review, link, retryVersion !== null, menu].filter(Boolean).length
+  const stack = actions > 1
   // An imported row's time sits next to its state, unless a hold names the state.
   const importedAt = row.state === 'imported' && row.issue === null ? row.imported_at : null
   const facts = (
@@ -253,7 +254,7 @@ function MediaRow({
     <li className="border-b border-line-soft">
       <div className={`flex min-w-0 items-center justify-between gap-3 px-3 py-1.5 font-mono ${stack ? 'max-[480px]:flex-col max-[480px]:items-stretch max-[480px]:gap-1' : ''}`}>
         {main}
-        <span className={`flex shrink-0 items-center gap-2 text-xs ${stack ? 'max-[480px]:justify-end' : ''}`}>
+        {actions > 0 && <span className={`flex shrink-0 items-center gap-2 text-xs ${stack ? 'max-[480px]:justify-end' : ''}`}>
           {review && (
             <Button className="max-[700px]:min-h-target-coarse" aria-expanded={open} aria-controls={paneId} onClick={onToggle}>
               {open ? 'Close' : 'Review'}
@@ -301,7 +302,7 @@ function MediaRow({
               </button>
             </Menu>
           )}
-        </span>
+        </span>}
       </div>
       {failure && failure.message.replace(/\.$/, '') !== rowState(row) && (
         <p className="m-0 px-3 pb-2 font-mono text-xs text-danger" role="alert">

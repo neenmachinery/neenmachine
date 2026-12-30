@@ -107,10 +107,10 @@ const pageActions = 'page-actions flex min-w-0 items-center gap-2'
 // title and actions, not in the narrow column the actions leave beside the title: the header's own width decides.
 export function PageHeader({ title, description, action }: { title: string; description?: ReactNode; action?: ReactNode }) {
   return <header className="@container/header min-w-0 shrink-0 font-mono [--title-inset:5px] pointer-coarse:min-[701px]:[--title-inset:7px] max-[700px]:[--title-inset:10px]">
-    <div className={classes('grid min-w-0 items-start gap-x-5', action ? 'grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/header:gap-x-3' : 'grid-cols-1')}>
-      <div className={classes('min-w-0', action ? 'pt-(--title-inset) @max-[44rem]/header:contents' : undefined)}>
-        <h1 tabIndex={-1} className={classes('m-0 min-w-0 font-mono text-title font-normal tracking-[-.01em] wrap-anywhere max-[700px]:text-2xl', action ? '@max-[44rem]/header:pt-(--title-inset)' : undefined)}>{title}</h1>
-        {description && <p className={classes('m-0 text-sm/[17px] text-muted wrap-anywhere', action ? '@max-[44rem]/header:col-span-2 @max-[44rem]/header:row-start-2' : undefined)}>{description}</p>}
+    <div className={classes('grid min-w-0 items-start gap-x-5', action ? 'grid-cols-[minmax(0,1fr)_auto] @max-[50rem]/header:gap-x-3' : 'grid-cols-1')}>
+      <div className={classes('min-w-0', action ? 'pt-(--title-inset) @max-[50rem]/header:contents' : undefined)}>
+        <h1 tabIndex={-1} className={classes('m-0 min-w-0 font-mono text-title font-normal tracking-[-.01em] wrap-anywhere max-[700px]:text-2xl', action ? '@max-[50rem]/header:pt-(--title-inset)' : undefined)}>{title}</h1>
+        {description && <p className={classes('m-0 text-sm/[17px] text-muted wrap-anywhere', action ? '@max-[50rem]/header:col-span-2 @max-[50rem]/header:row-start-2' : undefined)}>{description}</p>}
       </div>
       {action && <div className="col-start-2 row-start-1">{action}</div>}
     </div>
