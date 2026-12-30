@@ -11,7 +11,7 @@ function deferred<T>(): Deferred<T> {
 }
 
 const session = (id: string, offset = 0, state: UploadSession['state'] = 'receiving'): UploadSession => ({
-  id, state, size: 3, offset, expires_at: '', candidate_id: state === 'complete' ? 'c'.repeat(32) : null, issue: null,
+  id, state, size: 3, offset, expires_at: '', candidate_id: state === 'complete' ? 'c'.repeat(32) : null,
 })
 
 // Every server call waits for the test to answer it, in order.
@@ -28,7 +28,6 @@ function fakeApi() {
     createUpload: call('create'),
     readUpload: call('read'),
     completeUpload: call('complete'),
-    abortUpload: call('abort'),
     abortUploadByClient: call('abortClient'),
     sendChunk: (id: string, blob: Blob, offset: number, opts: { signal: AbortSignal }) => {
       const p = call('chunk')(id, blob, offset)
@@ -67,7 +66,7 @@ function until(queue: UploadQueue, check: () => boolean) {
 
 const file = () => new File(['abc'], 'Clip (2020).mkv')
 
-test('cancel during admission keeps the row until the committed create is aborted', async () => {
+test('cancel during admission is settled by the UUID after the create returns', async () => {
   const { api, calls, next } = fakeApi()
   const queue = createUploadQueue(() => {}, { api, sleep: noSleep })
   queue.add([file()])
@@ -75,204 +74,29 @@ test('cancel during admission keeps the row until the committed create is aborte
   queue.cancel(queue.get()[0].key)
   expect(queue.get().map((i) => i.phase)).toEqual(['canceling'])
   create.reply.resolve(session('s1'))
-  const abort = await next('abort', 1)
-  expect(abort.args).toEqual(['s1'])
+  const abort = await next('abortClient', 1)
+  expect(abort.args).toEqual([create.args[0]])
   expect(queue.get()).toHaveLength(1) // still settling
   abort.reply.resolve(undefined)
   await until(queue, () => queue.get().length === 0)
-  expect(calls.map((c) => c.op)).toEqual(['create', 'abort'])
+  expect(calls.map((c) => c.op)).toEqual(['create', 'abortClient'])
 })
 
-test('a lost create reply is aborted by the same UUID, never by admitting it', async () => {
+test('a lost create reply is canceled by the same UUID; a fenced UUID also confirms', async () => {
   const { api, calls, next } = fakeApi()
   const queue = createUploadQueue(() => {}, { api, sleep: noSleep })
   queue.add([file()])
   const first = await next('create', 0)
   queue.cancel(queue.get()[0].key)
-  first.reply.reject(new TypeError('network')) // the server may have admitted it
+  first.reply.reject(new TypeError('network')) // the server may or may not have it
   const abort = await next('abortClient', 1)
   expect(abort.args).toEqual([first.args[0]])
-  expect(queue.get().map((i) => i.phase)).toEqual(['canceling'])
-  abort.reply.resolve(undefined)
+  abort.reply.reject(new UploadHttpError(410, 'upload_canceled', '', null, null))
   await until(queue, () => queue.get().length === 0)
   expect(calls.map((c) => c.op)).toEqual(['create', 'abortClient'])
 })
 
-test('cancel during admission: a 503 after the intent committed is settled by the same UUID', async () => {
-  const { api, calls, next } = fakeApi()
-  const queue = createUploadQueue(() => {}, { api, sleep: noSleep })
-  queue.add([file()])
-  const first = await next('create', 0)
-  queue.cancel(queue.get()[0].key)
-  // The origin (or a gateway after forwarding) answers 503: the intent may be durable.
-  first.reply.reject(new UploadHttpError(503, 'media_unavailable', '', null, null))
-  const abort = await next('abortClient', 1)
-  expect(abort.args).toEqual([first.args[0]])
-  // The abort itself gets a 503 too: not confirmed, the same UUID again.
-  abort.reply.reject(new UploadHttpError(503, 'media_unavailable', '', null, null))
-  const again = await next('abortClient', 2)
-  expect(again.args).toEqual([first.args[0]])
-  expect(queue.get().map((i) => i.phase)).toEqual(['canceling'])
-  again.reply.resolve(undefined)
-  await until(queue, () => queue.get().length === 0)
-  expect(calls.map((c) => c.op)).toEqual(['create', 'abortClient', 'abortClient'])
-})
-
-test('cancel during admission: a definitive refusal drops the row with no abort', async () => {
-  const { api, calls, next } = fakeApi()
-  const queue = createUploadQueue(() => {}, { api, sleep: noSleep })
-  queue.add([file()])
-  const first = await next('create', 0)
-  queue.cancel(queue.get()[0].key)
-  // `upload_busy` is decided on the journal under the owner: this UUID is not
-  // admitted, so there is nothing to abort.
-  first.reply.reject(new UploadHttpError(409, 'upload_busy', '', null, 5))
-  await until(queue, () => queue.get().length === 0)
-  expect(calls.map((c) => c.op)).toEqual(['create'])
-})
-
-test('cancel during admission: owner contention on the abort keeps the doubt; the same UUID then settles it', async () => {
-  const { api, calls, next } = fakeApi()
-  const queue = createUploadQueue(() => {}, { api, sleep: noSleep })
-  queue.add([file()])
-  const first = await next('create', 0)
-  queue.cancel(queue.get()[0].key)
-  first.reply.reject(new UploadHttpError(503, 'media_unavailable', '', null, null))
-  const abort = await next('abortClient', 1)
-  // The owner was busy: nothing about this UUID was read. Still in doubt.
-  abort.reply.reject(new UploadHttpError(503, 'upload_owner_busy', '', null, 1))
-  const again = await next('abortClient', 2)
-  expect(again.args).toEqual([first.args[0]])
-  expect(queue.get().map((i) => i.phase)).toEqual(['canceling'])
-  again.reply.resolve(undefined)
-  await until(queue, () => queue.get().length === 0)
-  expect(calls.map((c) => c.op)).toEqual(['create', 'abortClient', 'abortClient'])
-})
-
-test('admission: owner contention after a lost reply keeps the doubt for a later cancel', async () => {
-  const { api, calls, next } = fakeApi()
-  let release!: () => void
-  const held = new Promise<void>((resolve) => { release = resolve })
-  // The contention wait is the one sleep that blocks, until the cancel aborts it.
-  const sleep = (ms: number, signal?: AbortSignal) =>
-    ms === 1000
-      ? new Promise<void>((resolve, reject) => {
-          signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
-          void held.then(resolve)
-        })
-      : noSleep(ms, signal)
-  const queue = createUploadQueue(() => {}, { api, sleep })
-  queue.add([file()])
-  const first = await next('create', 0)
-  first.reply.reject(new TypeError('network')) // may have committed
-  const second = await next('create', 1)
-  second.reply.reject(new UploadHttpError(503, 'upload_owner_busy', '', null, 1))
-  await until(queue, () => queue.get()[0]?.phase === 'waiting')
-  queue.cancel(queue.get()[0].key)
-  const abort = await next('abortClient', 2)
-  expect(abort.args).toEqual([first.args[0]])
-  abort.reply.resolve(undefined)
-  await until(queue, () => queue.get().length === 0)
-  expect(calls.map((c) => c.op)).toEqual(['create', 'create', 'abortClient'])
-  release()
-})
-
-test('admission: owner contention on a first send leaves nothing to settle on cancel', async () => {
-  const { api, calls, next } = fakeApi()
-  const sleep = (ms: number, signal?: AbortSignal) =>
-    new Promise<void>((_resolve, reject) => {
-      signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
-      void ms
-    })
-  const queue = createUploadQueue(() => {}, { api, sleep })
-  queue.add([file()])
-  const first = await next('create', 0)
-  // Refused before the owner was taken: this request admitted nothing.
-  first.reply.reject(new UploadHttpError(503, 'upload_owner_busy', '', null, 1))
-  await until(queue, () => queue.get()[0]?.phase === 'waiting')
-  queue.cancel(queue.get()[0].key)
-  await until(queue, () => queue.get().length === 0)
-  expect(calls.map((c) => c.op)).toEqual(['create'])
-})
-
-test('a lost create reply during a transfer resends the same UUID, never a new one', async () => {
-  const { api, next } = fakeApi()
-  const queue = createUploadQueue(() => {}, { api, sleep: noSleep })
-  queue.add([file()])
-  const first = await next('create', 0)
-  first.reply.reject(new TypeError('network'))
-  const again = await next('create', 1)
-  expect(again.args[0]).toBe(first.args[0])
-  again.reply.resolve(session('s1'))
-  const chunk = await next('chunk', 2)
-  expect(chunk.args.slice(0, 1)).toEqual(['s1'])
-})
-
-test('a 503 on create during a transfer resends the same UUID, never fails the row', async () => {
-  const { api, next } = fakeApi()
-  const queue = createUploadQueue(() => {}, { api, sleep: noSleep })
-  queue.add([file()])
-  const first = await next('create', 0)
-  first.reply.reject(new UploadHttpError(503, 'media_unavailable', '', null, null))
-  const again = await next('create', 1)
-  expect(again.args[0]).toBe(first.args[0])
-  again.reply.resolve(session('s1'))
-  const chunk = await next('chunk', 2)
-  expect(chunk.args.slice(0, 1)).toEqual(['s1'])
-})
-
-test('a second tab waits while another upload holds the slot during a network pause', async () => {
-  const { api, next } = fakeApi()
-  const queue = createUploadQueue(() => {}, { api, sleep: noSleep })
-  queue.add([file()])
-  const busy = await next('create', 0)
-  busy.reply.reject(new UploadHttpError(409, 'upload_busy', '', null, 5))
-  await until(queue, () => queue.get()[0]?.phase === 'uploading' || queue.get()[0]?.phase === 'waiting')
-  const retry = await next('create', 1)
-  expect(retry.args[0]).toBe(busy.args[0])
-  // Still refused: the entry keeps waiting and never errors out or deletes anything.
-  retry.reply.reject(new UploadHttpError(409, 'upload_busy', '', null, 5))
-  const third = await next('create', 2)
-  expect(queue.get()[0].error).toBeNull()
-  third.reply.resolve(session('s2'))
-  await next('chunk', 3)
-})
-
-test('cancel of a failed admitted upload aborts it before the row goes', async () => {
-  const { api, next } = fakeApi()
-  const queue = createUploadQueue(() => {}, { api, sleep: noSleep })
-  queue.add([file()])
-  ;(await next('create', 0)).reply.resolve(session('s1'))
-  ;(await next('chunk', 1)).reply.reject(new UploadHttpError(507, 'space_reserve', '', null, null))
-  await until(queue, () => queue.get()[0]?.phase === 'blocked')
-  queue.cancel(queue.get()[0].key)
-  const abort = await next('abort', 2)
-  abort.reply.reject(new UploadHttpError(409, 'upload_busy', '', null, 1))
-  const again = await next('abort', 3)
-  expect(queue.get().map((i) => i.phase)).toEqual(['canceling'])
-  again.reply.resolve(undefined)
-  await until(queue, () => queue.get().length === 0)
-})
-
-test('ENOSPC after the durable intent, then cancel: one abort by the UUID, row dropped only after it is confirmed', async () => {
-  const { api, calls, next } = fakeApi()
-  const queue = createUploadQueue(() => {}, { api, sleep: noSleep })
-  queue.add([file()])
-  const create = await next('create', 0)
-  // The intent committed, then the slot create ran out of room: every POST of this
-  // UUID answers 507, so the session id is never learned.
-  create.reply.reject(new UploadHttpError(507, 'space_reserve', '', null, null))
-  await until(queue, () => queue.get()[0]?.phase === 'blocked')
-  queue.cancel(queue.get()[0].key)
-  const abort = await next('abortClient', 1)
-  expect(abort.args).toEqual([create.args[0]])
-  expect(queue.get().map((i) => i.phase)).toEqual(['canceling'])
-  abort.reply.resolve(undefined)
-  await until(queue, () => queue.get().length === 0)
-  expect(calls.map((c) => c.op)).toEqual(['create', 'abortClient'])
-})
-
-test('a cancel not confirmed by its deadline stays visible with Retry, which resends the same UUID', async () => {
+test('a lost cancel reply keeps the row and retries the same UUID; past its window it offers Retry', async () => {
   const { api, calls, next } = fakeApi()
   let clock = 0
   const queue = createUploadQueue(() => {}, { api, sleep: noSleep, now: () => clock })
@@ -282,16 +106,87 @@ test('a cancel not confirmed by its deadline stays visible with Retry, which res
   await until(queue, () => queue.get()[0]?.phase === 'blocked')
   queue.cancel(queue.get()[0].key)
   const first = await next('abortClient', 1)
+  first.reply.reject(new TypeError('network')) // the 204 was lost
+  const second = await next('abortClient', 2)
+  expect(second.args).toEqual([create.args[0]])
+  expect(queue.get().map((i) => i.phase)).toEqual(['canceling'])
   clock += 11 * 60 * 1000 // the cancel window passes with no confirmation
-  first.reply.reject(new UploadHttpError(503, 'media_unavailable', '', null, null))
+  second.reply.reject(new UploadHttpError(503, 'media_unavailable', '', null, null))
   await until(queue, () => queue.get()[0]?.error === 'Cancel not confirmed')
   expect(queue.get().map((i) => [i.phase, i.settling])).toEqual([['failed', false]])
   queue.retry(queue.get()[0].key)
-  const again = await next('abortClient', 2)
+  const again = await next('abortClient', 3)
   expect(again.args).toEqual([create.args[0]])
   again.reply.resolve(undefined)
   await until(queue, () => queue.get().length === 0)
-  expect(calls.map((c) => c.op)).toEqual(['create', 'abortClient', 'abortClient'])
+  expect(calls.map((c) => c.op)).toEqual(['create', 'abortClient', 'abortClient', 'abortClient'])
+})
+
+test('cancel of an upload that already finished drops the row and refreshes', async () => {
+  const { api, next } = fakeApi()
+  const done: (string | null)[] = []
+  const queue = createUploadQueue((id) => done.push(id), { api, sleep: noSleep })
+  queue.add([file()])
+  ;(await next('create', 0)).reply.resolve(session('s1'))
+  ;(await next('chunk', 1)).reply.reject(new UploadHttpError(507, 'space_reserve', '', null, null))
+  await until(queue, () => queue.get()[0]?.phase === 'blocked')
+  queue.cancel(queue.get()[0].key)
+  ;(await next('abortClient', 2)).reply.reject(new UploadHttpError(409, 'already_complete', '', null, null))
+  await until(queue, () => queue.get().length === 0)
+  expect(done).toEqual([null])
+})
+
+test('cancel of a file never sent makes no call', async () => {
+  const { api, calls, next } = fakeApi()
+  const queue = createUploadQueue(() => {}, { api, sleep: noSleep })
+  queue.add([file(), file()])
+  await next('create', 0)
+  queue.cancel(queue.get()[1].key)
+  await until(queue, () => queue.get().length === 1)
+  expect(calls.map((c) => c.op)).toEqual(['create'])
+})
+
+test('a lost create reply or a 503 resends the same UUID, never a new one', async () => {
+  const { api, next } = fakeApi()
+  const queue = createUploadQueue(() => {}, { api, sleep: noSleep })
+  queue.add([file()])
+  const first = await next('create', 0)
+  first.reply.reject(new TypeError('network'))
+  const second = await next('create', 1)
+  expect(second.args[0]).toBe(first.args[0])
+  second.reply.reject(new UploadHttpError(503, 'upload_owner_busy', '', null, 1))
+  const third = await next('create', 2)
+  expect(third.args[0]).toBe(first.args[0])
+  third.reply.resolve(session('s1'))
+  const chunk = await next('chunk', 3)
+  expect(chunk.args.slice(0, 1)).toEqual(['s1'])
+})
+
+test('another body in flight: the chunk waits and is sent again', async () => {
+  const { api, next } = fakeApi()
+  const queue = createUploadQueue(() => {}, { api, sleep: noSleep })
+  queue.add([file()])
+  ;(await next('create', 0)).reply.resolve(session('s1'))
+  ;(await next('chunk', 1)).reply.reject(new UploadHttpError(409, 'upload_busy', '', null, 1))
+  const again = await next('chunk', 2)
+  expect(queue.get()[0].error).toBeNull()
+  again.reply.resolve(session('s1', 3))
+  ;(await next('complete', 3)).reply.resolve(session('s1', 3, 'complete'))
+  await until(queue, () => queue.get().length === 0)
+})
+
+test('a name already waiting in intake blocks the finish until it clears', async () => {
+  const { api, next } = fakeApi()
+  const done: (string | null)[] = []
+  const queue = createUploadQueue((id) => done.push(id), { api, sleep: noSleep })
+  queue.add([file()])
+  ;(await next('create', 0)).reply.resolve(session('s1'))
+  ;(await next('chunk', 1)).reply.resolve(session('s1', 3))
+  ;(await next('complete', 2)).reply.reject(new UploadHttpError(409, 'name_conflict', '', null, null))
+  const again = await next('complete', 3)
+  again.reply.resolve(session('s1', 3, 'complete'))
+  await until(queue, () => queue.get().length === 0)
+  expect(done).toEqual(['c'.repeat(32)])
 })
 
 test('retry after an admission left in doubt past its window reuses the same UUID', async () => {

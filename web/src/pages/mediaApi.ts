@@ -338,7 +338,7 @@ export function parseDraftYear(raw: string): { valid: true; year: number } | { v
   return { valid: true, year }
 }
 
-type LibraryRowState = 'importing' | 'imported' | 'review' | 'incomplete'
+type LibraryRowState = 'waiting' | 'importing' | 'imported' | 'review'
 type LinkState = 'pending' | 'ready' | 'unavailable'
 
 export type LibraryRow = {
@@ -446,12 +446,11 @@ export function issueLabel(issue: string | null): string | null {
 
 export type UploadSession = {
   id: string
-  state: 'receiving' | 'finalizing' | 'complete'
+  state: 'receiving' | 'complete'
   size: number | null
   offset: number | null
   expires_at: string
   candidate_id: string | null
-  issue: string | null
 }
 
 export class UploadHttpError extends MediaApiError {
@@ -503,12 +502,8 @@ export function completeUpload(id: string): Promise<UploadSession> {
   return uploadCall(`/media/api/uploads/${encodeURIComponent(id)}/complete`, { method: 'POST' })
 }
 
-export async function abortUpload(id: string): Promise<void> {
-  const response = await fetch(`/media/api/uploads/${encodeURIComponent(id)}`, { method: 'DELETE', cache: 'no-store' })
-  if (!response.ok && response.status !== 404) throw await uploadError(response)
-}
-
-// Abort whatever this client UUID admitted; the server finds it without admitting it.
+// Cancel by client UUID: the server fences the UUID (a later create with it is refused)
+// whether or not a create ever arrived, and drops its partial.
 export async function abortUploadByClient(clientId: string): Promise<void> {
   const response = await fetch(`/media/api/uploads/by-client/${encodeURIComponent(clientId)}`, { method: 'DELETE', cache: 'no-store' })
   if (!response.ok) throw await uploadError(response)
