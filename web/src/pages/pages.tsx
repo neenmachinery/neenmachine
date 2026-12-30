@@ -17,12 +17,6 @@ import { libraryFocus, maxTextQuery, pagesOffline, readerState, usePages, useTex
 
 const navKeys = ['j', 'k', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight']
 
-// The video's length, or "8 min read" for a text page.
-function length({ duration_sec: seconds, reading_time_min: minutes }: PublishedPage) {
-  if (seconds !== null) return clock(seconds)
-  return minutes === null ? null : `${minutes} min read`
-}
-
 // Keep phone scan order in the DOM; wider cards move the cover first and metadata after the excerpt.
 const cardGrid = "page-cards m-0 grid list-none gap-y-7 grid-cols-[repeat(auto-fill,minmax(min(100%,16.5rem),1fr))] gap-x-5 [@media(max-width:700px)]:gap-y-5"
 const tileGrid = "m-0 grid list-none gap-y-1.5 grid-cols-[repeat(auto-fill,minmax(min(100%,16.5rem),1fr))] gap-x-5 p-0 [&>li]:grid"
@@ -60,13 +54,9 @@ function Cover({ page }: { page: PublishedPage }) {
   </span>
 }
 
-// `part`: the page's place among its series' live parts, when the series has at least two.
-type Part = { n: number; m: number }
-
-function Meta({ page, part }: { page: PublishedPage; part?: Part }) {
-  const time = length(page)
-  return <span id={`page-meta-${page.id}`} className={`${cardMeta} ${cardTail}`}>
-    {part && <span className="page-part">part {part.n} of {part.m}</span>}{page.kind && <span>{page.kind}</span>}{time && <span>{time}</span>}</span>
+// The card names only the page's kind: its length and series place live in the reader's page actions.
+function Meta({ page }: { page: PublishedPage }) {
+  return <span id={`page-meta-${page.id}`} className={`${cardMeta} ${cardTail}`}>{page.kind && <span>{page.kind}</span>}</span>
 }
 
 // A library filter: the trigger shows the active value; options show counts, and those with no match are disabled.
@@ -193,7 +183,6 @@ export function Component() {
   }))
   const series = seriesShelf(library)
   const shelved = !!shelf.length || (!narrowed && !!series.length)
-  const parts = new Map<string, Part>(series.flatMap(({ parts }) => parts.map((page, at) => [page.id, { n: at + 1, m: parts.length }] as const)))
   const filter = (changes: ParamChanges) => void setUrlParams(changes)
   const filterArea = useRef<HTMLDivElement>(null)
   const showAll = () => {
@@ -281,7 +270,7 @@ export function Component() {
   const results = (shown: Shown) => <ul className={narrowed ? "m-0 list-none p-0 pb-5" : `${cardGrid} ${cardPadding}`}>{shown.map(({ page, match }) => <li key={page.id} className={narrowed ? "odd:bg-stripe" : undefined}>
     <Link {...open(page)} className={narrowed ? "flex min-h-[47px] flex-col justify-center gap-1 px-4 py-2 text-inherit no-underline hover:bg-hover focus-visible:-outline-offset-2" : cardLayout} aria-label={page.title} aria-describedby={`page-meta-${page.id}`}>
       <span className="page-card-title wrap-anywhere font-mono text-md/[1.35] font-normal text-fg" title={page.title}>{page.title}</span>
-      <Meta page={page} part={parts.get(page.id)} />
+      <Meta page={page} />
       {!narrowed && <Cover key={page.cover_url} page={page} />}
       {match ? <Snippet match={match} /> : page.subtitle && <span className="line-clamp-2 wrap-anywhere text-xs text-muted">{page.subtitle}</span>}
       {!!page.tags.length && <span className={`${cardTail} mt-1.5 flex flex-wrap gap-x-2 font-mono`}>{page.tags.slice(0, 3).map(value => <span key={value} className="max-w-full wrap-anywhere text-2xs text-muted before:content-['#']" title={value}>{value}</span>)}
@@ -312,8 +301,7 @@ export function Component() {
         <ul className={`${tileGrid} [@container_(width<calc(49.5rem+40px))]:has-[>:nth-child(3)]:grid-cols-[minmax(0,1fr)]`}>{shelf.map(page => <li key={page.id} className="bg-stripe">
           <Link className="flex min-h-[47px] items-center gap-3 px-3 py-2 text-inherit no-underline [&>.glyph]:flex-none [&>.glyph]:text-muted focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-2 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover pointer-coarse:min-h-(--spacing-target-coarse)" to={pageLink(page.id)} onClick={event => read(event, page.id)}><Glyph name={page.kind ?? 'page'} />
             <span className="flex min-w-0 flex-col gap-[2px]"><span className="wrap-anywhere font-mono text-md/[1.35] font-normal text-fg" title={page.title}>{page.title}</span>
-              <span className={metaLine}>{parts.has(page.id) && <span className="page-part">part {parts.get(page.id)!.n} of {parts.get(page.id)!.m}</span>}
-                {page.kind && <span>{page.kind}</span>}{unsaved.get(page.id)?.status === 'failed' && <span className="text-deleted">open not saved</span>}</span></span></Link>
+              <span className={metaLine}>{page.kind && <span>{page.kind}</span>}{unsaved.get(page.id)?.status === 'failed' && <span className="text-deleted">open not saved</span>}</span></span></Link>
         </li>)}</ul>
       </section>}
       {!narrowed && !!series.length && <SeriesShelf series={series} read={read} />}

@@ -15,7 +15,7 @@ import { PageNotes } from './pageNotes'
 import { seriesParts, seriesTitle } from './pageFilters'
 import { Publication, RevokePublication } from './pagePublication'
 import { PreviewStrip, usePreview } from './pagePreview'
-import { type NoteAnchor, pageLink, type PublishedPage, versionViewUrl } from './pagesApi'
+import { clock, type NoteAnchor, pageLink, type PublishedPage, versionViewUrl } from './pagesApi'
 import { pagesOffline, recordStep, usePageNotes, usePages, usePageState, type LibraryState, type ReaderState } from './pagesQuery'
 
 // Where back goes: the library entry the reader was opened from (with its search), else the library, focusing this page's row.
@@ -168,6 +168,12 @@ export function Component() {
   </main>
 }
 
+// The video's length, or "8 min read" for a text page.
+function length({ duration_sec: seconds, reading_time_min: minutes }: PublishedPage) {
+  if (seconds !== null) return clock(seconds)
+  return minutes === null ? null : `${minutes} min read`
+}
+
 // The page's actions: its facts, the link, a reload, done, history, replace, and revoke. `open` starts a dialog.
 function PageActions({ page, online, series, more, open, onReload }: {
   page: PublishedPage; online: boolean; series?: { parts: PublishedPage[]; at: number; title: string }; more: RefObject<HTMLButtonElement | null>
@@ -181,6 +187,7 @@ function PageActions({ page, online, series, more, open, onReload }: {
       <span className="wrap-anywhere select-all" title={page.url}>{page.url}</span>
       <span className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 border-t border-line-soft pt-1 [&>span:nth-child(even)]:text-fg">
         <span>updated</span><span><Time iso={page.updated_at} /></span>
+        {length(page) && <><span>length</span><span>{length(page)}</span></>}
         <span>version</span><span>{page.version}</span>
         <span>files</span><span>{page.file_count} · {size(page.size)}</span>
       </span>
