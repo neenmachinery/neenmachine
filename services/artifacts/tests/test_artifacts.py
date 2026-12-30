@@ -348,6 +348,139 @@ def test_exclude_page_without_total_keeps_order_and_visibility(artifacts):
         assert page == {**counted, "total": None}
 
 
+def test_after_cursor_filters_newer_files_across_exclude_and_trash(artifacts):
+    client, _ = artifacts
+    scratch = create_folder(client, "scratch")
+    nested = create_folder(client, "nested", scratch["id"])
+    docs = create_folder(client, "docs")
+
+    def upload_in(folder, name, data):
+        response = client.post(
+            _FILES,
+            params={"folder": folder["id"]},
+            files={"file": (name, data, "text/plain")},
+        )
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    first = upload(client, "first.txt", b"1")
+    second = upload_in(docs, "second.html", b"2")
+    s1 = upload_in(scratch, "s1.txt", b"s1")
+    s2 = upload_in(nested, "s2.txt", b"s2")
+    third = upload(client, "third.txt", b"3")
+    trashed_cursor = upload_in(docs, "trashed.txt", b"t")
+    fourth = upload_in(docs, "fourth.html", b"4")
+    s3 = upload_in(scratch, "s3.txt", b"s3")
+
+    trash_batch = client.delete(f"{_FILES}/{trashed_cursor['id']}").json()["id"]
+
+    # Newer only, preserving response keys and rowid DESC order.
+    newer_all = client.get(_FILES, params={"after": second["id"]}).json()
+    assert set(newer_all) == {"folders", "items", "path", "total", "limit", "offset"}
+    assert [item["id"] for item in newer_all["items"]] == [
+        s3["id"],
+        fourth["id"],
+        third["id"],
+        s2["id"],
+        s1["id"],
+    ]
+    assert newer_all["total"] == 5
+
+    # Combined with exclude (both counted and include_total=0 fast path).
+    for include_total in (None, "0"):
+        params = {"after": second["id"], "exclude": scratch["id"]}
+        if include_total is not None:
+            params["include_total"] = include_total
+        res = client.get(_FILES, params=params).json()
+        assert [item["id"] for item in res["items"]] == [fourth["id"], third["id"]]
+        assert res["total"] == (None if include_total == "0" else 2)
+
+    # Pagination with after + exclude + include_total=0.
+    paged = client.get(
+        _FILES,
+        params={
+            "after": second["id"],
+            "exclude": scratch["id"],
+            "limit": 1,
+            "offset": 1,
+            "include_total": "0",
+        },
+    ).json()
+    assert [item["id"] for item in paged["items"]] == [third["id"]]
+    assert paged["total"] is None
+
+    # Trashed (soft-deleted) cursor file still resolves its rowid.
+    after_trashed = client.get(
+        _FILES,
+        params={
+            "after": trashed_cursor["id"],
+            "exclude": scratch["id"],
+            "include_total": "0",
+        },
+    ).json()
+    assert [item["id"] for item in after_trashed["items"]] == [fourth["id"]]
+
+    # Cursor at the newest file (even inside scratch) yields empty results.
+    after_head = client.get(
+        _FILES,
+        params={"after": s3["id"], "exclude": scratch["id"], "include_total": "0"},
+    ).json()
+    assert after_head["items"] == []
+
+    # Scoped folder and search/publishable filters honor after too.
+    scoped = client.get(
+        _FILES, params={"folder": docs["id"], "after": second["id"]}
+    ).json()
+    assert [item["id"] for item in scoped["items"]] == [fourth["id"]]
+    searched = client.get(
+        _FILES,
+        params={"everywhere": "1", "publishable": "1", "after": second["id"]},
+    ).json()
+    assert [item["id"] for item in searched["items"]] == [fourth["id"]]
+    no_old_match = client.get(
+        _FILES, params={"everywhere": "1", "q": "first", "after": second["id"]}
+    ).json()
+    assert no_old_match["items"] == []
+    assert first["id"] not in [item["id"] for item in newer_all["items"]]
+
+    # Permanently purged or unknown cursor ids return 422.
+    assert client.delete(f"/artifacts/api/trash/{trash_batch}").status_code == 204
+    for bad in (trashed_cursor["id"], "0" * 32, "", "not-a-file"):
+        response = client.get(_FILES, params={"after": bad})
+        assert response.status_code == 422
+        assert response.json() == {"detail": "Unknown after cursor"}
+
+
+def test_after_and_exclude_fallback_with_many_non_excluded_folders(artifacts):
+    client, _ = artifacts
+    scratch = create_folder(client, "scratch")
+    folders = [create_folder(client, f"dir-{i:02d}") for i in range(66)]
+    older = upload(client, "older.txt", b"1")
+    response = client.post(
+        _FILES,
+        params={"folder": scratch["id"]},
+        files={"file": ("ignored.txt", b"s")},
+    )
+    assert response.status_code == 201
+    response = client.post(
+        _FILES,
+        params={"folder": folders[-1]["id"]},
+        files={"file": ("newer.txt", b"2")},
+    )
+    assert response.status_code == 201
+    newer = response.json()
+
+    listing = client.get(
+        _FILES,
+        params={
+            "after": older["id"],
+            "exclude": scratch["id"],
+            "include_total": "0",
+        },
+    ).json()
+    assert [item["id"] for item in listing["items"]] == [newer["id"]]
+
+
 def test_publishable_search_lists_only_page_sources_everywhere(artifacts):
     client, _ = artifacts
     nested = create_folder(client, "deep")

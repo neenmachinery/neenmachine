@@ -675,6 +675,14 @@ class TrashConflict(Exception):
     pass
 
 
+class InvalidCursor(ValueError):
+    pass
+
+
+_EXCLUDE_INDEX_MAX_FOLDERS = 64
+_EXCLUDE_INDEX_WINDOW = 2000
+
+
 def _created_at():
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
@@ -1102,6 +1110,17 @@ class Storage:
             )
         ]
 
+    def _after_rowid(self, after: str | None) -> int | None:
+        if after is None:
+            return None
+        # Resolve even soft-deleted (trashed) files so a trashed cursor keeps working.
+        row = self.db.execute(
+            "SELECT rowid FROM files WHERE id = ?", (after,)
+        ).fetchone()
+        if row is None:
+            raise InvalidCursor("Unknown after cursor")
+        return row[0]
+
     def _search_files(
         self,
         q: str,
@@ -1110,6 +1129,7 @@ class Storage:
         exclude: str | None,
         publishable: bool,
         include_total: bool,
+        after_rowid: int | None = None,
     ):
         """Search every folder on the name index alone: files_name holds only active rows."""
         source, pattern = _name_matches("files", q)
@@ -1119,6 +1139,9 @@ class Storage:
             params.append(pattern)
         if publishable:
             clauses.append(_PUBLISHABLE)
+        if after_rowid is not None:
+            clauses.append("rowid > ?")
+            params.append(after_rowid)
         if exclude is not None:
             clauses.append(
                 "rowid NOT IN (SELECT rowid FROM files WHERE folder_id IN (WITH RECURSIVE tree(id) AS ("
@@ -1144,6 +1167,45 @@ class Storage:
         ]
         return rows, total
 
+    def _list_excluded_by_folder(
+        self,
+        exclude: str,
+        after_rowid: int | None,
+        limit: int,
+        offset: int,
+    ) -> list[dict] | None:
+        """Read top rows per non-excluded folder via files_folder_id when few folders sit outside exclude."""
+        allowed = [
+            row[0]
+            for row in self.db.execute(
+                """WITH RECURSIVE tree(id) AS (
+                       SELECT ? UNION ALL SELECT f.id FROM folders f JOIN tree ON f.parent_id = tree.id
+                   )
+                   SELECT id FROM folders WHERE id NOT IN (SELECT id FROM tree) LIMIT ?""",
+                (exclude, _EXCLUDE_INDEX_MAX_FOLDERS + 1),
+            )
+        ]
+        if len(allowed) > _EXCLUDE_INDEX_MAX_FOLDERS:
+            return None
+        window = limit + offset
+        after_clause = " AND rowid > ?" if after_rowid is not None else ""
+        sql = (
+            f"SELECT rowid AS _rid, {_FILE_COLUMNS} FROM files INDEXED BY files_folder_id"
+            f" WHERE folder_id IS ? AND deleted_at IS NULL{after_clause}"
+            f" ORDER BY rowid DESC LIMIT ?"
+        )
+        candidates: list[tuple[int, dict]] = []
+        for fid in (None, *allowed):
+            query_params = (
+                (fid, after_rowid, window) if after_rowid is not None else (fid, window)
+            )
+            for row in self.db.execute(sql, query_params):
+                item = dict(row)
+                rid = item.pop("_rid")
+                candidates.append((rid, item))
+        candidates.sort(key=lambda pair: pair[0], reverse=True)
+        return [item for _, item in candidates[offset : offset + limit]]
+
     def _list_files(
         self,
         q: str,
@@ -1154,12 +1216,27 @@ class Storage:
         exclude: str | None,
         publishable: bool,
         include_total: bool,
+        after_rowid: int | None = None,
     ):
         """Every file, or one folder's files with its search and publishable filters; _search_files searches everywhere."""
+        if (
+            not scoped
+            and exclude is not None
+            and not q
+            and not publishable
+            and not include_total
+            and limit + offset <= _EXCLUDE_INDEX_WINDOW
+        ):
+            indexed = self._list_excluded_by_folder(exclude, after_rowid, limit, offset)
+            if indexed is not None:
+                return indexed, None
         clauses, params = ["deleted_at IS NULL"], []
         if scoped:
             clauses.append("folder_id IS ?")
             params.append(folder_id)
+        if after_rowid is not None:
+            clauses.append("rowid > ?")
+            params.append(after_rowid)
         if exclude is not None:
             clauses.append(
                 "(folder_id IS NULL OR folder_id NOT IN (WITH RECURSIVE tree(id) AS ("
@@ -1203,11 +1280,13 @@ class Storage:
         exclude: str | None,
         publishable: bool,
         include_total: bool = True,
+        after: str | None = None,
     ):
         folder_id = folder or None
         path = self._folder_path(folder_id)
         if exclude is not None:
             self.get_folder(exclude)
+        after_rowid = self._after_rowid(after)
         if "\0" in q:
             return [], 0 if include_total else None, [], path
         folders = self._list_folders(q, folder_id, everywhere, exclude, publishable)
@@ -1218,11 +1297,19 @@ class Storage:
         offset = min(offset, (1 << 63) - 1)
         if not scoped and (q or publishable):
             rows, total = self._search_files(
-                q, limit, offset, exclude, publishable, include_total
+                q, limit, offset, exclude, publishable, include_total, after_rowid
             )
         else:
             rows, total = self._list_files(
-                q, limit, offset, folder_id, scoped, exclude, publishable, include_total
+                q,
+                limit,
+                offset,
+                folder_id,
+                scoped,
+                exclude,
+                publishable,
+                include_total,
+                after_rowid,
             )
         if everywhere:
             paths = self._folder_paths(

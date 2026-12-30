@@ -61,6 +61,7 @@ from .storage import (
     FolderConflict,
     FolderNotFound,
     InvalidActivityEvent,
+    InvalidCursor,
     Storage,
     TrashConflict,
     TrashNotFound,
@@ -288,6 +289,7 @@ async def list_files(
         Literal["0"] | None,
         Query(description="Pass 0 to skip counting; total is null."),
     ] = None,
+    after: str | None = None,
 ):
     rows, total, folders, path = await request.app.state.run_storage(
         request.app.state.storage.list,
@@ -299,6 +301,7 @@ async def list_files(
         exclude,
         publishable == "1",
         include_total != "0",
+        after,
     )
     return {
         "folders": folders,
@@ -428,6 +431,11 @@ async def invalid_bundle(request: Request, exc: InvalidBundle):
 
 @api.exception_handler(InvalidActivityEvent)
 async def invalid_activity_event(request: Request, exc: InvalidActivityEvent):
+    return JSONResponse({"detail": str(exc)}, 422)
+
+
+@api.exception_handler(InvalidCursor)
+async def invalid_cursor(request: Request, exc: InvalidCursor):
     return JSONResponse({"detail": str(exc)}, 422)
 
 
