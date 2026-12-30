@@ -227,7 +227,8 @@ async function inspect(page, label, minimum, tabKey) {
     const modal = document.querySelector('.dialog[data-open]')
     const visible = (node) => {
       const style = getComputedStyle(node)
-      return (!modal || modal.contains(node)) && style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0
+      // checkVisibility also hides the content of a closed <details> (content-visibility), which keeps its boxes.
+      return (!modal || modal.contains(node)) && style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0 && node.checkVisibility()
     }
     const failures = []
     const measured = []
