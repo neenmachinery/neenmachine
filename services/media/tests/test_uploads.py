@@ -575,7 +575,9 @@ def test_unprovable_finalizing_location_publishes_nothing(client, env, locks):
         client.post(f"{API}/uploads/{uid}/complete")
     finally:
         locks[0].release()
-    os.unlink(env.private / f"{uid}.part")
+    # Keep the stage inode alive elsewhere so the foreign file cannot reuse its number
+    # (ext4 does): the private slot is absent and the incoming file is a different inode.
+    os.rename(env.private / f"{uid}.part", env.root / ".staging" / "displaced")
     (env.incoming / "Clip (2020).mkv").write_bytes(b"xyz")  # same name, different inode
     _reconcile(env, locks)
     row = _row(env, uid)
