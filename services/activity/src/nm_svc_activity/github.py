@@ -4,7 +4,6 @@ import re
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
-from pathlib import Path
 from urllib.parse import quote
 
 from nm_core.db import connect, transaction
@@ -13,13 +12,13 @@ from nm_core.github import (
     GitHub,
     GitHubError,
     WorkflowRun,
-    user_events,
 )
 
-from .model import Event, utc_timestamp
+from .model import Event, NotConfigured, utc_timestamp
 
 _LOG = logging.getLogger("nm_core.activity.github")
-_REPO_ROOT = Path(__file__).resolve().parents[4]
+# This service's name in the accounts broker's policy and audit.
+_CLIENT = "activity"
 _CI_BRANCH = "main"
 # Conclusions that decide a workflow's color; others (cancelled, skipped) do not.
 _RED = frozenset({"failure", "timed_out", "startup_failure"})
@@ -81,12 +80,12 @@ class _Pulls:
         pull = None
         try:
             if self._github is None:
-                self._github = GitHub(_REPO_ROOT)
+                self._github = GitHub(_CLIENT)
             pull = self._github.repo_json(repo, "pulls", str(number))
             self._fetches += 1
         except GitHubError as exc:
-            # Config and allowlist rejections happen before any request is sent.
-            self._fetches += exc.kind not in ("config", "allowlist", "repository")
+            # These rejections happen before any request is sent.
+            self._fetches += exc.kind not in ("repository", "not_connected", "credential")
         title = pull.get("title") if isinstance(pull, dict) else None
         if not isinstance(title, str):
             self._failed.add(key)
@@ -512,19 +511,23 @@ def _completed(repo: str, runs: list[CompletedRun], since: str) -> list[Event]:
     return events
 
 
-def _poll_ci(previous: dict, since: dict) -> tuple[list[Event], dict, dict]:
-    """CI rows for every allowlisted repo; a failed read keeps old state.
+def _poll_ci(
+    github: GitHub, previous: dict, since: dict
+) -> tuple[list[Event], dict, dict]:
+    """CI rows for every repo with a push in the last two weeks; a failed read keeps
+    old state, and a quiet repo keeps its state until it is active again.
 
     Main-branch color edges, and every completed run of every branch. A repo seen
     for the first time starts its `ci_completed` window now, so old runs stay quiet.
     """
     try:
-        github = GitHub(_REPO_ROOT)
+        repos = github.active_repos()
     except GitHubError:
+        _LOG.warning("skipping CI activity: could not list active repos")
         return [], previous, since
     now = utc_timestamp(datetime.now(UTC))
-    events, state, windows = [], {}, {}
-    for repo in github.repos:
+    events, state, windows = [], dict(previous), dict(since)
+    for repo in repos:
         old = previous.get(repo, {})
         try:
             runs = github.workflow_runs(
@@ -532,7 +535,6 @@ def _poll_ci(previous: dict, since: dict) -> tuple[list[Event], dict, dict]:
             )
         except GitHubError:
             _LOG.warning("skipping CI activity for one repo: could not read runs")
-            state[repo] = old
         else:
             repo_events, state[repo] = _diff_ci(repo, runs, old, now)
             events += repo_events
@@ -572,7 +574,13 @@ def _stored_ids(db: sqlite3.Connection, rows: list[dict]) -> set[str]:
 
 def poll(cursor: str | None) -> tuple[list[Event], str | None]:
     events_cursor, ci, runs = _cursor(cursor)
-    rows, next_cursor, login = user_events(events_cursor)
+    github = GitHub(_CLIENT)
+    try:
+        rows, next_cursor, login = github.user_events(events_cursor)
+    except GitHubError as exc:
+        if exc.kind == "not_connected":
+            raise NotConfigured from None
+        raise
     with closing(connect("activity")) as db:
         pulls, stored = _Pulls(db), _stored_ids(db, rows)
         events = [
@@ -581,7 +589,7 @@ def poll(cursor: str | None) -> tuple[list[Event], str | None]:
             if row.get("id") not in stored
             and (e := _map_event(row, pulls, login)) is not None
         ]
-    ci_events, ci, runs = _poll_ci(ci, runs)
+    ci_events, ci, runs = _poll_ci(github, ci, runs)
     return events + ci_events, json.dumps(
         {"events": next_cursor, "ci": ci, "runs": runs}, separators=(",", ":")
     )
