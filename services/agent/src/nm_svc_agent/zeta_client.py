@@ -57,6 +57,7 @@ from .main_thread import (
     tool_message,
     utc_now,
 )
+from .relay_trust import AGENT_NODES_ENV, trusted_senders
 from .steps import Call, LiveReasoning, ObservedSteps, Reasoning
 
 _LOG = logging.getLogger(__name__)
@@ -924,13 +925,15 @@ class MainThreadRunner:
     async def _sync_relay_senders(self, client, session, current):
         """Trust exactly the configured relay senders (ZETA-559).
 
+        The relay node address is never trusted (one-way trust), even when it
+        is configured as a sender: a stored one goes with the normal replace.
         zeta keeps the set in the root's session metadata, so an equal set
         costs no call. The setter is standalone and needs an idle root. A
         change away from a trusted set clears it first, so a refused, failed,
         or interrupted set leaves the root trusting no sender until the next
         attachment tries the configured set again.
         """
-        wanted = relay_senders()
+        wanted = trusted_senders(os.environ.get(AGENT_NODES_ENV), relay_senders())
         stored = current.get("relay_assignment_senders")
         if stored == wanted:
             self.relay_senders = "set"

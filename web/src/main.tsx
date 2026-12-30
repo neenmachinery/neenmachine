@@ -21,6 +21,7 @@ type Page = { path: string; name: string; lazy: () => Promise<object>; data?: ()
 // Each page module exports `Component` and an optional `loader` that does not read. `bin/nm new` appends here.
 const home: Page = { path: '/', name: 'home', shape: 'home', lazy: () => import('./pages/dashboard') }
 const pages: Page[] = [
+  { path: '/accounts', name: 'accounts', lazy: () => import('./pages/accounts') },
   { path: '/activity', name: 'activity', lazy: () => import('./pages/activity') },
   { path: '/agent', name: 'agent', shape: 'chat', lazy: () => import('./pages/AgentMain'), data: () => import('./pages/agentLoader').then((module) => module.loadAgent) },
   { path: '/artifacts', name: 'artifacts', shape: 'finder', lazy: () => import('./pages/artifacts') },

@@ -76,6 +76,20 @@ const fixtures = [
     },
   },
   {
+    label: 'accounts', path: '/accounts', sentinel: (page) => page.getByRole('button', { name: 'disconnect', exact: true }),
+    responses: {
+      '/accounts/api/connections': {
+        key: 'ok',
+        setup: [{ provider: 'linear', command: 'bin/nm accounts-import linear', revoke: 'Linear settings' }],
+        connections: [{
+          id: 'con_0123456789abcdef', provider: 'linear', account: 'ux-workspace', account_id: 'org-1',
+          identity: { user: 'Sam Example', workspace: 'UX Workspace', admin: true }, status: 'connected', scopes: [],
+          expires_at: null, created_at: now, updated_at: now, last_used_at: now, clients: [{ client: 'activity', last_used_at: now }],
+        }],
+      },
+    },
+  },
+  {
     label: 'artifacts', path: '/artifacts', sentinel: (page) => page.locator('.finder-rows, .list-column').getByText(artifact.name, { exact: true }),
     responses: {
       '/artifacts/api/files': { folders: [], path: [], items: [artifact], total: 1 },
@@ -390,7 +404,7 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
 }
 
 async function assertNav(nav, path) {
-  const routes = ['/', '/activity', '/agent', '/artifacts', '/board', '/documents', '/health', '/mcp', '/media', '/pages', '/relay', '/tasks', '/timeline']
+  const routes = ['/', '/accounts', '/activity', '/agent', '/artifacts', '/board', '/documents', '/health', '/mcp', '/media', '/pages', '/relay', '/tasks', '/timeline']
   const current = path === '/' ? '/' : routes.slice(1).find(route => path === route || path.startsWith(`${route}/`))
   assert.deepEqual(await nav.locator('a').evaluateAll(links => links.map(link => [link.getAttribute('href'), link.querySelectorAll('svg[aria-hidden=true] path[d]').length,
     link.getAttribute('aria-current')])),

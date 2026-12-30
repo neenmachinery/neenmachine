@@ -438,6 +438,72 @@ async def test_audit_and_logs_hold_no_arguments_results_or_credentials(
     assert not any(TOKEN in text for text in client.seen)
 
 
+async def test_plain_tools_and_call_share_grants_and_audit(env, fake):
+    async with gateway(fake) as client:
+        created, headers = await enroll(client)
+        await request(client, "GET", f"{API}/tools", 401)
+        await request(client, "POST", f"{API}/call", 401, json={})
+        listed = await request(client, "GET", f"{API}/tools", headers=headers)
+        assert [(t["server"], t["name"], t["class"]) for t in listed["tools"]] == [
+            ("fake", "get_thing", "read"),
+            ("fake", "make_thing", "write"),
+            ("fake", LONG, "write"),
+        ]
+        assert listed["tools"][0]["description"] == "read"
+        assert listed["tools"][0]["input_schema"] == {"type": "object"}
+        only = await request(client, "GET", f"{API}/tools?server=down", headers=headers)
+        assert only == {"tools": []}
+
+        call = {"server": "fake", "tool": "get_thing", "arguments": {"q": ARG}}
+        body = await request(client, "POST", f"{API}/call", headers=headers, json=call)
+        assert body == {
+            "content": [{"type": "text", "text": RESULT}],
+            "structured_content": None,
+            "is_error": False,
+        }
+        # The long tool is called by its upstream name, not its short MCP name.
+        long = {"server": "fake", "tool": LONG}
+        await request(client, "POST", f"{API}/call", headers=headers, json=long)
+        missing = {"server": "fake", "tool": "nope"}
+        body = await request(
+            client, "POST", f"{API}/call", 404, headers=headers, json=missing
+        )
+        assert body["error"] == "unknown_tool" and body["hint"]
+        bad = {**call, "arguments": [1]}
+        await request(client, "POST", f"{API}/call", 422, headers=headers, json=bad)
+
+        grants = f"{API}/admin/clients/{created['id']}/grants"
+        narrow = {"grants": {"fake": "read"}}
+        await request(client, "PUT", grants, headers=ADMIN, json=narrow)
+        listed = await request(client, "GET", f"{API}/tools", headers=headers)
+        assert [t["name"] for t in listed["tools"]] == ["get_thing"]
+        write = {"server": "fake", "tool": "make_thing"}
+        body = await request(
+            client, "POST", f"{API}/call", 403, headers=headers, json=write
+        )
+        assert body == {
+            "error": "not_granted",
+            "server": "fake",
+            "tool": "make_thing",
+            "hint": "This client has no grant for this tool.",
+        }
+
+        rows = (await request(client, "GET", f"{API}/admin/calls", headers=ADMIN))[
+            "calls"
+        ]
+        assert [(r["tool"], r["class"], r["outcome"]) for r in rows] == [
+            ("make_thing", "write", "not_granted"),
+            ("nope", "unknown", "unknown_tool"),
+            (LONG, "write", "ok"),
+            ("get_thing", "read", "ok"),
+        ]
+        assert rows[-1]["bytes_in"] == len(json.dumps({"q": ARG}).replace(" ", ""))
+    stored = b"".join(
+        p.read_bytes() for p in (data_dir() / "mcp").iterdir() if p.is_file()
+    )
+    assert ARG.encode() not in stored and RESULT.encode() not in stored
+
+
 async def test_result_cap(env, fake):
     async with gateway(fake) as client:
         _, headers = await enroll(client)

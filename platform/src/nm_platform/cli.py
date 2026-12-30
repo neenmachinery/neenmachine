@@ -26,7 +26,15 @@ from nm_core.logging import private_log_dir
 from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
 
-from . import agent_status, agent_zeta, documents_key, mcp_env, mcp_status, media_init
+from . import (
+    accounts_cli,
+    agent_status,
+    agent_zeta,
+    documents_key,
+    mcp_env,
+    mcp_status,
+    media_init,
+)
 from .doctor import doctor
 from .ports import admin_port, gateway_port, listener_ports
 from .render import (
@@ -195,6 +203,12 @@ _REDACTED_ERRORS = {
         "status, init, restore, acknowledge-recovery "
         "(never pass keys on the command line)\n"
     ),
+    "accounts-import": (
+        "nm: accounts-import: expected exactly one of "
+        + ", ".join(accounts_cli.KINDS)
+        + "; it reads the secret from a hidden prompt or stdin "
+        "(never pass secrets on the command line)\n"
+    ),
     "agent-github-token": (
         "nm: agent-github-token: takes no arguments; it reads the token from a "
         "hidden prompt or stdin (never pass tokens on the command line)\n"
@@ -252,6 +266,10 @@ def parser() -> argparse.ArgumentParser:
         "agent-github-token",
         help="set the agent's GitHub token for code proposals; reads it from a hidden prompt or stdin",
     )
+    commands.add_parser(
+        "accounts-import",
+        help="store a provider secret in accounts; reads it from a hidden prompt or stdin",
+    ).add_argument("kind", choices=sorted(accounts_cli.KINDS))
     commands.add_parser(
         "agent-memory-profile",
         help="switch the stopped agent's memory to the messaging profile",
@@ -404,6 +422,9 @@ def run(args: argparse.Namespace) -> int | None:
         agent_zeta.github_token(local_path(data_dir(), home), value)
         print("agent: saved the GitHub token; run bin/nm up agent to use it")
         return
+
+    if args.command == "accounts-import":
+        return accounts_cli.run_import(args.kind)
 
     if args.command == "agent-memory-profile":
         jobs = Jobs(local_path(home / "Library/LaunchAgents", home))

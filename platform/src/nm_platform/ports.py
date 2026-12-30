@@ -4,7 +4,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from nm_core.manifest import Manifest
-from nm_core.webhooks import WEBHOOK_HTTPS, WEBHOOK_PORT_ENV, webhook_port
+from nm_core.webhooks import WEBHOOK_HTTPS, public_webhooks, webhook_listeners
 
 GATEWAY_HTTPS = 443
 PAGES_HTTPS = 10000
@@ -37,7 +37,8 @@ def admin_port(env: Mapping[str, str]) -> int | None:
 class ListenerPorts:
     admin: int | None
     pages: int | None
-    webhook: int | None
+    # Each public webhook path whose owner exists, with its listener's port.
+    webhooks: tuple[tuple[str, int], ...]
     reserved: set[int]
 
 
@@ -51,18 +52,23 @@ def listener_ports(
         if "artifacts" in services
         else None
     )
-    webhook = webhook_port(env) if "agent" in services else None
+    listeners = {
+        listener: listener.port(env) for listener in webhook_listeners(services)
+    }
+    webhooks = tuple(
+        (row.path, listeners[row.listener]) for row in public_webhooks(services)
+    )
     owners = {
         GATEWAY_HTTPS: "Serve gateway HTTPS",
         PAGES_HTTPS: "Serve pages HTTPS",
     }
-    if webhook is not None:
+    if webhooks:
         owners[WEBHOOK_HTTPS] = "Serve webhook Funnel HTTPS"
     for name, port in [
         ("NM_GATEWAY_PORT", gateway),
         ("NM_CADDY_ADMIN_PORT", admin),
         ("NM_PAGES_PORT", pages),
-        (WEBHOOK_PORT_ENV, webhook),
+        *((listener.port_env, port) for listener, port in listeners.items()),
         *((f"{name} service port", port) for name, port in services.items()),
     ]:
         if port is None:
@@ -70,4 +76,4 @@ def listener_ports(
         if port in owners:
             raise ValueError(f"{name} conflicts with {owners[port]} ({port})")
         owners[port] = name
-    return ListenerPorts(admin, pages, webhook, set(owners))
+    return ListenerPorts(admin, pages, webhooks, set(owners))
