@@ -31,6 +31,7 @@ from fastapi.testclient import TestClient
 from nm_core import backup
 from nm_core.config import data_dir
 from nm_core.errors import SafeError
+from nm_core.keychain import KeyLoadResult, UnsupportedPlatformKeyAdapter
 from nm_core.manifest import discover
 from nm_svc_documents import (
     MAX_DOCUMENT_BYTES,
@@ -39,9 +40,7 @@ from nm_svc_documents import (
     DocumentStore,
     InMemoryKeyAdapter,
     InvalidIntakeError,
-    KeyLoadResult,
     SealedBlob,
-    UnsupportedPlatformKeyAdapter,
     VaultCipher,
     VaultCorruptionError,
     VaultError,

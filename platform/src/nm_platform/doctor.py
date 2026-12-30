@@ -12,7 +12,7 @@ from pathlib import Path
 from xml.parsers.expat import ExpatError
 
 from nm_core import agent_github
-from nm_core.agent import WEBHOOK_HTTPS, mcp_env_path, zeta_environment
+from nm_core.agent import mcp_env_path, zeta_environment
 from nm_core.backup import latest_backup
 from nm_core.config import data_dir as service_data_dir
 from nm_core.config import load_env, read_env
@@ -24,6 +24,7 @@ from nm_core.storage_encryption import (
     format_volume_encryption,
     provisioned_personal_capture_state,
 )
+from nm_core.webhooks import WEBHOOK_HTTPS
 
 from . import agent_status, documents_key, mcp_env, media_doctor
 from .ports import GATEWAY_HTTPS, PAGES_HTTPS, gateway_port, listener_ports

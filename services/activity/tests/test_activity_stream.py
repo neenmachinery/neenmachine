@@ -106,6 +106,21 @@ def test_deleting_the_newest_event_never_reuses_its_id(data):
         assert db.execute("SELECT max(id) FROM events").fetchone()[0] == top + 1
 
 
+def test_poll_duplicates_do_not_burn_ids(data):
+    # A webhook plus a backstop poll sees each event twice; a burned id is a false
+    # watcher gap.
+    store.initialize()
+    _store(_event("a"))
+    _store(_event("a"), _event("b"), _event("b"))
+    _store(_event("a"), _event("c"))
+    with closing(connect("activity")) as db:
+        ids = [row[0] for row in db.execute("SELECT id FROM events ORDER BY id")]
+        seq = db.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'events'"
+        ).fetchone()[0]
+    assert (ids, seq) == ([1, 2, 3], 3), "duplicate upserts burned ids"
+
+
 def test_after_cursor_is_ascending_by_id(client):
     # Insertion order differs from time order: a poller stores older events late.
     _store(_event("late", at="2026-12-03T00:00:00Z"))

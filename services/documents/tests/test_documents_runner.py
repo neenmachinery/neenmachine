@@ -28,6 +28,7 @@ import pytest
 from fastapi.testclient import TestClient
 from nm_core.config import log_dir
 from nm_core.errors import SafeError
+from nm_core.keychain import UnsupportedPlatformKeyAdapter
 from nm_svc_documents import (
     DEFAULT_ERROR_BACKOFF_SECONDS,
     DEFAULT_POLL_INTERVAL_SECONDS,
@@ -45,7 +46,6 @@ from nm_svc_documents import (
     ProcessingCancelledError,
     ProcessingRunner,
     SubprocessOCRBackend,
-    UnsupportedPlatformKeyAdapter,
     UnsupportedPlatformOCRBackend,
     VaultError,
     VaultNotReadyError,

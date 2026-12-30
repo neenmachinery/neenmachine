@@ -47,6 +47,7 @@ def run_poll(
                     """,
                     (cursor, started, utc_timestamp(datetime.now(UTC)), source),
                 )
+            store.changed()
         except NotConfigured:
             with transaction(db, write=True):
                 db.execute(

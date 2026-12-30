@@ -507,12 +507,14 @@ version = "0.1.0"
 source = { editable = "core" }
 dependencies = [
     { name = "croniter" },
+    { name = "cryptography" },
     { name = "fastapi" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "croniter", specifier = ">=7" },
+    { name = "cryptography", specifier = ">=51.0.1" },
     { name = "fastapi" },
 ]
 
