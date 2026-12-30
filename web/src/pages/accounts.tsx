@@ -11,7 +11,7 @@ type Connection = {
   id: string
   provider: string
   account: string
-  identity: { user?: string; workspace?: string; admin?: boolean }
+  identity: { user?: string; workspace?: string; admin?: boolean; login?: string; id?: number }
   status: string
   scopes: string[]
   expires_at: string | null

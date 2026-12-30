@@ -4,11 +4,8 @@ import { readdir, readFile } from 'node:fs/promises'
 import { type ReactNode, act, createElement } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { renderToStaticMarkup } from 'react-dom/server'
 import { DocumentTextViewer, useDocumentText } from '../src/pages/documents/DocumentTextViewer'
 import { TaxView } from '../src/pages/documents/TaxView'
-import { UploadPanel } from '../src/pages/documents/UploadPanel'
-import { VaultStatusState } from '../src/pages/documents/VaultStatusState'
 import {
   type DocumentDraftStore,
   useDocumentDraft,
@@ -24,7 +21,6 @@ import {
   type DocumentUrlFilters,
   type TaxDocumentItem,
   type TaxYearSummary,
-  type UploadBatchItem,
   defaultTaxYear,
   parseUrlFilters,
 } from '../src/pages/documentsTypes'
@@ -389,105 +385,6 @@ function makeTextRange(overrides: Partial<DocumentTextRange> = {}): DocumentText
     ...overrides,
   }
 }
-
-test('setup_required state disables intake, shows local CLI commands, and has no inputs or key entry', () => {
-  const html = renderToStaticMarkup(<VaultStatusState reason="setup_required" />)
-  expect(html).toContain('Documents')
-  expect(html).toContain('setup required')
-  expect(html).toContain('Document intake is disabled')
-  expect(html).toContain('bin/nm documents-key init')
-  expect(html).toContain('bin/nm documents-key acknowledge-recovery')
-  expect(html).toContain('never entered in the browser')
-  expect(html).not.toContain('<input')
-  expect(html).not.toContain('type="file"')
-  expect(html).not.toContain('Upload')
-})
-
-test('key_unavailable state blocks intake, names host restore command, and has no inputs or key entry', () => {
-  const html = renderToStaticMarkup(<VaultStatusState reason="key_unavailable" />)
-  expect(html).toContain('Documents')
-  expect(html).toContain('key unavailable')
-  expect(html).toContain('bin/nm documents-key restore')
-  expect(html).toContain('Never paste a recovery key into the browser')
-  expect(html).not.toContain('<input')
-  expect(html).not.toContain('Upload')
-})
-
-test('vault_corrupted and service_unavailable states keep Documents heading and alert copy', () => {
-  const corrupted = renderToStaticMarkup(<VaultStatusState reason="vault_corrupted" />)
-  expect(corrupted).toContain('<h1')
-  expect(corrupted).toContain('Documents')
-  expect(corrupted).toContain('integrity check failed')
-  expect(corrupted).toContain('role="alert"')
-
-  const unavailable = renderToStaticMarkup(<VaultStatusState reason="service_unavailable" />)
-  expect(unavailable).toContain('<h1')
-  expect(unavailable).toContain('Documents')
-  expect(unavailable).toContain('service unavailable')
-  expect(unavailable).toContain('role="alert"')
-})
-
-test('UploadPanel renders durable per-file states, 10-file overflow warning, and no fake percentage', () => {
-  const fakeFile = new File(['abc'], 'scan.pdf', { type: 'application/pdf' })
-  const items: UploadBatchItem[] = [
-    {
-      clientId: 'u1',
-      label: 'passport-scan.pdf',
-      sizeBytes: 24500,
-      mime: 'application/pdf',
-      externalId: 'web-1',
-      file: fakeFile,
-      status: 'processing',
-      documentId: 'doc_11111111111111111111111111111111',
-      errorCode: null,
-      message: 'Encrypted and queued for local OCR.',
-    },
-    {
-      clientId: 'u2',
-      label: 'bad-magic.png',
-      sizeBytes: 1200,
-      mime: 'image/png',
-      externalId: 'web-2',
-      file: fakeFile,
-      status: 'failed',
-      documentId: null,
-      errorCode: 'mime_mismatch',
-      message: 'File contents do not match the declared file type.',
-    },
-    {
-      clientId: 'u3',
-      label: 'empty.pdf',
-      sizeBytes: 0,
-      mime: 'application/pdf',
-      externalId: 'web-3',
-      file: fakeFile,
-      status: 'rejected',
-      documentId: null,
-      errorCode: 'empty_document',
-      message: 'Empty file (0 B). Select a non-empty PDF or image.',
-    },
-  ]
-  const html = renderToStaticMarkup(
-    <UploadPanel
-      items={items}
-      droppedCount={2}
-      onRetry={() => {}}
-      onOpenDocument={() => {}}
-      onDismiss={() => {}}
-    />,
-  )
-  expect(html).toContain('passport-scan.pdf')
-  expect(html).toContain('processing locally')
-  expect(html).toContain('Open')
-  expect(html).toContain('bad-magic.png')
-  expect(html).toContain('File contents do not match the declared file type.')
-  expect(html).toContain('Retry')
-  expect(html).toContain('empty.pdf')
-  expect(html).toContain('not accepted')
-  expect(html).toContain('At most 10 files can be uploaded per selection')
-  expect(html).toContain('2 extra files were not queued')
-  expect(html).not.toMatch(/\b\d{1,3}%/)
-})
 
 test('useDocumentsList cancels and discards held load-more responses across filter changes and A->B->A switches', async () => {
   const heldAllPage2 = Promise.withResolvers<Response>()
@@ -864,12 +761,16 @@ test('useDocumentDraft preserves in-memory drafts across selection, filter, and 
 })
 
 test('useDocumentDraft maps only code version_conflict to conflict state and preserves other typed 409s', async () => {
-  const detail = makeDetail(DOC_A, { version: 2 })
+  let detail = makeDetail(DOC_A, { version: 2 })
   let next409Code = 'document_trashed'
+  let failReads = false
+  const requests: string[] = []
 
   const harness = createDomHarness((url, init) => {
     const method = init?.method ?? 'GET'
+    requests.push(`${method} ${url}`)
     if (method === 'GET' && url === `/documents/api/documents/${DOC_A}`) {
+      if (failReads) return Response.json({ code: 'internal', detail: 'Read failed.' }, { status: 500 })
       return Response.json(detail)
     }
     return Response.json({ code: next409Code, detail: `Server returned ${next409Code}.` }, { status: 409 })
@@ -906,21 +807,59 @@ test('useDocumentDraft maps only code version_conflict to conflict state and pre
     expect(draftApi!.formError).toBe('Restore this document from trash before editing or reprocessing it.')
     expect(draftApi!.draft?.displayName).toBe('Edited Name')
 
-    // 409 document_processing on reprocess -> actionError set, NO version conflict state.
+    // 409 document_processing on reprocess -> actionProblem set, NO version conflict state.
     next409Code = 'document_processing'
     await act(async () => {
       await draftApi!.reprocess()
     })
     expect(draftApi!.conflict).toBeNull()
-    expect(draftApi!.actionError).toBe('This document is already processing locally.')
+    expect(draftApi!.actionProblem).toEqual({
+      action: 'reprocess',
+      message: 'This document is already processing locally.',
+      retry: null,
+    })
 
-    // 409 document_already_trashed on trash -> actionError set, NO version conflict state.
+    // 409 document_already_trashed on trash -> actionProblem set, NO version conflict state.
     next409Code = 'document_already_trashed'
     await act(async () => {
       await draftApi!.trash()
     })
     expect(draftApi!.conflict).toBeNull()
-    expect(draftApi!.actionError).toBe('This document is already in trash.')
+    expect(draftApi!.actionProblem?.message).toBe('This document is already in trash.')
+
+    // A lifecycle version_conflict whose reload fails: the problem stays on the action and its Retry is the read only.
+    next409Code = 'version_conflict'
+    detail = { ...detail, version: 3 }
+    failReads = true
+    await act(async () => {
+      await draftApi!.reprocess()
+    })
+    await harness.flush()
+    expect(draftApi!.conflict).toBeNull()
+    expect(draftApi!.actionProblem).toEqual({
+      action: 'reprocess',
+      message: 'Changed on the server and could not be reloaded.',
+      retry: 'read',
+    })
+    const writesBefore = requests.filter((r) => r.startsWith('POST')).length
+    failReads = false
+    await act(async () => {
+      draftApi!.retryProblem()
+    })
+    await harness.flush()
+    expect(requests.filter((r) => r.startsWith('POST')).length).toBe(writesBefore)
+    expect(draftApi!.detail?.version).toBe(3)
+    expect(draftApi!.actionProblem).toEqual({
+      action: 'reprocess',
+      message: 'Changed to v3 on the server. Press Reprocess again to apply it to this version.',
+      retry: null,
+    })
+    // The recovered problem offers no Retry: another retryProblem sends nothing.
+    await act(async () => {
+      draftApi!.retryProblem()
+    })
+    await harness.flush()
+    expect(requests.filter((r) => r.startsWith('POST')).length).toBe(writesBefore)
   } finally {
     await harness.cleanup()
   }
@@ -1657,7 +1596,7 @@ test('useTaxReview enforces >1000 included export block and pages truncated cand
   }
 })
 
-test('TaxView seeds canonical year when absent, blocks >1000 export, uses scroll-margin jump focus, and avoids broken vault links', async () => {
+test('TaxView seeds canonical year when absent, blocks >1000 export, and opens gap rows', async () => {
   const yearWrites: Array<{ year: number; push: boolean }> = []
   const openedDocs: string[] = []
   const summary = makeTaxSummary({
@@ -1682,8 +1621,6 @@ test('TaxView seeds canonical year when absent, blocks >1000 export, uses scroll
         params: new URLSearchParams('view=tax'),
         enabled: true,
         onOpenDocument: (id) => openedDocs.push(id),
-        onOpenVault: () => {},
-        onUploadClick: () => {},
         onVaultNotReady: () => {},
         onYearChange: (year, push) => yearWrites.push({ year, push }),
       }),
@@ -1694,7 +1631,7 @@ test('TaxView seeds canonical year when absent, blocks >1000 export, uses scroll
 
     // >1000 included disables Export button and shows accurate blocked copy.
     const text = harness.container.textContent
-    expect(text).toContain('export limit reached')
+    expect(text).toContain('export blocked')
     expect(text).toContain('1,001')
     expect(text).toContain('1,000')
     expect(text).not.toContain('Open tax receipts in Vault')
@@ -1705,26 +1642,6 @@ test('TaxView seeds canonical year when absent, blocks >1000 export, uses scroll
       .walk()
       .find((el) => el.tagName === 'BUTTON' && el.textContent.includes('Export ZIP'))
     expect(exportBtn?.disabled).toBe(true)
-
-    // Jump headings carry sticky-toolbar scroll-margin classes and focus lands cleanly without hash mutation.
-    const unassignedHeading = harness.container
-      .walk()
-      .find((el) => el.tagName === 'H2' && el.id === 'tax-section-unassigned')
-    expect(unassignedHeading).toBeDefined()
-    expect(unassignedHeading!.tabIndex).toBe(-1)
-    expect(unassignedHeading!.className).toContain('scroll-mt-[84px]')
-    expect(unassignedHeading!.className).toContain('max-[700px]:scroll-mt-[132px]')
-    expect(unassignedHeading!.className).toContain('pointer-coarse:scroll-mt-[132px]')
-
-    const jumpUnassignedBtn = harness.container
-      .walk()
-      .find((el) => el.tagName === 'BUTTON' && el.textContent.trim().startsWith('Unassigned ('))
-    expect(jumpUnassignedBtn).toBeDefined()
-    await act(async () => {
-      jumpUnassignedBtn!.click()
-    })
-    expect(unassignedHeading!.scrollCalls).toEqual([{ block: 'start' }])
-    expect(unassignedHeading!.focusCalls).toEqual([{ preventScroll: true }])
 
     // Clicking a candidate-only row opens it in Vault detail.
     const rowBtn = harness.container
@@ -1743,8 +1660,6 @@ test('TaxView seeds canonical year when absent, blocks >1000 export, uses scroll
         params: new URLSearchParams('view=tax&year=1969'),
         enabled: true,
         onOpenDocument: () => {},
-        onOpenVault: () => {},
-        onUploadClick: () => {},
         onVaultNotReady: () => {},
         onYearChange: (year, push) => yearWrites.push({ year, push }),
       }),

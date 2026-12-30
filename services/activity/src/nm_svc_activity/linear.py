@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPException, HTTPSConnection
 from itertools import chain
@@ -370,8 +371,22 @@ def key(workspace: str) -> str:
         raise _PollFailure("Linear account unavailable") from None
 
 
+def key_for_url(url: str | None) -> str:
+    """The API key of the workspace a `https://linear.app/<workspace>/...` URL names."""
+    workspace = re.match(r"https://linear\.app/([^/#?]+)/", url or "")
+    if workspace is None:
+        raise NotConfigured
+    return key(workspace[1])
+
+
+# The connected workspaces of the last listing: a change drops every cached key, so a
+# disconnected or replaced workspace's key (cached without expiry) is not used again.
+_listed: tuple[str, ...] = ()
+
+
 def _workspaces() -> list[str]:
     """Every connected Linear workspace, by its URL key."""
+    global _listed
     try:
         listed = accounts.connections(_CLIENT)["connections"]
         names = sorted(
@@ -384,6 +399,9 @@ def _workspaces() -> list[str]:
         )
     except accounts.AccountsError, KeyError, TypeError:
         raise _PollFailure("Linear account unavailable") from None
+    if tuple(names) != _listed:
+        accounts.forget(_CLIENT, "linear")
+        _listed = tuple(names)
     if not names:
         raise NotConfigured
     return names
@@ -462,16 +480,31 @@ async def _issue_detail(
 
 def poll(cursor: str | None) -> tuple[list[Event], str]:
     """Poll every connected workspace from the same cursor; the next cursor is the
-    earliest end of their windows."""
-    keys = [key(workspace) for workspace in _workspaces()]
-    try:
-        results = [_poll_workspace(cursor, secret) for secret in keys]
-    except Unavailable:
-        accounts.forget(_CLIENT, "linear")
-        raise
-    return [event for events, _ in results for event in events], min(
-        stamp for _, stamp in results
-    )
+    earliest end of their windows. A failing workspace does not stop the others:
+    it keeps the cursor where it was (the store drops the repeats), and only its
+    own key is forgotten when Linear rejects it. All failing fails the poll."""
+    events, stamps, failure, polled = [], [], None, 0
+    for workspace in _workspaces():
+        try:
+            found, stamp = _poll_workspace(cursor, key(workspace))
+        except NotConfigured:
+            continue  # disconnected since the listing
+        except Unavailable as exc:
+            accounts.forget(_CLIENT, "linear", workspace)
+            failure = exc
+        except RuntimeError as exc:
+            failure = exc
+        else:
+            events += found
+            stamps.append(stamp)
+            polled += 1
+            continue
+        _LOG.warning("Linear poll failed for one workspace")
+        if cursor is not None:
+            stamps.append(cursor)
+    if not polled:
+        raise failure or NotConfigured()
+    return events, min(stamps)
 
 
 def _poll_workspace(cursor: str | None, key: str) -> tuple[list[Event], str]:

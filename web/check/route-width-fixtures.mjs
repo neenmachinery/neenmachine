@@ -69,6 +69,28 @@ const tasks = {
 }
 const board = { id: uid(5), title: `${title} — snapshot-${digest.slice(0, 80)}`, revision: 1, updated_at: now }
 const boards = { '/board/api/boards': collection([board]), '/board/api/trash': collection([{ ...board, deleted_at: now, purge_at: '2099-01-01T00:00:00Z' }]) }
+const documentRow = {
+  id: `doc_${'d'.repeat(32)}`, state: 'needs_review', review_state: 'pending', version: 1, source_kind: 'web', mime: 'image/png',
+  ciphertext_size: 2048, created_at: now, updated_at: now, deleted_at: null, last_error_code: null, has_text: true,
+  display_name: `Fixture lease agreement ${'renewal '.repeat(12)}`.trim(), category: 'lease', tags: ['fixture'], issue_date: '2025-01-15',
+  expiry_date: '2027-06-30', tax_year: null, confirmations: { category: false, issue_date: true, expiry_date: false, tax_year: false },
+  reminders_enabled: true, needs_review: true, confidence: 0.55, page_count: 1, snippet: null,
+}
+const documentDetail = {
+  ...Object.fromEntries(Object.entries(documentRow).filter(([key]) => !['display_name', 'category', 'tags', 'issue_date', 'expiry_date', 'tax_year', 'confirmations', 'reminders_enabled', 'needs_review', 'confidence', 'page_count', 'snippet'].includes(key))),
+  job_state: 'done', job_attempts: 1,
+  metadata: {
+    display_name: documentRow.display_name, category: 'lease', tags: ['fixture'], issue_date: '2025-01-15', expiry_date: '2027-06-30', tax_year: null,
+    confirmations: documentRow.confirmations, reminders_enabled: true, confidence: 0.55, category_confidence: 0.55, ocr_confidence: 0.9,
+    needs_review: true, reasons: ['low_category_confidence'], candidates: [{ category: 'lease', score: 8 }, { category: 'insurance', score: 6 }],
+    rules_version: 'fixture', ocr: null,
+  },
+}
+const documents = {
+  '/documents/api/documents': { items: [documentRow, { ...documentRow, id: `doc_${'e'.repeat(32)}`, state: 'ready', review_state: 'reviewed', needs_review: false, display_name: 'Fixture passport' }], limit: 50, has_more: false, next_cursor: null, candidates_truncated: false },
+  [`/documents/api/documents/${documentRow.id}`]: documentDetail,
+  [`/documents/api/documents/${documentRow.id}/raw`]: { contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') },
+}
 const folders = ['Archive', 'Manifests', 'Migration', 'Scheduled builds', `snapshot-${digest}`].map((name, i) => ({ id: `folder-${i}`, name, parent_id: i ? `folder-${i - 1}` : null, created_at: now }))
 const formats = [
   ['text', 'ts', 'text/plain', line],
@@ -414,7 +436,9 @@ const fixtures = [
   { label: 'board-trash-empty', path: '/board/trash', responses: { '/board/api/trash': collection([]) }, sentinel: 'main :text("trash is empty")' },
   { label: 'board-index', path: '/board', responses: boards, sentinel: 'a[href="/board/' + board.id + '"]', content: [board.title] },
   { label: 'board-trash', path: '/board/trash', responses: boards, sentinel: '.board-trash-actions', content: [board.title] },
-  { label: 'documents-setup', path: '/documents', responses: {}, sentinel: 'main h1:text-is("Documents")' },
+  { label: 'documents-list', path: '/documents', responses: documents, sentinel: '.list-column .row', content: [documentRow.display_name] },
+  { label: 'documents-detail', path: `/documents?id=${documentRow.id}`, responses: documents, sentinel: '.detail-panel h2', setup: click('button', 'Details'), settled: '.detail-panel form' },
+  { label: 'documents-setup', path: '/documents', responses: { '/documents/api/documents': { status: 503, json: { code: 'setup_required', detail: 'Vault setup is required.' } } }, sentinel: 'main [role=alert]' },
   { label: 'health-retired', path: '/health', responses: health, sentinel: 'main ul.machines li', setup: page => page.locator('main details > summary').press('Enter'), settled: 'main details[open] article h2:text("fixture retired")' },
   { label: 'health-empty', path: '/health', responses: { '/api/machines': { machines: [] } }, sentinel: 'main :text("no reports yet")' },
   { label: 'health-error', path: '/health', responses: { '/api/machines': failed }, sentinel: 'main [role=alert]' },
@@ -493,7 +517,7 @@ const fixtures = [
 const main = await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8')
 const inventory = [...main.matchAll(/path: '(\/[^']*|\*)', (?:name|Component):/g)].map(([, path]) => ({ path }))
 const representatives = ['home-services', 'accounts', 'activity-list', 'agent-transcript', 'artifacts-root', 'board-index',
-  'documents-setup', 'health-machines', 'media-review', 'pages-library-series-continue', 'relay-conversations', 'tasks-tickets',
+  'documents-list', 'health-machines', 'media-review', 'pages-library-series-continue', 'relay-conversations', 'tasks-tickets',
   'timeline-feed', 'timeline-profile', 'timeline-post', 'artifact-text', 'board-trash', 'board-editor', 'pages-reader', 'not-found', 'board-history']
 const routeFor = fixture => matchRoutes(inventory, fixture.path)?.at(-1)?.route.path
 assert.deepEqual(new Set(fixtures.filter(f => representatives.includes(f.label)).map(routeFor)), new Set(inventory.map(r => r.path)),
