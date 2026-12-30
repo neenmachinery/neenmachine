@@ -94,7 +94,7 @@ def test_expose_and_unexpose_use_only_tailscale_serve(fake_serve, monkeypatch, c
     assert cli.main() == 0
     output = capsys.readouterr().out
     assert "Host-wide Serve reset removed all mappings together" in output
-    assert "public agent webhook Funnel (8443)" in output
+    assert "public webhook Funnel (8443)" in output
     assert "bin/nm expose restores them" in output
     assert "Serve configured on the tailnet: gateway (443), pages (10000)" in output
 
@@ -121,19 +121,30 @@ def test_expose_and_unexpose_use_only_tailscale_serve(fake_serve, monkeypatch, c
     ]
 
 
-def test_expose_adds_only_the_agent_webhook_funnel(fake_serve, monkeypatch, capsys):
+def test_expose_adds_one_funnel_mapping_per_public_webhook(
+    fake_serve, monkeypatch, capsys
+):
     monkeypatch.setenv("NM_TAILSCALE", "/example/Tailscale")
     monkeypatch.delenv("NM_AGENT_WEBHOOK_PORT", raising=False)
+    monkeypatch.delenv("NM_ACTIVITY_WEBHOOK_PORT", raising=False)
     monkeypatch.setattr(
         cli,
         "discover",
         lambda repo: [
+            Manifest("activity", "/activity", 8103, repo),
             Manifest("agent", "/agent", 8107, repo),
             Manifest("artifacts", "/artifacts", 8102, repo),
         ],
     )
     assert cli.main() == 0
     exe = "/example/Tailscale"
+    webhooks = [
+        ("/webhooks/linq", 8082),
+        ("/webhooks/github", 8083),
+        ("/webhooks/linear", 8083),
+        ("/webhooks/slack", 8083),
+        ("/webhooks/google", 8083),
+    ]
     assert fake_serve.call_args_list == [
         call([exe, "serve", "reset"], check=True),
         call(
@@ -142,33 +153,37 @@ def test_expose_adds_only_the_agent_webhook_funnel(fake_serve, monkeypatch, caps
         call(
             [exe, "serve", "--bg", "--https=10000", "http://127.0.0.1:8081"], check=True
         ),
-        call(
-            [
-                exe,
-                "funnel",
-                "--bg",
-                "--https=8443",
-                "--set-path=/webhooks/linq",
-                "http://127.0.0.1:8082/webhooks/linq",
-            ],
-            check=True,
+        *(
+            call(
+                [
+                    exe,
+                    "funnel",
+                    "--bg",
+                    "--https=8443",
+                    f"--set-path={path}",
+                    f"http://127.0.0.1:{port}{path}",
+                ],
+                check=True,
+            )
+            for path, port in webhooks
         ),
     ]
     output = capsys.readouterr().out
-    assert "Funnel configured publicly: agent webhook (8443, /webhooks/linq only)" in (
-        output
-    )
+    assert (
+        "Funnel configured publicly on 8443: /webhooks/linq, /webhooks/github, "
+        "/webhooks/linear, /webhooks/slack, /webhooks/google"
+    ) in output
 
     fake_serve.reset_mock()
 
     def run(command, **_):
-        if "funnel" in command:
+        if "--set-path=/webhooks/slack" in command:
             raise CalledProcessError(1, command)
 
     fake_serve.side_effect = run
     assert cli.main() == 1
     err = capsys.readouterr().err
-    assert "Funnel HTTPS 8443 /webhooks/linq (agent webhook)" in err
+    assert "Funnel HTTPS 8443 /webhooks/slack (slack webhook)" in err
     assert "check Serve status before retrying" in err
 
 
@@ -180,6 +195,7 @@ def test_expose_adds_only_the_agent_webhook_funnel(fake_serve, monkeypatch, caps
         ("8443", "NM_AGENT_WEBHOOK_PORT conflicts with Serve webhook Funnel HTTPS"),
         ("8102", "artifacts service port conflicts with NM_AGENT_WEBHOOK_PORT"),
         ("0", "NM_AGENT_WEBHOOK_PORT must be a port number"),
+        ("8083", "NM_ACTIVITY_WEBHOOK_PORT conflicts with NM_AGENT_WEBHOOK_PORT"),
     ],
 )
 def test_expose_preflights_the_webhook_port(
@@ -191,6 +207,7 @@ def test_expose_preflights_the_webhook_port(
         cli,
         "discover",
         lambda repo: [
+            Manifest("activity", "/activity", 8103, repo),
             Manifest("agent", "/agent", 8107, repo),
             Manifest("artifacts", "/artifacts", 8102, repo),
         ],

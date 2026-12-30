@@ -166,6 +166,8 @@ BIG = webhook.MAX_BODY + 1
             400,
         ),
         (request(headers={**signed(), "Content-Length": "12"}), 400),  # repeated
+        # A second signature header (the route's own single-valued header).
+        (request(headers={**signed(), "Webhook-Signature": "v1,AAAA"}), 400),
         (request(headers={"Content-Length": "-1"}, length=False), 400),
         (b"garbage\r\n\r\n", 400),
         # Decided on the header alone: the body is never sent.
