@@ -1,0 +1,533 @@
+"""NM-309 PR2: confirmed removal, its crash recovery, holds, and the post-delete refresh.
+
+Real filesystem in a temp dir, real SQLite, real C1/C2 to place items, process kills
+via `os._exit` in a child process, and deterministic barriers (no sleeps).
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from media_upload_env import Env, make_env
+from nm_svc_media import app as media_app
+from nm_svc_media import links, removals, storage
+from nm_svc_media.app import create_app
+from nm_svc_media.fs import PosixMediaFilesystem
+from nm_svc_media.jellyfin import (
+    JellyfinClient,
+    JellyfinMovieMatch,
+    JellyfinProbeResult,
+    JellyfinRefreshResult,
+    JellyfinSearchResult,
+)
+from nm_svc_media.mount import MountCheckResult
+from nm_svc_media.reconciler import reconcile_once
+from nm_svc_media.removals import Removals, refresh_dirty_library
+
+API = "/media/api"
+TESTS = Path(__file__).resolve().parent
+T0 = datetime(2026, 1, 1, tzinfo=UTC)
+MOVIE = "Movies/Amber Horizon (2001)"
+
+
+class _Jellyfin(JellyfinClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.refreshes = 0
+        self.on_refresh = None
+        self.result = JellyfinRefreshResult(ok=True)
+
+    def search_movies(self, config, *, title, year):
+        if title == "Amber Horizon":
+            match = JellyfinMovieMatch(
+                title=title, year=year, provider_kind="tmdb", provider_id="1"
+            )
+            return JellyfinSearchResult(ok=True, items=(match,))
+        return JellyfinSearchResult(ok=True, items=())
+
+    def refresh_library(self, config):
+        self.refreshes += 1
+        if self.on_refresh is not None:
+            self.on_refresh()
+        return self.result
+
+
+@pytest.fixture
+def env(tmp_path: Path) -> Env:
+    return make_env(tmp_path)
+
+
+@pytest.fixture
+def lock() -> threading.Lock:
+    return threading.Lock()
+
+
+def _reconcile(env: Env, lock, now=T0, **kw):
+    return reconcile_once(
+        config_loader=lambda: env.cfg,
+        mount_guard_factory=env.guard,
+        jellyfin_client=_Jellyfin(),
+        database=env.db,
+        now_fn=lambda: now,
+        deliver_outboxes=False,
+        lock=lock,
+        upload_owner=threading.Lock(),
+        **kw,
+    )
+
+
+def _place(env: Env, lock) -> tuple[str, str]:
+    """Run real C1 + C2: one imported movie (video + subtitle) and one review clip."""
+    (env.incoming / "Amber.Horizon.2001.mkv").write_bytes(b"v" * 4096)
+    (env.incoming / "Amber.Horizon.2001.en.srt").write_bytes(b"subtitle")
+    (env.incoming / "mystery_clip.mkv").write_bytes(b"m" * 2048)
+    _reconcile(env, lock, T0)
+    summary = _reconcile(env, lock, T0 + timedelta(seconds=61))
+    assert summary.imported == 1 and summary.review_placed == 1
+    with storage._tx(env.db) as db:
+        rows = {
+            r["state"]: r["id"]
+            for r in db.execute("SELECT id, state FROM candidates").fetchall()
+        }
+    return rows["imported"], rows["review"]
+
+
+def _version(env: Env, cid: str) -> int:
+    return storage.get_candidate_detail(cid, database=env.db).candidate.version
+
+
+def _app(env: Env, lock):
+    return create_app(
+        config_loader=lambda: env.cfg,
+        mount_checker=lambda _c: MountCheckResult(ok=True, layout_verified=True),
+        jellyfin_prober=lambda _c: JellyfinProbeResult(state="reachable"),
+        database=env.db,
+        enable_scheduler=False,
+        mount_guard_factory=env.guard,
+        reconcile_lock=lock,
+        upload_owner=threading.Lock(),
+    )
+
+
+@pytest.fixture
+def client(env: Env, lock):
+    with TestClient(_app(env, lock)) as c:
+        yield c
+
+
+def _delete(client, cid: str, version: int | str | None):
+    headers = {} if version is None else {"if-match": f'"{version}"'}
+    return client.delete(f"{API}/candidates/{cid}", headers=headers)
+
+
+def _remover(env: Env, lock, fs=None) -> Removals:
+    return Removals(
+        config_loader=lambda: env.cfg,
+        mount_guard_factory=env.guard,
+        database=env.db,
+        reconcile=lock,
+        fs=fs,
+    )
+
+
+def _rows(env: Env, table: str) -> list:
+    with storage._tx(env.db) as db:
+        return db.execute(f"SELECT * FROM {table}").fetchall()
+
+
+def _private(env: Env) -> Path:
+    return env.root / ".staging" / removals.PRIVATE_DIR
+
+
+def _gone(env: Env, cid: str) -> bool:
+    with storage._tx(env.db) as db:
+        return (
+            db.execute(
+                "SELECT 1 FROM candidates WHERE id = ? UNION ALL "
+                "SELECT 1 FROM media_removals WHERE candidate_id = ? UNION ALL "
+                "SELECT 1 FROM imports WHERE candidate_id = ?",
+                (cid, cid, cid),
+            ).fetchone()
+            is None
+        )
+
+
+def _dirty(env: Env):
+    rows = _rows(env, "library_dirty")
+    return None if not rows else (rows[0]["generation"], rows[0]["pending"])
+
+
+# --- delete writes ---------------------------------------------------------------
+
+
+def test_remove_imported_and_review_groups(client, env, lock):
+    movie, clip = _place(env, lock)
+    lib = client.get(f"{API}/library").json()
+    assert {r["id"]: r["can_remove"] for r in lib["library"]["items"]} == {movie: True}
+    assert {r["id"]: r["can_remove"] for r in lib["review"]["items"]} == {clip: True}
+
+    assert _delete(client, movie, _version(env, movie)).status_code == 204
+    assert not (env.root / MOVIE).exists()
+    assert _gone(env, movie) and _rows(env, "delivery_outbox") == []
+    assert _dirty(env) == (1, 1)
+    assert os.listdir(_private(env)) == []
+
+    assert _delete(client, clip, _version(env, clip)).status_code == 204
+    assert not (env.root / "review" / clip).exists() and _gone(env, clip)
+    assert _dirty(env) == (1, 1)  # review removal never marks the library dirty
+    # Already absent: the same request again is a success, ids are never reused.
+    assert _delete(client, clip, 1).status_code == 204
+
+
+def test_delete_refusals_change_nothing(client, env, lock):
+    movie, _clip = _place(env, lock)
+    v = _version(env, movie)
+    assert _delete(client, movie, None).status_code == 428
+    for bad in ('W/"3"', "3", '"03"', '"x"'):
+        r = client.delete(f"{API}/candidates/{movie}", headers={"if-match": bad})
+        assert r.status_code == 400, bad
+    assert _delete(client, "NOT-AN-ID", v).status_code == 400
+    r = _delete(client, movie, v + 1)
+    assert (r.status_code, r.json()["code"]) == (409, "version_conflict")
+    r = client.request(
+        "DELETE",
+        f"{API}/candidates/{movie}",
+        headers={"if-match": f'"{v}"'},
+        content=b"x",
+    )
+    assert r.status_code in (400, 413)
+    # Loose incoming input is never removable.
+    (env.incoming / "Loose.Film.1999.mkv").write_bytes(b"l")
+    _reconcile(env, lock, T0 + timedelta(seconds=120))
+    loose = next(r["id"] for r in _rows(env, "candidates") if r["state"] == "observing")
+    r = _delete(client, loose, _version(env, loose))
+    assert (r.status_code, r.json()["code"]) == (409, "item_busy")
+    assert (env.root / MOVIE).is_dir() and _rows(env, "media_removals") == []
+
+
+def _swap_same_bytes(path: Path) -> None:
+    data = path.read_bytes()
+    st = path.stat()
+    path.unlink()
+    path.write_bytes(data)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        "extra",
+        "nested",
+        "hardlink",
+        "symlink_member",
+        "content",
+        "substituted_inode",
+        "leaf_symlink",
+    ],
+)
+def test_foreign_or_substituted_bytes_are_kept(client, env, lock, tmp_path, mutate):
+    movie, _clip = _place(env, lock)
+    folder = env.root / MOVIE
+    video = folder / "Amber Horizon (2001).mkv"
+    if mutate == "extra":
+        (folder / ".DS_Store").write_bytes(b"finder")
+    elif mutate == "nested":
+        (folder / "extras").mkdir()
+    elif mutate == "hardlink":
+        os.link(video, env.root / "Movies" / "alias.mkv")
+    elif mutate == "symlink_member":
+        sub = folder / "Amber Horizon (2001).en.srt"
+        sub.unlink()
+        sub.symlink_to(video)
+    elif mutate == "content":
+        st = video.stat()
+        with video.open("r+b") as f:
+            f.write(b"X")
+        os.utime(video, ns=(st.st_atime_ns, st.st_mtime_ns))
+    elif mutate == "substituted_inode":
+        _swap_same_bytes(video)
+    elif mutate == "leaf_symlink":
+        elsewhere = tmp_path / "elsewhere"
+        shutil.move(str(folder), elsewhere)
+        folder.symlink_to(elsewhere, target_is_directory=True)
+    before = sorted(p.name for p in (env.root / "Movies").rglob("*"))
+    r = _delete(client, movie, _version(env, movie))
+    assert (r.status_code, r.json()["code"]) == (409, "media_changed")
+    assert sorted(p.name for p in (env.root / "Movies").rglob("*")) == before
+    assert _rows(env, "media_removals") == [] and not _gone(env, movie)
+
+
+# --- crash points (process kill) and replay -----------------------------------------
+
+
+def _killed(env: Env, cid: str, version: int, patch: str) -> None:
+    script = f"""
+import os, sys, threading
+sys.path.insert(0, {str(TESTS)!r})
+from pathlib import Path
+from media_upload_env import make_env
+from nm_svc_media import removals
+from nm_svc_media.fs import PosixMediaFilesystem
+env = make_env(Path({str(env.tmp)!r}), init=False)
+{patch}
+r = removals.Removals(config_loader=lambda: env.cfg, mount_guard_factory=env.guard,
+                      database=env.db, reconcile=threading.Lock())
+r.remove({cid!r}, {version})
+os._exit(9)
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, timeout=60, check=False
+    )
+    assert proc.returncode == 9, proc.stderr.decode()
+
+
+def _intent(env: Env):
+    (row,) = _rows(env, "media_removals")
+    return row
+
+
+KILL_BEFORE_MOVE = "PosixMediaFilesystem.rename_exclusive = lambda *a, **k: os._exit(9)"
+KILL_AFTER_MOVE = "removals.Removals._commit_captured = lambda self, i: os._exit(9)"
+KILL_AFTER_UNLINK = """
+_unlink = os.unlink
+def _one(*a, **k):
+    _unlink(*a, **k)
+    os._exit(9)
+os.unlink = _one
+"""
+KILL_BEFORE_COMMIT = "removals.Removals._commit_removed = lambda self, i: os._exit(9)"
+
+
+@pytest.mark.parametrize(
+    ("patch", "phase"),
+    [
+        (KILL_BEFORE_MOVE, "claimed"),
+        (KILL_AFTER_MOVE, "claimed"),
+        (KILL_AFTER_UNLINK, "captured"),
+        (KILL_BEFORE_COMMIT, "captured"),
+    ],
+)
+def test_kill_at_each_step_then_restart_finishes_exactly_once(env, lock, patch, phase):
+    movie, _clip = _place(env, lock)
+    _killed(env, movie, _version(env, movie), patch)
+    assert _intent(env)["phase"] == phase and not _gone(env, movie)
+    # The restarted reconcile pass replays the intent before C2 and C1.
+    _reconcile(env, lock, T0 + timedelta(seconds=200))
+    assert _gone(env, movie) and not (env.root / MOVIE).exists()
+    assert os.listdir(_private(env)) == [] and _dirty(env) == (1, 1)
+
+
+def test_kill_after_commit_before_response_then_same_request_is_204(client, env, lock):
+    movie, _clip = _place(env, lock)
+    v = _version(env, movie)
+    _killed(env, movie, v, "")
+    assert _gone(env, movie)
+    assert _delete(client, movie, v).status_code == 204
+
+
+def test_moved_slot_commits_even_when_a_replacement_takes_the_old_name(
+    client, env, lock
+):
+    movie, _clip = _place(env, lock)
+    v = _version(env, movie)
+    _killed(env, movie, v, KILL_AFTER_MOVE)
+    replacement = env.root / MOVIE
+    replacement.mkdir()
+    (replacement / "Amber Horizon (2001).mkv").write_bytes(b"new bytes")
+    # The same confirmed version settles its own intent; a different one never does.
+    assert _delete(client, movie, v + 1).json()["code"] == "version_conflict"
+    assert _delete(client, movie, v).status_code == 204
+    assert (replacement / "Amber Horizon (2001).mkv").read_bytes() == b"new bytes"
+
+
+def test_changed_slot_goes_back_and_hold_blocks_every_pass(client, env, lock):
+    movie, clip = _place(env, lock)
+    v = _version(env, clip)
+    _killed(env, clip, v, KILL_AFTER_MOVE)
+    slot = _private(env) / _intent(env)["slot"]
+    (slot / "foreign.txt").write_bytes(b"keep me")
+    _reconcile(env, lock, T0 + timedelta(seconds=200))
+    # Put back with no-replace, kept as a permanent conflict, row still review.
+    assert (env.root / "review" / clip / "foreign.txt").read_bytes() == b"keep me"
+    assert _intent(env)["conflict"] == 1
+    assert storage.get_candidate_detail(clip, database=env.db).candidate.state == (
+        "review"
+    )
+    row = next(
+        r
+        for r in client.get(f"{API}/library").json()["review"]["items"]
+        if r["id"] == clip
+    )
+    assert (row["issue"], row["can_remove"], row["can_manual_import"]) == (
+        "media_changed",
+        False,
+        False,
+    )
+    r = _delete(client, clip, v)
+    assert (r.status_code, r.json()["code"]) == (409, "media_changed")
+    r = client.post(
+        f"{API}/candidates/{clip}/import",
+        json={"expected_version": v, "title": "Mystery", "year": 2000},
+    )
+    assert (r.status_code, r.json()["code"]) == (409, "item_busy")
+    assert storage.list_c2_candidates(database=env.db) == ()
+    # Imported hold: C3 deliveries and the link job skip it.
+    assert len(storage.list_pending_outbox_items(database=env.db)) == 2
+    with storage._tx(env.db, write=True) as db:
+        db.execute(
+            "INSERT INTO media_removals SELECT ?, ?, phase, 1, ?, 1, volume_dev,"
+            " private_ino, parent_ino, 'x', dir_ino, '[]', created_at, updated_at"
+            " FROM media_removals",
+            (movie, "f" * 32, _version(env, movie)),
+        )
+    assert storage.list_pending_outbox_items(database=env.db) == ()
+    jf = _Jellyfin()
+    assert links.refresh_links(env.cfg, jf, database=env.db).checked == 0
+
+
+def test_rename_race_moving_a_wrong_object_restores_it(client, env, lock, tmp_path):
+    movie, _clip = _place(env, lock)
+    folder = env.root / MOVIE
+    aside = env.root / "Movies" / "aside"
+
+    class Racing(PosixMediaFilesystem):
+        def rename_exclusive(self, src_fd, src, dst_fd, dst):
+            if src == folder.name and not aside.exists():
+                folder.rename(aside)  # the owned dir leaves just before the rename
+                folder.mkdir()
+                (folder / "theirs.mkv").write_bytes(b"theirs")
+            super().rename_exclusive(src_fd, src, dst_fd, dst)
+
+    with pytest.raises(removals.MediaError) as exc:
+        _remover(env, lock, Racing()).remove(movie, _version(env, movie))
+    assert exc.value.code == "media_changed"
+    assert (folder / "theirs.mkv").read_bytes() == b"theirs"
+    assert sorted(os.listdir(aside)) == [
+        "Amber Horizon (2001).en.srt",
+        "Amber Horizon (2001).mkv",
+    ]
+    assert _intent(env)["conflict"] == 1 and os.listdir(_private(env)) == []
+
+
+def test_wrong_volume_or_missing_paths_never_delete(client, env, lock):
+    movie, _clip = _place(env, lock)
+    _killed(env, movie, _version(env, movie), KILL_BEFORE_MOVE)
+    with storage._tx(env.db, write=True) as db:
+        db.execute("UPDATE media_removals SET volume_dev = volume_dev + 1")
+    _reconcile(env, lock, T0 + timedelta(seconds=200))
+    assert (env.root / MOVIE).is_dir() and _intent(env)["conflict"] == 0
+    with storage._tx(env.db, write=True) as db:
+        db.execute("UPDATE media_removals SET volume_dev = volume_dev - 1")
+    # Unmounted: nothing replays, the hold stays.
+    shutil.move(str(env.root), str(env.tmp / "unplugged"))
+    _reconcile(env, lock, T0 + timedelta(seconds=300))
+    assert (env.tmp / "unplugged" / MOVIE).is_dir() and not _gone(env, movie)
+
+
+# --- concurrency -------------------------------------------------------------------
+
+
+def test_second_delete_and_manual_queue_wait_out_a_running_removal(
+    client, env, lock, monkeypatch
+):
+    monkeypatch.setattr(removals, "GATE_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(media_app, "_GATE_WAIT_SECONDS", 0.05)
+    movie, clip = _place(env, lock)
+    hashing, release = threading.Event(), threading.Event()
+
+    class Slow(PosixMediaFilesystem):
+        def verify_regular_file(self, *a, **k):
+            hashing.set()
+            assert release.wait(10)
+            return super().verify_regular_file(*a, **k)
+
+    first = threading.Thread(
+        target=_remover(env, lock, Slow()).remove,
+        args=(movie, _version(env, movie)),
+    )
+    first.start()
+    try:
+        assert hashing.wait(10)
+        r = _delete(client, movie, _version(env, movie))
+        assert (r.status_code, r.json()["code"]) == (409, "item_busy")
+        r = client.post(
+            f"{API}/candidates/{clip}/import",
+            json={"expected_version": _version(env, clip), "title": "M", "year": 2000},
+        )
+        assert (r.status_code, r.json()["code"]) == (409, "item_busy")
+        # Reads stay responsive while the removal hashes under the lock.
+        assert client.get(f"{API}/library").status_code == 200
+    finally:
+        release.set()
+        first.join(10)
+    assert _gone(env, movie)
+
+
+# --- post-delete refresh -----------------------------------------------------------
+
+
+def test_dirty_refresh_retries_and_keeps_a_newer_generation(client, env, lock):
+    movie, clip = _place(env, lock)
+    assert _delete(client, movie, _version(env, movie)).status_code == 204
+    jf = _Jellyfin()
+    jf.result = JellyfinRefreshResult(ok=False, reason="jellyfin_http_error")
+    now = datetime.now(UTC) + timedelta(seconds=1)
+    out = refresh_dirty_library(
+        env.cfg, jf, mount_guard_factory=env.guard, database=env.db, now=now
+    )
+    assert (out.sent, out.error) == (False, "jellyfin_http_error")
+    (row,) = _rows(env, "library_dirty")
+    assert row["pending"] == 1 and row["attempts"] == 1
+    # Not due yet: no send. A later tick (or a restarted process) retries.
+    out = refresh_dirty_library(
+        env.cfg, jf, mount_guard_factory=env.guard, database=env.db, now=now
+    )
+    assert not out.sent and jf.refreshes == 1
+    later = now + timedelta(hours=2)
+    jf.result = JellyfinRefreshResult(ok=True)
+
+    def second_delete_during_send():
+        with storage._tx(env.db, write=True) as db:
+            removals.mark_library_dirty(db, "2026-01-01T00:00:00.000000Z")
+
+    jf.on_refresh = second_delete_during_send
+    out = refresh_dirty_library(
+        env.cfg, jf, mount_guard_factory=env.guard, database=env.db, now=later
+    )
+    assert out.sent and _dirty(env) == (2, 1)
+    jf.on_refresh = None
+    refresh_dirty_library(
+        env.cfg, jf, mount_guard_factory=env.guard, database=env.db, now=later
+    )
+    assert _dirty(env) == (2, 0) and jf.refreshes == 3
+    # Never import or timeline work for a delete; a review removal sends nothing.
+    assert _rows(env, "imports") == [] and _rows(env, "delivery_outbox") == []
+    assert _delete(client, clip, _version(env, clip)).status_code == 204
+    refresh_dirty_library(
+        env.cfg, jf, mount_guard_factory=env.guard, database=env.db, now=later
+    )
+    assert jf.refreshes == 3
+
+
+def test_dirty_refresh_waits_for_the_verified_volume(client, env, lock):
+    movie, _clip = _place(env, lock)
+    assert _delete(client, movie, _version(env, movie)).status_code == 204
+    shutil.move(str(env.root), str(env.tmp / "unplugged"))
+    jf = _Jellyfin()
+    out = refresh_dirty_library(
+        env.cfg,
+        jf,
+        mount_guard_factory=env.guard,
+        database=env.db,
+        now=datetime.now(UTC) + timedelta(seconds=1),
+    )
+    assert out.error == "destination_mount_unavailable" and jf.refreshes == 0
+    assert _dirty(env) == (1, 1)
