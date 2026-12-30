@@ -494,7 +494,7 @@ A `stale_update` means another writer changed the resource. Run the show command
 
 ## scratch sync
 
-`nm-sync` (served at `/sync/cli`) runs nightly at 03:00 on each enrolled machine as the LaunchAgent `dev.nmsync.agent`. it uploads zeta scratch to artifacts under `scratch/<machine>`, frees local scratch files that are cold for 14 days and safely on the server, and removes clean, pushed agent worktrees that are idle for 7 days. it never removes the primary or deploy checkout. secret-like files are never uploaded. a run exits at once when the last full success is under 20 hours old.
+`nm-sync` (served at `/sync/cli`) runs nightly at 03:00 on each enrolled machine as the LaunchAgent `dev.nmsync.agent`. it uploads zeta scratch to artifacts under `scratch/<machine>`, frees local scratch files that are cold for 14 days and safely on the server, and removes clean, pushed agent worktrees that are idle for 7 days. it never removes the primary or deploy checkout. secret-like files are never uploaded. directories named `pytest-of-*` are not uploaded, and the skip report records one `excluded` entry per pruned subtree. a run exits at once when the last full success is under 20 hours old.
 
 installing enrolls the machine and prints what the first run will do (Python 3.11+):
 
