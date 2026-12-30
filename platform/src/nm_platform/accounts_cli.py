@@ -17,9 +17,12 @@ from typing import TextIO
 from nm_core import accounts
 
 # `bin/nm accounts-import <kind>` -> the broker's (provider, credential kind).
-KINDS = {"linear": ("linear", "api_key")}
+KINDS = {"google-client": ("google", "client"), "linear": ("linear", "api_key")}
 
-_PROMPTS = {"linear": "Linear API key (hidden): "}
+_PROMPTS = {
+    "google-client": "Google OAuth client secret (hidden): ",
+    "linear": "Linear API key (hidden): ",
+}
 _REFUSALS = {
     "invalid_shape": "the value is not a {label} (wrong shape); nothing was stored",
     "rejected": "{provider} rejected the value; nothing was stored",
@@ -29,12 +32,21 @@ _REFUSALS = {
         "(Keychain locked); run bin/nm up accounts and try again"
     ),
 }
-_LABELS = {"linear": "Linear API key (lin_api_...)"}
+_LABELS = {
+    "google-client": (
+        "Google OAuth web client (<client id> <client secret> on one line)"
+    ),
+    "linear": "Linear API key (lin_api_...)",
+}
 
 
 def read_value(kind: str, stdin: TextIO | None = None) -> str:
     stdin = sys.stdin if stdin is None else stdin
     if stdin.isatty():
+        if kind == "google-client":
+            # The client id is not a secret: echoed. The secret is hidden.
+            client_id = input("Google OAuth client id: ").strip()
+            return f"{client_id} {getpass.getpass(_PROMPTS[kind])}"
         return getpass.getpass(_PROMPTS[kind])
     return stdin.readline().removesuffix("\n").removesuffix("\r")
 
@@ -65,6 +77,12 @@ def run_import(
             file=err,
         )
         return 1
+    if result.get("status") == "client_ready":
+        print(
+            "accounts: google client stored; open /accounts and press connect google",
+            file=out,
+        )
+        return 0
     print(
         f"accounts: {provider} connected as {result.get('account')} "
         f"(status {result.get('status')})",

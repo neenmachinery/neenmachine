@@ -131,10 +131,11 @@ def save_connection(
     account_id: str,
     identity: dict,
     scopes: list[str],
-    kind: str,
-    value: str,
+    secrets_by_kind: dict[str, str],
+    expires_at: str | None = None,
 ) -> dict:
-    """Insert or replace the connection for (provider, account id) and seal its secret."""
+    """Insert or replace the connection for (provider, account id) and seal its
+    secrets (kind -> value); `expires_at` is the access credential's expiry."""
     stamp = now()
     with closing(connect(SERVICE)) as db, transaction(db, write=True):
         row = db.execute(
@@ -146,10 +147,11 @@ def save_connection(
             """
             INSERT INTO connections (id, provider, account, account_id, identity, scopes,
                 status, expires_at, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'connected', NULL, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, 'connected', ?, ?, ?)
             ON CONFLICT (id) DO UPDATE SET account = excluded.account,
                 identity = excluded.identity, scopes = excluded.scopes,
-                status = 'connected', expires_at = NULL, updated_at = excluded.updated_at
+                status = 'connected', expires_at = excluded.expires_at,
+                updated_at = excluded.updated_at
             """,
             (
                 connection_id,
@@ -158,30 +160,96 @@ def save_connection(
                 account_id,
                 json.dumps(identity),
                 json.dumps(scopes),
+                expires_at,
                 stamp,
                 stamp,
             ),
         )
-        sealed = seal(
-            key,
-            value.encode(),
-            _context(provider, connection_id, kind, KEY_VERSION),
-        )
-        db.execute(
-            """
-            INSERT INTO secrets (connection_id, kind, nonce, ciphertext, key_version, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT (connection_id, kind) DO UPDATE SET nonce = excluded.nonce,
-                ciphertext = excluded.ciphertext, key_version = excluded.key_version,
-                created_at = excluded.created_at
-            """,
-            (connection_id, kind, sealed.nonce, sealed.ciphertext, KEY_VERSION, stamp),
-        )
+        for kind, value in secrets_by_kind.items():
+            _put_secret(db, key, provider, connection_id, kind, value, stamp)
         return _metadata(
             db.execute(
                 "SELECT * FROM connections WHERE id = ?", (connection_id,)
             ).fetchone()
         )
+
+
+def _put_secret(
+    db: sqlite3.Connection,
+    key: bytes,
+    provider: str,
+    connection_id: str,
+    kind: str,
+    value: str,
+    stamp: str,
+) -> None:
+    sealed = seal(
+        key, value.encode(), _context(provider, connection_id, kind, KEY_VERSION)
+    )
+    db.execute(
+        """
+        INSERT INTO secrets (connection_id, kind, nonce, ciphertext, key_version, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (connection_id, kind) DO UPDATE SET nonce = excluded.nonce,
+            ciphertext = excluded.ciphertext, key_version = excluded.key_version,
+            created_at = excluded.created_at
+        """,
+        (connection_id, kind, sealed.nonce, sealed.ciphertext, KEY_VERSION, stamp),
+    )
+
+
+def update_secrets(
+    key: bytes,
+    connection: Connection,
+    secrets_by_kind: dict[str, str],
+    expires_at: str | None,
+) -> None:
+    """Replace some sealed secrets of a connection and its expiry (a token refresh)."""
+    stamp = now()
+    with closing(connect(SERVICE)) as db, transaction(db, write=True):
+        for kind, value in secrets_by_kind.items():
+            _put_secret(db, key, connection.provider, connection.id, kind, value, stamp)
+        db.execute(
+            "UPDATE connections SET expires_at = ?, updated_at = ? WHERE id = ?",
+            (expires_at, stamp, connection.id),
+        )
+
+
+def set_status(connection_id: str, status: str) -> None:
+    with closing(connect(SERVICE)) as db, transaction(db, write=True):
+        db.execute(
+            "UPDATE connections SET status = ?, updated_at = ? WHERE id = ?",
+            (status, now(), connection_id),
+        )
+
+
+def get_connection(connection_id: str) -> Connection | None:
+    with closing(connect(SERVICE)) as db:
+        row = db.execute(
+            "SELECT * FROM connections WHERE id = ?", (connection_id,)
+        ).fetchone()
+    return None if row is None else _connection(row)
+
+
+def connections_of(provider: str) -> list[Connection]:
+    """Every connected connection of a provider."""
+    with closing(connect(SERVICE)) as db:
+        rows = db.execute(
+            "SELECT * FROM connections WHERE provider = ? AND status = 'connected'"
+            " ORDER BY id",
+            (provider,),
+        ).fetchall()
+    return [_connection(row) for row in rows]
+
+
+def _connection(row: sqlite3.Row) -> Connection:
+    return Connection(
+        row["id"],
+        row["provider"],
+        row["account"],
+        tuple(json.loads(row["scopes"])),
+        row["expires_at"],
+    )
 
 
 def list_connections() -> list[dict]:
@@ -225,14 +293,7 @@ def select_connection(provider: str, account: str | None) -> Connection:
         raise NotConnected
     if len(rows) > 1:
         raise Ambiguous
-    row = rows[0]
-    return Connection(
-        row["id"],
-        row["provider"],
-        row["account"],
-        tuple(json.loads(row["scopes"])),
-        row["expires_at"],
-    )
+    return _connection(rows[0])
 
 
 def open_secret(key: bytes, connection: Connection, kind: str) -> str:

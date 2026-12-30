@@ -489,7 +489,8 @@ def test_poll_warms_newest_github_details(request_detail, monkeypatch):
     batch[:] = [push(n) for n in (100, 101, 102)]
     runner.poll_github()
     assert len(calls) == 20
-    assert store.list_sources()["sources"][0]["status"] == "ok"
+    sources = {row["name"]: row for row in store.list_sources()["sources"]}
+    assert sources["github"]["status"] == "ok"
 
 
 def _poll_github_with(monkeypatch, batch):
