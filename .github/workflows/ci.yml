@@ -41,7 +41,7 @@ jobs:
         working-directory: web
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      - run: uv run pytest -rs -n auto
+      - run: uv run pytest -rs -n auto --durations=25
 
   web:
     # Pinned until the pinned Playwright version supports Ubuntu 26.04 dependencies.
