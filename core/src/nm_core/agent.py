@@ -19,6 +19,10 @@ def socket_path(data):
 GITHUB_BIN = "bin"
 GITHUB_GH_CONFIG = "gh"
 GITHUB_GITCONFIG = "gitconfig"
+# The agent API service's fixed PATH: Homebrew first for the real `gh` its
+# GET-only reads use with a broker token. Never the hosted `gh` wrapper
+# directory, and never the operator's exported PATH.
+SERVICE_PATH = "/opt/homebrew/bin:/usr/bin:/bin"
 # This service's name in the accounts broker's policy and audit.
 GITHUB_CLIENT = "agent"
 

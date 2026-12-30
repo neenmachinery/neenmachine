@@ -6,6 +6,7 @@ import plistlib
 from collections.abc import Mapping
 from pathlib import Path
 
+from nm_core import agent
 from nm_core.config import log_dir
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_core.pages import PAGES_DISPATCH, isolation_headers, pages_origins
@@ -284,7 +285,8 @@ def service_plist(
     env = {key: value for key, value in exported.items() if key.startswith("NM_")}
     if service.name == "agent":
         env = {k: v for k, v in env.items() if k in {"NM_ALLOWED_LOGINS"}}
-    if "PATH" in exported and service.name != "agent":
+        env["PATH"] = agent.SERVICE_PATH
+    elif "PATH" in exported:
         env["PATH"] = exported["PATH"]
     env.update(NM_HOME=str(home), NM_LOG_DIR=str(logs), NM_DATA_DIR=str(data))
     return agent_plist(service.name, service_args(repo, service), repo, logs, env)

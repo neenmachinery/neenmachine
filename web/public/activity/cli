@@ -441,7 +441,13 @@ def follow(client, args, wanted, deadline):
             printed += 1
             after = str(event["id"])
         if events and args.state:
-            write_atomic(state_path(args.state), {"cursor": after})
+            path = state_path(args.state)
+            try:
+                write_atomic(path, {"cursor": after})
+            except OSError:
+                raise Exit(
+                    EXIT_USAGE, f"nm-watch: cannot write state file: {path}"
+                ) from None
         if wanted is not None and printed >= wanted:
             return
         if not events:

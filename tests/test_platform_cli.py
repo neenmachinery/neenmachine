@@ -202,6 +202,7 @@ def test_expose_preflights_the_webhook_port(
     fake_serve, monkeypatch, capsys, value, message
 ):
     monkeypatch.delenv("NM_CADDY_ADMIN_PORT")
+    monkeypatch.delenv("NM_ACTIVITY_WEBHOOK_PORT")  # its default, 8083
     monkeypatch.setenv("NM_AGENT_WEBHOOK_PORT", value)
     monkeypatch.setattr(
         cli,

@@ -24,6 +24,7 @@ _settled_warmed = False
 # Local feeds are read this often (start to start), so their events reach waiters
 # within this many seconds.
 FEED_SECONDS = 5.0
+STOP_SECONDS = 10.0  # shutdown waits this long for a running feed poll
 _LOG = logging.getLogger("nm_core.activity.runner")
 # One lock per source_state row: a poll reads, then rewrites the row's cursor.
 _locks: dict[str, threading.Lock] = {}
@@ -58,7 +59,9 @@ def _run_poll(
         try:
             events, cursor = poll(cursor)
             with transaction(db, write=True):
+                before = db.total_changes
                 store.upsert_events(db, events)
+                inserted = db.total_changes > before
                 db.execute(
                     """
                     UPDATE source_state SET cursor = ?, last_polled_at = ?, last_success_at = ?,
@@ -66,7 +69,9 @@ def _run_poll(
                     """,
                     (cursor, started, utc_timestamp(datetime.now(UTC)), source),
                 )
-            if events:
+            # Polls resend stored events (GitHub's ci_completed rows every poll):
+            # wake the waiters only when this poll stored a new one.
+            if inserted:
                 store.changed()
         except NotConfigured:
             with transaction(db, write=True):
@@ -132,6 +137,9 @@ def poll_github() -> None:
 
 def poll_neenmachine() -> None:
     run_poll("neenmachine", neenmachine.poll)
+    # Pruning deletes upload events: never beside the artifacts feed's own poll.
+    with _lock(feed_source("artifacts")):
+        neenmachine.prune_artifacts()
 
 
 def poll_linear() -> None:
@@ -160,6 +168,21 @@ def initialize_feeds() -> None:
             )
 
 
+def _poll_feed(source: str, poll, failing: set[str]) -> None:
+    try:
+        run_poll(source, poll)
+    except Exception as exc:  # noqa: BLE001 - one feed never stops the others
+        # The row records every failure; log only the change, not every 5 s.
+        if source not in failing:
+            failing.add(source)
+            message = str(exc) if isinstance(exc, SafeError) else f"{source} failed"
+            _LOG.warning("%s", message)
+        return
+    if source in failing:
+        failing.discard(source)
+        _LOG.info("%s recovered", source)
+
+
 def _run_feeds(stop: threading.Event) -> None:
     failing: set[str] = set()
     due = time.monotonic()
@@ -167,28 +190,14 @@ def _run_feeds(stop: threading.Event) -> None:
         for name, (poll, _) in neenmachine.FEEDS.items():
             if stop.is_set():
                 return
-            source = feed_source(name)
-            try:
-                run_poll(source, poll)
-            except Exception as exc:  # noqa: BLE001 - one feed never stops the others
-                # The row records every failure; log only the change, not every 5 s.
-                if source not in failing:
-                    failing.add(source)
-                    message = (
-                        str(exc) if isinstance(exc, SafeError) else f"{source} failed"
-                    )
-                    _LOG.warning("%s", message)
-            else:
-                if source in failing:
-                    failing.discard(source)
-                    _LOG.info("%s recovered", source)
+            _poll_feed(feed_source(name), poll, failing)
         due = max(due + FEED_SECONDS, time.monotonic())
         stop.wait(due - time.monotonic())
 
 
 def start_feeds() -> Callable[[], None]:
     """Read the local feeds every FEED_SECONDS on one thread; returns its stop,
-    which waits for the running poll to finish."""
+    which waits up to STOP_SECONDS for the running poll to finish."""
     stop = threading.Event()
     thread = threading.Thread(
         target=_run_feeds, args=(stop,), name="activity-feeds", daemon=True
@@ -197,6 +206,8 @@ def start_feeds() -> Callable[[], None]:
 
     def close() -> None:
         stop.set()
-        thread.join()
+        thread.join(STOP_SECONDS)
+        if thread.is_alive():  # a daemon: it ends with the process
+            _LOG.warning("activity feeds did not stop within %ss", STOP_SECONDS)
 
     return close
