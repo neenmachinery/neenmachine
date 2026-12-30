@@ -40,6 +40,14 @@ async function readAccounts(signal: AbortSignal): Promise<Snapshot> {
   return readJson(await fetch('/accounts/api/connections', { signal, cache: 'no-store' }), valid)
 }
 
+// Linear has no delivery log to read, so a Linear hook's last delivery is the last one activity verified (signed by
+// any connected workspace's secret).
+async function readLinearVerified(signal: AbortSignal): Promise<string | null> {
+  const body = await readJson<any>(await fetch('/activity/api/webhooks', { signal, cache: 'no-store' }), (body) => typeof body?.paths === 'object')
+  const at = body.paths?.['/webhooks/linear']?.last_verified_at
+  return typeof at === 'string' ? at : null
+}
+
 // The authorize URL from the server; the page then navigates there at top level, never in a frame or popup.
 async function connectGoogle() {
   const response = await fetch('/accounts/api/connect/google', { method: 'POST' })
@@ -87,8 +95,7 @@ function Scopes({ scopes }: { scopes: string[] }) {
 }
 
 // Hooks from the last reconcile: what has a hook, its health, and what the poll still covers.
-function WebhookState({ hooks }: { hooks: Webhooks | null }) {
-  if (!hooks) return <span className="text-muted">polling</span>
+function WebhookState({ hooks, lastDelivery }: { hooks: Webhooks; lastDelivery: string | null }) {
   if (hooks.state === 'no_public_url') return <span className="text-muted">polling (no public url)</span>
   if (hooks.state === 'needs_admin') return <div><span className="text-warning">polling: needs an admin key</span>
     <div className="text-2xs text-muted">import a full-access key of a workspace admin</div></div>
@@ -101,7 +108,7 @@ function WebhookState({ hooks }: { hooks: Webhooks | null }) {
   return <div>
     <div>{covered}{' '}
       <span className={hooks.failing ? 'text-danger' : 'text-muted'}>{hooks.ok} ok{hooks.failing ? `, ${hooks.failing} failing` : ''}</span></div>
-    <div className="text-2xs text-muted">last delivery {hooks.last_delivery_at ? <Ago iso={hooks.last_delivery_at} /> : 'none yet'}
+    <div className="text-2xs text-muted">last delivery {lastDelivery ? <Ago iso={lastDelivery} /> : 'none yet'}
       {polled > 0 && `, ${polled} polled`}{sso > 0 && `, ${sso} need sso`}</div>
   </div>
 }
@@ -128,8 +135,9 @@ function Status({ connection, subdued, expired }: { connection: Connection; subd
   </div>
 }
 
-function Row({ connection, subdued, busy, onDisconnect }: {
-  connection: Connection; subdued: boolean; busy: boolean; onDisconnect: (event: MouseEvent<HTMLButtonElement>) => void
+function Row({ connection, subdued, busy, linearVerified, onDisconnect }: {
+  connection: Connection; subdued: boolean; busy: boolean; linearVerified: string | null
+  onDisconnect: (event: MouseEvent<HTMLButtonElement>) => void
 }) {
   const user = connection.identity.user
   const [provider, account, status, scopes, expires, used, webhooks, actions] = columns
@@ -143,7 +151,9 @@ function Row({ connection, subdued, busy, onDisconnect }: {
     <td className={wide} data-label={expires}><Expires iso={connection.expires_at} /></td>
     <td className={wide} data-label={used}><div className="min-w-0">{connection.last_used_at ? <Ago iso={connection.last_used_at} /> : <span className="text-muted">not yet</span>}
       {connection.clients.length > 0 && <div className="text-2xs text-muted">{connection.clients.map((item) => item.client).join(', ')}</div>}</div></td>
-    <td className={wide} data-label={webhooks}>{connection.provider === 'github' ? <WebhookState hooks={connection.webhooks} /> : <span className="text-muted">{connection.push ? 'calendar push' : 'polling'}</span>}</td>
+    <td className={wide} data-label={webhooks}>{connection.webhooks
+      ? <WebhookState hooks={connection.webhooks} lastDelivery={connection.provider === 'linear' ? linearVerified : connection.webhooks.last_delivery_at} />
+      : <span className="text-muted">{connection.push ? 'calendar push' : 'polling'}</span>}</td>
     <td className={short} data-label={actions}>
       <Button className="ghost -my-2.5 @max-[72rem]:my-0" busy={busy} onClick={onDisconnect}
         aria-label={`disconnect ${connection.provider} ${connection.account}`}>{busy ? 'disconnecting…' : 'disconnect'}</Button>
@@ -154,6 +164,10 @@ function Row({ connection, subdued, busy, onDisconnect }: {
 export function Component() {
   const client = useQueryClient()
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: ({ signal }) => readAccounts(signal), refetchInterval: 30_000, retry: 1 })
+  const hasLinearHooks = accounts.data?.connections.some((connection) => connection.provider === 'linear' && connection.webhooks) ?? false
+  const linearVerified = useQuery({
+    queryKey: ['activity-webhooks'], queryFn: ({ signal }) => readLinearVerified(signal), enabled: hasLinearHooks, refetchInterval: 30_000, retry: 1,
+  }).data ?? null
   const [confirm, setConfirm] = useState<Connection>()
   const [done, setDone] = useState<string>()
   const [notice] = useState(() => callbackNotice(new URLSearchParams(window.location.search)))
@@ -200,7 +214,7 @@ export function Component() {
               <tr>{columns.map((label) =>
                 <th key={label} scope="col" className="whitespace-nowrap border-b border-line-soft px-3 py-2 text-left font-normal first:ps-0 last:pe-0">{label}</th>)}</tr>
             </thead>
-            <tbody className="@max-[72rem]:block">{connections.map((connection) => <Row key={connection.id} connection={connection} subdued={keyState !== 'ok'}
+            <tbody className="@max-[72rem]:block">{connections.map((connection) => <Row key={connection.id} connection={connection} subdued={keyState !== 'ok'} linearVerified={linearVerified}
               busy={remove.isPending && remove.variables?.id === connection.id}
               onDisconnect={(event) => openDialog(event, () => setConfirm(connection))} />)}</tbody>
           </table>

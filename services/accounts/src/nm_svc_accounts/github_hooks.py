@@ -118,9 +118,11 @@ class _Reconcile:
                 for hook in hooks
                 if isinstance(hook, dict)
                 and type(hook.get("id")) is int
-                and (hook["id"] == stored or _config(hook).get("url") == self.url)
+                and (str(hook["id"]) == stored or _config(hook).get("url") == self.url)
             ]
-            ours.sort(key=lambda hook: hook["id"] != stored)  # the stored one first
+            ours.sort(
+                key=lambda hook: str(hook["id"]) != stored
+            )  # the stored one first
             if not ours:
                 hook, _ = self.api.call(
                     "POST", f"{base}/hooks", {"name": "web"} | self.body()
@@ -132,7 +134,7 @@ class _Reconcile:
                 for extra in ours[1:]:  # ours twice (a lost create reply): keep one
                     self.api.call("DELETE", f"{base}/hooks/{extra['id']}")
                 stale = old is None or old["secret_fingerprint"] != self.fingerprint
-                if stale or stored != hook["id"] or _drifted(hook, self.url):
+                if stale or stored != str(hook["id"]) or _drifted(hook, self.url):
                     self.api.call("PATCH", f"{base}/hooks/{hook['id']}", self.body())
             state, last = self.redeliver(base, hook["id"])
         except ApiError as error:
@@ -146,7 +148,7 @@ class _Reconcile:
         self.rows.append(
             {
                 "target": target,
-                "hook_id": hook["id"],
+                "hook_id": str(hook["id"]),
                 "secret_fingerprint": self.fingerprint,
                 "state": state,
                 "last_delivery_at": last,
@@ -155,7 +157,7 @@ class _Reconcile:
         )
         return True
 
-    def redeliver(self, base: str, hook_id: int) -> tuple[str, str | None]:
+    def redeliver(self, base: str, hook_id: int | str) -> tuple[str, str | None]:
         """The hook's state and last delivery time. While the newest delivery fails,
         ping the hook (its result shows the next reconcile whether the listener is
         back); else ask again for each listed delivery whose every attempt failed."""

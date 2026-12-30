@@ -32,7 +32,18 @@ PREVIOUS_WEBHOOK_SECRET = "webhook_secret_previous"
 # signed before the hooks were updated still verify.
 PREVIOUS_SECRET_KEEP = timedelta(hours=24)
 
-_SCHEMA = """
+# hook_id is text: GitHub's numeric ids and Linear's UUIDs.
+_HOOKS = """(
+    connection_id TEXT NOT NULL REFERENCES connections (id) ON DELETE CASCADE,
+    target TEXT NOT NULL,
+    hook_id TEXT NOT NULL,
+    secret_fingerprint TEXT NOT NULL,
+    state TEXT NOT NULL,
+    last_delivery_at TEXT,
+    reconciled_at TEXT NOT NULL,
+    PRIMARY KEY (connection_id, target)
+)"""
+_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS connections (
     id TEXT PRIMARY KEY,
     provider TEXT NOT NULL,
@@ -69,16 +80,7 @@ CREATE TABLE IF NOT EXISTS grants (
     executable TEXT,
     fingerprint TEXT
 );
-CREATE TABLE IF NOT EXISTS hooks (
-    connection_id TEXT NOT NULL REFERENCES connections (id) ON DELETE CASCADE,
-    target TEXT NOT NULL,
-    hook_id INTEGER NOT NULL,
-    secret_fingerprint TEXT NOT NULL,
-    state TEXT NOT NULL,
-    last_delivery_at TEXT,
-    reconciled_at TEXT NOT NULL,
-    PRIMARY KEY (connection_id, target)
-);
+CREATE TABLE IF NOT EXISTS hooks {_HOOKS};
 CREATE INDEX IF NOT EXISTS grants_at ON grants (at);
 CREATE INDEX IF NOT EXISTS grants_connection ON grants (connection_id, client, at);
 """
@@ -106,6 +108,26 @@ def initialize() -> None:
         columns = {row[1] for row in db.execute("PRAGMA table_info(connections)")}
         if "webhooks" not in columns:
             db.execute("ALTER TABLE connections ADD COLUMN webhooks TEXT")
+        _hook_ids_as_text(db)
+
+
+def _hook_ids_as_text(db: sqlite3.Connection) -> None:
+    """S10 made `hooks.hook_id` INTEGER (GitHub ids); Linear's are UUID text. Copy
+    the table once into one whose `hook_id` is TEXT, every row kept, in one
+    transaction. Older code reads a GitHub id back as text and matches its hook by
+    URL instead, so this is no rollback floor."""
+    kinds = {row[1]: row[2] for row in db.execute("PRAGMA table_info(hooks)")}
+    if kinds.get("hook_id") == "TEXT":
+        return
+    with transaction(db, write=True):
+        db.execute(f"CREATE TABLE hooks_text {_HOOKS}")
+        db.execute(
+            "INSERT INTO hooks_text SELECT connection_id, target,"
+            " CAST(hook_id AS TEXT), secret_fingerprint, state, last_delivery_at,"
+            " reconciled_at FROM hooks"
+        )
+        db.execute("DROP TABLE hooks")
+        db.execute("ALTER TABLE hooks_text RENAME TO hooks")
 
 
 def _context(provider: str, connection_id: str, kind: str, version: int) -> str:

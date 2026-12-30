@@ -117,6 +117,10 @@ def test_signature_and_timestamp_are_checked_before_a_wake(ingress):
         "secret": "set",
         "last_verified_at": "2026-12-30T12:00:00.000000Z",
     }
+    with closing(connect("activity")) as db:
+        newest = db.execute("SELECT max(received_at) FROM webhook_receipts").fetchone()
+    restarted = linear_webhook.LinearRoute(ProviderSecrets("linear", fetch=list))
+    assert restarted.last_verified() == newest[0], "a restart keeps the last delivery"
 
 
 def test_no_secret_from_accounts_is_503_and_none_connected_is_401(monkeypatch):

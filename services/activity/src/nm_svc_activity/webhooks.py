@@ -168,7 +168,7 @@ class Ingress:
         if path == GITHUB_PATH:
             secret, verified = self.github.secrets.state, self.github.last_verified_at
         elif path == linear_webhook.PATH:
-            secret, verified = self.linear.secrets.state, self.linear.last_verified_at
+            secret, verified = self.linear.secrets.state, self.linear.last_verified()
         elif path == calendar.PATH:
             secret, verified = self.channels.secret, self.channels.last_verified_at
         else:

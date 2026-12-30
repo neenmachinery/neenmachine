@@ -107,6 +107,106 @@ def _private_teams(api: Api) -> dict[str, str]:
     return teams
 
 
+def _ours(
+    hooks: list[dict], url: str, old: dict[str, dict], wanted: list[str]
+) -> tuple[dict[str, list[dict]], list[str]]:
+    """Our hooks by wanted target, and the ids of ours on a target no longer wanted.
+    A hook is ours when its id is one we stored or its URL is ours."""
+    stored = {row["hook_id"] for row in old.values()}
+    ours: dict[str, list[dict]] = {}
+    unwanted = []
+    for hook in hooks:
+        if not isinstance(hook.get("id"), str) or (
+            hook["id"] not in stored and hook.get("url") != url
+        ):
+            continue  # not ours: never touched
+        target = _target(hook)
+        if target in wanted:
+            ours.setdefault(target, []).append(hook)
+        else:
+            unwanted.append(hook["id"])
+    return ours, unwanted
+
+
+class _Hooks:
+    """One reconcile's writes: each wanted target's hook made or repaired, and the
+    rows to store."""
+
+    def __init__(self, api: Api, url: str, secret: str, connection_id: str):
+        self.api, self.url, self.secret = api, url, secret
+        self.fingerprint = store.fingerprint(secret)
+        self.old = {row["target"]: row for row in store.hooks(connection_id)}
+        self.started = store.now()
+        self.rows: list[dict] = []
+        self.errors = 0
+
+    def ensure(self, target: str, found: list[dict]) -> None:
+        """Keep one of our hooks on `target` (made if missing) with the wanted
+        settings; on an API error keep what we knew of it, marked `error`."""
+        previous = self.old.get(target)
+        try:
+            # The stored one first, so a duplicate (a lost create reply) goes.
+            found.sort(
+                key=lambda hook: previous is None or hook["id"] != previous["hook_id"]
+            )
+            for extra in found[1:]:
+                _delete(self.api, extra["id"])
+            if found:
+                hook_id = found[0]["id"]
+                if self._stale(previous, found[0]):
+                    update = self._settings() | {"url": self.url}
+                    _succeeded(
+                        self.api.query(_UPDATE, id=hook_id, input=update),
+                        "webhookUpdate",
+                    )
+            else:
+                hook_id = self._create(target)
+        except ApiError:
+            self.errors += 1
+            if previous is not None:  # keep what we know of a hook we could not fix
+                self.rows.append(previous | {"state": "error"})
+            return
+        self.rows.append(
+            {
+                "target": target,
+                "hook_id": hook_id,
+                "secret_fingerprint": self.fingerprint,
+                "state": "ok",
+                "last_delivery_at": None,
+                "reconciled_at": self.started,
+            }
+        )
+
+    def _settings(self) -> dict:
+        return {
+            "enabled": True,
+            "resourceTypes": list(RESOURCE_TYPES),
+            "secret": self.secret,
+        }
+
+    def _stale(self, previous: dict | None, hook: dict) -> bool:
+        return (
+            previous is None
+            or previous["secret_fingerprint"] != self.fingerprint
+            or previous["hook_id"] != hook["id"]
+            or hook.get("url") != self.url
+            or _drifted(hook)
+        )
+
+    def _create(self, target: str) -> str:
+        scope = (
+            {"allPublicTeams": True}
+            if target == PUBLIC
+            else {"teamId": target.removeprefix("team:")}
+        )
+        create = scope | {"url": self.url, "label": LABEL} | self._settings()
+        made = _succeeded(self.api.query(_CREATE, input=create), "webhookCreate")
+        hook_id = (made.get("webhook") or {}).get("id")
+        if not isinstance(hook_id, str):
+            raise ApiError(200)
+        return hook_id
+
+
 def reconcile(key: bytes, connection: store.Connection) -> dict:
     """Bring one connection's hooks to the wanted set; return and store the summary
     (metadata only: state, whether the public hook exists, hooked private teams,
@@ -132,92 +232,17 @@ def reconcile(key: bytes, connection: store.Connection) -> dict:
         store.set_webhooks(connection.id, summary)
         return summary
 
-    secret = store.webhook_secret(key, connection)
-    fingerprint = store.fingerprint(secret)
-    old = {row["target"]: row for row in store.hooks(connection.id)}
-    stored = {str(row["hook_id"]) for row in old.values()}
     wanted = [PUBLIC, *(f"team:{team_id}" for team_id in sorted(private))]
-    ours: dict[str, list[dict]] = {}
-    errors = 0
-    for hook in hooks:
-        if not isinstance(hook.get("id"), str) or (
-            hook["id"] not in stored and hook.get("url") != url
-        ):
-            continue  # not ours: never touched
-        target = _target(hook)
-        if target in wanted:
-            ours.setdefault(target, []).append(hook)
-            continue
-        try:  # ours on a target no longer wanted
-            _delete(api, hook["id"])
-        except ApiError:
-            errors += 1
-    started = store.now()
-    rows = []
-    for target in wanted:
-        found = ours.get(target, [])
+    hooks_of = _Hooks(api, url, store.webhook_secret(key, connection), connection.id)
+    ours, unwanted = _ours(hooks, url, hooks_of.old, wanted)
+    for hook_id in unwanted:
         try:
-            previous = old.get(target)
-            # The stored one first, so a duplicate (a lost create reply) goes.
-            found.sort(
-                key=lambda hook: (
-                    previous is None or hook["id"] != str(previous["hook_id"])
-                )
-            )
-            for extra in found[1:]:
-                _delete(api, extra["id"])
-            if found:
-                hook_id = found[0]["id"]
-                stale = (
-                    previous is None or previous["secret_fingerprint"] != fingerprint
-                )
-                if (
-                    stale
-                    or str(previous["hook_id"]) != hook_id
-                    or found[0].get("url") != url
-                    or _drifted(found[0])
-                ):
-                    update = {
-                        "url": url,
-                        "enabled": True,
-                        "resourceTypes": list(RESOURCE_TYPES),
-                        "secret": secret,
-                    }
-                    _succeeded(
-                        api.query(_UPDATE, id=hook_id, input=update), "webhookUpdate"
-                    )
-            else:
-                scope = (
-                    {"allPublicTeams": True}
-                    if target == PUBLIC
-                    else {"teamId": target.removeprefix("team:")}
-                )
-                create = scope | {
-                    "url": url,
-                    "label": LABEL,
-                    "enabled": True,
-                    "resourceTypes": list(RESOURCE_TYPES),
-                    "secret": secret,
-                }
-                made = _succeeded(api.query(_CREATE, input=create), "webhookCreate")
-                hook_id = (made.get("webhook") or {}).get("id")
-                if not isinstance(hook_id, str):
-                    raise ApiError(200)
+            _delete(api, hook_id)
         except ApiError:
-            errors += 1
-            if target in old:  # keep what we know of a hook we could not fix
-                rows.append(old[target] | {"state": "error"})
-            continue
-        rows.append(
-            {
-                "target": target,
-                "hook_id": hook_id,
-                "secret_fingerprint": fingerprint,
-                "state": "ok",
-                "last_delivery_at": None,
-                "reconciled_at": started,
-            }
-        )
+            hooks_of.errors += 1
+    for target in wanted:
+        hooks_of.ensure(target, ours.get(target, []))
+    rows, errors = hooks_of.rows, hooks_of.errors
     store.replace_hooks(connection.id, rows)
     hooked = {row["target"] for row in rows if row["state"] == "ok"}
     summary |= {
@@ -250,7 +275,7 @@ def remove(key: bytes, connection: store.Connection) -> None:
     failed = 0
     for row in rows:
         try:
-            _delete(api, str(row["hook_id"]))
+            _delete(api, row["hook_id"])
         except ApiError:
             failed += 1
     if failed:

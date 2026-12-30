@@ -57,7 +57,14 @@ class LinearRoute:
         )
 
     def status(self) -> dict:
-        return {"secret": self.secrets.state, "last_verified_at": self.last_verified_at}
+        return {"secret": self.secrets.state, "last_verified_at": self.last_verified()}
+
+    def last_verified(self) -> str | None:
+        """The last verified delivery: this process's, else the newest kept receipt
+        (a restart does not forget it)."""
+        if self.last_verified_at is None:
+            self.last_verified_at = store.last_receipt("linear:")
+        return self.last_verified_at
 
     def _check_head(self, headers: Headers) -> bool | str:
         ready = self.secrets.head_outcome()
