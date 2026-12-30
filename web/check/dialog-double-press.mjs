@@ -691,9 +691,10 @@ async function toggleTwice(first, row, touch) {
     const page = index ? await first.context().newPage() : first
     page.writes = first.writes
     await page.goto(base + row.path)
-    await page.locator('.page-reader-notes').click()
+    // The notes show in the reader's rail; on a phone it is under the frame.
     const toggle = page.locator('.page-note-controls button').first()
     await toggle.waitFor()
+    await toggle.scrollIntoViewIfNeeded()
     await page.waitForTimeout(doublePress + 100)
     const box = await boxOf(page, toggle)
     const start = Date.now()
@@ -739,7 +740,7 @@ async function measureDialog(dialog) {
   return dialog.evaluate(node => {
     const r = node.getBoundingClientRect()
     const doc = document.documentElement
-    const limits = node.querySelector('details')
+    const limits = node.querySelector('.publish-limits')
     return {
       dialogRect: { x: r.x, y: r.y, width: r.width, height: r.height, top: r.top, right: r.right, bottom: r.bottom, left: r.left },
       overflow: {
@@ -751,7 +752,7 @@ async function measureDialog(dialog) {
         dialogClientHeight: node.clientHeight,
         horizontalOverflow: doc.scrollWidth > doc.clientWidth || node.scrollWidth > node.clientWidth,
       },
-      limitsOpen: limits ? limits.open : null,
+      limitsShown: limits ? limits.checkVisibility() : null,
       viewport: { width: window.innerWidth, height: window.innerHeight },
     }
   })
@@ -833,7 +834,7 @@ async function collectGeometryEvidence(evidenceDir, revision, failures) {
                 sourceControl: source.sourceControl(dialog),
                 continue: continueBtn,
               })
-              if (s1.limitsOpen !== false) engineFailures.push(`${label} step 1: publishing limits must stay collapsed`)
+              if (s1.limitsShown !== true) engineFailures.push(`${label} step 1: publishing limits must show by the source`)
 
               await continueBtn.scrollIntoViewIfNeeded()
               await continueBtn.click()

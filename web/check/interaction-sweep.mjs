@@ -140,6 +140,7 @@ const fixtures = [
     responses: {
       '/artifacts/api/pages': [publishedPage],
       '/artifacts/api/page-notes': { notes: [], next_after: 0, has_more: false, reset_required: false },
+      [`/artifacts/api/pages/${publishedPage.id}/versions`]: [{ version: 1, current: true, title: publishedPage.title, note: null, created_at: now, published_by: null, file_count: 1, size: 128, restored_from: null }],
     },
   },
   {
@@ -360,11 +361,8 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
     await closeWithEscape(page, menu)
     await focused(button(page, 'open menu'))
   } else {
-    await page.getByRole('button', { name: 'keyboard shortcuts' }).click()
-    const shortcuts = await modal(page, 'keyboard shortcuts').elementHandle()
-    await inspect(page, `${label} shortcuts menu`, matrix.minimum, tabKey)
-    await page.keyboard.press('Escape')
-    await settledExit(page, shortcuts, true)
+    // The `?` help is a link to the shortcuts page, not a popup.
+    assert.equal(await page.getByRole('link', { name: 'keyboard shortcuts' }).getAttribute('href'), '/shortcuts', `${label}: the shortcuts link`)
 
     // The minimum sidebar, once per browser and theme: a saved width below it (the old 180px minimum) clamps up on load, and every label still fits.
     if (fixture.label === 'home') {
@@ -734,7 +732,6 @@ async function replayPaletteOverPopup(browser) {
     [fixture('artifact detail'), '/artifacts/ux-artifact-id', (page) => button(page, 'file actions')],
     [folderView, '/artifacts?folder=ux-folder', (page) => button(page, 'ux folder folder actions')],
     [folderView, '/artifacts?folder=ux-folder', (page) => button(page, 'new folder')],
-    [folderView, '/artifacts?folder=ux-folder', (page) => button(page, 'upload with curl')],
     [fixture('pages'), '/pages/ux-page-id', (page) => button(page, 'page actions')],
     [fixture('activity'), '/activity', (page) => page.getByRole('combobox', { name: /^source / })],
     [fixture('activity'), '/activity', (page) => page.getByRole('combobox', { name: /^kind / })],
@@ -907,13 +904,9 @@ async function replayHistoryRestore(browser, browserName) {
     await page.goto(new URL(`/pages/${pageV3.id}`, base).href)
     const actions = button(page, 'page actions')
     await actions.waitFor()
-    const openHistory = async () => { await actions.click(); await page.getByRole('menuitem', { name: 'history…', exact: true }).click() }
-
-    await openHistory()
-    const dialog = modal(page, `history of ${pageV3.title}`)
-    await dialog.waitFor()
+    // The history is a section of the reader's rail, shown with the page.
+    const dialog = page.getByRole('region', { name: 'history', exact: true })
     await dialog.locator('ol > li').nth(2).waitFor()
-    await dialog.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
 
     const rest = await inspectHistoryDialog(dialog)
     assert.deepEqual([rest.docOverflow, rest.dialogOverflow], [0, 0], `${label}: horizontal overflow at rest`)
@@ -938,12 +931,10 @@ async function replayHistoryRestore(browser, browserName) {
     assert.deepEqual([busy.v1.restore.disabled, busy.v1.restore.ariaDisabled, busy.v1.restore.focused, busy.v2.restore.disabled],
       [false, 'true', true, true], `${label}: busy focus retention, aria-disabled, or disabled sibling mismatch`)
 
-    // Second press while busy must not start a duplicate restore, and Escape must not dismiss a busy dialog.
+    // Second press while busy must not start a duplicate restore.
     await v1Busy.click({ force: true })
-    await page.keyboard.press('Escape')
     await page.waitForTimeout(100)
     assert.equal(restoreCalls, 1, `${label}: busy press must not send a second restore`)
-    assert.equal(await dialog.getAttribute('aria-busy'), 'true', `${label}: Escape must not close a busy history dialog`)
 
     // Reduced motion keeps the visible indicator and full contrast while disabling spinning movement.
     await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -951,17 +942,9 @@ async function replayHistoryRestore(browser, browserName) {
     await page.emulateMedia({ reducedMotion: 'no-preference' })
     assertHistoryRestoreState(rest, busy, reduced, label)
 
-    const popup = await dialog.elementHandle()
     gate.resolve()
-    await settledExit(page, popup)
+    await button(v1Row, 'restore').and(page.locator(':not([aria-busy])')).waitFor()
     assert.equal(restoreCalls, 1, `${label}: restore must run once`)
-    await focused(actions)
-
-    // Idle history dialog still dismisses on Escape and restores focus to page actions.
-    await openHistory()
-    await dialog.waitFor()
-    await closeWithEscape(page, dialog)
-    await focused(actions)
   } finally {
     gate.resolve()
     await context.close()

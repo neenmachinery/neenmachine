@@ -104,13 +104,10 @@ const overlays = [
   { kind: 'Combobox (Select over 100 options)', rule: 'palette', path: '/activity', opener: (page) => page.getByRole('combobox', { name: 'kind', exact: true }), overlay: (page) => page.locator('.choice-popup [role=listbox]'), desktop: true },
   { kind: 'FilterDisclosure popover', rule: 'palette', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.getByRole('dialog', { name: 'filter tickets' }), desktop: true, check: checkFilter },
   { kind: 'Popover (new folder)', rule: 'palette', path: '/artifacts', opener: button('new folder'), overlay: (page) => page.getByRole('dialog', { name: 'new folder' }) },
-  { kind: 'Popover (upload with curl)', rule: 'palette', path: '/artifacts', opener: button('upload with curl'), overlay: (page) => page.getByRole('dialog', { name: 'upload with curl' }) },
-  { kind: 'Popover (? shortcuts)', rule: 'palette', path: '/activity', opener: button('keyboard shortcuts'), overlay: (page) => page.getByRole('dialog', { name: 'keyboard shortcuts' }), desktop: true },
   { kind: 'Dialog (publish page)', rule: 'modal', path: '/pages', opener: button('publish page'), overlay: (page) => page.getByRole('dialog', { name: 'publish page' }) },
   { kind: 'Dialog (agent accounts)', rule: 'modal', path: '/agent', opener: button('accounts and limits'), overlay: (page) => page.getByRole('dialog', { name: 'accounts and limits' }) },
   { kind: 'Dialog (memory delete)', rule: 'modal', path: '/agent?memory', opener: button('delete “overlay fact”'), overlay: (page) => page.getByRole('dialog', { name: 'delete this memory?' }), check: checkMemoryDelete },
   { kind: 'FilterDisclosure sheet', rule: 'modal', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.getByRole('dialog', { name: 'filter tickets' }), phone: true, check: checkFilter },
-  { kind: 'sheet (page notes)', rule: 'modal', path: '/pages/overlay', opener: (page) => page.getByRole('button', { name: /^notes/ }), overlay: (page) => page.getByRole('dialog', { name: 'notes' }), phone: true },
   { kind: 'sheet (agent dock)', rule: 'modal', path: '/tasks', opener: button('agent dock'), overlay: (page) => page.getByRole('dialog', { name: 'agent', exact: true }), phone: true,
     check: checkDock },
   { kind: 'sheet (phone menu)', rule: 'modal', path: '/activity', opener: button('open menu'), overlay: (page) => page.getByRole('dialog', { name: 'main' }), phone: true },
@@ -164,7 +161,7 @@ try {
         results.push({ case: `${engine.name()} 1440`, overlay: 'Select dismiss layer', rule, actual, ok: actual === 'ok' })
         await context.close()
       }
-      for (const [width, overlay, run] of [[1440, 'delete confirm over page history', heldOverHistory], [390, 'Select over phone filters sheet', heldOverFilters],
+      for (const [width, overlay, run] of [[390, 'Select over phone filters sheet', heldOverFilters],
         [1440, 'no layer: new-ticket draft', heldOnDraft], [390, 'no layer: artifact viewer', heldInViewer]]) {
         const context = await browser.newContext({ viewport: { width, height: 900 }, hasTouch: width < 700, serviceWorkers: 'block' })
         context.setDefaultTimeout(5000)
@@ -338,19 +335,6 @@ function layers(page) {
   return page.locator('.dialog[data-open], .choice-popup[data-open]').count()
 }
 
-// The delete confirm over page history (two dialogs).
-async function heldOverHistory(page) {
-  await page.goto(base + '/pages/overlay')
-  const actions = page.getByRole('button', { name: 'page actions' })
-  await actions.click()
-  await page.getByRole('menuitem', { name: 'history…' }).click()
-  const history = page.getByRole('dialog', { name: 'history of overlay page' })
-  const remove = history.getByRole('button', { name: 'delete version 1…' })
-  await remove.click()
-  await page.getByRole('dialog', { name: 'delete version 1?' }).waitFor()
-  return heldEscape(page, history, remove, actions)
-}
-
 // The project Select over the phone filters sheet (a popup over a modal).
 async function heldOverFilters(page) {
   await page.goto(base + '/tasks')
@@ -494,8 +478,8 @@ async function rightClickThenKey(page) {
   // WebKit keeps the list open after a right-click.
   if (await page.locator('.choice-popup[data-open]').count()) await page.keyboard.press('Escape')
   await settledExit(page, node, true)
-  await button('keyboard shortcuts')(page).press('Enter')
-  return page.getByRole('dialog', { name: 'keyboard shortcuts' }).waitFor({ timeout: 500 })
+  await page.getByRole('link', { name: 'keyboard shortcuts' }).press('Enter')
+  return page.waitForURL('**/shortcuts', { timeout: 500 })
     .then(() => 'ok', async () => `Enter dropped (focus on ${await active(page)})`)
 }
 

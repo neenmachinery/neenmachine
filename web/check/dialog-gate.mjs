@@ -119,10 +119,8 @@ const escapeRoutes = [
   { path: '/activity?id=1', trigger: 'view ux image.png larger', name: image.name, initial: ['button', 'close viewer'] },
   { path: '/activity?id=2', trigger: 'open larger', name: video.name, initial: ['button', 'close viewer'] },
   { path: '/health', setup: page => page.locator('main details > summary').click(), trigger: 'retire machine', pointer: true, initial: ['button', 'cancel'], opener: page => button(page.getByRole('article', { name: 'fixture desktop' }), 'retire machine'), name: 'retire machine?' },
-  { path: '/activity', trigger: 'keyboard shortcuts', name: 'keyboard shortcuts', keyboard: true },
   { path: '/activity', trigger: 'open menu', name: 'main', phone: true },
   { path: '/artifacts', trigger: 'new folder', name: 'new folder' },
-  { path: '/artifacts', trigger: 'upload with curl', name: 'upload with curl', keyboard: true },
   { path: '/artifacts', trigger: 'move selected', keyboard: true, name: 'move 2 selected', setup: async page => {
     await button(page, 'organize').click()
     await page.getByRole('button', { name: /ux image\.png/ }).click()
