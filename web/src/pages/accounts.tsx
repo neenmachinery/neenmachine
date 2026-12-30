@@ -112,10 +112,10 @@ const wide = `${field} wrap-break-word`
 // The grid's title line: the connection and its actions side by side, without labels.
 const titleCell = `${cell} @max-[56rem]:row-start-1 @max-[56rem]:pb-1 @max-[56rem]:before:content-none`
 const columns = ['connection', 'status', 'scopes', 'last used', 'actions']
-const widths = ['', 'w-[12rem]', 'w-[13.5rem]', 'w-[12.5rem]', 'w-[8.5rem]']
+const widths = ['', 'w-[13rem]', 'w-[13rem]', 'w-[12rem]', 'w-[8.5rem]']
 // A Slack row with an app has two actions (connect or reconnect, and disconnect) side by side: the actions column takes
 // the room from scopes and last used, so the connection column and the 56rem flip stay the same.
-const pairedWidths = ['', 'w-[12rem]', 'w-[12.5rem]', 'w-[10rem]', 'w-[12.5rem]']
+const pairedWidths = ['', 'w-[13rem]', 'w-[12rem]', 'w-[9.5rem]', 'w-[12.5rem]']
 
 // An identifier (address, workspace, client) breaks only at its separators, never inside a run of letters.
 const breakable = (text: string) => text.split(/(?<=[@/_-])|(?=\.)/).flatMap((part, index) => index ? [<wbr key={index} />, part] : [part])
