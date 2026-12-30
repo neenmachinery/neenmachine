@@ -355,7 +355,7 @@ export function StatusBadge({ tone = 'neutral', subdued, children, ...semantics 
   tone?: keyof typeof statusTone; subdued?: boolean; children: ReactNode
 }) {
   if (children == null || children === '') return null
-  return <span {...semantics} className={`inline-block box-border min-w-0 max-w-full wrap-anywhere whitespace-normal border px-2 py-[.05rem] font-mono text-2xs/[1.5] font-medium ${statusTone[subdued ? 'neutral' : tone]}`}>{children}</span>
+  return <span {...semantics} className={`inline-block box-border shrink-0 max-w-full wrap-break-word whitespace-normal border px-2 py-[.05rem] font-mono text-2xs/[1.5] font-medium ${statusTone[subdued ? 'neutral' : tone]}`}>{children}</span>
 }
 
 type FactRows = readonly (readonly [label: string, value: ReactNode])[]

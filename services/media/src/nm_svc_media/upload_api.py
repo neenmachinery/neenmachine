@@ -179,6 +179,8 @@ def waiting_row(row: storage.WaitingUpload) -> dict:
         "issue": _hold_issue(row.removal),
         "version": UPLOAD_VERSION,
         "can_remove": row.removal != "conflict",
+        "file_count": 1,
+        "total_bytes": row.size,
         "link_state": None,
         "jellyfin_url": None,
     }
@@ -227,6 +229,8 @@ def library_row(
         "issue": _issue(detail, removal),
         "version": cand.version,
         "can_remove": removal != "conflict" and removable(detail) is not None,
+        "file_count": len(cand.files),
+        "total_bytes": sum(f.size for f in cand.files),
         "link_state": link_state,
         "jellyfin_url": url,
     }

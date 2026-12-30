@@ -213,22 +213,27 @@ const mediaDetail = {
   stable_since: now,
   updated_at: now,
 }
-const mediaRow = (id, title, year, state, issue, link) => ({
-  id, title, year, state, issue, version: 1, can_remove: true,
+const mediaRow = (id, title, year, state, issue, link, files = 2) => ({
+  id, title, year, state, issue, version: 1, can_remove: true, file_count: files, total_bytes: 4_500_000_000,
   link_state: state === 'imported' ? (link ? 'ready' : 'pending') : null, jellyfin_url: link,
 })
 const mediaLibrary = {
   review: { items: [mediaRow(mediaCandidateId, `Synthetic Harbor Cut ${digest.slice(0, 40)}`, null, 'review', 'year_missing', null)], next_after: null },
   library: { items: [
+    mediaRow(uid(21), `harbor_cut_upload_${digest.slice(0, 40)}.mkv`, null, 'waiting', null, null, 1),
     mediaRow(uid(19), 'Night Train', 1998, 'importing', null, null),
     mediaRow(uid(20), `The Long Archive ${digest.slice(0, 48)}`, 2011, 'imported', null, 'https://jellyfin.example.invalid/web/#/details?id=abc'),
   ], next_after: null },
   jellyfin_home_url: 'https://jellyfin.example.invalid/web/',
 }
+const mediaReady = { root: { readiness: 'ready' }, capacity: { state: 'ready', free_bytes: 1e12, reserve_bytes: 2e11 }, jellyfin: { state: 'reachable', web_url_state: 'configured' } }
 const mediaResponses = {
   '/media/api/library': mediaLibrary,
+  '/media/api/status': mediaReady,
   [`/media/api/candidates/${mediaCandidateId}`]: mediaDetail,
 }
+// File names with no break opportunity next to each kind chip.
+const mediaChipDetail = { ...mediaDetail, files: mediaDetail.files.map(f => ({ ...f, name: `${f.kind}_${digest.slice(0, 120)}.${f.kind === 'video' ? 'mkv' : 'en.srt'}` })) }
 const absent = { status: 404, json: { detail: 'fixture not found' } }
 const failed = { status: 503, json: { detail: 'fixture unavailable' } }
 const mcpClient = { id: uid(7), name: `client-${digest.slice(0, 26)}`, loopback: true, enrolled: false, login_bound: false, grants: { '*': 'read', exa: 'write' }, created_at: now, enrolled_at: null, last_used_at: null, revoked_at: null }
@@ -436,10 +441,17 @@ const fixtures = [
   { label: 'health-machines', path: '/health', responses: health, sentinel: 'main ul.machines li', wideShot: true },
   { label: 'mcp-gateway', path: '/mcp', responses: mcpResponses, sentinel: 'main .mcp-calls:visible', wideShot: true },
   { label: 'mcp-read-only', path: '/mcp', responses: Object.fromEntries(['servers', 'clients', 'calls'].map(name => [`/mcp/api/admin/${name}`, { status: 403, json: { code: 'forbidden' } }])), sentinel: 'main :text("managing the gateway needs the admin login")' },
-  { label: 'media-review', path: '/media', responses: mediaResponses, sentinel: 'main li button[aria-expanded]', wideShot: true },
+  { label: 'media-review', path: '/media', responses: mediaResponses, sentinel: 'main li button[aria-expanded]', wideShot: true,
+    content: ['Jellyfin', 'into incoming on the media drive', 'Needs a year · 2 files · 4.2 GiB', 'Waiting to import · 1 file · 4.2 GiB', 'Importing · 2 files', 'Imported · 2 files'],
+    absentContent: ['Media details'] },
+  { label: 'media-problems', path: '/media', sentinel: 'main [role=alert]',
+    responses: { ...mediaResponses, '/media/api/status': { root: { readiness: 'ready' }, capacity: { state: 'blocked', free_bytes: 100 * 2 ** 30, reserve_bytes: 200 * 2 ** 30 }, jellyfin: { state: 'unreachable', web_url_state: 'missing' } } },
+    content: ['The media drive has 100 GiB free, below the 200 GiB it keeps free, so imports and uploads are paused.', "Jellyfin isn't reachable.", 'Jellyfin links are off: its web address is not set.'] },
   { label: 'media-review-detail', path: `/media?id=${mediaCandidateId}`, responses: mediaResponses, sentinel: 'main form button[type="submit"]' },
-  { label: 'media-empty', path: '/media', responses: { '/media/api/library': { review: { items: [], next_after: null }, library: { items: [], next_after: null }, jellyfin_home_url: null } }, sentinel: 'main :text("No media yet")' },
-  { label: 'media-error', path: '/media', responses: { '/media/api/library': failed }, sentinel: 'main [role=alert]' },
+  { label: 'media-file-chips', path: `/media?id=${mediaCandidateId}`, responses: { ...mediaResponses, [`/media/api/candidates/${mediaCandidateId}`]: mediaChipDetail }, sentinel: 'main form button[type="submit"]', chips: '.media-detail li span.border',
+    viewports: [{ width: 320, height: 700, mobile: true }, { width: 390, height: 844 }, { width: 768, height: 1024 }, { width: 1440, height: 900 }] },
+  { label: 'media-empty', path: '/media', responses: { '/media/api/status': mediaReady, '/media/api/library': { review: { items: [], next_after: null }, library: { items: [], next_after: null }, jellyfin_home_url: null } }, sentinel: 'main :text("No media yet")', absentContent: ['media drive is', 'Jellyfin'] },
+  { label: 'media-error', path: '/media', responses: { '/media/api/status': mediaReady, '/media/api/library': failed }, sentinel: 'main [role=alert]' },
   { label: 'pages-library-series-continue', path: '/pages', responses: pages, sentinel: `a[href="/pages/${publication.id}"]`, content: [seriesPart.title] },
   { label: 'pages-search', path: '/pages?q=Snapshot', responses: pages, sentinel: `a[href="/pages/${publication.id}"]`, content: [seriesPart.title] },
   { label: 'pages-filters', path: '/pages', responses: pages, sentinel: 'main button[aria-expanded]:visible', setup: page => page.getByRole('button', { name: 'filters', exact: true }).press('Enter'), settled: 'input[aria-label="search pages"]' },
@@ -605,6 +617,11 @@ async function inspect(page, fixture, viewport, engine) {
         findings.push({ assertion: 'full arc title reflows above status and progress', ...evidence(title) })
       }
     }
+    if (fixture.chips) {
+      const chips = [...document.querySelectorAll(fixture.chips)]
+      if (!chips.length) findings.push({ assertion: 'fixture chips are visible', selector: fixture.chips })
+      for (const chip of chips) if (lines(chip).length !== 1) findings.push({ assertion: 'a chip keeps its text on one line', ...evidence(chip), lines: lines(chip).length })
+    }
     for (const selector of fixture.targets ?? []) {
       const targets = elements.filter(el => el.matches(selector))
       if (!targets.length) findings.push({ assertion: 'fixture targets are visible', selector })
@@ -698,7 +715,7 @@ async function inspect(page, fixture, viewport, engine) {
       if (viewport.width === 390 && panel?.getBoundingClientRect().left !== 0) findings.push({ assertion: 'detail sheet covers viewport' })
     }
     return findings
-  }, { fixture: { label: fixture.label, content: fixture.content, absentContent: fixture.absentContent, split: fixture.split, arcRow: fixture.arcRow, targets: fixture.targets, wrappedTargets: fixture.wrappedTargets }, viewport })
+  }, { fixture: { label: fixture.label, content: fixture.content, absentContent: fixture.absentContent, split: fixture.split, arcRow: fixture.arcRow, targets: fixture.targets, wrappedTargets: fixture.wrappedTargets, chips: fixture.chips }, viewport })
   // Playwright cannot send wheel input to mobile WebKit. The DOM and scrollLeft checks above still run.
   if (engine !== 'webkit' || !(viewport.mobile ?? viewport.width === 390)) {
     const position = () => page.evaluate(() => [scrollX, ...[...document.querySelectorAll('*')].map(el => el.scrollLeft)])

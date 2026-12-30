@@ -1,11 +1,13 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { type DragEvent, useCallback, useId, useRef, useState } from 'react'
+import { type DragEvent, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { UnknownWrite } from '../api'
-import { Dialog, openDialog } from '../Dialog'
+import { Dialog } from '../Dialog'
 import { Button, Glyph, IconButton, Menu, Note, PageHeader } from '../ui'
 import { setUrlParams, useUrlParams } from '../urlParams'
 import {
   fetchCandidateDetail,
+  fetchMediaStatus,
+  formatBinaryBytes,
   LIBRARY_PAGE,
   libraryWindowQuery,
   isSafeExternalHttpUrl,
@@ -14,6 +16,8 @@ import {
   type LibraryWindow,
   MediaApiError,
   mediaErrorMessage,
+  mediaProblems,
+  readUpload,
   removeCandidate,
 } from './mediaApi'
 import { type CandidateDraft, MediaItemPane } from './mediaItem'
@@ -76,8 +80,9 @@ function UploadRow({ item, onCancel, onRetry, onDismiss }: { item: UploadItem; o
   )
 }
 
-/** A removal that did not finish; `version` is the confirmed version a retry re-sends, or null for no retry. */
-type RemoveFailure = { message: string; version: number | null }
+/** A removal that did not finish; `version` is the confirmed version a retry re-sends, or null for no retry.
+ * `at` is the row it belongs to when that is not the removed one (a waiting upload the importer claimed). */
+type RemoveFailure = { message: string; version: number | null; at?: string }
 
 /** Send the confirmed removal; on a lost reply read the exact item before saying anything. */
 async function settleRemove(id: string, version: number): Promise<RemoveFailure | null> {
@@ -95,6 +100,11 @@ async function settleRemove(id: string, version: number): Promise<RemoveFailure 
     }
     if (error instanceof MediaApiError) {
       switch (error.code) {
+        case 'import_started': {
+          // The upload is an import now: name the next step on the row it became.
+          const at = await readUpload(id).then((view) => view.candidate_id, () => null)
+          return { message: 'Import started. Remove it here to delete it.', version: null, at: at ?? undefined }
+        }
         case 'media_changed':
           return {
             message: 'Files changed on disk and were kept.',
@@ -129,18 +139,13 @@ function focusAfter(id: string): HTMLElement | null {
 function rowState(row: LibraryRow): string {
   if (row.issue === 'removal_pending' || row.issue === 'media_changed') return issueLabel(row.issue) ?? ''
   if (row.state === 'imported') return 'Imported'
+  if (row.state === 'waiting') return 'Waiting to import'
   if (row.state === 'importing') return issueLabel(row.issue) ?? 'Importing'
   return issueLabel(row.issue) ?? 'Needs review'
 }
 
-// A finished upload in intake before discovery picks it up: no item to open yet.
-function WaitingRow({ row }: { row: LibraryRow }) {
-  return (
-    <li className="flex flex-col gap-0.5 border-b border-line-soft px-3 py-2.5 font-mono">
-      <span className="min-w-0 text-sm text-fg wrap-anywhere">{row.title}</span>
-      <span className="text-xs text-muted">Waiting to import</span>
-    </li>
-  )
+function fileSummary(row: LibraryRow): string {
+  return `${row.file_count} ${row.file_count === 1 ? 'file' : 'files'} · ${formatBinaryBytes(row.total_bytes)}`
 }
 
 function MediaRow({
@@ -168,25 +173,46 @@ function MediaRow({
   const url = row.jellyfin_url && isSafeExternalHttpUrl(row.jellyfin_url) ? row.jellyfin_url : null
   const blocked = row.issue === 'space_reserve' || row.issue === 'removal_pending' || row.issue === 'media_changed'
   const retryVersion = failure ? failure.version : row.issue === 'removal_pending' ? row.version : null
+  const review = row.state === 'review'
+  const facts = (
+    <>
+      <span className="min-w-0 text-sm text-fg wrap-anywhere">
+        {row.title}
+        {row.year !== null && <span className="ml-1.5 text-muted tabular-nums">({row.year})</span>}
+      </span>
+      <span className="text-xs text-muted">
+        <span className={blocked || review ? 'text-orange' : undefined}>{rowState(row)}</span>
+        <span className="tabular-nums"> · {fileSummary(row)}</span>
+      </span>
+    </>
+  )
+  // Review rows open their import editor; every other row shows all it has here.
+  const main = review ? (
+    <button
+      type="button"
+      className="m-0 flex min-h-target-pointer min-w-0 flex-1 cursor-pointer appearance-none flex-col items-start gap-0.5 rounded-control border-0 bg-transparent p-0 py-1 text-left font-mono text-fg outline-none focus-visible:focus-indicator max-[700px]:min-h-target-coarse"
+      aria-expanded={open}
+      aria-controls={paneId}
+      data-row-main={row.id}
+      onClick={onToggle}
+    >
+      {facts}
+    </button>
+  ) : (
+    <div
+      tabIndex={-1}
+      data-row-main={row.id}
+      className="flex min-h-target-pointer min-w-0 flex-1 flex-col items-start justify-center gap-0.5 rounded-control py-1 outline-none focus-visible:focus-indicator max-[700px]:min-h-target-coarse"
+    >
+      {facts}
+    </div>
+  )
   return (
     <li className="border-b border-line-soft">
       <div className="flex min-w-0 items-center justify-between gap-3 px-3 py-1.5 font-mono">
-        <button
-          type="button"
-          className="m-0 flex min-h-target-pointer min-w-0 flex-1 cursor-pointer appearance-none flex-col items-start gap-0.5 rounded-control border-0 bg-transparent p-0 py-1 text-left font-mono text-fg outline-none focus-visible:focus-indicator max-[700px]:min-h-target-coarse"
-          aria-expanded={open}
-          aria-controls={paneId}
-          data-row-main={row.id}
-          onClick={onToggle}
-        >
-          <span className="min-w-0 text-sm text-fg wrap-anywhere">
-            {row.title}
-            {row.year !== null && <span className="ml-1.5 text-muted tabular-nums">({row.year})</span>}
-          </span>
-          <span className={`text-xs ${blocked || row.state === 'review' ? 'text-orange' : 'text-muted'}`}>{rowState(row)}</span>
-        </button>
+        {main}
         <span className="flex shrink-0 items-center gap-2 text-xs">
-          {row.state === 'review' && (
+          {review && (
             <Button className="max-[700px]:min-h-target-coarse" aria-expanded={open} aria-controls={paneId} onClick={onToggle}>
               {open ? 'Close' : 'Review'}
             </Button>
@@ -238,7 +264,7 @@ function MediaRow({
           {failure.message}
         </p>
       )}
-      {open && (
+      {review && open && (
         <div id={paneId} className="px-3 pb-4">
           <MediaItemPane candidateId={row.id} draftStore={draftStore} onMutated={onMutated} />
         </div>
@@ -295,38 +321,6 @@ function RemoveDialog({
   )
 }
 
-function DetailsDialog({ homeUrl }: { homeUrl: string | null }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <>
-      <Button className="ghost max-[700px]:min-h-target-coarse" onClick={(event) => openDialog(event, () => setOpen(true))}>
-        Details
-      </Button>
-      <Dialog open={open} onOpenChange={setOpen} title="Media details" closeLabel="Close">
-        {() => (
-          <div className="flex flex-col gap-3 font-mono text-sm">
-            {homeUrl && isSafeExternalHttpUrl(homeUrl) && (
-              <a className="text-fg" href={homeUrl} target="_blank" rel="noopener noreferrer">
-                Open Jellyfin <Glyph name="open-page" />
-              </a>
-            )}
-            <div className="flex flex-col gap-1">
-              <p className="m-0 text-muted">To add from Finder:</p>
-              <ol className="m-0 flex list-decimal flex-col gap-1 pl-5">
-                <li>Open the media drive in Finder.</li>
-                <li>
-                  Copy each video with its subtitle files into the <code>incoming</code> folder.
-                </li>
-                <li>Each one imports after it stops changing.</li>
-              </ol>
-            </div>
-          </div>
-        )}
-      </Dialog>
-    </>
-  )
-}
-
 // Each section owns its window. Every read (poll, focus, mutation refetch, or More)
 // fetches the whole window again from its first row at the size wanted when it starts.
 // More and a mutation refetch cancel an in-flight read, so a result for an older size
@@ -370,13 +364,21 @@ export function Component() {
   const [confirming, setConfirming] = useState<LibraryRow | null>(null)
   const [failures, setFailures] = useState<Record<string, RemoveFailure>>({})
   const [retrying, setRetrying] = useState<string | null>(null)
+  const landOn = useRef<string | null>(null)
 
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['media', 'library'] })
   }, [queryClient])
 
   const removed = (id: string, failure: RemoveFailure | null) => {
-    setFailures(({ [id]: _old, ...rest }) => (failure ? { ...rest, [id]: failure } : rest))
+    const at = failure?.at ?? id
+    setFailures(({ [id]: _old, [at]: _other, ...rest }) => (failure ? { ...rest, [at]: failure } : rest))
+    if (at !== id) {
+      // The row was replaced by the import it became: land on that row once it shows.
+      landOn.current = at
+      refresh()
+      return
+    }
     if (!failure) {
       queryClient.setQueriesData<LibraryWindow>(
         { queryKey: ['media', 'library'] },
@@ -401,7 +403,21 @@ export function Component() {
   const review = useLibrarySection('review', anyUploads)
   const library = useLibrarySection('library', anyUploads)
   const sections = { review: review.rows, library: library.rows }
+  useEffect(() => {
+    const target = landOn.current && rowMain(landOn.current)
+    if (!target) return
+    landOn.current = null
+    target.focus()
+  }, [review.rows, library.rows])
   const homeUrl = library.query.data?.jellyfin_home_url ?? review.query.data?.jellyfin_home_url ?? null
+  const status = useQuery({
+    queryKey: ['media', 'status'],
+    queryFn: ({ signal }) => fetchMediaStatus(signal),
+    retry: false,
+    refetchOnWindowFocus: true,
+    refetchInterval: IDLE_POLL_MS,
+  })
+  const problems = status.data ? mediaProblems(status.data) : []
   const loading = review.query.isLoading || library.query.isLoading
   const failed = (review.query.isError && !review.query.data) || (library.query.isError && !library.query.data)
   const loaded = review.query.data !== undefined && library.query.data !== undefined
@@ -416,7 +432,16 @@ export function Component() {
 
   const headerActions = (
     <div className="flex items-center gap-2">
-      <DetailsDialog homeUrl={homeUrl} />
+      {homeUrl && isSafeExternalHttpUrl(homeUrl) && (
+        <a
+          className="inline-flex min-h-target-pointer items-center gap-1 rounded-control px-2 font-mono text-sm text-fg no-underline outline-none focus-visible:focus-indicator max-[700px]:min-h-target-coarse"
+          href={homeUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Jellyfin <Glyph name="open-page" />
+        </a>
+      )}
       <Button className="primary max-[700px]:min-h-target-coarse" onClick={() => fileInput.current?.click()}>
         Add media
       </Button>
@@ -448,10 +473,7 @@ export function Component() {
             {title}
           </h2>
           <ul className="m-0 list-none border-t border-line-soft p-0">
-            {rows.map((row) =>
-              row.state === 'waiting' ? (
-                <WaitingRow key={row.id} row={row} />
-              ) : (
+            {rows.map((row) => (
               <MediaRow
                 key={row.id}
                 row={row}
@@ -464,8 +486,7 @@ export function Component() {
                 onRemove={() => setConfirming(row)}
                 onRetryRemove={(version) => void retryRemove(row.id, version)}
               />
-              ),
-            )}
+            ))}
           </ul>
           {section.moreFailed ? (
             <p className="m-0 mt-2 px-3 font-mono text-xs text-danger" role="alert">
@@ -497,7 +518,26 @@ export function Component() {
       onDrop={onDrop}
     >
       <title>media · neenmachine</title>
-      <PageHeader title="Media" action={headerActions} />
+      <PageHeader
+        title="Media"
+        description={
+          <>
+            Or copy each video with its subtitles into <code>incoming</code> on the media drive.
+          </>
+        }
+        action={headerActions}
+      />
+
+      {(problems.length > 0 || (status.isError && !status.isFetching)) && (
+        <Note tone={problems.some((p) => p.tone === 'danger') || problems.length === 0 ? 'danger' : 'warn'} role="alert" className="mt-5 max-w-none!">
+          <ul className="m-0 flex list-none flex-col gap-1 p-0 text-xs">
+            {problems.length ? problems.map((p) => <li key={p.text}>{p.text}</li>) : <li>Couldn't check the media drive and Jellyfin.</li>}
+          </ul>
+          <Button className="mt-2" busy={status.isFetching} onClick={() => void status.refetch()}>
+            Retry
+          </Button>
+        </Note>
+      )}
 
       {anyUploads && (
         <section aria-label="Adding" className="mt-5">

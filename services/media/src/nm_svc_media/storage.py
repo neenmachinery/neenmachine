@@ -2475,6 +2475,7 @@ class WaitingUpload:
 
     id: str
     name: str
+    size: int
     removal: str | None
 
 
@@ -2566,11 +2567,14 @@ def list_library_section(
             ).fetchone()
             removal = None if hold is None else ("conflict" if hold[0] else "pending")
             if key["kind"] == "upload":
-                leaf = db.execute(
-                    "SELECT final_leaf FROM web_uploads WHERE id = ?", (key["id"],)
+                up = db.execute(
+                    "SELECT final_leaf, size FROM web_uploads WHERE id = ?",
+                    (key["id"],),
                 ).fetchone()
-                if leaf is not None:
-                    rows.append(WaitingUpload(key["id"], leaf["final_leaf"], removal))
+                if up is not None:
+                    rows.append(
+                        WaitingUpload(key["id"], up["final_leaf"], up["size"], removal)
+                    )
                     last = (key["k"], key["id"])
                 continue
             cand = _load_candidate_with_files(db, key["id"])

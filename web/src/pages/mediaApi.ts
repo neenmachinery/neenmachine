@@ -351,6 +351,8 @@ export type LibraryRow = {
   can_remove: boolean
   link_state: LinkState | null
   jellyfin_url: string | null
+  file_count: number
+  total_bytes: number
 }
 
 type LibrarySection = { items: LibraryRow[]; next_after: string | null }
@@ -384,6 +386,53 @@ export async function fetchLibrary(
     throw new Error('Unexpected library response from media service.')
   }
   return body as LibraryPage
+}
+
+export type MediaStatus = {
+  root: { readiness: 'ready' | 'blocked' }
+  capacity: { state: 'ready' | 'warning' | 'blocked' | 'unknown'; free_bytes: number | null; reserve_bytes: number | null }
+  jellyfin: {
+    state: 'reachable' | 'unreachable' | 'auth_failed' | 'unconfigured' | 'misconfigured'
+    web_url_state: 'configured' | 'missing' | 'invalid'
+  }
+}
+
+export async function fetchMediaStatus(signal?: AbortSignal): Promise<MediaStatus> {
+  const body = await getJson('/media/api/status', signal)
+  if (!isObject(body) || !isObject(body.root) || !isObject(body.capacity) || !isObject(body.jellyfin)) {
+    throw new Error('Unexpected status response from media service.')
+  }
+  return body as MediaStatus
+}
+
+export type MediaProblem = { tone: 'danger' | 'warn'; text: string }
+
+/** What is wrong with the drive or Jellyfin, worst first; empty when all is well. */
+export function mediaProblems({ root, capacity, jellyfin }: MediaStatus): MediaProblem[] {
+  const problems: MediaProblem[] = []
+  const free = formatBinaryBytes(capacity.free_bytes)
+  const reserve = formatBinaryBytes(capacity.reserve_bytes)
+  if (root.readiness !== 'ready') {
+    problems.push({ tone: 'danger', text: "The media drive isn't available, so imports and uploads are paused. Connect the drive, then retry." })
+  } else if (capacity.state === 'blocked') {
+    problems.push({ tone: 'danger', text: `The media drive has ${free} free, below the ${reserve} it keeps free, so imports and uploads are paused. Free up space, then retry.` })
+  } else if (capacity.state === 'unknown') {
+    problems.push({ tone: 'danger', text: "Free space on the media drive can't be read, so imports and uploads are paused." })
+  } else if (capacity.state === 'warning') {
+    problems.push({ tone: 'warn', text: `The media drive is low on space: ${free} free. Imports pause below ${reserve}.` })
+  }
+  const jellyfinText = {
+    reachable: null,
+    unreachable: "Jellyfin isn't reachable. Imports go on; the library refreshes once it is back.",
+    auth_failed: 'Jellyfin rejected its API key, so library refreshes are paused.',
+    unconfigured: 'Jellyfin has no API key set, so library refreshes are paused.',
+    misconfigured: 'The Jellyfin settings are invalid, so library refreshes are paused.',
+  }[jellyfin.state]
+  if (jellyfinText) problems.push({ tone: 'warn', text: jellyfinText })
+  if (jellyfin.web_url_state !== 'configured') {
+    problems.push({ tone: 'warn', text: `Jellyfin links are off: its web address is ${jellyfin.web_url_state === 'missing' ? 'not set' : 'invalid'}.` })
+  }
+  return problems
 }
 
 export type LibrarySectionKey = 'review' | 'library'
