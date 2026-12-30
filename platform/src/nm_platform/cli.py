@@ -26,7 +26,15 @@ from nm_core.logging import private_log_dir
 from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
 
-from . import agent_status, agent_zeta, documents_key, mcp_env, media_init
+from . import (
+    accounts_cli,
+    agent_status,
+    agent_zeta,
+    documents_key,
+    mcp_env,
+    mcp_status,
+    media_init,
+)
 from .doctor import doctor
 from .ports import admin_port, gateway_port, listener_ports
 from .render import (
@@ -195,9 +203,11 @@ _REDACTED_ERRORS = {
         "status, init, restore, acknowledge-recovery "
         "(never pass keys on the command line)\n"
     ),
-    "agent-github-token": (
-        "nm: agent-github-token: takes no arguments; it reads the token from a "
-        "hidden prompt or stdin (never pass tokens on the command line)\n"
+    "accounts-import": (
+        "nm: accounts-import: expected exactly one of "
+        + ", ".join(accounts_cli.KINDS)
+        + "; it reads the secret from a hidden prompt or stdin "
+        "(never pass secrets on the command line)\n"
     ),
 }
 
@@ -249,9 +259,9 @@ def parser() -> argparse.ArgumentParser:
         help="set one MCP secret for the agent engine; reads the value from a hidden prompt or stdin",
     ).add_argument("name", help="the variable a server names as ${NAME}")
     commands.add_parser(
-        "agent-github-token",
-        help="set the agent's GitHub token for code proposals; reads it from a hidden prompt or stdin",
-    )
+        "accounts-import",
+        help="store a provider secret in accounts; reads it from a hidden prompt or stdin",
+    ).add_argument("kind", choices=sorted(accounts_cli.KINDS))
     commands.add_parser(
         "agent-memory-profile",
         help="switch the stopped agent's memory to the messaging profile",
@@ -395,15 +405,8 @@ def run(args: argparse.Namespace) -> int | None:
         print(f"agent: saved {args.name}; run bin/nm up agent to load it")
         return
 
-    if args.command == "agent-github-token":
-        value = (
-            getpass.getpass("GitHub token (hidden): ")
-            if sys.stdin.isatty()
-            else sys.stdin.readline().removesuffix("\n")
-        )
-        agent_zeta.github_token(local_path(data_dir(), home), value)
-        print("agent: saved the GitHub token; run bin/nm up agent to use it")
-        return
+    if args.command == "accounts-import":
+        return accounts_cli.run_import(args.kind)
 
     if args.command == "agent-memory-profile":
         jobs = Jobs(local_path(home / "Library/LaunchAgents", home))
@@ -547,6 +550,8 @@ def _status(manifests: dict[str, Manifest], home: Path) -> None:
     for name, (_, state) in inspected.items():
         suffix = f"; healthz: {health(manifests[name])}" if name in manifests else ""
         print(f"{name}: {state or 'not loaded'}{suffix}")
+        if name == "mcp" and suffix == "; healthz: ok":
+            print(f"mcp: {mcp_status.describe(mcp_status.read(manifests[name].port))}")
         if name == "agent" and suffix == "; healthz: ok":
             print(
                 f"agent engine: {agent_status.describe(agent_status.read(manifests[name].port))}"

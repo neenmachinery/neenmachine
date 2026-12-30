@@ -172,12 +172,10 @@ export function Component() {
         <Link ref={close} data-primitive="" data-ui="button" className={`${buttonStyle} button ghost min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/board">close trash</Link>
       </ContentHeader>
       <div className="box-border w-full max-w-data mx-auto px-gutter pt-3 pb-[64px] [@media(width<=480px)]:pt-2">
-        <section className="[&>.list-note]:mt-[12px] [&>.list-note]:p-0" aria-labelledby="trash-heading">
-          <h2 className="mx-[8px] mt-[24px] mb-[8px] text-xs" id="trash-heading">in trash</h2>
+        <section className="[&>.list-note]:mt-[12px] [&>.list-note]:p-0" aria-label="boards in trash">
           {pages.total === 0 ? (
-            <Note><p>trash is empty</p><p>boards you move to trash stay here for 30 days.</p></Note>
-          ) : (<>
-            <Note tone="warn">boards in trash are deleted permanently after 30 days.</Note>
+            <Note>trash is empty</Note>
+          ) : (
             <ul ref={list} className="m-0 list-none p-0">
               {pages.items.map((board) => (
                 <li key={board.id} data-board={board.id} className="flex flex-wrap items-center gap-x-[16px] gap-y-[6px] py-[6px] pl-[8px]">
@@ -194,11 +192,9 @@ export function Component() {
                 </li>
               ))}
             </ul>
-          </>)}
+          )}
           <ListRows value={() => list.current?.querySelectorAll<HTMLElement>('li > .board-trash-actions > button:first-child') ?? []}>
-            <ListMore label="older boards" onLoad={() => void pages.loadOlder()} more={pages.more}>
-              <span className="font-mono text-2xs tabular-nums text-muted">{pages.items.length} of {pages.total}</span>
-            </ListMore>
+            <ListMore label="older boards" onLoad={() => void pages.loadOlder()} more={pages.more} />
           </ListRows>
         </section>
       </div>

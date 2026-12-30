@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from nm_core import accounts
 from nm_core.db import connect
 from nm_core.errors import SafeError
 from nm_svc_activity import linear, runner, store
@@ -16,7 +17,7 @@ _NOW = "2026-12-01T11:02:00Z"
 
 
 @pytest.fixture
-def responses(monkeypatch):
+def responses(monkeypatch, linear_broker):
     data = json.loads(
         (Path(__file__).parent / "fixtures/linear_activity.json").read_text()
     )
@@ -67,7 +68,7 @@ def responses(monkeypatch):
 
     monkeypatch.setattr(linear, "HTTPSConnection", FixtureConnection)
     monkeypatch.setattr(linear, "datetime", FixedClock)
-    monkeypatch.setenv("LINEAR_API_KEY", _FAKE_KEY)
+    linear_broker({"example": _FAKE_KEY})
     return data, calls
 
 
@@ -96,7 +97,22 @@ def test_poll_maps_viewer_activity_and_replays_stable_ids(responses):
         "actor": "Alex Example",
         "occurred_at": "2026-12-01T10:51:23.000000Z",
         "external_id": "comment:494631e0-4b3f-4bdb-beac-d67262f24397",
-        "extra": {},
+        "extra": {
+            "identifier": "ENG-12",
+            "comment_id": "494631e0-4b3f-4bdb-beac-d67262f24397",
+        },
+    }
+    assert events[2].extra == {
+        "identifier": "ENG-12",
+        "team": "ENG",
+        "state": "In Progress",
+        "state_type": "started",
+        "issue_id": "db9277bb-ef78-4911-be66-41784f0bd1d3",
+    }
+    assert events[0].extra == {
+        "identifier": "ENG-12",
+        "team": "ENG",
+        "assignee": "Sam Example",
     }
     assert len({event.external_id for event in events}) == len(events)
     assert calls[2][1]["window"] == {"gte": "2026-11-30T11:02:00Z"}
@@ -304,14 +320,47 @@ def test_run_request_budget_commits_partial_poll(
     )
 
 
-def test_missing_key_is_not_configured(monkeypatch):
-    monkeypatch.delenv("LINEAR_API_KEY", raising=False)
+def test_poll_takes_each_workspace_key_from_the_broker(responses, linear_broker):
+    _, calls = responses
+    linear.poll(None)
+    # Every Linear request carried the key the broker granted (FixtureConnection checks
+    # the Authorization header); the key came from one token call per workspace.
+    assert calls
+    requests = linear_broker.started[0].requests
+    assert requests == [
+        ("GET", "/v1/connections", None),
+        (
+            "POST",
+            "/v1/token",
+            {
+                "client": "activity",
+                "provider": "linear",
+                "purpose": "read",
+                "account": "example",
+            },
+        ),
+    ]
+    linear.poll(None)
+    assert len(requests) == 3, "the token is cached; only the workspace list repeats"
+
+
+def test_missing_key_is_not_configured(monkeypatch, linear_broker):
+    linear_broker({})
 
     def unexpected_connection(*args, **kwargs):
         pytest.fail("missing key must not open a connection")
 
     monkeypatch.setattr(linear, "HTTPSConnection", unexpected_connection)
     with pytest.raises(NotConfigured):
+        linear.poll(None)
+
+
+def test_broker_down_fails_closed_without_a_linear_request(monkeypatch):
+    def unexpected_connection(*args, **kwargs):
+        pytest.fail("no broker must not open a Linear connection")
+
+    monkeypatch.setattr(linear, "HTTPSConnection", unexpected_connection)
+    with pytest.raises(RuntimeError, match="Linear account unavailable"):
         linear.poll(None)
 
 
@@ -360,3 +409,48 @@ def test_failed_linear_poll_keeps_cursor_and_stored_events(
             "SELECT cursor, status FROM source_state WHERE name = 'linear'"
         ).fetchone()
     assert tuple(state) == (_NOW, "failed")
+
+
+def test_one_failing_workspace_neither_fails_the_poll_nor_drops_other_keys(
+    monkeypatch, linear_broker
+):
+    linear_broker({"alpha": "lin_api_alpha_fixture", "beta": "lin_api_beta_fixture"})
+    cursor, later = "2026-12-01T00:00:00.000Z", "2026-12-01T00:05:00.000Z"
+
+    def poll_workspace(since, key):
+        assert since == cursor
+        if key == "lin_api_alpha_fixture":
+            raise linear.Unavailable("Linear rate limit reached or API key rejected")
+        return ["beta-event"], later
+
+    monkeypatch.setattr(linear, "_poll_workspace", poll_workspace)
+    try:
+        result = linear.poll(cursor)
+    except RuntimeError as exc:
+        result = exc
+    # Beta's events arrive; the cursor stays at alpha's start so alpha loses nothing.
+    assert result == (["beta-event"], cursor), "one workspace failed the whole poll"
+    assert accounts.cached_tokens() == ("lin_api_beta_fixture",), (
+        "only the rejected workspace's key is forgotten"
+    )
+
+    def every_workspace_fails(since, key):
+        raise RuntimeError("Linear poll failed")
+
+    monkeypatch.setattr(linear, "_poll_workspace", every_workspace_fails)
+    with pytest.raises(RuntimeError, match="Linear poll failed"):
+        linear.poll(cursor)
+
+
+def test_a_changed_workspace_set_drops_cached_keys(monkeypatch, linear_broker):
+    broker = linear_broker({"alpha": "lin_api_alpha_fixture"})
+    monkeypatch.setattr(linear, "_listed", ())
+    assert linear._workspaces() == ["alpha"]
+    assert linear.key("alpha") == "lin_api_alpha_fixture"
+    assert linear._workspaces() == ["alpha"]
+    assert accounts.cached_tokens() == ("lin_api_alpha_fixture",)
+    # Disconnected in /accounts: the key cached without expiry is not used again.
+    broker.keys.clear()
+    with pytest.raises(NotConfigured):
+        linear._workspaces()
+    assert accounts.cached_tokens() == ()

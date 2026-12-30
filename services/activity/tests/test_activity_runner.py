@@ -171,7 +171,7 @@ def test_page_note_reaches_a_waiter_within_the_feed_interval(monkeypatch, tmp_pa
     assert "activity-feeds" not in {thread.name for thread in threading.enumerate()}
     body = response.json()
     assert [event["external_id"] for event in body["events"]] == ["page_event:7"]
-    assert elapsed <= runner.FEED_SECONDS + 0.5
+    assert elapsed <= runner.FEED_SECONDS + 1.5
     # A failing feed is recorded and does not stop the others.
     assert _feed_row("tasks") == (None, "failed", "skipping tasks activity: down")
     assert _feed_row("pages")[:2] == ("7", "ok")

@@ -12,7 +12,7 @@ export function TicketIdentity({ ticket, project }: { ticket: Pick<Ticket, 'key'
 }
 
 export function TicketDescription({ body }: { body: string }) {
-  return body ? <Markdown text={body} /> : <p className="text-muted mt-5 mb-0 mx-0">no description.</p>
+  return body ? <Markdown text={body} /> : null
 }
 
 export function TicketComment({ comment, className = '', label, children }: {

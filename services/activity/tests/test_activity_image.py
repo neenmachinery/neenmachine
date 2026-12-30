@@ -32,11 +32,10 @@ class _Response:
 
 
 @pytest.fixture
-def proxy(tmp_path, monkeypatch):
+def proxy(tmp_path, monkeypatch, linear_broker):
     """Serve two stored events and record every outgoing image request."""
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
-    monkeypatch.setenv("LINEAR_API_KEY", "lin-key")
+    linear_broker({"example": "lin-key"})
     monkeypatch.setattr(detail, "_cache", {})
     monkeypatch.setattr(image, "_signed", {})
     gh_calls, sent, replies = [], [], {}
@@ -48,7 +47,7 @@ def proxy(tmp_path, monkeypatch):
         "body": f"![shot]({_ASSET})\n![raw]({_SIGNED})\n",
     }
 
-    def gh_get(path, accept=None, environ=None, *, deadline=None):
+    def gh_get(path, accept=None, *, client, deadline=None):
         gh_calls.append((path, accept))
         if accept:
             body_html = f'<img src="{_SIGNED.replace("&", "&amp;")}">'
@@ -82,7 +81,9 @@ def proxy(tmp_path, monkeypatch):
             pass
 
     monkeypatch.setattr(github, "_get", gh_get)
-    monkeypatch.setattr(linear, "issue_detail", lambda identifier, *, deadline: data)
+    monkeypatch.setattr(
+        linear, "issue_detail", lambda workspace, identifier, *, deadline: data
+    )
     monkeypatch.setattr(image, "HTTPSConnection", Connection)
     store.initialize()
     with closing(connect("activity")) as db, db:
@@ -274,8 +275,12 @@ def test_signed_urls_are_cached_briefly(proxy, monkeypatch):
     assert get(1, _ASSET).status_code == 200 and lookups() == 2
 
 
-def test_image_of_non_allowlisted_repo_is_forbidden(proxy, monkeypatch):
+def test_image_without_a_github_connection_fails_closed(proxy, monkeypatch):
     get, sent, _, _ = proxy
-    monkeypatch.setenv("NM_GITHUB_REPOS", "different/project")
+
+    def not_connected(*_args, **_kwargs):
+        raise github.GitHubError("not_connected", "GitHub is not connected")
+
+    monkeypatch.setattr(github, "_get", not_connected)
     response = get(1, _ASSET)
-    assert response.status_code == 403 and sent == []
+    assert response.status_code == 503 and sent == []

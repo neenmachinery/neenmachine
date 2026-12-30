@@ -1,0 +1,8 @@
+name = "accounts"
+route = "/accounts"
+port = 8111
+
+[[schedule]]
+name = "prune-grants"
+cron = "20 4 * * *"
+target = "nm_svc_accounts.store:prune_grants"

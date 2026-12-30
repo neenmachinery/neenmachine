@@ -36,7 +36,7 @@ class Clock:
 @pytest.fixture
 def db(monkeypatch, tmp_path):
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("NM_RELAY_ADMIN_LOGIN", "operator")
+    monkeypatch.setenv("NM_ADMIN_LOGIN", "operator")
     monkeypatch.delenv("NM_ALLOWED_LOGINS", raising=False)
     return storage.Store(Clock())
 
@@ -239,11 +239,11 @@ async def test_admin_identity_and_one_time_enrollment(db, monkeypatch):
                 headers=headers,
                 code="forbidden",
             )
-        monkeypatch.delenv("NM_RELAY_ADMIN_LOGIN")
+        monkeypatch.delenv("NM_ADMIN_LOGIN")
         await api(
             client, "GET", "/admin/machines", 403, headers=ADMIN, code="forbidden"
         )
-        monkeypatch.setenv("NM_RELAY_ADMIN_LOGIN", "operator")
+        monkeypatch.setenv("NM_ADMIN_LOGIN", "operator")
         fresh = await token(client)
         page = await listing(client, "enrollment-tokens")
         assert page["items"] == [{k: v for k, v in fresh.items() if k != "token"}]

@@ -34,7 +34,6 @@ def checks(tmp_path, monkeypatch):
         return {"revision": "r1", "services": []}
 
     monkeypatch.setattr(neenmachine, "_dashboard", dashboard)
-    monkeypatch.setattr(neenmachine, "_prune_artifacts", lambda: None)
     clock = {"now": datetime(2026, 12, 18, 12, 0, tzinfo=UTC)}
 
     class Clock(datetime):
@@ -143,14 +142,17 @@ def ci(tmp_path, monkeypatch):
     """Poll github through the runner with settable main-branch workflow runs."""
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("NM_HOME", raising=False)
-    monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
-    monkeypatch.setattr(github, "_REPO_ROOT", tmp_path)
-    monkeypatch.setattr(github, "user_events", lambda cursor: ([], cursor))
+    monkeypatch.setattr(gh.GitHub, "active_repos", lambda self, **_: [_REPO])
+    monkeypatch.setattr(
+        gh.GitHub, "user_events", lambda self, cursor: ([], cursor, "example-user")
+    )
     store.initialize()
     runs: list[dict] = []
     sent: list[str] = []
 
-    def get(endpoint, accept=None, environ=None, *, deadline=None):
+    def get(endpoint, accept=None, *, client, deadline=None):
+        if endpoint.startswith(f"repos/{_REPO}/actions/runs?status=completed"):
+            return {"workflow_runs": []}, {}  # ci_completed: test_activity_github.py
         sent.append(endpoint)
         assert endpoint.startswith(f"repos/{_REPO}/actions/runs?branch=main")
         if isinstance(runs, Exception):
@@ -183,7 +185,12 @@ def test_ci_fires_once_per_workflow_color_change(ci):
     assert poll() == ["ci_fixed", "ci_failed"], "same runs polled again"
     assert poll(_run(8, "docs", "failure")) == ["ci_fixed", "ci_failed"]
     assert poll(_run(9, "new-workflow", "failure")) == ["ci_fixed", "ci_failed"]
-    assert _stored("github")[-1][1] == {"workflow": "docs", "run_id": 7}
+    assert _stored("github")[-1][1] == {
+        "workflow": "docs",
+        "run_id": 7,
+        "head_sha": "1" * 40,
+        "branch": "main",
+    }
     assert len(sent) == 9, "one GET of the newest page per repo per poll"
 
 
@@ -200,7 +207,9 @@ def test_legacy_events_cursor_is_kept_and_ci_starts_silent(ci, monkeypatch):
     poll, _ = ci
     seen = []
     monkeypatch.setattr(
-        github, "user_events", lambda cursor: (seen.append(cursor) or [], cursor)
+        gh.GitHub,
+        "user_events",
+        lambda self, cursor: (seen.append(cursor) or [], cursor, "example-user"),
     )
     with closing(connect("activity")) as db, db:
         db.execute("UPDATE source_state SET cursor = '916' WHERE name = 'github'")

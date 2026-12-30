@@ -387,6 +387,23 @@ def test_service_agent_uses_repo_python_and_loopback(tmp_path):
     assert job["StandardErrorPath"] == str(logs / "hello-admin.err.log")
 
 
+def test_service_agent_gets_fixed_path_with_gh_not_exported_path(tmp_path):
+    # NM-300: without PATH launchd's default lacks Homebrew, so the agent's
+    # GET-only `gh` reads failed with cli_missing.
+    repo, logs, data = tmp_path / "repo", tmp_path / "logs", tmp_path / "data"
+    exported = {"PATH": "/operator/bin:/opt/homebrew/bin:/usr/bin", "NM_TZ": "UTC"}
+    job = plistlib.loads(
+        service_plist(
+            manifest("agent", "/agent", 8105), repo, logs, data, repo, exported
+        )
+    )
+    path = job["EnvironmentVariables"].get("PATH", "")
+    assert "/opt/homebrew/bin" in path.split(":"), "agent plist PATH lacks gh"
+    assert path != exported["PATH"]
+    assert "/operator/bin" not in path.split(":")
+    assert all(Path(entry).is_absolute() for entry in path.split(":"))
+
+
 def test_jobs_up_restarts_unchanged_running_service(tmp_path, monkeypatch):
     calls = []
 
@@ -679,3 +696,37 @@ def test_gateway_sets_main_origin_csp_and_keeps_pages_and_kit_isolated(
                 server.shutdown()
             for thread in threads:
                 thread.join()
+
+
+def test_gateway_marks_mcp_requests_and_overwrites_a_client_marker(tmp_path):
+    # The mcp service refuses loopback-only keys on requests with this marker.
+    seen = []
+
+    class Upstream(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            seen.append(self.headers.get_all("X-NM-Gateway"))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    with HTTPServer((LOOPBACK, 0), Upstream) as upstream:
+        server = threading.Thread(target=upstream.serve_forever)
+        server.start()
+        try:
+            with scratch_gateway(
+                [manifest("mcp", "/mcp", upstream.server_port)], tmp_path
+            ) as gateway:
+                for headers in ({}, {"X-NM-Gateway": "0"}):
+                    connection = HTTPConnection(LOOPBACK, gateway.port, timeout=2)
+                    try:
+                        connection.request("GET", "/mcp/api/mcp", headers=headers)
+                        assert connection.getresponse().status == 200
+                    finally:
+                        connection.close()
+        finally:
+            upstream.shutdown()
+            server.join()
+    assert seen == [["1"], ["1"]]

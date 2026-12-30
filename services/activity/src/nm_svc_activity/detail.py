@@ -1,13 +1,12 @@
 import logging
-import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from pathlib import Path
 from threading import Lock
 from time import monotonic
 from urllib.parse import unquote
 
+from nm_core import accounts
 from nm_core.detail_limits import (
     DetailBudget,
     DetailDeadline,
@@ -39,13 +38,6 @@ _CACHE_SIZE = 256
 _cache: dict[int, tuple[float, dict | None]] = {}
 _cache_lock = Lock()
 _LOG = logging.getLogger("nm_core.activity.detail")
-_TOKEN_NAMES = (
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "GH_ENTERPRISE_TOKEN",
-    "GITHUB_ENTERPRISE_TOKEN",
-    "LINEAR_API_KEY",
-)
 
 
 def _record(value):
@@ -75,8 +67,8 @@ def _text(value, line_limit=None, *, byte_limit=_TEXT_BYTES):
 
 
 def _redact(value):
-    for name in _TOKEN_NAMES:
-        if token := os.environ.get(name, "").strip():
+    for token in accounts.cached_tokens():
+        if token:
             value = value.replace(token, "[redacted]")
     return value
 
@@ -192,9 +184,9 @@ def _github_problem(exc):
         if exc.status == 404:
             return "missing"
         if exc.status in (401, 403) or exc.kind in (
-            "allowlist",
             "auth",
-            "config",
+            "credential",
+            "not_connected",
             "cli_missing",
         ):
             return "access"
@@ -479,12 +471,12 @@ def body_item(event):
     return _item_route(*found) if found else None
 
 
-def _github(event, repo_root, deadline):
+def _github(event, deadline):
     scope, url, kind = event["scope"], event["url"], event["kind"]
     path = _github_path(event)
     if path is None:
         return None
-    github = GitHub(repo_root, deadline=deadline)
+    github = GitHub("activity", deadline=deadline)
     if kind == "push":
         return _push(github, scope, path, url)
     if kind == "create" and (m := re.fullmatch(r"tree/([^/#?]+)", path)):
@@ -507,11 +499,11 @@ def _github(event, repo_root, deadline):
 def _linear(event, deadline):
     url = event["url"] or ""
     match = re.match(
-        r"https://linear\.app/[^/#?]+/issue/([a-zA-Z0-9_-]+-[0-9]+)(?=[/#?]|$)", url
+        r"https://linear\.app/([^/#?]+)/issue/([a-zA-Z0-9_-]+-[0-9]+)(?=[/#?]|$)", url
     )
     if not match:
         return None
-    issue = linear.issue_detail(match[1], deadline=deadline)
+    issue = linear.issue_detail(match[1], match[2], deadline=deadline)
     if issue is None:
         return None
     comments = _items(_record(issue["comments"])["nodes"])
@@ -585,12 +577,12 @@ def _cached(event_id: int, ahead: float = 0) -> tuple[bool, dict | None]:
     return expires > monotonic() + ahead, cached
 
 
-def resolve(event: dict, repo_root: Path) -> tuple[int, dict]:
+def resolve(event: dict) -> tuple[int, dict]:
     """Fetch a preview for a stored event, reusing a recent successful fetch."""
     hit, cached = _cached(event["id"])
     if hit:
         return 200, {"event": _public_event(event), "detail": cached, "error": None}
-    return _refresh(event, repo_root)
+    return _refresh(event)
 
 
 def _timeout_error(event: dict) -> str:
@@ -605,14 +597,12 @@ def _timeout_error(event: dict) -> str:
     return "Could not load the ticket context."
 
 
-def _refresh(
-    event: dict, repo_root: Path, *, stop_at: float | None = None
-) -> tuple[int, dict]:
+def _refresh(event: dict, *, stop_at: float | None = None) -> tuple[int, dict]:
     """Fetch and cache a preview; a failure keeps any cached entry."""
     # Concurrent misses for one id may each fetch; the last success wins.
     deadline = DetailDeadline(stop_at=stop_at)
     try:
-        status, payload = _fetch(event, repo_root, deadline)
+        status, payload = _fetch(event, deadline)
         deadline.remaining()
     except DetailTimedOut:
         return 502, {
@@ -643,7 +633,7 @@ def _refresh(
     return status, payload
 
 
-def warm(events: list[dict], repo_root: Path) -> None:
+def warm(events: list[dict]) -> None:
     """Prefetch details that would not be cached until the next poll, so a first open is a hit.
 
     Stops at a failure every later fetch would share (rate limit, missing or rejected
@@ -663,7 +653,7 @@ def warm(events: list[dict], repo_root: Path) -> None:
                 len(events),
             )
             break
-        status, payload = _refresh(event, repo_root, stop_at=deadline)
+        status, payload = _refresh(event, stop_at=deadline)
         problems = (payload["detail"] or {}).get("problems", {})
         if status == 503 or "rate_limit" in problems.values():
             _LOG.warning(
@@ -687,7 +677,7 @@ def _public_event(event: dict) -> dict:
     }
 
 
-def _fetch(event: dict, repo_root: Path, deadline: DetailDeadline) -> tuple[int, dict]:
+def _fetch(event: dict, deadline: DetailDeadline) -> tuple[int, dict]:
     """Fetch a preview for a stored event without changing the activity feed."""
     source = event["source"]
     payload = {"event": _public_event(event), "detail": None, "error": None}
@@ -722,7 +712,7 @@ def _fetch(event: dict, repo_root: Path, deadline: DetailDeadline) -> tuple[int,
     provider = "GitHub" if source == "github" else "Linear"
     try:
         if source == "github":
-            payload["detail"] = _github(event, repo_root, deadline)
+            payload["detail"] = _github(event, deadline)
         elif source == "linear":
             payload["detail"] = _linear(event, deadline)
         elif source == "neenmachine":
@@ -734,8 +724,6 @@ def _fetch(event: dict, repo_root: Path, deadline: DetailDeadline) -> tuple[int,
     except GitHubError as exc:
         if exc.kind in ("page_cap", "payload_cap"):
             raise DetailTooLarge from None
-        if exc.kind == "allowlist":
-            return 403, dict(payload, error="GitHub repository is not allowlisted")
         if exc.kind == "rate_limit":
             return 503, dict(payload, error="GitHub rate limit reached")
         if source == "github" and body_item(event) and event["kind"] != "release":
@@ -745,8 +733,10 @@ def _fetch(event: dict, repo_root: Path, deadline: DetailDeadline) -> tuple[int,
                 return 403, dict(payload, error="GitHub denied access to this object")
         if exc.status == 401:
             return 503, dict(payload, error="GitHub credentials rejected")
-        if exc.kind in ("config", "auth", "cli_missing"):
+        if exc.kind == "not_connected":
             return 503, dict(payload, error="GitHub is not configured")
+        if exc.kind in ("credential", "auth", "cli_missing"):
+            return 503, dict(payload, error="GitHub credentials unavailable")
         return 502, dict(payload, error="GitHub detail request failed")
     except RuntimeError, ValueError, KeyError, TypeError, AttributeError:
         return 502, dict(payload, error=f"{provider} detail request failed")

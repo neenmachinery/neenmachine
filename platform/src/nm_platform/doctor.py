@@ -11,12 +11,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
-from nm_core import agent_github
 from nm_core.agent import mcp_env_path, zeta_environment
 from nm_core.backup import latest_backup
 from nm_core.config import data_dir as service_data_dir
 from nm_core.config import load_env, read_env
-from nm_core.github import GitHub, GitHubError
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_core.pages import isolation_headers, pages_origins
 from nm_core.storage_encryption import (
@@ -26,10 +24,17 @@ from nm_core.storage_encryption import (
 )
 from nm_core.webhooks import WEBHOOK_HTTPS
 
-from . import agent_status, documents_key, mcp_env, media_doctor
+from . import (
+    accounts_cli,
+    agent_status,
+    documents_key,
+    mcp_env,
+    mcp_status,
+    media_doctor,
+)
 from .ports import GATEWAY_HTTPS, PAGES_HTTPS, gateway_port, listener_ports
 from .render import service_args
-from .serve import ServeMapping, ServePlan, serve_command, serve_plan
+from .serve import ServeMapping, ServePlan, serve_command, serve_plan, webhook_name
 
 
 def _read_json(*command: str) -> dict:
@@ -136,21 +141,36 @@ def _matches_funnel(status: dict, plan: ServePlan | None) -> bool:
     )
 
 
-def _matches_serve(status: dict, plan: ServePlan, mapping: ServeMapping) -> bool:
-    suffix = f":{mapping.https}"
+def _serve_groups(plan: ServePlan) -> dict[int, list[ServeMapping]]:
+    """The plan's mappings by HTTPS port, in plan order."""
+    groups: dict[int, list[ServeMapping]] = {}
+    for mapping in plan.mappings():
+        groups.setdefault(mapping.https, []).append(mapping)
+    return groups
+
+
+def _group_name(mappings: list[ServeMapping]) -> str:
+    if all(mapping.funnel for mapping in mappings):
+        return "webhooks: " + ", ".join(
+            webhook_name(mapping.path) for mapping in mappings
+        )
+    return ", ".join(mapping.name for mapping in mappings)
+
+
+def _matches_serve(
+    status: dict, plan: ServePlan, https: int, mappings: list[ServeMapping]
+) -> bool:
+    """The port's one Serve origin has exactly these handlers: none missing or extra."""
+    suffix = f":{https}"
+    handlers = {mapping.path: {"Proxy": mapping.target} for mapping in mappings}
     try:
         web = {
             address: server
             for address, server in status.get("Web", {}).items()
             if address.endswith(suffix)
         }
-        return status.get("TCP", {}).get(str(mapping.https)) == {"HTTPS": True} and (
-            web
-            == {
-                _serve_host(plan) + suffix: {
-                    "Handlers": {mapping.path: {"Proxy": mapping.target}}
-                }
-            }
+        return status.get("TCP", {}).get(str(https)) == {"HTTPS": True} and (
+            web == {_serve_host(plan) + suffix: {"Handlers": handlers}}
         )
     except AttributeError, TypeError:
         return False
@@ -221,27 +241,6 @@ def _check_agent_storage_encryption(
         )
 
 
-def _check_agent_github_token(
-    data: Path, report: Callable[[str, bool, str, str], None]
-) -> None:
-    """The hosted GitHub token's presence and safety, by name only: never its
-    value, identity, or path. Missing is informational: code proposals stay
-    off until it is set."""
-    problems = agent_github.inspect(data)
-    if problems is None:
-        print(
-            "agent github token: missing (informational; code proposals stay off "
-            "until bin/nm agent-github-token)"
-        )
-        return
-    report(
-        "agent github token",
-        not problems,
-        "present",
-        "; ".join(problems) + "; run bin/nm agent-github-token again",
-    )
-
-
 def _check_service_diagnostics(
     repo: Path,
     manifests: dict[str, Manifest],
@@ -272,11 +271,24 @@ def _check_service_diagnostics(
             )
         except ValueError as exc:
             report("agent mcp.env", False, "", str(exc))
-        _check_agent_github_token(agent_data, report)
         _check_agent_storage_encryption(agent_data, env.get("NM_BACKUP_DIR"), report)
+
+    if "accounts" in manifests:
+        for subject, good, success, failure in accounts_cli.doctor_checks(
+            repo / service_data_dir(environ=env)
+        ):
+            report(subject, good, success, failure)
 
     if "media" in manifests:
         media_doctor.run_doctor_checks(env, report)
+
+    if "mcp" in manifests:
+        # Names and catalog states only; credentials are checked by name below.
+        servers = mcp_status.read(manifests["mcp"].port)
+        if not servers:
+            report("mcp servers", False, "", "could not read /mcp/healthz")
+        for name, good, text in mcp_status.checks(servers):
+            report(f"mcp server {name}", good, text, text)
 
 
 def doctor(
@@ -362,21 +374,6 @@ def doctor(
             print(f"artifact storage: {device} (data dir and artifacts root)")
 
     try:
-        github_status = GitHub(repo).credential_status()
-    except GitHubError:
-        github_status = "other"
-    if github_status == "rate limited":
-        # The API budget is shared with every gh user on this host; it must not block deploys.
-        print("github: rate limited (warning)")
-    else:
-        report(
-            "github",
-            github_status in {"ok", "not configured"},
-            github_status,
-            github_status,
-        )
-
-    try:
         offenders = exposed_listeners(
             _listen_table(),
             listener_ports(manifests.values(), gateway_port(env), env).reserved,
@@ -457,14 +454,18 @@ def doctor(
 
     try:
         status = _read_json(*serve_command(env, "status", "--json"))
-        public = plan is not None and plan.webhook is not None
+        public = (
+            ", ".join(webhook_name(path) for path, _ in plan.webhooks)
+            if plan is not None
+            else ""
+        )
         report(
             "Serve status",
             _matches_funnel(status, plan),
-            f"Funnel only on HTTPS {WEBHOOK_HTTPS} (agent webhook)"
+            f"Funnel only on HTTPS {WEBHOOK_HTTPS} (webhooks: {public})"
             if public
             else "Funnel off",
-            f"Funnel missing or not only on HTTPS {WEBHOOK_HTTPS} (agent webhook)"
+            f"Funnel missing or not only on HTTPS {WEBHOOK_HTTPS} (webhooks: {public})"
             if public
             else "Funnel enabled",
         )
@@ -479,10 +480,10 @@ def doctor(
         report("Serve status", False, "", "could not verify Funnel status")
     else:
         if plan is not None:
-            for mapping in plan.mappings():
+            for https, mappings in _serve_groups(plan).items():
                 report(
-                    f"Serve HTTPS {mapping.https} ({mapping.name})",
-                    _matches_serve(status, plan, mapping),
+                    f"Serve HTTPS {https} ({_group_name(mappings)})",
+                    _matches_serve(status, plan, https, mappings),
                     "exact target",
                     "missing or unexpected HTTPS origin, route, or target",
                 )

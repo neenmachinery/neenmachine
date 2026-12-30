@@ -10,6 +10,9 @@ State lives in ~/.nm-node; ids stay in ~/.nm-node/node.json (0600).
 from __future__ import annotations
 
 import argparse
+import getpass
+import http.client
+import ipaddress
 import json
 import os
 import re
@@ -17,11 +20,20 @@ import select
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import (
+    HTTPRedirectHandler,
+    ProxyHandler,
+    Request,
+    build_opener,
+)
 from xml.sax.saxutils import escape
 
 KIT = Path(__file__).resolve().parent
@@ -29,6 +41,7 @@ REPO = KIT.parents[2]
 NODE = Path.home() / ".nm-node"
 LAUNCH_AGENTS = Path.home() / "Library" / "LaunchAgents"
 LABEL = "dev.nmnode.resident"
+PYTHON = "/usr/bin/python3"
 
 ACCOUNT_PROVIDERS = {"claude": "anthropic", "codex": "codex"}  # nm_core/agent.py
 ACCOUNT = "node"
@@ -99,7 +112,7 @@ def save_state(state):
 def write_private(target, text):
     """Write a 0600 file atomically; return False when the content is unchanged."""
     target = Path(target)
-    if target.is_file() and target.read_text() == text:
+    if not target.is_symlink() and target.is_file() and target.read_text() == text:
         return False
     fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".tmp-")
     with os.fdopen(fd, "w") as stream:
@@ -696,15 +709,38 @@ def launchd():
     }
 
 
+def program_arguments(state):
+    """The resident command; with a hub key, run it through run-env hub.env."""
+    node = NODE.resolve()
+    command = [
+        str(node / "current" / ".venv" / "bin" / "zeta"),
+        "resident",
+        "run",
+        "--session",
+        state["session_id"],
+        "--project",
+        state["project_id"],
+    ]
+    if hub_file().is_file():
+        loader = [PYTHON, str(KIT / "node.py"), "run-env", str(node / HUB_FILE)]
+        command = [*loader, "--", *command]
+    return command
+
+
 def render_plist(state):
     template = (KIT / (LABEL + ".plist.in")).read_text()
-    for key, value in (
-        ("{{N}}", str(NODE.resolve())),
-        ("{{SID}}", state["session_id"]),
-        ("{{PID}}", state["project_id"]),
-    ):
-        template = template.replace(key, escape(value))
-    return template
+    template = template.replace("{{N}}", escape(str(NODE.resolve())))
+    args = "\n".join(
+        f"    <string>{escape(arg)}</string>" for arg in program_arguments(state)
+    )
+    return template.replace("{{ARGS}}", args)
+
+
+def write_plist(state):
+    LAUNCH_AGENTS.mkdir(parents=True, exist_ok=True)
+    write_private(plist_path(), render_plist(state))
+    if run(["plutil", "-lint", plist_path()]).returncode != 0:
+        raise Fail(1, "plutil rejected the LaunchAgent")
 
 
 def cmd_start(args):
@@ -712,10 +748,7 @@ def cmd_start(args):
     require(state, "session_id", "project_id")
     if not HEX32.fullmatch(state["session_id"]):
         raise Fail(1, "node.json has a bad session id")
-    LAUNCH_AGENTS.mkdir(parents=True, exist_ok=True)
-    write_private(plist_path(), render_plist(state))
-    if run(["plutil", "-lint", plist_path()]).returncode != 0:
-        raise Fail(1, "plutil rejected the LaunchAgent")
+    write_plist(state)
     if run(["launchctl", "enable", f"{domain()}/{LABEL}"]).returncode != 0:
         raise Fail(1, "launchctl enable failed")
     loaded = launchd()["loaded"]
@@ -735,6 +768,243 @@ def cmd_stop(args):
     if run(["launchctl", "disable", f"{domain()}/{LABEL}"]).returncode != 0:
         raise Fail(1, "launchctl disable failed")
     return "launchd=disabled"
+
+
+# shared MCP gateway (hub)
+
+HUB_FILE = "hub.env"
+HUB_NAME = "hub"
+HUB_ENV = "HUB_KEY"
+HUB_HEADER = "Authorization=Bearer ${HUB_KEY}"  # zeta resolves it from the env
+HUB_TIMEOUT = 15
+HUB_MAX_REPLY = 4 * 1024 * 1024
+ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
+
+
+def hub_file():
+    return path(HUB_FILE)
+
+
+def is_loopback(host):
+    host = (host or "").lower().rstrip(".")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def hub_origin(value):
+    """An https origin without a path, or http on loopback."""
+    bad = Fail(2, "use an https origin without a path, or http on loopback")
+    if not value or any(c in value for c in "?#\\@ ") or not value.isprintable():
+        raise bad
+    try:
+        url = urlsplit(value)
+        port = url.port
+    except ValueError:
+        raise bad from None
+    if not url.hostname or url.path not in ("", "/") or port == 0:
+        raise bad
+    if url.scheme == "https" or (url.scheme == "http" and is_loopback(url.hostname)):
+        return value.rstrip("/")
+    raise bad
+
+
+class NoRedirect(HTTPRedirectHandler):
+    # never send the code or the key to another origin
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class DirectLoopback(ProxyHandler):
+    def proxy_open(self, req, proxy, type):
+        if is_loopback(urlsplit(req.full_url).hostname):
+            return None
+        return super().proxy_open(req, proxy, type)
+
+
+def hub_request(origin, method, api_path, key=None, payload=None):
+    """One gateway request: (status, JSON body or None). Raises OSError offline."""
+    headers = {"Accept": "application/json"}
+    if key is not None:
+        headers["Authorization"] = "Bearer " + key
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode()
+        headers["Content-Type"] = "application/json"
+    request = Request(
+        origin + "/mcp/api" + api_path, data=data, headers=headers, method=method
+    )
+    try:
+        try:
+            response = build_opener(NoRedirect(), DirectLoopback()).open(
+                request, timeout=HUB_TIMEOUT
+            )
+        except HTTPError as exc:
+            response = exc
+        with response:
+            status, raw = response.status, response.read(HUB_MAX_REPLY + 1)
+    except (URLError, http.client.HTTPException) as exc:
+        raise OSError("gateway unreachable") from exc
+    try:
+        body = json.loads(raw) if raw and len(raw) <= HUB_MAX_REPLY else None
+    except ValueError:
+        body = None
+    return status, body if isinstance(body, dict) else None
+
+
+def valid_key(key):
+    return (
+        isinstance(key, str)
+        and 20 <= len(key) <= 128
+        and key.isascii()
+        and (key.isprintable() and " " not in key)
+    )
+
+
+def read_env_file(file):
+    """NAME=value lines of an owner-only regular file; never follows a symlink."""
+    try:
+        fd = os.open(str(file), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        raise Fail(1, "env file missing, a symlink, or unreadable") from None
+    with os.fdopen(fd, encoding="utf-8") as stream:
+        info = os.fstat(stream.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_mode & 0o077
+        ):
+            raise Fail(1, "env file must be a regular 0600 file of this user")
+        text = stream.read()
+    values = {}
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        name, sep, value = line.partition("=")
+        if not sep or not ENV_NAME.fullmatch(name):
+            raise Fail(1, "env file has a malformed line")
+        values[name] = value
+    return values
+
+
+def cmd_run_env(args):
+    """Exec the command with the names of one env file added; prints nothing."""
+    command = list(args.argv)
+    if command[:1] == ["--"]:
+        command.pop(0)
+    if not command:
+        raise Fail(2, "run-env needs a command after --")
+    env = dict(os.environ)
+    env.update(read_env_file(args.file))
+    os.execvpe(command[0], command, env)
+
+
+def hub_state():
+    """absent | unauthorized | unreachable | ok tools=<n>, from one tool listing."""
+    origin = load_state().get("hub_server")
+    if not origin or not (hub_file().is_file() or hub_file().is_symlink()):
+        return "absent"
+    try:
+        key = read_env_file(hub_file()).get(HUB_ENV)
+    except Fail:
+        key = None
+    if not valid_key(key):
+        return "unauthorized"  # the resident cannot use this file either
+    try:
+        status, body = hub_request(origin, "GET", "/tools", key=key)
+    except OSError:
+        return "unreachable"
+    if status in (401, 403):
+        return "unauthorized"
+    tools = (body or {}).get("tools")
+    if status != 200 or not isinstance(tools, list):
+        return "unreachable"
+    return f"ok tools={len(tools)}"
+
+
+def read_code():
+    if sys.stdin.isatty():
+        return getpass.getpass("enrollment code from /mcp: ").strip()
+    return sys.stdin.readline().strip()
+
+
+def zeta_hub_remove():
+    result = zeta("mcp", "remove", HUB_NAME, "--scope", "user")
+    if result.returncode != 0 and "unknown MCP server" not in (result.stderr or ""):
+        raise Fail(1, "zeta mcp remove failed")
+
+
+def zeta_hub_add(origin):
+    zeta_hub_remove()  # zeta refuses to add a name it already has
+    result = zeta(
+        "mcp",
+        "add",
+        HUB_NAME,
+        "--scope",
+        "user",
+        "--url",
+        origin + "/mcp/api/mcp",
+        "--header",
+        HUB_HEADER,
+    )
+    if result.returncode != 0:
+        raise Fail(1, "zeta mcp add failed")
+
+
+def reload_job():
+    """Render the plist again; restart a loaded job so it gets the new env."""
+    state = load_state()
+    if not (plist_path().exists() and state.get("session_id")):
+        return
+    if launchd()["loaded"]:
+        cmd_stop(None)
+        cmd_start(None)
+    else:
+        write_plist(state)
+
+
+def cmd_hub(args):
+    state = load_state()
+    if args.remove:
+        if zeta_bin().is_file():
+            zeta_hub_remove()
+        if hub_file().is_file() or hub_file().is_symlink():
+            hub_file().unlink()
+        state.pop("hub_server", None)
+        save_state(state)
+        reload_job()
+        return "hub=absent"
+    if not args.server:
+        raise Fail(2, "hub needs --server <origin> or --remove")
+    origin = hub_origin(args.server)
+    name = args.name or state.get("slug")
+    if not name or not SLUG.fullmatch(name):
+        raise Fail(2, "hub needs --name of 1-32 [a-z0-9-] (default: the relay slug)")
+    if not zeta_bin().is_file():
+        raise Fail(1, "zeta is not installed; run install first")
+    code = read_code()
+    if not code:
+        raise Fail(2, "no enrollment code given")
+    try:
+        status, body = hub_request(
+            origin, "POST", "/enroll", payload={"code": code, "name": name}
+        )
+    except OSError:
+        raise Fail(1, "hub enroll failed: gateway unreachable") from None
+    key = (body or {}).get("key")
+    if not 200 <= status < 300 or not valid_key(key):
+        raise Fail(1, f"hub enroll failed (HTTP {status}); create a new code on /mcp")
+    if hub_file().is_symlink() or hub_file().is_dir():
+        raise Fail(1, "~/.nm-node/hub.env is not a regular file; move it aside")
+    write_private(hub_file(), f"{HUB_ENV}={key}\n")
+    state["hub_server"] = origin
+    save_state(state)
+    zeta_hub_add(origin)
+    reload_job()
+    return "hub=" + hub_state()
 
 
 def limit_text(value):
@@ -759,8 +1029,9 @@ def check_status():
         health = json.loads(result.stdout) if result.returncode == 0 else None
     except ValueError:
         health = None
+    hub = hub_state()
     if not isinstance(health, dict):
-        return False, f"launchd={launch} health=unavailable"
+        return False, f"launchd={launch} health=unavailable hub={hub}"
     process = (health.get("process") or {}).get("state")
     relay = (health.get("relay") or {}).get("state")
     provider = (health.get("provider") or {}).get("state")
@@ -769,7 +1040,7 @@ def check_status():
     deferred = health.get("deferred_assignments", 0)
     line = (
         "launchd={} state={} relay={} provider={} assignment_limit={} token_limit={} "
-        "used={} deferred={}".format(
+        "used={} deferred={} hub={}".format(
             launch,
             process,
             relay,
@@ -778,6 +1049,7 @@ def check_status():
             limit_text(tokens.get("limit")),
             assignments.get("used"),
             deferred,
+            hub,
         )
     )
     ok = (
@@ -794,6 +1066,8 @@ def check_status():
 
 def cmd_status(args):
     ok, line = check_status()
+    if line.endswith(" hub=unauthorized"):  # a revoked key: run hub again
+        ok = False
     if not ok:
         if line.startswith("launchd=structural"):
             line += "\naction: node.py stop, then report"
@@ -869,6 +1143,23 @@ def cmd_upgrade(args):
     raise Fail(1, f"upgrade failed and rolled back: {line}")
 
 
+def cmd_update(args):
+    """Check out <sha> in the kit checkout, then run upgrade from its new node.py."""
+    sha = args.sha
+    if not HEX40.fullmatch(sha):
+        raise Fail(2, "update needs a full 40-hex commit sha")
+    # Untracked files count too: they would survive the checkout and run.
+    if git(REPO, "status", "--porcelain", "--untracked-files=all"):
+        raise Fail(1, "the kit checkout has local changes; clean them first")
+    git(REPO, "fetch", "origin")
+    if run(["git", "-C", REPO, "cat-file", "-e", sha + "^{commit}"]).returncode != 0:
+        raise Fail(1, "commit not found in the kit checkout after fetch")
+    git(REPO, "checkout", "--quiet", "--detach", sha)
+    print(f"update checkout={sha[:9]}", flush=True)
+    python = sys.executable or "/usr/bin/python3"
+    os.execv(python, [python, str(KIT / "node.py"), "upgrade"])
+
+
 def cmd_uninstall(args):
     cmd_stop(args)
     if plist_path().exists():
@@ -910,10 +1201,25 @@ def parser():
         "senders", help="replace the one trusted sender on the root"
     )
     senders.add_argument("--sender", required=True, help="the one hosted relay address")
+    hub = sub.add_parser("hub", help="use the shared MCP gateway as zeta server hub")
+    hub.add_argument("--server", help="gateway https origin")
+    hub.add_argument("--name", help="client name on /mcp (default: the relay slug)")
+    hub.add_argument(
+        "--remove", action="store_true", help="remove hub and delete the key"
+    )
+    run_env = sub.add_parser(
+        "run-env", help="exec a command with the names of one 0600 env file"
+    )
+    run_env.add_argument("file")
+    run_env.add_argument("argv", metavar="command", nargs=argparse.REMAINDER)
     sub.add_parser("start", help="enable and load the LaunchAgent")
     sub.add_parser("stop", help="unload and disable the LaunchAgent")
     sub.add_parser("status", help="launchd state and resident health")
     sub.add_parser("upgrade", help="move to the zeta.rev of this checkout")
+    update = sub.add_parser(
+        "update", help="check out a kit commit, then upgrade with its node.py"
+    )
+    update.add_argument("sha", help="full 40-hex commit sha")
     uninstall = sub.add_parser(
         "uninstall", help="stop, remove the LaunchAgent, log out"
     )
@@ -931,10 +1237,13 @@ COMMANDS = {
     "enroll": cmd_enroll,
     "setup": cmd_setup,
     "senders": cmd_senders,
+    "hub": cmd_hub,
+    "run-env": cmd_run_env,
     "start": cmd_start,
     "stop": cmd_stop,
     "status": cmd_status,
     "upgrade": cmd_upgrade,
+    "update": cmd_update,
     "uninstall": cmd_uninstall,
 }
 

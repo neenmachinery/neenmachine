@@ -1,13 +1,17 @@
 import json
+import os
 import subprocess
 import traceback
 from collections import deque
 from functools import partial
-from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from nm_core.github import GitHub, GitHubError, user_events
+from nm_core import accounts
+from nm_core.github import GitHub, GitHubError
+
+# A broker token planted to prove it reaches only the gh child's environment.
+CANARY = "ghp_" + "Canary9" * 6
 
 # Minimal REST response fixtures with account and repository data redacted.
 _PULL = {
@@ -30,7 +34,7 @@ _RUN = {
     "status": "completed",
     "conclusion": "success",
 }
-_NEXT = b'Link: </not-the-allowlisted-path?page=2>; rel="next"\r\n'
+_NEXT = b'Link: </not-the-requested-path?page=2>; rel="next"\r\n'
 
 
 def response(payload, headers=b"", *, status=200, stderr=b""):
@@ -55,17 +59,24 @@ def event(number):
     }
 
 
+def grant(asked):
+    def token(client, provider, purpose="read", **_):
+        asked.append((client, provider, purpose))
+        return accounts.Token(CANARY, None, ("repo",), "example-user")
+
+    return token
+
+
 @pytest.fixture
-def fake_gh(monkeypatch, tmp_path):
-    monkeypatch.delenv("NM_GITHUB_REPOS", raising=False)
-    monkeypatch.setenv("NM_HOME", str(tmp_path))
-    (tmp_path / ".env").write_text("NM_GITHUB_REPOS=Example/Repo, example/other\n")
-    calls = []
+def fake_gh(monkeypatch):
+    calls, asked = [], []
     responses = deque()
+    monkeypatch.setattr(accounts, "token", grant(asked))
 
     def run(command, env, *, timeout):
         assert command[:-1] == ("gh", "api", "--method", "GET", "--include", "--")
         assert env["GH_PROMPT_DISABLED"] == "1"
+        assert env["GH_TOKEN"] == CANARY
         calls.append(urlsplit(command[-1]))
         reply = responses.popleft()
         if isinstance(reply, Exception):
@@ -73,14 +84,14 @@ def fake_gh(monkeypatch, tmp_path):
         return reply.returncode, reply.stdout
 
     monkeypatch.setattr("nm_core.github._read_cli", run)
-    yield GitHub(Path.cwd()), calls, responses
+    yield GitHub("activity"), calls, responses
     assert not responses
+    assert set(asked) <= {("activity", "github", "read")}
 
 
-def test_rejects_unlisted_or_invalid_repos_before_subprocess(fake_gh, monkeypatch):
+def test_rejects_invalid_repos_before_subprocess(fake_gh):
     client, calls, _ = fake_gh
     for repo, kind in [
-        ("example/no", "allowlist"),
         ("example/..", "repository"),
         ("example/repo?method=POST", "repository"),
         ("--method=POST", "repository"),
@@ -88,9 +99,6 @@ def test_rejects_unlisted_or_invalid_repos_before_subprocess(fake_gh, monkeypatc
         with pytest.raises(GitHubError) as rejected:
             client.open_pull_requests(repo)
         assert rejected.value.kind == kind
-    monkeypatch.setenv("NM_GITHUB_REPOS", "")
-    with pytest.raises(GitHubError, match="not allowlisted"):
-        GitHub(Path.cwd()).poll_events("example/repo")
     assert not calls
 
 
@@ -240,7 +248,7 @@ def test_errors_omit_headers_child_output_and_query_data(fake_gh, capsys):
 
 
 def test_user_events_pages_and_stops_at_cursor(fake_gh):
-    _, calls, replies = fake_gh
+    client, calls, replies = fake_gh
     recent = {**event(9), "repo": {"name": "another/repo"}, "public": False}
     replies.extend(
         [
@@ -249,7 +257,7 @@ def test_user_events_pages_and_stops_at_cursor(fake_gh):
             response([event(8), event(7), event(6)], _NEXT),
         ]
     )
-    assert user_events("7") == ([recent, event(8)], "9")
+    assert client.user_events("7") == ([recent, event(8)], "9", "example-user")
     assert [call.path for call in calls] == [
         "user",
         "users/example-user/events",
@@ -259,30 +267,95 @@ def test_user_events_pages_and_stops_at_cursor(fake_gh):
 
 
 def test_user_events_rejects_login_path_injection(fake_gh):
-    _, calls, replies = fake_gh
+    client, calls, replies = fake_gh
     replies.append(response({"login": "other/events?foo="}))
     with pytest.raises(GitHubError, match="unexpected GitHub response"):
-        user_events()
+        client.user_events()
     assert [call.path for call in calls] == ["user"]
 
 
-def test_dotenv_token_reaches_gh_without_process_env(fake_gh, monkeypatch, tmp_path):
-    # doctor does not load .env into os.environ; the client must still use its token.
-    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
-        monkeypatch.delenv(name, raising=False)
-    (tmp_path / ".env").write_text(
-        "NM_GITHUB_REPOS=example/repo\nGH_TOKEN=dotenv-test-token\n"
-    )
-    seen = []
+def test_gh_child_gets_the_broker_token_and_no_inherited_credential(monkeypatch):
+    # The parent's own tokens and gh config never reach the child; the broker's does,
+    # and only there: the parent environment never holds it.
+    for name, value in [
+        ("GH_TOKEN", "parent-gh-token"),
+        ("GITHUB_TOKEN", "parent-github-token"),
+        ("GH_CONFIG_DIR", "/parent/gh"),
+        ("GH_HOST", "example.invalid"),
+    ]:
+        monkeypatch.setenv(name, value)
+    asked, seen = [], []
+    monkeypatch.setattr(accounts, "token", grant(asked))
     monkeypatch.setattr(
         "nm_core.github._read_cli",
         lambda command, env, *, timeout: (
             0,
-            (seen.append(env) or response({"login": "x"})).stdout,
+            (seen.append(dict(env)) or response({"login": "x"})).stdout,
         ),
     )
-    assert GitHub(Path.cwd()).credential_status() == "ok"
-    assert seen[0].get("GH_TOKEN") == "dotenv-test-token"
+    GitHub("agent").repo_json("example/repo", "pulls", "1")
+    assert asked == [("agent", "github", "read")]
+    assert seen[0]["GH_TOKEN"] == CANARY
+    assert not {"GITHUB_TOKEN", "GH_CONFIG_DIR", "GH_HOST"} & seen[0].keys()
+    assert os.environ["GH_TOKEN"] == "parent-gh-token"
+    assert CANARY not in os.environ.values()
+
+
+@pytest.mark.parametrize(
+    ("refusal", "kind"),
+    [
+        (accounts.Unavailable("unavailable"), "credential"),
+        (accounts.NotConnected("not_connected"), "not_connected"),
+    ],
+)
+def test_no_broker_token_means_no_gh_child(monkeypatch, refusal, kind):
+    def token(*_args, **_kwargs):
+        raise refusal
+
+    monkeypatch.setattr(accounts, "token", token)
+    monkeypatch.setattr(
+        "nm_core.github._read_cli",
+        lambda *_a, **_k: pytest.fail("gh ran without a broker token"),
+    )
+    with pytest.raises(GitHubError) as error:
+        GitHub("activity").repo_json("example/repo", "pulls", "1")
+    assert error.value.kind == kind
+
+
+def test_rejected_token_is_forgotten(fake_gh, monkeypatch):
+    client, _, replies = fake_gh
+    forgotten = []
+    monkeypatch.setattr(accounts, "forget", lambda *a: forgotten.append(a))
+    replies.append(response({"message": "Bad credentials"}, status=401))
+    with pytest.raises(GitHubError):
+        client.repo_json("example/repo", "pulls", "1")
+    assert forgotten == [("activity", "github")]
+
+
+def test_active_repos_are_recent_pushes_newest_first(fake_gh):
+    from datetime import UTC, datetime, timedelta
+
+    client, calls, replies = fake_gh
+    now = datetime.now(UTC)
+
+    def repo(name, days, **extra):
+        stamp = (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {"full_name": name, "pushed_at": stamp, "archived": False, **extra}
+
+    replies.append(
+        response(
+            [
+                repo("Example/Recent", 1),
+                repo("example/archived", 2, archived=True),
+                repo("example/week", 7),
+                repo("example/old", 30),
+                repo("example/older", 40),
+            ]
+        )
+    )
+    assert client.active_repos() == ["example/recent", "example/week"]
+    assert calls[0].path == "user/repos"
+    assert parse_qs(calls[0].query)["sort"] == ["pushed"]
 
 
 def test_repo_output_ceiling_works_before_json_decode(monkeypatch, tmp_path):
@@ -292,7 +365,7 @@ def test_repo_output_ceiling_works_before_json_decode(monkeypatch, tmp_path):
     )
     gh.chmod(0o700)
     monkeypatch.setenv("PATH", str(tmp_path))
-    monkeypatch.setenv("NM_GITHUB_REPOS", "example/repo")
+    monkeypatch.setattr(accounts, "token", grant([]))
     with pytest.raises(GitHubError) as error:
-        GitHub(Path.cwd()).repo_json("example/repo", "issues", "1")
+        GitHub("activity").repo_json("example/repo", "issues", "1")
     assert error.value.kind == "payload_cap"

@@ -1,17 +1,22 @@
-"""Read-only GitHub queries using the local gh CLI session."""
+"""GitHub queries through the local gh CLI, as the operator's account.
+
+The token comes from the accounts broker (`nm_core.accounts`) for each query and
+goes only into the environment of that one `gh` child; the caller's environment,
+the gh login, and `.env` are never read. No broker answer means no query.
+"""
 
 import json
 import os
 import re
 import selectors
 import subprocess
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from dataclasses import dataclass
-from pathlib import Path
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 from urllib.parse import quote, urlencode
 
-from .config import load_env
+from . import accounts
 from .detail_limits import CONVERSATION_ITEMS, UPSTREAM_BYTES, DetailDeadline
 from .errors import SafeError
 
@@ -67,6 +72,21 @@ class WorkflowRun:
 
 
 @dataclass(frozen=True)
+class CompletedRun:
+    """One finished Actions run attempt on any branch."""
+
+    id: int
+    attempt: int
+    name: str
+    head_sha: str
+    branch: str | None
+    event: str
+    conclusion: str | None
+    pr: int | None  # the first associated PR in this repo; forks list none
+    updated_at: str
+
+
+@dataclass(frozen=True)
 class RepositoryEvent:
     id: str
     type: str
@@ -118,36 +138,42 @@ def _read_cli(command, env, *, timeout=_TIMEOUT):
                 process.kill()
 
 
-def _get(
-    endpoint: str,
-    accept: str | None = None,
-    environ: Mapping[str, str] = os.environ,
-    *,
-    deadline: DetailDeadline | None = None,
-) -> tuple[object, dict[bytes, bytes]]:
-    env = {
-        key: environ[key]
-        for key in (
-            "PATH",
-            "HOME",
-            "GH_CONFIG_DIR",
-            "GH_HOST",
-            "GH_TOKEN",
-            "GITHUB_TOKEN",
-            "GH_ENTERPRISE_TOKEN",
-            "GITHUB_ENTERPRISE_TOKEN",
-            "XDG_CONFIG_HOME",
-            "XDG_RUNTIME_DIR",
-            "DBUS_SESSION_BUS_ADDRESS",
-        )
-        if key in environ
-    }
+# Only these parent variables reach gh (it needs a PATH and a HOME for its cache).
+_GH_ENV = ("PATH", "HOME", "TMPDIR")
+
+
+def _gh_env(client: str, deadline: DetailDeadline | None) -> dict[str, str]:
+    """The `gh` child's environment: the broker's token and nothing inherited that
+    could name another credential. Fails closed without a broker answer."""
+    try:
+        grant = accounts.token(client, "github", "read")
+    except accounts.NotConnected:
+        raise GitHubError("not_connected", "GitHub is not connected") from None
+    except accounts.AccountsError:
+        raise GitHubError(
+            "credential", "the accounts broker has no GitHub token for this query"
+        ) from None
+    if deadline:
+        deadline.remaining()
+    env = {key: os.environ[key] for key in _GH_ENV if key in os.environ}
     env.update(
+        GH_TOKEN=grant.access_token,
         GH_NO_UPDATE_NOTIFIER="1",
         GH_PROMPT_DISABLED="1",
         GH_NO_EXTENSION_UPDATE_NOTIFIER="1",
         GH_TELEMETRY="0",
     )
+    return env
+
+
+def _get(
+    endpoint: str,
+    accept: str | None = None,
+    *,
+    client: str,
+    deadline: DetailDeadline | None = None,
+) -> tuple[object, dict[bytes, bytes]]:
+    env = _gh_env(client, deadline)
     try:
         command = (
             "gh",
@@ -172,7 +198,8 @@ def _get(
     except OSError:
         raise GitHubError("cli", "could not run the GitHub CLI") from None
     if returncode == 4:  # gh exit code for authentication required
-        raise GitHubError("auth", "GitHub CLI is not logged in")
+        accounts.forget(client, "github")
+        raise GitHubError("auth", "GitHub rejected the token")
 
     # Only fixed diagnostics and validated numeric metadata leave this function on errors.
     parts = re.split(rb"\r?\n\r?\n", stdout, maxsplit=1)
@@ -212,6 +239,9 @@ def _get(
             retry_after=number(b"retry-after"),
             reset_at=number(b"x-ratelimit-reset"),
         )
+    if status == 401:
+        # The broker answers with the stored token again; a re-import fixes it.
+        accounts.forget(client, "github")
     if not 200 <= status < 300 or returncode:
         raise GitHubError("http", "GitHub query failed", status=status)
     try:
@@ -257,7 +287,7 @@ def _pages(
     *,
     query: dict[str, str] | None = None,
     items_key: str | None = None,
-    environ: Mapping[str, str] = os.environ,
+    client: str,
     page_cap: int = _PAGE_CAP,
     deadline: DetailDeadline | None = None,
 ) -> Iterator[list]:
@@ -267,7 +297,7 @@ def _pages(
         except UnicodeEncodeError:
             raise GitHubError("ref", "invalid GitHub branch encoding") from None
         payload, headers = _get(
-            f"{endpoint}?{params}", environ=environ, deadline=deadline
+            f"{endpoint}?{params}", client=client, deadline=deadline
         )
         items = _field(payload, items_key, list) if items_key else payload
         if not isinstance(items, list):
@@ -279,92 +309,94 @@ def _pages(
     raise GitHubError("page_cap", "GitHub query exceeded the page limit")
 
 
-def user_events(cursor: str | None = None) -> tuple[list[dict], str | None]:
-    """Read the authenticated user's retained activity, without a repository query."""
-    user, _ = _get("user")
-    login = _field(user, "login", str)
-    if len(login) > 39 or not _LOGIN.fullmatch(login):
-        raise _invalid_response()
-
-    # If the old ID aged out, take the remaining window and let the store deduplicate.
-    events: dict[str, dict] = {}
-    for page in _pages(f"users/{login}/events"):
-        for row in page:
-            event_id = _field(row, "id", str)
-            if not _EVENT_ID.fullmatch(event_id):
-                raise _invalid_response()
-            if event_id == cursor:
-                return list(events.values()), next(iter(events), cursor)
-            events.setdefault(event_id, row)
-    return list(events.values()), next(iter(events), cursor)
-
-
 class GitHub:
-    """Query an allowlisted repo; raises GitHubError on rejection or query failure."""
+    """Query any repository the connected account reaches, as `client` (the caller
+    service, named in the broker's audit); raises GitHubError on any failure."""
 
-    def __init__(self, repo_root: Path, *, deadline: DetailDeadline | None = None):
+    def __init__(self, client: str, *, deadline: DetailDeadline | None = None):
+        self._client = client
         self._deadline = deadline
-        # gh runs with these settings, so callers need not load .env into os.environ.
-        self._env = settings = dict(os.environ)
-        try:
-            load_env(repo_root, environ=settings)
-        except OSError, ValueError, RuntimeError:
-            raise GitHubError("config", "could not load GitHub configuration") from None
-        raw = settings.get("NM_GITHUB_REPOS", "")
-        self._allowed = (
-            frozenset(_repository(name.strip()) for name in raw.split(","))
-            if raw.strip()
-            else frozenset()
+
+    def user_events(
+        self, cursor: str | None = None
+    ) -> tuple[list[dict], str | None, str]:
+        """Read the authenticated user's retained activity, without a repository query.
+
+        Returns (events newest first, the next cursor, the authenticated login).
+        """
+        user, _ = _get("user", client=self._client)
+        login = _field(user, "login", str)
+        if len(login) > 39 or not _LOGIN.fullmatch(login):
+            raise _invalid_response()
+
+        # If the old ID aged out, take the remaining window and let the store deduplicate.
+        events: dict[str, dict] = {}
+        for page in _pages(f"users/{login}/events", client=self._client):
+            for row in page:
+                event_id = _field(row, "id", str)
+                if not _EVENT_ID.fullmatch(event_id):
+                    raise _invalid_response()
+                if event_id == cursor:
+                    return list(events.values()), next(iter(events), cursor), login
+                events.setdefault(event_id, row)
+        return list(events.values()), next(iter(events), cursor), login
+
+    def active_repos(self, *, days: int = 14, limit: int = 20) -> list[str]:
+        """The repos the account reaches that saw a push in the last `days`, newest
+        first, at most `limit`: one request (GitHub sorts by the last push)."""
+        payload, _ = _get(
+            "user/repos?"
+            + urlencode(
+                {
+                    "affiliation": "owner,collaborator,organization_member",
+                    "sort": "pushed",
+                    "direction": "desc",
+                    "per_page": 100,
+                }
+            ),
+            client=self._client,
+            deadline=self._deadline,
         )
-
-    def credential_status(self) -> str:
-        """Probe the configured gh credential only when configured; return a safe category."""
-        if not self._allowed:
-            return "not configured"
-        try:
-            user, _ = _get("user", environ=self._env)
-            return "ok" if _field(user, "login", str) else "other"
-        except GitHubError as exc:
-            if exc.status == 401:
-                return "not logged in"
-            return {
-                "cli_missing": "gh missing",
-                "auth": "not logged in",
-                "timeout": "timeout",
-                "rate_limit": "rate limited",
-            }.get(exc.kind, "other")
-
-    @property
-    def repos(self) -> list[str]:
-        """The allowlisted repos (NM_GITHUB_REPOS), sorted."""
-        return sorted(self._allowed)
-
-    def _repo(self, name: str) -> str:
-        repo = _repository(name)
-        if repo not in self._allowed:
-            raise GitHubError("allowlist", "GitHub repository is not allowlisted")
-        return repo
+        if not isinstance(payload, list):
+            raise _invalid_response()
+        since = datetime.now(UTC) - timedelta(days=days)
+        repos = []
+        for item in payload:
+            if not isinstance(item, dict):
+                raise _invalid_response()
+            pushed = _nullable(item, "pushed_at", str)
+            if item.get("archived") is True or not pushed:
+                continue
+            try:
+                if datetime.fromisoformat(pushed) < since:
+                    break
+            except ValueError:
+                raise _invalid_response() from None
+            repos.append(_repository(_field(item, "full_name", str)))
+            if len(repos) == limit:
+                break
+        return repos
 
     def repo_json(
         self, repo: str, *segments: str, accept: str | None = None, **query: int
     ) -> object:
-        """Read one JSON response from an allowlisted repo, with escaped path segments."""
+        """Read one JSON response from a repo, with escaped path segments."""
         return self.repo_json_with_headers(repo, *segments, accept=accept, **query)[0]
 
     def repo_json_with_headers(
         self, repo: str, *segments: str, accept: str | None = None, **query: int | str
     ) -> tuple[object, dict[bytes, bytes]]:
-        """Read one allowlisted response and its headers without following pagination."""
+        """Read one repo response and its headers without following pagination."""
         path = self._repo_path(repo, segments)
         return _get(
             path + (f"?{urlencode(query)}" if query else ""),
             accept,
-            self._env,
+            client=self._client,
             deadline=self._deadline,
         )
 
     def _repo_path(self, repo: str, segments: tuple[str, ...]) -> str:
-        repo = self._repo(repo)
+        repo = _repository(repo)
         if any(
             not part or {".", ".."}.intersection(part.split("/")) for part in segments
         ):
@@ -376,7 +408,7 @@ class GitHub:
         count = 0
         for page in _pages(
             self._repo_path(repo, segments),
-            environ=self._env,
+            client=self._client,
             page_cap=CONVERSATION_ITEMS // 100,
             deadline=self._deadline or DetailDeadline(),
         ):
@@ -389,12 +421,12 @@ class GitHub:
 
     def pull_review_count(self, repo: str, number: int) -> int | None:
         """Use the last page number at one review per page, without following links."""
-        repo = self._repo(repo)
+        repo = _repository(repo)
         if type(number) is not int or number < 1:
             raise GitHubError("ref", "invalid GitHub pull request number")
         payload, headers = _get(
             f"repos/{repo}/pulls/{number}/reviews?per_page=1",
-            environ=self._env,
+            client=self._client,
             deadline=self._deadline,
         )
         if not isinstance(payload, list) or len(payload) > 1:
@@ -407,10 +439,10 @@ class GitHub:
 
     def open_pull_requests(self, repo: str) -> list[PullRequest]:
         """Read open PRs and their mergeability (None while GitHub computes it)."""
-        repo = self._repo(repo)
+        repo = _repository(repo)
         endpoint = f"repos/{repo}/pulls"
         numbers = {}
-        for page in _pages(endpoint, query={"state": "open"}, environ=self._env):
+        for page in _pages(endpoint, query={"state": "open"}, client=self._client):
             for pr in page:
                 _check_repo(_pull_repo(pr), "full_name", repo)
                 numbers[_field(pr, "number", int)] = None
@@ -418,7 +450,7 @@ class GitHub:
         for number in numbers:
             if number <= 0:
                 raise _invalid_response()
-            data, _ = _get(f"{endpoint}/{number}", environ=self._env)
+            data, _ = _get(f"{endpoint}/{number}", client=self._client)
             _check_repo(_pull_repo(data), "full_name", repo)
             if _field(data, "state", str) != "open":
                 continue
@@ -458,7 +490,7 @@ class GitHub:
         `event` keeps only runs of that trigger (for example `push`): the branch
         filter matches any head branch of that name, including a fork's.
         """
-        repo = self._repo(repo)
+        repo = _repository(repo)
         endpoint = f"repos/{repo}/actions/runs"
         if (
             isinstance(head_sha, str)
@@ -481,7 +513,7 @@ class GitHub:
             query["event"] = event
         runs = []
         for page in _pages(
-            endpoint, query=query, items_key="workflow_runs", environ=self._env
+            endpoint, query=query, items_key="workflow_runs", client=self._client
         ):
             for run in page:
                 _check_repo(_field(run, "repository", dict), "full_name", repo)
@@ -498,16 +530,44 @@ class GitHub:
                 break
         return runs
 
+    def completed_runs(self, repo: str) -> list[CompletedRun]:
+        """The newest 100 completed runs of every branch and trigger, newest first."""
+        repo = _repository(repo)
+        payload, _ = _get(
+            f"repos/{repo}/actions/runs?"
+            + urlencode({"status": "completed", "per_page": 100}),
+            client=self._client,
+        )
+        runs = []
+        for run in _field(payload, "workflow_runs", list):
+            _check_repo(_field(run, "repository", dict), "full_name", repo)
+            pulls = _field(run, "pull_requests", list)
+            first = pulls[0] if pulls else None
+            runs.append(
+                CompletedRun(
+                    id=_field(run, "id", int),
+                    attempt=_field(run, "run_attempt", int),
+                    name=_field(run, "name", str),
+                    head_sha=_field(run, "head_sha", str),
+                    branch=_nullable(run, "head_branch", str),
+                    event=_field(run, "event", str),
+                    conclusion=_nullable(run, "conclusion", str),
+                    pr=None if first is None else _field(first, "number", int),
+                    updated_at=_field(run, "updated_at", str),
+                )
+            )
+        return runs
+
     def poll_events(self, repo: str, cursor: str | None = None) -> EventPoll:
         """Read retained events, stopping at the last seen ID. An absent old ID is a gap."""
-        repo = self._repo(repo)
+        repo = _repository(repo)
         endpoint = f"repos/{repo}/events"
         if cursor is not None and (
             not isinstance(cursor, str) or not _EVENT_ID.fullmatch(cursor)
         ):
             raise GitHubError("cursor", "invalid GitHub event cursor")
         seen: dict[str, RepositoryEvent] = {}
-        for page in _pages(endpoint, environ=self._env):
+        for page in _pages(endpoint, client=self._client):
             for row in page:
                 _check_repo(_field(row, "repo", dict), "name", repo)
                 event_id = _field(row, "id", str)

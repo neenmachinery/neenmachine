@@ -106,7 +106,7 @@ const routes = [
   { path: '/pages/ux-page', trigger: 'page actions', item: 'replace…', name: 'replace page', style: 'publication', initial: ['radio', 'upload file'] },
   { path: '/pages/ux-page', trigger: 'page actions', item: 'revoke…', name: 'revoke ux route page?', style: 'publication', initial: ['button', 'cancel'] },
   { path: '/tasks?view=projects&id=UX', trigger: 'move to trash', name: 'move project UX to trash?', initial: ['button', 'cancel'] },
-  { path: `/board/${id}`, trigger: 'history', name: 'board history', style: boardHistoryStyle, initial: ['button', 'close'] },
+  { path: `/board/${id}`, trigger: 'board actions', item: 'history…', name: 'board history', style: boardHistoryStyle, initial: ['button', 'close'] },
 ]
 
 // The traversal rows above also use the one-Escape contract. These rows add the

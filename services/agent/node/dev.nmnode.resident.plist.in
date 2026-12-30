@@ -4,8 +4,7 @@
 <dict>
   <key>Label</key><string>dev.nmnode.resident</string>
   <key>ProgramArguments</key><array>
-    <string>{{N}}/current/.venv/bin/zeta</string><string>resident</string><string>run</string>
-    <string>--session</string><string>{{SID}}</string><string>--project</string><string>{{PID}}</string>
+{{ARGS}}
   </array>
   <key>EnvironmentVariables</key><dict>
     <key>ZETA_HOME</key><string>{{N}}/home</string>
