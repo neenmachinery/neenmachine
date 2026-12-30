@@ -97,9 +97,19 @@ def state(module, **values):
 class FakeServe:
     """A zeta serve stand-in: one client, one JSON object per line."""
 
-    def __init__(self, sock_path, window, pending=False, address=None):
+    def __init__(
+        self,
+        sock_path,
+        window,
+        pending=False,
+        address=None,
+        busy=0,
+        busy_pending=False,
+    ):
         self.window = window
         self.pending = pending
+        self.busy = busy  # status answers "running" this many times, then "idle"
+        self.busy_pending = busy_pending
         self.address = address or f"{SLUG}/{PID}/node"
         self.requests = []
         self.senders = []
@@ -131,16 +141,22 @@ class FakeServe:
         if method == "session_settings":
             return {"relay_assignment_senders": self.senders}
         if method == "status":
-            return {
-                "state": "idle",
-                "pending_approvals": [{"id": "x"}]
-                if self.pending and self.turn
-                else [],
-                "last_turn_outcome": {"turn_id": self.turn, "reason": "completed"},
-                "session_tree_budget_window": self.window,
-                "relay": {"state": "live", "address": self.address},
-            }
+            return self.status()
         return {}
+
+    def status(self):
+        """One full status reply; the scenario drives only state and approvals."""
+        busy = self.busy > 0
+        if busy:
+            self.busy -= 1
+        pending = self.busy_pending if busy else self.pending and self.turn
+        return {
+            "state": "running" if busy else "idle",
+            "pending_approvals": [{"id": "x"}] if pending else [],
+            "last_turn_outcome": {"turn_id": self.turn, "reason": "completed"},
+            "session_tree_budget_window": self.window,
+            "relay": {"state": "live", "address": self.address},
+        }
 
     def serve(self):
         conn, _ = self.listener.accept()
@@ -274,6 +290,86 @@ def test_senders_resumes_without_budget_and_sets_one_sender(node, monkeypatch, c
     assert "new_session" not in requests and "send" not in requests
 
 
+def no_wait(module, monkeypatch):
+    monkeypatch.setattr(module.Conn, "wait", lambda self, seconds: None)
+
+
+def test_senders_waits_for_a_resume_turn_to_end_before_setting_the_sender(
+    node, monkeypatch
+):
+    state(node, project_id=PID, slug=SLUG, session_id=SID)
+    no_wait(node, monkeypatch)
+    holder = serve_with(node, monkeypatch, window=NO_CEILING_WINDOW, busy=3)
+    assert main(node, "senders", "--sender", SENDER) == 0
+    methods = [method for method, _ in holder["serve"].requests]
+    before_write = methods[: methods.index("set_settings")]
+    assert before_write.count("status") == 4  # three running, then idle
+    assert holder["serve"].senders == [SENDER]
+
+
+def fake_clock(module, monkeypatch, now):
+    monkeypatch.setattr(
+        module,
+        "time",
+        SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep, time=time.time),
+    )
+    monkeypatch.setattr(
+        module.Conn, "wait", lambda self, seconds: now.__setitem__(0, now[0] + seconds)
+    )
+
+
+@pytest.mark.parametrize(
+    "last_reply_s, code", [(None, 5), (2, 0)], ids=["stays-busy", "slow-idle-reply"]
+)
+def test_senders_starts_no_poll_after_300_s(
+    node, monkeypatch, capsys, last_reply_s, code
+):
+    """Polls start every 2 s from 0 s; the last one starts at 298 s.
+
+    stays-busy: no poll starts at or after 300 s, exit 5, no write.
+    slow-idle-reply: the 298 s poll answers idle at 300 s; it is accepted.
+    """
+    state(node, project_id=PID, slug=SLUG, session_id=SID)
+    now = [1000.0]
+    fake_clock(node, monkeypatch, now)
+    holder = serve_with(node, monkeypatch, window=NO_CEILING_WINDOW, busy=10**6)
+    polls = []
+    original = node.Conn.call
+
+    def call(self, method, params):
+        serve = holder["serve"]
+        if method == "status" and "set_settings" not in dict(serve.requests):
+            polls.append(now[0] - 1000.0)
+            if last_reply_s is not None and polls[-1] == 298:
+                serve.busy = 0  # this poll answers idle, after the bound
+                now[0] += last_reply_s
+        return original(self, method, params)
+
+    monkeypatch.setattr(node.Conn, "call", call)
+    assert main(node, "senders", "--sender", SENDER) == code
+    assert max(polls) == 298
+    if code == 5:
+        assert "did not become idle within 300 s" in capsys.readouterr().err
+        assert "set_settings" not in dict(holder["serve"].requests)
+    else:
+        assert holder["serve"].senders == [SENDER]
+
+
+def test_senders_refuses_a_pending_approval_while_waiting_for_idle(
+    node, monkeypatch, capsys
+):
+    state(node, project_id=PID, slug=SLUG, session_id=SID)
+    no_wait(node, monkeypatch)
+    holder = serve_with(
+        node, monkeypatch, window=NO_CEILING_WINDOW, busy=10**6, busy_pending=True
+    )
+    assert main(node, "senders", "--sender", SENDER) == 4
+    assert "not approving" in capsys.readouterr().err
+    methods = dict(holder["serve"].requests)
+    assert "set_settings" not in methods
+    assert not any("approv" in method for method in methods)
+
+
 def test_with_serve_retries_past_a_stale_socket(node, monkeypatch):
     state(node, project_id=PID, slug=SLUG, session_id=SID)
     sock_path = node.path("home", "run", "serve.sock")
@@ -348,6 +444,7 @@ def test_init_writes_exact_settings_rules_and_project(node, monkeypatch, provide
     rules = node.path("work", "AGENTS.md").read_text()
     assert str(root) in rules and "{{ROOTS}}" not in rules
     assert "outcome: completed|refused|failed|outcome_unknown" in rules
+    assert "device paths (such as /dev/disk3s5)" in rules
     assert ["tmutil", "addexclusion", str(node.NODE)] in node.calls
     assert sorted(p.name for p in node.path("work", "disposable").iterdir()) == [
         "canary-1.txt",
