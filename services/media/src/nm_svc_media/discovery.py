@@ -12,9 +12,9 @@ import hashlib
 import os
 import stat
 import unicodedata
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Protocol
 
 from .model import ValidationError, validate_basename, validate_hex32_id
 from .mount import VerifiedMount
@@ -261,6 +261,29 @@ def group_incoming_files(files: Sequence[ObservedFile]) -> tuple[DiscoveredGroup
 
 HeldIdentities = frozenset[tuple[int, int]]
 """`(st_dev, st_ino)` of files that an unresolved durable intent owns (browser upload handoffs)."""
+
+
+class _HasIdentity(Protocol):
+    @property
+    def source_dev(self) -> int: ...
+    @property
+    def source_ino(self) -> int: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Holds:
+    """The durable hold view, read fresh inside a mutation gate.
+
+    `identities` are files owned by unresolved upload intents. Every mutation entry
+    (C1 scans, both C2 passes, the manual queue) reads one view under the reconcile
+    lock and leaves held scope alone; an unreadable journal yields no view at all, and
+    the caller then mutates nothing.
+    """
+
+    identities: HeldIdentities = frozenset()
+
+    def covers(self, files: Iterable[_HasIdentity]) -> bool:
+        return any((f.source_dev, f.source_ino) in self.identities for f in files)
 
 
 def scan_incoming(mount: VerifiedMount, *, held: HeldIdentities) -> IncomingScanResult:

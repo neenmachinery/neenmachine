@@ -403,19 +403,19 @@ def test_library_sections_keyset_paging_and_links(env):
 def _pending_handoff(env: Env) -> tuple[str, str]:
     """Upload fully received with its intent committed and the file renamed to incoming/."""
     owner, recon = threading.Lock(), threading.Lock()
-    u = uploads.Uploads(
+    u = uploads.UploadAuthority(
         config_loader=lambda: env.cfg,
         mount_guard_factory=env.guard,
         database=env.db,
         owner=owner,
         reconcile=recon,
     )
-    view, _ = u.create(str(uuid.uuid4()), "Late (2024).mkv", 3)
-    w = u.begin_chunk(view.id, 0, 3)
+    view, _ = u.mutate("create", str(uuid.uuid4()), name="Late (2024).mkv", size=3)
+    w = u.mutate("chunk", view.id, offset=0, length=3)
     w.write(b"abc")
     w.commit()
     w.close(committed=True)
-    u.commit_intent(view.id)
+    u.mutate("seal", view.id)
     os.rename(env.private / f"{view.id}.part", env.incoming / "Late (2024).mkv")
     return view.id, "Late (2024).mkv"
 

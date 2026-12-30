@@ -43,10 +43,10 @@ class _NoJellyfin(JellyfinClient):
 
 
 class Rig:
-    def __init__(self, env: Env) -> None:
+    def __init__(self, env: Env, reconcile_lock=None, owner=None) -> None:
         self.env = env
-        self.reconcile_lock = threading.Lock()
-        self.owner = threading.Lock()
+        self.reconcile_lock = reconcile_lock or threading.Lock()
+        self.owner = owner or threading.Lock()
         self.app = make_app(env, self.reconcile_lock, self.owner)
         self._tc = TestClient(self.app, raise_server_exceptions=False)
         self.c = self._tc.__enter__()
@@ -586,7 +586,9 @@ def test_process_kill_and_restart_at_each_durable_step(tmp_path: Path, step: str
             return
         # Until settled the bytes are held: never discovered as an ordinary drop.
         _past_stable_window(rig)
-        assert [c for c in _cands(env) if _row(env, row["id"])["phase"] != "complete"] == []
+        assert [
+            c for c in _cands(env) if _row(env, row["id"])["phase"] != "complete"
+        ] == []
         _drive_to_complete(rig, row["id"])
     finally:
         rig.close()
@@ -722,3 +724,77 @@ def test_reserve_drop_between_preflight_and_write(rig: Rig):
     assert r.status_code == 507, r.text
     assert _row(rig.env, uid)["committed"] == 4
     assert _slot(rig.env, uid).read_bytes() == b"abcd"
+
+
+# --- companion owned by another candidate ------------------------------------------------
+
+
+def test_companion_owned_by_another_candidate_keeps_the_hold(rig: Rig):
+    """The handoff group is never narrowed to the video: it waits for the other owner."""
+    srt = rig.env.incoming / "Clip (2020).srt"
+    srt.write_bytes(b"subs")
+    t0 = datetime.now(UTC)
+    rig.reconcile(t0)  # an active candidate now owns the subtitle
+    (owner,) = _cands(rig.env)
+    assert owner["current_relpath"] == "incoming/Clip (2020).srt"
+    uid = rig.create().json()["id"]
+    rig.patch(uid, 0, b"xyz")
+    r = rig.complete(uid)
+    assert r.status_code == 200 and r.json()["state"] == "finalizing"
+    row = _row(rig.env, uid)
+    assert row["phase"] == "finalizing" and row["error"] == "busy"
+    assert [c["id"] for c in _cands(rig.env)] == [owner["id"]]
+    # The other owner moves on (its plan places the subtitle in review); then the
+    # handoff registers the video's own normal group.
+    rig.reconcile(t0 + timedelta(seconds=120), execute=True)
+    rig.reconcile(t0 + timedelta(seconds=180), execute=True)
+    rig.reconcile(t0 + timedelta(seconds=240), execute=True)
+    row = _row(rig.env, uid)
+    assert row["phase"] == "complete"
+    mine = [c for c in _cands(rig.env) if c["id"] == row["candidate_id"]]
+    # One member, the video: the subtitle stayed with its own owner.
+    assert len(mine) == 1 and mine[0]["current_relpath"].endswith(NAME)
+
+
+# --- row: the decision is made on the row read at acquisition --------------------------
+
+
+class _AcquireHook:
+    """Runs one shared hook right before the first acquisition of any wrapped lock."""
+
+    def __init__(self) -> None:
+        self.hook: Callable[[], None] | None = None
+
+    def wrap(self):
+        shared, lock = self, threading.Lock()
+
+        class _Lock:
+            def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+                hook, shared.hook = shared.hook, None
+                if hook is not None:
+                    hook()
+                return lock.acquire(blocking, timeout)
+
+            def release(self) -> None:
+                lock.release()
+
+            def locked(self) -> bool:
+                return lock.locked()
+
+        return _Lock()
+
+
+def test_cancel_decides_on_the_row_read_after_acquisition(tmp_path: Path):
+    """A handoff that completes just before the cancel takes its locks wins."""
+    hooks = _AcquireHook()
+    rig = Rig(make_env(tmp_path), hooks.wrap(), hooks.wrap())
+    try:
+        uid = rig.create().json()["id"]
+        rig.patch(uid, 0, b"xyz")
+        hooks.hook = lambda: rig.complete(uid)
+        r = rig.delete(uid)
+        assert hooks.hook is None
+        assert r.status_code == 409 and r.json()["code"] == "already_complete", r.text
+        _finished(rig, uid)
+    finally:
+        rig.close()

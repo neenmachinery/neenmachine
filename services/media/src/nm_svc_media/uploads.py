@@ -6,11 +6,12 @@ receiving ── pwrite + fsync + CAS offset commit ─────────�
 receiving (offset = size) ── commit intent ──→ finalizing ──→ complete + observing candidate
 ```
 
-Ownership: one process-wide owner lock covers every upload row and private file
-mutation; at most one session is admitted and at most one body is received at a time.
-Lock order is reconcile → owner. Nothing here holds a lock or a transaction while
-waiting for network bytes; the async handlers in `app.py` call these blocking steps
-through worker threads.
+Ownership: `UploadAuthority` is the one owner of every journal decision. Each intent
+(`create`, `chunk`, `seal`, `handoff`, `cancel`) and the reconcile pass take their locks
+(order reconcile → owner), read the row fresh inside them, decide, act and commit
+before releasing. At most one session is admitted and at most one body is received at
+a time. Nothing here holds a lock or a transaction while waiting for network bytes; the
+async handlers call these blocking steps through worker threads.
 
 The private slot directory is `.staging/.web-uploads/` (owner-only). A slot name is
 derived from the never-reused upload id. Required directory syncs fail closed.
@@ -30,11 +31,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 from . import storage
 from .config import MediaConfig
 from .discovery import (
     HeldIdentities,
+    Holds,
     ObservedFile,
     classify_filename,
     scan_incoming,
@@ -177,6 +180,9 @@ def validate_upload_name(raw: object) -> str:
     if not isinstance(raw, str):
         raise UploadError(422, "invalid_name", "This file name can't be used.")
     name = raw
+    # Invalid code points (lone surrogates, unassigned) are refused before any encoding.
+    if any(unicodedata.category(ch) in ("Cs", "Cn") for ch in name):
+        raise UploadError(422, "invalid_name", "This file name can't be used.")
     if (
         not name
         or "/" in name
@@ -366,11 +372,14 @@ def _settle_tail(fd: int, committed: int) -> os.stat_result:
     return st
 
 
-def _require_room(cfg: MediaConfig, mount: VerifiedMount, *, unallocated: int) -> None:
-    """available ≥ reserve + not-yet-allocated promised bytes + metadata allowance."""
-    if cfg.reserve_bytes is None or mount.free_bytes is None:
+def _require_room(cfg: MediaConfig, free: int | None, *, unallocated: int) -> None:
+    """available ≥ reserve + not-yet-allocated promised bytes + metadata allowance.
+
+    `free` is a sample taken now from the pinned verified volume fd.
+    """
+    if cfg.reserve_bytes is None or free is None:
         raise _unavailable()
-    if mount.free_bytes < cfg.reserve_bytes + unallocated + METADATA_ALLOWANCE_BYTES:
+    if free < cfg.reserve_bytes + unallocated + METADATA_ALLOWANCE_BYTES:
         raise _no_room()
 
 
@@ -387,11 +396,47 @@ def _block_size(fd: int) -> int:
         return 4096
 
 
-# --- create ---------------------------------------------------------------------
+# --- the authority ------------------------------------------------------------------
+
+Intent = Literal["create", "chunk", "seal", "handoff", "cancel"]
+"""Every upload journal decision is one of these, made by `UploadAuthority.mutate`."""
+
+# Intents that can move bytes into or out of `incoming/`, or drop a hold, also take the
+# reconcile lock (order: reconcile → owner). The rest touch only the private stage.
+_TAKES_RECONCILE: dict[str, bool] = {
+    "create": False,
+    "chunk": False,
+    "seal": False,
+    "handoff": True,
+    "cancel": True,
+}
 
 
-class Uploads:
-    """Blocking upload operations; callers hold `owner` (and `reconcile` where noted)."""
+class _Contended(UploadError):
+    """A lock the intent needs is held by another step: busy, never a queue."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            409,
+            "upload_busy",
+            "Another upload step is running. Try again.",
+            retry_after=1,
+        )
+
+
+class UploadAuthority:
+    """The one owner of every upload journal decision.
+
+    `mutate(intent, key)` takes the intent's locks (reconcile → owner, non-blocking),
+    reads the row fresh inside them, decides, acts, and commits before it releases.
+    `chunk` hands that lifetime to the returned `ChunkWriter`, which releases it when it
+    is closed. `reconcile_pass` (caller holds reconcile) runs recovery and expiry under
+    the owner with the same per-row handlers, and `holds()` reads the hold view.
+
+    Absence of a stage file is success only when replaying a cleanup that was verified
+    before it was journaled (`aborting`), or for a `creating` intent that never recorded
+    a file. Any other absence or mismatch keeps the row, its hold, and the evidence.
+    """
 
     def __init__(
         self,
@@ -414,15 +459,114 @@ class Uploads:
         self.reconcile = reconcile
         self._now = now_fn
 
-    # Owner-held steps -----------------------------------------------------------
+    # Public entries -------------------------------------------------------------------
 
-    def create(self, client_id: str, name: str, size: int) -> tuple[UploadView, bool]:
+    def mutate(self, intent: Intent, key: str, **args: object):
+        """Run one intent inside its lock lifetime on the row read inside it."""
+        release: Callable[[], None] | None = self._acquire(intent)
+        try:
+            if intent == "create":
+                return self._create(key, **args)
+            row = read_upload(key, database=self._db)
+            if intent == "chunk":
+                writer = self._open_chunk(row, release, **args)
+                release = None  # the writer owns the lifetime from here
+                return writer
+            if intent == "seal":
+                return self._seal(row)
+            if intent == "handoff":
+                return self._handoff(row)
+            return self._cancel(row)
+        finally:
+            if release is not None:
+                release()
+
+    def complete(self, upload_id: str) -> UploadRow:
+        """Seal under the owner, then hand off under reconcile → owner when both are free.
+
+        When the reconcile lock is busy the sealed intent stays durable and the next
+        reconcile pass settles it first.
+        """
+        row = self.mutate("seal", upload_id)
+        if row.phase != "finalizing":
+            return row
+        try:
+            return self.mutate("handoff", upload_id)
+        except _Contended:
+            return row
+
+    def holds(self) -> Holds | None:
+        """The hold view read fresh now; None when the journal cannot be read.
+
+        Callers hold the reconcile lock: holds that cover `incoming/` change only under it.
+        """
+        try:
+            return Holds(identities=held_identities(database=self._db))
+        except sqlite3.Error:
+            logger.warning("media: upload_journal_unreadable")
+            return None
+
+    def reconcile_pass(self) -> Holds | None:
+        """Reconcile lock held: recovery and expiry under the owner, then the hold view.
+
+        Rows are loaded only after the owner is taken. A busy owner skips recovery this
+        pass and only reads the holds. None means the journal cannot be read: the
+        caller mutates nothing in held scope this pass.
+        """
+        if self.owner.acquire(blocking=False):
+            try:
+                try:
+                    rows = self._load_all()
+                except sqlite3.Error:
+                    logger.warning("media: upload_journal_unreadable")
+                    return None
+                self._recover_rows(rows)
+            finally:
+                self.owner.release()
+        return self.holds()
+
+    # Lifetime -------------------------------------------------------------------------
+
+    def _acquire(self, intent: Intent) -> Callable[[], None]:
+        locks = (
+            (self.reconcile, self.owner) if _TAKES_RECONCILE[intent] else (self.owner,)
+        )
+        taken: list[threading.Lock] = []
+        for lock in locks:
+            if not lock.acquire(blocking=False):
+                for held in reversed(taken):
+                    held.release()
+                raise _Contended()
+            taken.append(lock)
+        done = [False]
+
+        def release() -> None:
+            if done[0]:
+                return
+            done[0] = True
+            for held in reversed(taken):
+                held.release()
+
+        return release
+
+    # create ---------------------------------------------------------------------------
+
+    def _create(
+        self, client_id: str, *, name: str, size: int
+    ) -> tuple[UploadView, bool]:
         """Admit one session (returns `(view, created)`); same UUID + inputs is a retry."""
         now = self._now()
         cfg = self._cfg()
         with storage._tx(self._db) as db:
             existing = db.execute(
                 "SELECT * FROM web_uploads WHERE client_id = ?", (client_id,)
+            ).fetchone()
+            # One admitted session. Another one is never superseded before its durable
+            # idle expiry, which only the reconcile pass carries out. A row kept only as
+            # integrity evidence authorizes no writes and does not block admission.
+            busy = db.execute(
+                "SELECT 1 FROM web_uploads WHERE phase != 'complete'"
+                " AND coalesce(error, '') != 'integrity' LIMIT 1"
             ).fetchone()
         if existing is not None:
             row = _row(existing)
@@ -431,80 +575,41 @@ class Uploads:
             if row.phase == "creating":
                 row = self._finish_creating(cfg, row)
             return view_of(row), False
-
+        if busy is not None:
+            raise UploadError(
+                409, "upload_busy", "Another file is still being added.", retry_after=5
+            )
         place = _open_place(cfg, self._guards, create=True)
         try:
-            self._make_room_for_admission(cfg, place, now)
-            _require_room(cfg, place.mount, unallocated=size)
+            _require_room(cfg, place.mount.sample_free(), unallocated=size)
             upload_id = storage.new_id()
             pst = os.fstat(place.private_fd)
-            row = UploadRow(
-                id=upload_id,
-                client_id=client_id,
-                phase="creating",
-                name=name,
-                size=size,
-                committed=0,
-                slot=f"{upload_id}.part",
-                volume_dev=pst.st_dev,
-                parent_ino=pst.st_ino,
-                stage_ino=None,
-                target_leaf=None,
-                target_mtime_ns=None,
-                candidate_id=None,
-                error=None,
-                updated_at=_iso(now),
-                expires_at=_iso(now + IDLE_EXPIRY),
-            )
+            stamp = _iso(now)
             with storage._tx(self._db, write=True) as db:
                 db.execute(
                     "INSERT INTO web_uploads (id, client_id, phase, name, size, committed,"
                     " slot, volume_dev, parent_ino, created_at, updated_at, expires_at)"
                     " VALUES (?, ?, 'creating', ?, ?, 0, ?, ?, ?, ?, ?, ?)",
                     (
-                        row.id,
+                        upload_id,
                         client_id,
                         name,
                         size,
-                        row.slot,
-                        row.volume_dev,
-                        row.parent_ino,
-                        row.updated_at,
-                        row.updated_at,
-                        row.expires_at,
+                        f"{upload_id}.part",
+                        pst.st_dev,
+                        pst.st_ino,
+                        stamp,
+                        stamp,
+                        _iso(now + IDLE_EXPIRY),
                     ),
                 )
+            row = read_upload(upload_id, database=self._db)
+            assert row is not None
             row = self._create_slot(place, row)
         finally:
             place.close()
         logger.info("media: upload_admitted")
         return view_of(row), True
-
-    def _make_room_for_admission(
-        self, cfg: MediaConfig, place: _Place, now: datetime
-    ) -> None:
-        """One admitted session. Another admitted upload is never superseded before its
-        durable idle expiry (24 h); only an expired private partial is cleaned here."""
-        with storage._tx(self._db) as db:
-            rows = [
-                _row(r)
-                for r in db.execute(
-                    "SELECT * FROM web_uploads WHERE phase IN "
-                    "('creating', 'receiving', 'finalizing', 'aborting')"
-                ).fetchall()
-            ]
-        for row in rows:
-            expired = _parse_iso(row.expires_at) <= now
-            if row.phase in ("creating", "receiving") and expired:
-                _check_place(place, row)
-                self._abort_private(place, row)
-                continue
-            raise UploadError(
-                409,
-                "upload_busy",
-                "Another file is still being added.",
-                retry_after=5,
-            )
 
     def _create_slot(self, place: _Place, row: UploadRow) -> UploadRow:
         """Exclusive create of the journaled slot, sync, then record identity."""
@@ -549,13 +654,7 @@ class Uploads:
             dir_fd=place.private_fd,
         )
         st = os.fstat(fd)
-        if (
-            not stat.S_ISREG(st.st_mode)
-            or st.st_nlink != 1
-            or st.st_size != 0
-            or st.st_dev != row.volume_dev
-            or stat.S_IMODE(st.st_mode) != 0o600
-        ):
+        if not _is_unrecorded_slot(st, row):
             os.close(fd)
             raise _integrity()
         return fd
@@ -567,12 +666,18 @@ class Uploads:
         finally:
             place.close()
 
-    # Chunks -----------------------------------------------------------------------
+    # chunk ----------------------------------------------------------------------------
 
-    def begin_chunk(self, upload_id: str, offset: int, length: int) -> ChunkWriter:
+    def _open_chunk(
+        self,
+        row: UploadRow | None,
+        release: Callable[[], None],
+        *,
+        offset: int,
+        length: int,
+    ) -> ChunkWriter:
         """Pre-receive checks: mount, row, offset, range, identity, tail, and room."""
         cfg = self._cfg()
-        row = read_upload(upload_id, database=self._db)
         if row is None:
             raise _not_found()
         if row.phase == "complete":
@@ -596,21 +701,20 @@ class Uploads:
         try:
             _check_place(place, row)
             fd = _open_stage(place, row)
-            st = _settle_tail(fd, row.committed)
-            allocated = _allocated_prefix(st, row.committed, _block_size(fd))
-            _require_room(cfg, place.mount, unallocated=row.size - allocated)
+            _settle_tail(fd, row.committed)
+            writer = ChunkWriter(self, cfg, row, place, fd, offset, length, release)
+            writer.require_room()  # refuse before any body byte is received
         except BaseException:
             if fd >= 0:
                 os.close(fd)
             place.close()
             raise
-        return ChunkWriter(self, row, place, fd, offset, length)
+        return writer
 
-    # Complete -----------------------------------------------------------------------
+    # seal and handoff -------------------------------------------------------------------
 
-    def commit_intent(self, upload_id: str) -> UploadRow:
-        """Owner-held: verified full stage → durable `finalizing` intent with expected tuple."""
-        row = read_upload(upload_id, database=self._db)
+    def _seal(self, row: UploadRow | None) -> UploadRow:
+        """Verified full stage → durable `finalizing` intent with the expected tuple."""
         if row is None:
             raise _not_found()
         if row.phase in ("finalizing", "complete"):
@@ -650,10 +754,34 @@ class Uploads:
         assert loaded is not None
         return loaded
 
-    def settle_handoff(self, row: UploadRow, mount: VerifiedMount) -> UploadRow:
-        """Reconcile + owner held: rename stage into incoming/ (no replace) and register.
+    def _handoff(self, row: UploadRow | None) -> UploadRow:
+        if row is None:
+            raise _not_found()
+        if row.phase != "finalizing":
+            return row
+        result, mount = self._guards(self._cfg()).open_verified()
+        if not result.ok or mount is None:
+            raise _unavailable()
+        with mount:
+            return self._settle_handoff(row, mount)
 
-        Decision table on the durable finalizing observation:
+    def _settle_handoff(self, row: UploadRow, mount: VerifiedMount) -> UploadRow:
+        """Rename the stage into incoming/ (no replace) and register; keep the intent on
+        any transient failure (the next pass retries from the durable observation)."""
+        try:
+            return self._rename_and_register(row, mount)
+        except (OSError, sqlite3.Error) as exc:
+            logger.warning(
+                "media: upload_handoff_retry error_type=%s", type(exc).__name__
+            )
+            try:
+                return self._record_issue(row, "busy")
+            except sqlite3.Error:
+                raise _unavailable() from None
+
+    def _rename_and_register(self, row: UploadRow, mount: VerifiedMount) -> UploadRow:
+        """Decision table on the durable finalizing observation:
+
         expected stage + incoming absent  → floor check, exclusive rename, register;
         expected stage + incoming present → name conflict (stage kept, abort allowed);
         stage absent + exact incoming     → re-sync parents and register;
@@ -691,7 +819,7 @@ class Uploads:
                 ):
                     return self._record_issue(row, "name_conflict")
                 try:
-                    _require_room(cfg, mount, unallocated=0)
+                    _require_room(cfg, mount.sample_free(), unallocated=0)
                 except UploadError as exc:
                     return self._record_issue(row, exc.code)
                 try:
@@ -720,7 +848,13 @@ class Uploads:
         return self._register(row, mount)
 
     def _register(self, row: UploadRow, mount: VerifiedMount) -> UploadRow:
-        """One transaction: insert the exact group whose video is our inode, mark complete."""
+        """One transaction: insert the exact group whose video is our inode, mark complete.
+
+        The group is the normal grouping of the fresh scan. When another active owner
+        holds a member (a companion subtitle, say), nothing is registered: the intent
+        stays `finalizing` with its hold, and a later pass retries once that owner has
+        moved on. The group is never narrowed to the video alone.
+        """
         own = (row.volume_dev, row.stage_ino)
         held = held_identities(database=self._db) - {own}
         scan = scan_incoming(mount, held=held)
@@ -746,35 +880,26 @@ class Uploads:
         ) != (row.volume_dev, row.stage_ino, row.size, row.target_mtime_ns):
             return self._record_issue(row, "integrity")
         now = _iso(self._now())
-        for members in (group.members, (group.primary,)):
-            try:
-                with storage._tx(self._db, write=True) as db:
-                    current = _load(db, row.id)
-                    if current is None or current.phase != "finalizing":
-                        raise _busy()
-                    if _identity_owned(db, members):
-                        raise sqlite3.IntegrityError("member owned")
-                    candidate_id = storage.insert_observing_group(
-                        db,
-                        source_relpath=group.primary.relpath,
-                        files=_observing_inputs(members),
-                        now=now,
-                    )
-                    db.execute(
-                        "UPDATE web_uploads SET phase = 'complete', candidate_id = ?,"
-                        " name = NULL, size = NULL, committed = NULL, error = NULL,"
-                        " updated_at = ?, expires_at = ? WHERE id = ?",
-                        (
-                            candidate_id,
-                            now,
-                            _iso(self._now() + COMPLETE_KEEP),
-                            row.id,
-                        ),
-                    )
-                break
-            except sqlite3.IntegrityError:
-                continue
-        else:
+        try:
+            with storage._tx(self._db, write=True) as db:
+                current = _load(db, row.id)
+                if current is None or current.phase != "finalizing":
+                    raise _busy()
+                if _identity_owned(db, group.members):
+                    raise sqlite3.IntegrityError("member owned")
+                candidate_id = storage.insert_observing_group(
+                    db,
+                    source_relpath=group.primary.relpath,
+                    files=_observing_inputs(group.members),
+                    now=now,
+                )
+                db.execute(
+                    "UPDATE web_uploads SET phase = 'complete', candidate_id = ?,"
+                    " name = NULL, size = NULL, committed = NULL, error = NULL,"
+                    " updated_at = ?, expires_at = ? WHERE id = ?",
+                    (candidate_id, now, _iso(self._now() + COMPLETE_KEEP), row.id),
+                )
+        except sqlite3.IntegrityError:
             return self._record_issue(row, "busy")
         logger.info("media: upload_handoff_complete")
         loaded = read_upload(row.id, database=self._db)
@@ -782,166 +907,80 @@ class Uploads:
         return loaded
 
     def _record_issue(self, row: UploadRow, issue: str) -> UploadRow:
+        """Keep the row (and its hold); remember why it cannot move on."""
         if row.error != issue:
-            logger.warning("media: upload_handoff_blocked reason=%s", issue)
+            logger.warning("media: upload_blocked phase=%s reason=%s", row.phase, issue)
             with storage._tx(self._db, write=True) as db:
                 db.execute(
-                    "UPDATE web_uploads SET error = ? WHERE id = ? AND phase = 'finalizing'",
-                    (issue, row.id),
+                    "UPDATE web_uploads SET error = ? WHERE id = ? AND phase = ?",
+                    (issue, row.id, row.phase),
                 )
         loaded = read_upload(row.id, database=self._db)
         assert loaded is not None
         return loaded
 
-    def complete(self, upload_id: str) -> UploadRow:
-        """Commit the intent under owner, then settle under reconcile → owner when free."""
-        if not self.owner.acquire(blocking=False):
-            raise _busy()
-        try:
-            row = self.commit_intent(upload_id)
-        finally:
-            self.owner.release()
-        if row.phase == "complete":
-            return row
-        if not self.reconcile.acquire(blocking=False):
-            return row  # the next reconcile pass settles the durable intent first
-        try:
-            if not self.owner.acquire(blocking=False):
-                return row
-            try:
-                return self._settle_one(upload_id)
-            finally:
-                self.owner.release()
-        finally:
-            self.reconcile.release()
+    # cancel, expiry and cleanup -------------------------------------------------------------
 
-    def _settle_one(self, upload_id: str) -> UploadRow:
-        row = read_upload(upload_id, database=self._db)
+    def _cancel(self, row: UploadRow | None) -> None:
+        """Verified abort. A handoff already in incoming/ finishes instead of aborting."""
         if row is None:
-            raise _not_found()
-        if row.phase != "finalizing":
-            return row
-        result, mount = self._guards(self._cfg()).open_verified()
-        if not result.ok or mount is None:
-            raise _unavailable()
-        with mount:
-            return self.settle_handoff(row, mount)
+            return  # already absent: a cleanup committed earlier
+        if row.phase == "complete":
+            raise UploadError(409, "already_complete", "This upload already finished.")
+        place = _open_place(self._cfg(), self._guards, create=True)
+        try:
+            _check_place(place, row)
+            if row.phase == "finalizing" and _lstat(place.private_fd, row.slot) is None:
+                settled = self._settle_handoff(row, place.mount)
+                if settled.phase == "complete":
+                    raise UploadError(
+                        409, "already_complete", "This upload already finished."
+                    )
+                raise _integrity() if settled.error == "integrity" else _busy()
+            self._cleanup(place, row)
+        finally:
+            place.close()
 
-    # Abort / expiry -------------------------------------------------------------------
+    def _cleanup(self, place: _Place, row: UploadRow) -> None:
+        """Verify our own slot, journal the verified cleanup, unlink, sync, delete the row.
 
-    def _abort_private(self, place: _Place, row: UploadRow) -> None:
-        """Durable cleanup flag, verified unlink of our own slot, parent sync, row delete."""
-        if row.phase != "aborting":
-            _update(self._db, row.id, row.phase, phase="aborting")
+        `aborting` is committed only after the slot was verified as ours, so an absent
+        slot on an `aborting` row is the replay of that cleanup. Any other absence or
+        mismatch keeps the row, the hold, and whatever bytes exist.
+        """
         st = _lstat(place.private_fd, row.slot)
-        if st is not None:
-            if (
-                not stat.S_ISREG(st.st_mode)
-                or st.st_nlink != 1
-                or st.st_dev != row.volume_dev
-                or (row.stage_ino is not None and st.st_ino != row.stage_ino)
-            ):
+        if st is None:
+            replay = row.phase == "aborting"
+            never_recorded = row.phase == "creating" and row.stage_ino is None
+            if not (replay or never_recorded):
+                self._record_issue(row, "integrity")
                 raise _integrity()
+        elif not _is_own_slot(st, row):
+            self._record_issue(row, "integrity")
+            raise _integrity()
+        else:
+            if row.phase != "aborting":
+                _update(
+                    self._db,
+                    row.id,
+                    row.phase,
+                    phase="aborting",
+                    stage_ino=st.st_ino,
+                    updated_at=_iso(self._now()),
+                )
             os.unlink(row.slot, dir_fd=place.private_fd)
         _strict_sync(place.private_fd)
         _delete_row(self._db, row.id)
         logger.info("media: upload_aborted")
 
-    def abort(self, upload_id: str) -> None:
-        """Verified abort; finalizing with the file already in incoming/ must finish instead."""
-        row = read_upload(upload_id, database=self._db)
-        if row is None:
-            return
-        if row.phase == "complete":
-            raise UploadError(409, "already_complete", "This upload already finished.")
-        if row.phase == "finalizing":
-            if not self.reconcile.acquire(blocking=False):
-                raise _busy()
-            try:
-                if not self.owner.acquire(blocking=False):
-                    raise _busy()
-                try:
-                    self._abort_or_finish_finalizing(upload_id)
-                finally:
-                    self.owner.release()
-            finally:
-                self.reconcile.release()
-            return
-        if not self.owner.acquire(blocking=False):
-            raise _busy()
-        try:
-            row = read_upload(upload_id, database=self._db)
-            if row is None:
-                return
-            if row.phase in ("finalizing", "complete"):
-                raise _busy()
-            place = _open_place(self._cfg(), self._guards, create=True)
-            try:
-                _check_place(place, row)
-                self._abort_private(place, row)
-            finally:
-                place.close()
-        finally:
-            self.owner.release()
-
-    def _abort_or_finish_finalizing(self, upload_id: str) -> None:
-        row = read_upload(upload_id, database=self._db)
-        if row is None:
-            return
-        if row.phase != "finalizing":
-            raise UploadError(409, "already_complete", "This upload already finished.")
-        place = _open_place(self._cfg(), self._guards)
-        try:
-            _check_place(place, row)
-            stage = _lstat(place.private_fd, row.slot)
-            if stage is not None and stage.st_ino == row.stage_ino:
-                self._abort_private(place, row)
-                return
-            settled = self.settle_handoff(row, place.mount)
-        finally:
-            place.close()
-        if settled.phase == "complete":
-            raise UploadError(409, "already_complete", "This upload already finished.")
-        raise _integrity()
-
-    # Reconcile pass ----------------------------------------------------------------------
-
-    def reconcile_pass(self) -> HeldIdentities | None:
-        """Reconcile lock held: settle handoffs, expire, finish creates; return holds.
-
-        Every recovery decision runs inside the owner lifetime that performs it: rows
-        are loaded only after the owner is taken, so a chunk that commits just before
-        acquisition is seen at its new offset. A busy owner skips recovery this pass and
-        only reads the holds. Returns None when the journal cannot be read (C1 then
-        skips discovery).
-        """
-        if self.owner.acquire(blocking=False):
-            try:
-                try:
-                    rows = self._load_all()
-                except sqlite3.Error:
-                    logger.warning("media: upload_journal_unreadable")
-                    return None
-                self._recover_rows(rows)
-                return self._holds()
-            finally:
-                self.owner.release()
-        return self._holds()
+    # recovery ----------------------------------------------------------------------------
 
     def _load_all(self) -> list[UploadRow]:
         with storage._tx(self._db) as db:
             return [_row(r) for r in db.execute("SELECT * FROM web_uploads").fetchall()]
 
-    def _holds(self) -> HeldIdentities | None:
-        try:
-            return held_identities(database=self._db)
-        except sqlite3.Error:
-            logger.warning("media: upload_journal_unreadable")
-            return None
-
     def _recover_rows(self, rows: list[UploadRow]) -> None:
         now = self._now()
-        cfg = self._cfg()
         expired_complete = [
             r.id
             for r in rows
@@ -957,7 +996,7 @@ class Uploads:
         if not pending:
             return
         try:
-            place = _open_place(cfg, self._guards, create=True)
+            place = _open_place(self._cfg(), self._guards, create=True)
         except UploadError:
             return
         try:
@@ -977,32 +1016,56 @@ class Uploads:
         _check_place(place, row)
         expired = _parse_iso(row.expires_at) <= now
         if row.phase == "aborting":
-            self._abort_private(place, row)
+            self._cleanup(place, row)
         elif row.phase == "creating":
             if expired:
-                self._abort_private(place, row)
+                self._cleanup(place, row)
             else:
                 self._create_slot(place, row)
         elif row.phase == "receiving":
             if expired:
-                self._abort_private(place, row)
+                self._cleanup(place, row)
                 return
             assert row.committed is not None
-            fd = _open_stage(place, row)
+            try:
+                fd = _open_stage(place, row)
+            except UploadError:
+                self._record_issue(row, "integrity")
+                raise
             try:
                 _settle_tail(fd, row.committed)
             finally:
                 os.close(fd)
         elif row.phase == "finalizing":
-            stage = _lstat(place.private_fd, row.slot)
             if (
                 expired
-                and stage is not None
                 and row.error in ("name_conflict", "space_reserve")
+                and _lstat(place.private_fd, row.slot) is not None
             ):
-                self._abort_private(place, row)
+                self._cleanup(place, row)
                 return
-            self.settle_handoff(row, place.mount)
+            self._settle_handoff(row, place.mount)
+
+
+def _is_unrecorded_slot(st: os.stat_result, row: UploadRow) -> bool:
+    """The empty owner-only file a `creating` intent made before it recorded identity."""
+    return (
+        stat.S_ISREG(st.st_mode)
+        and st.st_nlink == 1
+        and st.st_size == 0
+        and st.st_dev == row.volume_dev
+        and stat.S_IMODE(st.st_mode) == 0o600
+    )
+
+
+def _is_own_slot(st: os.stat_result, row: UploadRow) -> bool:
+    if row.stage_ino is None:
+        return _is_unrecorded_slot(st, row)
+    return (
+        stat.S_ISREG(st.st_mode)
+        and st.st_nlink == 1
+        and (st.st_dev, st.st_ino) == (row.volume_dev, row.stage_ino)
+    )
 
 
 def _identity_owned(db: sqlite3.Connection, members: tuple[ObservedFile, ...]) -> bool:
@@ -1032,29 +1095,51 @@ def _observing_inputs(members: tuple[ObservedFile, ...]) -> list[CandidateFileIn
 
 
 class ChunkWriter:
-    """One counted chunk under the owner lock: bounded `pwrite`s, then fsync + CAS commit."""
+    """One counted chunk inside the authority's owner lifetime: bounded `pwrite`s, each
+    after a fresh room check, then fsync + CAS commit. `close` settles the tail and ends
+    the lifetime (releases the owner)."""
 
     def __init__(
         self,
-        uploads: Uploads,
+        authority: UploadAuthority,
+        cfg: MediaConfig,
         row: UploadRow,
         place: _Place,
         fd: int,
         offset: int,
         length: int,
+        release: Callable[[], None],
     ) -> None:
-        self._u = uploads
+        self._a = authority
+        self._cfg = cfg
         self._row = row
         self._place = place
         self._fd = fd
+        self._block = _block_size(fd)
+        self._release = release
         self.offset = offset
         self.length = length
         self.written = 0
         self._closed = False
 
+    def require_room(self) -> None:
+        """Resample free blocks from the pinned volume fd; credit the allocated prefix."""
+        assert self._row.size is not None
+        try:
+            st = os.fstat(self._fd)
+        except OSError:
+            raise _unavailable() from None
+        allocated = _allocated_prefix(st, self.offset + self.written, self._block)
+        _require_room(
+            self._cfg,
+            self._place.mount.sample_free(),
+            unallocated=self._row.size - allocated,
+        )
+
     def write(self, data: bytes | bytearray | memoryview) -> None:
         if self.written + len(data) > self.length:
             raise UploadError(400, "body_length_mismatch", "Chunk size did not match.")
+        self.require_room()
         view = memoryview(data)
         while view:
             try:
@@ -1072,11 +1157,14 @@ class ChunkWriter:
         """Exact EOF: fsync then CAS old offset → new; resolve an unknown outcome by re-read."""
         if self.written != self.length:
             raise UploadError(400, "body_length_mismatch", "Chunk size did not match.")
-        _strict_sync(self._fd)
-        new = self.offset + self.length
-        now = self._u._now()
         try:
-            with storage._tx(self._u._db, write=True) as db:
+            _strict_sync(self._fd)
+        except OSError:
+            raise _unavailable() from None
+        new = self.offset + self.length
+        now = self._a._now()
+        try:
+            with storage._tx(self._a._db, write=True) as db:
                 cur = db.execute(
                     "UPDATE web_uploads SET committed = ?, updated_at = ?, expires_at = ?"
                     " WHERE id = ? AND phase = 'receiving' AND committed = ?",
@@ -1099,13 +1187,14 @@ class ChunkWriter:
 
     def _reread(self) -> int | None:
         try:
-            row = read_upload(self._row.id, database=self._u._db)
+            row = read_upload(self._row.id, database=self._a._db)
         except sqlite3.Error:
             return None
         return None if row is None else row.committed
 
     def close(self, *, committed: bool) -> None:
-        """Settle before releasing: drop an uncommitted tail only when the old offset is known."""
+        """Settle, then end the lifetime: drop an uncommitted tail only when the old
+        offset is known durable; an unknown outcome keeps the tail for the next chunk."""
         if self._closed:
             return
         self._closed = True
@@ -1115,7 +1204,9 @@ class ChunkWriter:
                 if durable == self.offset:
                     os.ftruncate(self._fd, self.offset)
                     _strict_sync(self._fd)
-                # unknown outcome: keep the tail; the next begin_chunk settles it from the DB
         finally:
-            os.close(self._fd)
-            self._place.close()
+            try:
+                os.close(self._fd)
+                self._place.close()
+            finally:
+                self._release()
