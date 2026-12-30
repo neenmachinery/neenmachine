@@ -1041,6 +1041,17 @@ async def test_credential_failures_post_one_event_per_definition_per_hour(
             assert canary not in text
 
 
+async def test_a_provider_with_no_connected_account_posts_no_credential_event(
+    env, fake, broker_path, activity
+):
+    async with brokered(fake, broker_path, [], {}) as client:
+        await client.app.state.gateway.refresh()
+        states = client.app.state.gateway.states()
+        assert states["lin"]["state"] == "credential_unavailable"
+        await posted(client)
+        assert activity.events == []
+
+
 async def test_a_down_or_hanging_activity_never_changes_or_holds_a_call(
     env, fake, activity, monkeypatch
 ):

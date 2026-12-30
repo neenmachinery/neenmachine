@@ -41,7 +41,8 @@ def _count(state: dict, key: str) -> int:
 
 def checks(servers: dict) -> list[tuple[str, bool, str]]:
     """(server, good, text) per server definition: valid, last catalog state, and
-    the credential source (`broker` or `none`) with its account count."""
+    the credential source (`broker` or `none`) with its account count. a broker
+    server with no connected account is informational, not a failure."""
     result = []
     for name, state in sorted(servers.items()):
         code = str(state.get("state"))[:40]
@@ -52,6 +53,16 @@ def checks(servers: dict) -> list[tuple[str, bool, str]]:
         source = source if source in ("broker", "none") else "unknown"
         if source == "broker":
             accounts = _count(state, "accounts")
+            if not accounts:
+                # Setup, not a fault: no account of this provider is connected yet.
+                result.append(
+                    (
+                        name,
+                        True,
+                        "not connected (informational; connect it on /accounts)",
+                    )
+                )
+                continue
             source += f" ({accounts} account{'' if accounts == 1 else 's'})"
         text = f"catalog {code}, {_count(state, 'tools')} tools, credential {source}"
         result.append((name, code == "ready", text))

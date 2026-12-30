@@ -1983,3 +1983,30 @@ def test_doctor_media_real_isolated_subprocess_and_no_osascript(
     assert all("osascript" not in " ".join(cmd) for cmd in invoked_commands)
     assert "canary-uninitialized-root" not in out + repr(recorded)
     assert "public.example.invalid" not in out + repr(recorded)
+
+
+def test_mcp_server_without_a_connected_account_does_not_fail_doctor():
+    from nm_platform import mcp_status
+
+    checks = {
+        name: (good, text)
+        for name, good, text in mcp_status.checks(
+            {
+                "slack": {
+                    "state": "credential_unavailable",
+                    "tools": 0,
+                    "credential": "broker",
+                    "accounts": 0,
+                },
+                "linear": {
+                    "state": "credential_unavailable",
+                    "tools": 0,
+                    "credential": "broker",
+                    "accounts": 1,
+                },
+            }
+        )
+    }
+    assert checks["slack"][0] is True
+    assert "not connected" in checks["slack"][1]
+    assert checks["linear"][0] is False

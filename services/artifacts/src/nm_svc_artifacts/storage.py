@@ -1052,19 +1052,24 @@ class Storage:
 
     def _folder_paths(self, ids: set[str | None]) -> dict[str | None, list[dict]]:
         """The crumbs from the top down to each active folder, from one walk up the tree."""
+        wanted = [id for id in ids if id is not None]
+        paths: dict[str | None, list[dict]] = {None: []}
+        if not wanted:
+            return paths
         # UNION reads each ancestor once, however many of the folders share it.
+        # CROSS JOIN keeps up as the outer loop so SQLite seeks folders by primary key
+        # instead of scanning every active folder via folders_trash.
         rows = self.db.execute(
             """WITH RECURSIVE up(id) AS (
                    SELECT value FROM json_each(?)
                    UNION
                    SELECT f.parent_id FROM folders f JOIN up ON f.id = up.id
                    WHERE f.deleted_at IS NULL AND f.parent_id IS NOT NULL)
-               SELECT f.id, f.parent_id, f.name FROM up JOIN folders f ON f.id = up.id
+               SELECT f.id, f.parent_id, f.name FROM up CROSS JOIN folders f ON f.id = up.id
                WHERE f.deleted_at IS NULL""",
-            (json.dumps([id for id in ids if id is not None]),),
+            (json.dumps(wanted),),
         )
         active = {row["id"]: (row["parent_id"], row["name"]) for row in rows}
-        paths: dict[str | None, list[dict]] = {None: []}
         for id in active:
             chain = []
             while id not in paths and id in active:
