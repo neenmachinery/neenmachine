@@ -298,20 +298,6 @@ test('another body in flight: the chunk waits and is sent again', async () => {
   await until(queue, () => queue.get().length === 0)
 }, TEST_MS)
 
-test('a name already waiting in intake blocks the finish until it clears', async () => {
-  const { api, next } = fakeApi()
-  const done: (string | null)[] = []
-  const queue = makeQueue((id) => done.push(id), { api, sleep: noSleep })
-  queue.add([file()])
-  ;(await next('create', 0)).reply.resolve(session('s1'))
-  ;(await next('chunk', 1)).reply.resolve(session('s1', 3))
-  ;(await next('complete', 2)).reply.reject(new UploadHttpError(409, 'name_conflict', '', null, null))
-  const again = await next('complete', 3)
-  again.reply.resolve(session('s1', 3, 'complete'))
-  await until(queue, () => queue.get().length === 0)
-  expect(done).toEqual(['c'.repeat(32)])
-}, TEST_MS)
-
 test('retry after an admission left in doubt past its window reuses the same UUID', async () => {
   const { api, next } = fakeApi()
   let clock = 0
@@ -326,4 +312,18 @@ test('retry after an admission left in doubt past its window reuses the same UUI
   expect(again.args[0]).toBe(first.args[0])
   again.reply.resolve(session('s1'))
   await next('chunk', 2)
+}, TEST_MS)
+
+test('stop (leaving the page) admits nothing more: the next file gets no create', async () => {
+  const { api, calls, next } = fakeApi()
+  const queue = makeQueue(() => {}, { api, sleep: noSleep })
+  queue.add([file(), new File(['abc'], 'second.mkv')])
+  ;(await next('create', 0)).reply.resolve(session('s1'))
+  await next('chunk', 1) // held: never answered
+  queue.stop()
+  await until(queue, () => queue.get()[0]?.phase !== 'uploading')
+  expect(calls.map((c) => c.op)).toEqual(['create', 'chunk'])
+  queue.add([new File(['abc'], 'third.mkv')])
+  queue.retry(queue.get()[0].key)
+  expect(calls.map((c) => c.op)).toEqual(['create', 'chunk'])
 }, TEST_MS)

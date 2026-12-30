@@ -68,7 +68,6 @@ const realSleep: Sleep = (ms, signal) =>
 
 const ERRORS: Record<string, string> = {
   space_reserve: 'Not enough room to add this file',
-  name_conflict: 'A file with this name is already waiting to import',
   unsupported_type: 'Only video files can be added',
   invalid_name: "This file name can't be used",
   invalid_size: "This file can't be added",
@@ -94,6 +93,9 @@ export function createUploadQueue(
   let entries: Entry[] = []
   let snapshot: UploadItem[] = []
   let pumping = false
+  // Set once by stop (the page left): nothing new is admitted, sent, or finished. A
+  // finish already sent settles on the server; the tab has no File to go on with.
+  let stopped = false
   const listeners = new Set<() => void>()
 
   const publish = () => {
@@ -125,6 +127,7 @@ export function createUploadQueue(
   const send = async (entry: Entry, id: string, signal: AbortSignal) => {
     let chunk = MAX_CHUNK
     while (entry.committed < entry.size) {
+      if (signal.aborted) throw new DOMException('aborted', 'AbortError')
       const end = Math.min(entry.size, entry.committed + chunk)
       try {
         const session = await api.sendChunk(id, entry.file.slice(entry.committed, end), entry.committed, {
@@ -163,13 +166,6 @@ export function createUploadQueue(
       try {
         return await api.completeUpload(id)
       } catch (err) {
-        if (err instanceof UploadHttpError && err.code === 'name_conflict') {
-          // The waiting file of that name leaves intake once imported; then this goes on.
-          update(entry, { phase: 'blocked', error: message(err.code) })
-          await sleep(5000, signal)
-          update(entry, { phase: 'finishing', error: null })
-          continue
-        }
         if (!inDoubt(err)) throw err
         await sleep(2000, signal)
       }
@@ -186,6 +182,7 @@ export function createUploadQueue(
     if (admitted && admitted.state !== 'receiving') return admitted
     const id = entry.sessionId as string
     await send(entry, id, signal)
+    if (signal.aborted) throw new DOMException('aborted', 'AbortError')
     return finish(entry, id, signal)
   }
 
@@ -232,10 +229,10 @@ export function createUploadQueue(
   }
 
   const pump = async () => {
-    if (pumping) return
+    if (pumping || stopped) return
     pumping = true
     try {
-      for (;;) {
+      while (!stopped) {
         const next = entries.find((e) => !e.canceled && e.phase === 'waiting' && !e.controller)
         if (!next) break
         next.running = true
@@ -314,6 +311,7 @@ export function createUploadQueue(
       if (entry && (entry.phase === 'added' || entry.phase === 'unknown')) drop(entry)
     },
     stop() {
+      stopped = true
       for (const entry of entries) entry.controller?.abort()
     },
   }

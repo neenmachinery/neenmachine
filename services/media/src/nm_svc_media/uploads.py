@@ -681,8 +681,6 @@ class UploadAuthority:
                     os.fsync(fd)
                 finally:
                     os.close(fd)
-                if _name_taken(place.mount.child_fds["incoming"], row.name):
-                    raise _name_conflict()
                 with storage._tx(self._db, write=True) as db:
                     db.execute(
                         "UPDATE web_uploads SET phase = 'publishing', mtime_ns = ?,"
@@ -942,12 +940,6 @@ class UploadAuthority:
             row.volume_dev,
             row.file_ino,
         )
-
-
-def _name_conflict() -> UploadError:
-    return UploadError(
-        409, "name_conflict", "A file with this name is already waiting to import."
-    )
 
 
 class ChunkWriter:

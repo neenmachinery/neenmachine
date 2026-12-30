@@ -378,17 +378,6 @@ def test_c1_in_the_gap_before_the_row_update_gives_one_row_and_the_receipt(rig: 
     assert [(i["id"], i["state"]) for i in items] == [(cand["id"], "importing")]
 
 
-def test_name_taken_in_intake_keeps_the_partial_until_retry(rig: Rig):
-    (rig.env.incoming / NAME.upper()).write_bytes(b"other")
-    uid = rig.create(3).json()["id"]
-    rig.patch(uid, 0, b"xyz")
-    r = rig.complete(uid)
-    assert r.status_code == 409 and r.json()["code"] == "name_conflict"
-    assert len(_partials(rig.env)) == 1
-    (rig.env.incoming / NAME.upper()).unlink()
-    assert rig.complete(uid).json()["state"] == "complete"
-
-
 def _sweep_after(rig: Rig, hours: int) -> None:
     uploads.UploadAuthority(
         config_loader=lambda: rig.env.cfg,
@@ -402,6 +391,41 @@ def _sweep_after(rig: Rig, hours: int) -> None:
 
 def _incoming(env: Env) -> dict[str, bytes]:
     return {p.name: p.read_bytes() for p in env.incoming.iterdir()}
+
+
+def test_name_taken_at_finish_publishes_under_the_next_name_once(rig: Rig):
+    (rig.env.incoming / NAME).mkdir()  # a directory at the name, before the finish
+    cid, uid = _full_upload(rig)
+    done = rig.complete(uid)
+    assert done.status_code == 200, "the finish refused a name the collision path owns"
+    assert (done.json()["id"], done.json()["state"]) == (uid, "complete")
+    _two_passes(rig)
+    _sweep_after(rig, 25)
+    again = rig.create(6, cid=cid)
+    assert (again.status_code, again.json()["id"]) == (200, uid)
+    assert again.json()["state"] == "complete"
+    assert (rig.env.incoming / NAME).is_dir() and not any(
+        (rig.env.incoming / NAME).iterdir()
+    )
+    files = {p.name: p.read_bytes() for p in rig.env.incoming.iterdir() if p.is_file()}
+    assert files == {"Clip (2020) (2).mkv": b"abcdef"}
+    assert _partials(rig.env) == []
+
+
+def test_every_name_taken_at_finish_keeps_the_partial_and_the_fence(rig: Rig):
+    taken = {NAME} | {f"Clip (2020) ({n}).mkv" for n in range(2, 101)}
+    for name in taken:
+        (rig.env.incoming / name).write_bytes(b"unrelated")
+    cid, uid = _full_upload(rig)
+    done = rig.complete(uid)
+    assert done.status_code == 200, "the finish refused a name the collision path owns"
+    assert done.json()["state"] == "outcome_unknown"
+    _sweep_after(rig, 25)
+    again = rig.create(6, cid=cid)
+    assert (again.status_code, again.json()["id"]) == (200, uid)
+    assert again.json()["state"] == "outcome_unknown"
+    assert len(_partials(rig.env)) == 1, "the fully sent file was discarded"
+    assert set(_incoming(rig.env)) == taken
 
 
 def test_name_taken_after_the_intent_publishes_under_the_next_name_once(rig: Rig):
