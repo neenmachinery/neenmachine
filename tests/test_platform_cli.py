@@ -420,11 +420,17 @@ def test_web_swap_preserves_old_dist_on_interrupt(monkeypatch, tmp_path):
     )
 
 
-def test_build_web_stamp_skip_and_invalidation(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize(
+    "ignored_public", [False, True], ids=["cache", "ignored-public"]
+)
+def test_build_web_stamp_skip_and_invalidation(
+    monkeypatch, tmp_path, capsys, ignored_public
+):
     repo = tmp_path.resolve()
     web = repo / "web"
     web.mkdir()
-    (repo / ".gitignore").write_text("/web/dist/\n/web/.env*\n")
+    (repo / ".gitignore").write_text("/web/dist/\n/web/.env*\n/web/public/local/\n")
+    public_asset = web / "public/local/data.txt"
     src = web / "index.html"
     src.write_text("v1")
 
@@ -472,6 +478,10 @@ def test_build_web_stamp_skip_and_invalidation(monkeypatch, tmp_path, capsys):
             staged = Path(args[-1])
             staged.mkdir()
             (staged / "index.html").write_text(src.read_text())
+            (staged / "assets").mkdir()
+            (staged / "assets/chunk.js").write_text("export {};")
+            if public_asset.exists():
+                shutil.copytree(web / "public", staged, dirs_exist_ok=True)
         return CompletedProcess(args, 0)
 
     monkeypatch.setattr(cli.subprocess, "run", execute)
@@ -485,7 +495,7 @@ def test_build_web_stamp_skip_and_invalidation(monkeypatch, tmp_path, capsys):
         assert commands == ["install", "build"]
         assert index.read_text() == src.read_text()
         if stamped:
-            assert re.fullmatch(r"[0-9a-f]{64}\n", stamp.read_text())
+            assert stamp.is_file()
         else:
             assert not stamp.exists()
 
@@ -497,6 +507,19 @@ def test_build_web_stamp_skip_and_invalidation(monkeypatch, tmp_path, capsys):
 
     assert_rebuild()
     assert_skip()
+    if ignored_public:
+        public_asset.parent.mkdir(parents=True)
+        copied = dist / "local/data.txt"
+        for content in ("first", "other"):
+            public_asset.write_text(content)
+            assert_rebuild(stamped=False)
+            assert copied.read_text() == content
+        public_asset.unlink()
+        assert_rebuild()
+        assert not copied.exists()
+        assert_skip()
+        return
+
     git("commit", "-q", "--allow-empty", "-m", "same web tree")
     assert_skip()
 
@@ -506,6 +529,19 @@ def test_build_web_stamp_skip_and_invalidation(monkeypatch, tmp_path, capsys):
     index.write_text("rolled back")
     assert_rebuild()
     index.unlink()  # A matching stamp alone is not enough.
+    assert_rebuild()
+    chunk = dist / "assets/chunk.js"
+    chunk.unlink()  # index.html and the matching stamp both survive.
+    assert_rebuild()
+    assert chunk.read_text() == "export {};"
+    chunk.write_text("")
+    assert_rebuild()
+    assert chunk.read_text() == "export {};"
+    record = json.loads(stamp.read_text())
+    assert re.fullmatch(r"[0-9a-f]{64}", record["key"])
+    assert record["files"] == {"assets/chunk.js": 10, "index.html": 2}
+    assert_skip()
+    stamp.write_text(record["key"] + "\n")  # Old format lacks an inventory.
     assert_rebuild()
     shutil.rmtree(dist)
     assert_rebuild()

@@ -614,6 +614,25 @@ def _web_tree_id(repo: Path) -> str | None:
         )
         if status.returncode != 0 or status.stdout.strip():
             return None
+        # Vite copies public assets even when Git ignores them.
+        ignored_public = subprocess.run(
+            [
+                git,
+                "-C",
+                str(repo),
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--",
+                "web/public",
+            ],
+            capture_output=True,
+            check=False,
+        )
+        if ignored_public.returncode != 0 or ignored_public.stdout:
+            return None
         tree = subprocess.run(
             [
                 git,
@@ -664,13 +683,46 @@ def _web_build_key(repo: Path, bun: str) -> str | None:
     return hashlib.sha256(inputs.encode()).hexdigest()
 
 
-def _read_stamp(path: Path) -> str | None:
-    if not path.is_file():
-        return None
+def _web_dist_inventory(dist: Path) -> dict[str, int] | None:
+    files = {}
+    pending = [dist]
+    stamp = dist / WEB_BUILD_STAMP
     try:
-        return path.read_text(encoding="utf-8").strip() or None
-    except OSError, UnicodeDecodeError:
+        while pending:
+            for path in pending.pop().iterdir():
+                if path == stamp:
+                    continue
+                info = path.lstat()
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(path)
+                elif stat.S_ISREG(info.st_mode):
+                    files[path.relative_to(dist).as_posix()] = info.st_size
+                else:
+                    return None
+    except OSError:
         return None
+    return files if "index.html" in files else None
+
+
+def _web_stamp_matches(dist: Path, key: str) -> bool:
+    stamp = dist / WEB_BUILD_STAMP
+    try:
+        if not stat.S_ISREG(stamp.lstat().st_mode):
+            return False
+        record = json.loads(stamp.read_text(encoding="utf-8"))
+    except OSError, ValueError, RecursionError:
+        return False
+    if not isinstance(record, dict) or record.get("key") != key:
+        return False
+    files = _web_dist_inventory(dist)
+    return files is not None and record.get("files") == files
+
+
+def _write_web_stamp(dist: Path, key: str) -> None:
+    files = _web_dist_inventory(dist)
+    if files is not None:
+        stamp = json.dumps({"key": key, "files": files}, sort_keys=True)
+        (dist / WEB_BUILD_STAMP).write_text(f"{stamp}\n", encoding="utf-8")
 
 
 def _publish_web_dist(staged: Path, dist: Path) -> None:
@@ -690,11 +742,7 @@ def _build_web() -> None:
     stamp = dist / WEB_BUILD_STAMP
     bun = tool("bun")
     key = _web_build_key(REPO, bun)
-    if (
-        key is not None
-        and (dist / "index.html").is_file()
-        and _read_stamp(stamp) == key
-    ):
+    if key is not None and _web_stamp_matches(dist, key):
         print("web build: unchanged, skipped")
         return
 
@@ -710,7 +758,7 @@ def _build_web() -> None:
             check=True,
         )
         if key is not None and _web_build_key(REPO, bun) == key:
-            (staged / WEB_BUILD_STAMP).write_text(f"{key}\n", encoding="utf-8")
+            _write_web_stamp(staged, key)
         _publish_web_dist(staged, dist)
 
 
