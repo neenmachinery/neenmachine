@@ -1,7 +1,7 @@
 name = "mcp"
 route = "/mcp"
 port = 8110
-secrets = ["NM_ADMIN_LOGIN", "MCP_GITHUB_TOKEN"]
+secrets = ["NM_ADMIN_LOGIN"]
 
 [[schedule]]
 name = "catalog"
