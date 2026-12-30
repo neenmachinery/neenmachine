@@ -1,7 +1,7 @@
 import { type ReactNode, useState } from 'react'
 import { Link } from 'react-router'
 import { Time } from '../Time'
-import { buttonStyle, Glyph as FileGlyph, Icon, metaStyle, readingStyle, StatusBadge } from '../ui'
+import { buttonStyle, metaStyle, readingStyle, StatusBadge } from '../ui'
 import { clock as durationClock, exactKeys, pageKinds as pageSummaryKinds, pageLink, plainObject, type PageKind, type PageSeries } from './pagesApi'
 
 type EventIdentity = { source: string; kind: string }
@@ -359,19 +359,13 @@ function PageContextView({ detail }: { detail: PageContext }) {
   const { page, change } = detail
   const lengthText = pageLength(page)
   return <div className="mt-6 wrap-anywhere">
-    <p className="mx-0 mt-0 mb-[8px] flex flex-wrap items-center gap-[8px] font-mono text-2xs font-medium text-muted">
-      <FileGlyph name={page.kind ?? 'file'} />
-      <span>current page</span>
-      {page.kind && <span>{page.kind}</span>}
-      <span>v{page.version}</span>
-    </p>
     <h2>{page.title}</h2>
     {page.subtitle && <p className="mt-1 mb-0 text-sm text-muted wrap-anywhere">{page.subtitle}</p>}
     <p className={`${metaStyle} mt-1.5 mb-0 mx-0 font-mono text-2xs`}>
       {page.author && <span>{page.author}</span>}
       {lengthText && <span>{lengthText}</span>}
       {page.series && <span>{page.series.title} · #{page.series.position}</span>}
-      <span>updated <Time iso={page.updated_at} /></span>
+      <span>v{page.version} · updated <Time iso={page.updated_at} /></span>
     </p>
     {page.tags.length > 0 && <div className="mt-2 flex flex-wrap gap-1">
       {page.tags.map(tag => <StatusBadge key={tag}>{tag}</StatusBadge>)}
@@ -412,14 +406,9 @@ function BoardContextView({ detail }: { detail: BoardContext }) {
   const { board, change } = detail
   const trashed = detail.type === 'neenmachine_board_trashed'
   return <div className="mt-6 wrap-anywhere">
-    <p className="mx-0 mt-0 mb-[8px] flex flex-wrap items-center gap-[8px] font-mono text-2xs font-medium text-muted">
-      <Icon name="board" />
-      <span>{trashed ? 'trashed board' : 'current board'}</span>
-    </p>
     <h2>{board.title}</h2>
     <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
       {trashed && <StatusBadge tone="warn">in trash</StatusBadge>}
-      <StatusBadge>revision {board.revision}</StatusBadge>
       <span>updated <Time iso={board.updated_at} /></span>
     </div>
     <p><Link data-primitive="" data-ui="button" className={actionLinkStyle} to={board.url}>{trashed ? 'open board trash' : 'open board'}</Link></p>

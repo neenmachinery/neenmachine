@@ -14,7 +14,8 @@ import pytest
 from nm_core import accounts
 from nm_core.config import data_dir, log_dir
 from nm_core.errors import SafeError
-from nm_svc_mcp import jobs
+from nm_core.redaction import redact_secrets
+from nm_svc_mcp import jobs, signals
 from nm_svc_mcp import servers as definitions
 from nm_svc_mcp import store as storage
 from nm_svc_mcp.app import create_app
@@ -141,6 +142,66 @@ class Fake:
                 return self.reply(400)
 
         return Handler
+
+
+class Activity:
+    """A stand-in activity ingest: records each posted event, or hangs."""
+
+    def __init__(self):
+        self.events = []
+        self.hang = threading.Event()  # set: hold every request until released
+        self.release = threading.Event()
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.server.server_port}/activity/api/events"
+
+    def _handler(activity):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                if activity.hang.is_set():
+                    activity.release.wait(10)
+                event = json.loads(body)
+                # Activity's own ingest check: refuse a secret-looking text.
+                texts = [str(v) for v in event.values() if v is not None]
+                if any(redact_secrets(t) != t for t in texts):
+                    self.send_response(422)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                activity.events.append(event)
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        return Handler
+
+
+@pytest.fixture(autouse=True)
+def activity(monkeypatch):
+    """Every gateway in these tests posts signals here, never to a live service."""
+    stand_in = Activity()
+    monkeypatch.setattr(signals, "activity_url", lambda: stand_in.url)
+    try:
+        yield stand_in
+    finally:
+        stand_in.release.set()
+        stand_in.server.shutdown()
+        stand_in.server.server_close()
+
+
+async def posted(client):
+    """Wait for the gateway's signal tasks to settle."""
+    tasks = client.app.state.gateway.signals.tasks
+    await asyncio.wait_for(asyncio.gather(*tasks), 10)
 
 
 @pytest.fixture
@@ -885,3 +946,96 @@ async def test_a_broker_that_starts_late_is_picked_up_without_a_refresh(
         _, headers = await enroll(client)
         result = await rpc(client, headers, "tools/call", {"name": "lin__get_thing"})
         assert RESULT in json.dumps(result)
+
+
+async def test_refused_keys_post_one_content_free_event_per_client_per_hour(
+    env, fake, activity
+):
+    clock = Clock()
+    async with gateway(fake, clock) as client:
+        laptop, headers = await enroll(client)
+        key = headers["authorization"][7:]
+        stranger = {**VIA, "authorization": "Bearer " + "k" * 43}
+        for _ in range(3):
+            await rpc(client, stranger, "tools/list", status=401)
+        # A known key with the wrong login is not a refused key: no event.
+        await rpc(
+            client, {**headers, "tailscale-user-login": "x"}, "tools/list", status=401
+        )
+        await request(
+            client, "DELETE", f"{API}/admin/clients/{laptop['id']}", headers=ADMIN
+        )
+        for _ in range(3):
+            await rpc(client, headers, "tools/list", status=401)
+            await request(client, "GET", f"{API}/tools", 401, headers=headers)
+        await posted(client)
+        scopes = [(e["kind"], e["scope"]) for e in activity.events]
+        assert scopes == [("key_refused", None), ("key_refused", laptop["id"])]
+        clock.now += 3600
+        await rpc(client, headers, "tools/list", status=401)
+        await rpc(client, stranger, "tools/list", status=401)
+        await posted(client)
+        assert len(activity.events) == 4
+        ids = [e["external_id"] for e in activity.events]
+        assert len(set(ids)) == 4 and ids[0].startswith("key_refused/unknown/")
+        text = json.dumps(activity.events)
+        for canary in (key, "k" * 43, storage.digest(key).hex(), "operator"):
+            assert canary not in text
+        assert all(e["extra"] == {} and e["source"] == "mcp" for e in activity.events)
+
+
+async def test_credential_failures_post_one_event_per_definition_per_hour(
+    env, fake, broker_path, activity
+):
+    tokens = {"c1": ["LIN-ONE"], "c2": ["LIN-TWO"]}
+    fake.accepted |= {"Bearer LIN-ONE", "Bearer LIN-TWO"}
+    two = [conn("c1", "Alpha"), conn("c2", "Beta")]
+    async with brokered(fake, broker_path, two, tokens) as client:
+        await client.app.state.gateway.refresh()
+        _, headers = await enroll(client)
+        assert activity.events == []
+        # Both accounts' tokens now fail: 401, one retry, credential_unavailable.
+        fake.accepted -= {"Bearer LIN-ONE", "Bearer LIN-TWO"}
+        for name in ("lin_alpha__get_thing", "lin_beta__get_thing") * 2:
+            result = await rpc(client, headers, "tools/call", {"name": name})
+            assert error(result) == "credential_unavailable"
+        await posted(client)
+        assert [(e["kind"], e["scope"]) for e in activity.events] == [
+            ("credential_failed", "lin")
+        ]
+        assert activity.events[0]["external_id"].startswith("credential_failed/lin/")
+        text = json.dumps(activity.events)
+        for canary in ("Alpha", "alpha", "Beta", "beta", "LIN-ONE", "LIN-TWO"):
+            assert canary not in text
+
+
+async def test_a_down_or_hanging_activity_never_changes_or_holds_a_call(
+    env, fake, activity, monkeypatch
+):
+    async with gateway(fake) as client:
+        _, headers = await enroll(client)
+        stranger = {**VIA, "authorization": "Bearer " + "k" * 43}
+        monkeypatch.setenv("MCP_FAKE_TOKEN", "WRONG-TOKEN-1234")
+        call = {"name": "fake__get_thing"}
+        expected = await rpc(client, headers, "tools/call", call)
+        assert error(expected) == "credential_unavailable"
+
+        # Hanging: the refused request and the failing call answer at once.
+        client.app.state.gateway.signals.sent.clear()
+        activity.hang.set()
+        started = asyncio.get_running_loop().time()
+        await rpc(client, stranger, "tools/list", status=401)
+        assert await rpc(client, headers, "tools/call", call) == expected
+        assert asyncio.get_running_loop().time() - started < 2
+        activity.release.set()
+        await posted(client)
+
+        # Down: same results, and the failure is only logged.
+        client.app.state.gateway.signals.sent.clear()
+        port = closed_port()
+        monkeypatch.setattr(
+            signals, "activity_url", lambda: f"http://127.0.0.1:{port}/"
+        )
+        await rpc(client, stranger, "tools/list", status=401)
+        assert await rpc(client, headers, "tools/call", call) == expected
+        await posted(client)

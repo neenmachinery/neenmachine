@@ -156,6 +156,7 @@ INGEST_KINDS = {
     "webhook": ("webhook_received",),
     "email": ("email_received",),
     "documents": ("document_failed", "expiry_due", "tax_packet_due"),
+    "mcp": ("key_refused", "credential_failed"),
 }
 
 
