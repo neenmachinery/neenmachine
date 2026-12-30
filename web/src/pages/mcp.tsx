@@ -6,14 +6,14 @@ import { CodeBlock, codeSurface } from '../Markdown'
 import { Ago, Time } from '../Time'
 import { Button, Checkbox, focusLanding, Input, Note, PageHeader, RadioGroup, Select, StatusBadge } from '../ui'
 import { CopyButton, shellQuote } from './artifactCommands'
-import { ALL, type Access, type Call, type Client, type Code, clientName, forbidden, type Grants, grantSummary, isDefault, type Server, transient, useMcp } from './mcpApi'
+import { ALL, type Access, type Call, type Client, type Code, clientName, forbidden, type Grants, grantSummary, isDefault, Refusal, said, type Server, short, transient, useMcp } from './mcpApi'
 
 type Mcp = ReturnType<typeof useMcp>
 type Action = { kind: 'create' } | { kind: 'revoke'; client: Client } | { kind: 'grants'; client: Client }
 const LOOPBACK = 'http://127.0.0.1:8110'
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
 const failure = (error: unknown) => error instanceof Error ? error.message : 'the request failed.'
-const loadFailure = (error: unknown) => `${failure(error)}${transient(error) ? ' this is usually temporary: try again.' : ''}`
+const loadFailure = (error: unknown) => `${said(error)}${transient(error) ? ' this is usually temporary: try again.' : ''}`
 // Land focus on an element and bring it into view: a long list can hold it far from where the user was.
 const land = (element: HTMLElement) => { focusLanding(element); element.scrollIntoView({ block: 'nearest' }) }
 const sectionHeading = (title: string) => document.querySelector<HTMLElement>(`.mcp [data-section="${title}"]`)
@@ -34,7 +34,7 @@ function Retry({ query, section, className }: { query: Query; section: string; c
 function LoadError({ what, query, section, stale }: { what: string; query: Query; section: string; stale?: boolean }) {
   const retry = <Retry query={query} section={section} className={stale ? 'ghost px-1.5' : undefined} />
   return stale
-    ? <p role="alert" className="my-1 mx-0 flex flex-wrap items-center gap-x-2 px-4 font-mono text-2xs text-danger">cannot refresh {what}: {loadFailure(query.error)} showing what loaded earlier. {retry}</p>
+    ? <p role="alert" className="my-1 mx-0 flex flex-wrap items-center gap-x-2 px-4 font-mono text-2xs text-danger">cannot refresh {what} {short(query.error)}. showing what loaded earlier. {retry}</p>
     : <div role="alert" className="grid justify-items-start gap-2 px-4 py-3 font-mono text-xs text-danger">cannot load {what}: {loadFailure(query.error)}{retry}</div>
 }
 
@@ -43,9 +43,10 @@ const loading = (what: string) => <p role="status" className="m-0 min-h-[94px] p
 function Section({ title, meta, action, children }: { title: string; meta?: ReactNode; action?: ReactNode; children: ReactNode }) {
   const id = useId()
   return <section className="mt-8 [&:first-of-type]:mt-4" aria-labelledby={id}>
-    <div className="mb-2 flex min-h-[50px] flex-wrap items-center justify-between gap-x-4 gap-y-1 bg-toolbar px-4 py-1">
-      <div className="min-w-0"><h2 id={id} data-section={title} tabIndex={-1} className="m-0 font-mono text-sm font-semibold">{title}</h2>
-        {meta && <p className="m-0 font-mono text-2xs text-muted">{meta}</p>}</div>
+    <div className="mb-2 flex min-h-[50px] items-center justify-between gap-x-4 bg-toolbar px-4 py-1">
+      <div className="min-w-0 flex-1"><h2 id={id} data-section={title} tabIndex={-1} className="m-0 font-mono text-sm font-semibold">{title}</h2>
+        {/* The meta keeps its height while it loads (two lines on phones), so the list below does not jump when it arrives. */}
+        <p className="m-0 font-mono text-2xs text-muted max-[700px]:min-h-[2lh]">{meta || '\u00a0'}</p></div>
       {action}
     </div>
     {children}
@@ -63,16 +64,17 @@ function serverState(server: Server): { tone: 'good' | 'warn' | 'bad' | 'neutral
   return { tone: 'bad', label: 'failing', error: server.state }
 }
 
-function Servers({ mcp }: { mcp: Mcp }) {
+// `down`: every load failed after the page loaded. One page-level note says so; the sections hold their own notes back.
+function Servers({ mcp, down }: { mcp: Mcp; down: boolean }) {
   const data = mcp.servers.data
   const servers = Object.entries(data ?? {})
   const ready = servers.filter(([, s]) => s.valid && s.state === 'ready').length
   const { refresh } = mcp
   return <Section title="servers" meta={data && `${ready} of ${count(servers.length, 'server')} ready · catalog rebuilds every 6 hours`}
-    action={data && <Button busy={refresh.isPending} onClick={event => { event.currentTarget.focus({ preventScroll: true }); refresh.mutate() }}>
+    action={<Button className={data ? undefined : 'invisible'} busy={refresh.isPending} onClick={event => { event.currentTarget.focus({ preventScroll: true }); refresh.mutate() }}>
       {refresh.isPending ? 'refreshing…' : 'refresh catalog'}</Button>}>
-    {refresh.error && <p role="alert" className="my-2 mx-0 px-4 font-mono text-2xs text-danger">{failure(refresh.error)}</p>}
-    {data && !!mcp.servers.error && <LoadError what="servers" query={mcp.servers} section="servers" stale />}
+    {!down && refresh.error && <p role="alert" className="my-2 mx-0 px-4 font-mono text-2xs text-danger">refresh failed: {said(refresh.error)} try again.</p>}
+    {!down && data && !!mcp.servers.error && <LoadError what="servers" query={mcp.servers} section="servers" stale />}
     {!data ? loading('servers')
       : !servers.length ? <p className="m-0 px-4 py-3 font-mono text-xs text-muted">no upstream servers are defined. add one under <code>services/mcp/servers/</code>.</p>
       : <ul className="m-0 list-none p-0 font-mono">{servers.map(([name, server]) => {
@@ -88,6 +90,10 @@ function Servers({ mcp }: { mcp: Mcp }) {
       })}</ul>}
   </Section>
 }
+
+// A refusal means no code was issued. Anything else is safe to try again: a new code replaces the last one.
+const codeFailure = (error: unknown) => error instanceof Refusal && error.status < 500
+  ? `no code was issued: ${error.message}` : `cannot issue a code: ${said(error)} try again.`
 
 function ClientRow({ client, mcp, onAction, opener }: { client: Client; mcp: Mcp; onAction: (action: Action) => void; opener: RefObject<HTMLElement | null> }) {
   const mine = mcp.code.variables?.id === client.id
@@ -114,14 +120,14 @@ function ClientRow({ client, mcp, onAction, opener }: { client: Client; mcp: Mcp
       <Button className="ghost" aria-haspopup="dialog" aria-describedby={heading} onClick={event => openDialog(event, () => onAction({ kind: 'grants', client }))}>edit access…</Button>
       <Button className="ghost danger" aria-haspopup="dialog" aria-describedby={heading} onClick={event => openDialog(event, () => onAction({ kind: 'revoke', client }))}>revoke…</Button>
     </div>
-    {mine && mcp.code.error && <p role="alert" className="m-0 font-mono text-2xs text-danger">cannot issue a code: {failure(mcp.code.error)}</p>}
+    {mine && mcp.code.error && <p role="alert" className="m-0 font-mono text-2xs text-danger">{codeFailure(mcp.code.error)}</p>}
   </li>
 }
 
-function Clients({ mcp, onAction, opener }: { mcp: Mcp; onAction: (action: Action) => void; opener: RefObject<HTMLElement | null> }) {
+function Clients({ mcp, down, onAction, opener }: { mcp: Mcp; down: boolean; onAction: (action: Action) => void; opener: RefObject<HTMLElement | null> }) {
   const clients = mcp.clients.data
   return <Section title="clients" meta={clients && `${count(clients.length, 'client')} · a new client gets all servers, read+write`}>
-    {!!mcp.clients.error && <LoadError what="clients" query={mcp.clients} section="clients" stale={!!clients} />}
+    {!!mcp.clients.error && !(down && clients) && <LoadError what="clients" query={mcp.clients} section="clients" stale={!!clients} />}
     {!clients ? !mcp.clients.error && loading('clients')
       : !clients.length ? <p className="m-0 px-4 py-3 font-mono text-xs text-muted">no clients yet. use add client to make a one-time enrollment code for a machine.</p>
       : <ul className="m-0 list-none p-0">{clients.map(client => <ClientRow key={client.id} client={client} mcp={mcp} onAction={onAction} opener={opener} />)}</ul>}
@@ -131,14 +137,14 @@ function Clients({ mcp, onAction, opener }: { mcp: Mcp; onAction: (action: Actio
 const clock = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })
 const cell = 'px-3 py-2 text-left align-top wrap-anywhere'
 
-function Calls({ mcp }: { mcp: Mcp }) {
+function Calls({ mcp, down }: { mcp: Mcp; down: boolean }) {
   const data = mcp.calls.data
   const calls = data?.calls
   const names = new Map((mcp.clients.data ?? []).map(client => [client.id, client.name]))
   const who = (call: Call) => names.get(call.client_id) ?? <span className="text-muted">revoked client</span>
   return <Section title="recent calls" meta="the last 100 calls · metadata only, never arguments or results">
-    {!!mcp.calls.error && <LoadError what="calls" query={mcp.calls} section="recent calls" stale={!!data} />}
-    {!!data?.skipped && <p className="my-1 mx-0 px-4 font-mono text-2xs text-orange">{count(data.skipped, 'row')} the page cannot read {data.skipped === 1 ? 'is' : 'are'} not shown.</p>}
+    {!!mcp.calls.error && !(down && data) && <LoadError what="calls" query={mcp.calls} section="recent calls" stale={!!data} />}
+    {!!data?.skipped && <p className="my-1 mx-0 px-4 font-mono text-2xs text-orange">{count(data.skipped, 'row')} not shown: the gateway sent {data.skipped === 1 ? 'a row' : 'rows'} this page cannot read.</p>}
     {!calls ? !mcp.calls.error && loading('calls')
       : !calls.length ? <p className="m-0 px-4 py-3 font-mono text-xs text-muted">no calls yet.</p>
       : <>
@@ -195,7 +201,7 @@ function Connect() {
       <Recipe label="hub URL" text={url} />
       <Recipe label="header" text={'Authorization: Bearer ${HUB_KEY}'} />
       <Recipe label="zeta command" text={`zeta mcp add hub --url ${url} --header 'Authorization=Bearer \${HUB_KEY}'`} />
-      <p className="mt-4 mb-0 font-mono text-2xs text-muted">the hosted agent uses a loopback client: enroll on this host at <code>{LOOPBACK}/mcp/api/enroll</code>, set the key with <code>bin/nm agent-mcp-secret HUB_KEY</code>, add <code>hub</code> with URL <code>{LOOPBACK}/mcp/api/mcp</code> in agent tools, then run <code>bin/nm up agent</code>.</p>
+      <p className="mt-4 mb-0 font-mono text-2xs text-muted [&_code]:[font:inherit]">the hosted agent uses a loopback client: enroll on this host at <code>{LOOPBACK}/mcp/api/enroll</code>, set the key with <code>bin/nm agent-mcp-secret HUB_KEY</code>, add <code>hub</code> with URL <code>{LOOPBACK}/mcp/api/mcp</code> in agent tools, then run <code>bin/nm up agent</code>.</p>
     </div>
   </Section>
 }
@@ -212,14 +218,14 @@ function CodeResult({ code, done }: { code: Code; done: () => void }) {
   return <section className="mt-4 bg-stripe px-4 py-3" aria-labelledby="mcp-code-title">
     <h2 className="m-[0_0_4px] font-mono text-md font-normal wrap-anywhere" id="mcp-code-title" ref={heading} tabIndex={-1}>enroll {code.name}</h2>
     {expired ? <Note tone="danger" role="alert" className="my-2! text-xs!">this code expired. use new code on the client to issue another.</Note> : <>
-      <Note tone="warn" className="my-2! text-xs!">shown once. it expires at <Time iso={code.expires_at} /> and works once.
+      <Note tone="warn" className="my-2! text-xs! [&_time]:[font:inherit]">shown once. it expires at <Time iso={code.expires_at} /> and works once.
         {code.loopback ? ' this is a loopback client: run the command on this host.' : ' run the command on the machine over the tailnet.'} the key it returns is shown only there.</Note>
       <code className={`${codeSurface} mb-2 block select-all px-[10px] py-[8px] wrap-anywhere`}>{code.code}</code>
     </>}
     <div className="flex flex-wrap items-center gap-1.5">
       {!expired && <><CopyButton text={code.code} label="copy code" name={`copy code for ${code.name}`} className="primary" />
         <CopyButton text={enrollCommand(origin, code.name, code.code)} label="copy enroll command" name={`copy enroll command for ${code.name}`} className="" /></>}
-      <Button className="ghost" onClick={done}>done</Button>
+      <Button onClick={done}>done</Button>
     </div>
   </section>
 }
@@ -245,7 +251,7 @@ function GrantEditor({ client, servers, grants, onChange }: { client: Client; se
       onChange(next)
     }} />
     <fieldset style={labels} className="m-0 grid gap-1 border-0 p-0 [&_.choice-caret]:ml-auto [&_.choice-trigger]:w-full [&_.choice-trigger]:justify-start [&_.choice-trigger-label]:w-(--label) [&_.choice-trigger-label]:shrink-0 [&_.choice-trigger-label]:text-left">
-      <legend className="mb-1 p-0 font-mono text-xs">per server</legend>
+      <legend className="mb-1 p-0 font-medium">per server</legend>
       {names.map(name => <Select key={name} label={name} value={grants[name] ?? 'inherit'} fit options={[
         { value: 'inherit', label: inherit }, { value: 'write', label: 'read+write' }, { value: 'read', label: 'read only' },
       ]} onValueChange={value => {
@@ -365,25 +371,27 @@ export function Component() {
   // Sections stay once loaded: a failed background refetch shows as a note in its section, never in place of the page.
   const loaded = mcp.servers.data !== undefined
   const failed = !loaded && !!mcp.servers.error && !denied
+  const down = loaded && !!mcp.servers.error && !!mcp.clients.error && !!mcp.calls.error
   return <main className="mcp mx-auto box-border w-full max-w-data px-12 pt-6 pb-12 max-[900px]:px-5 max-[700px]:pt-3 max-[700px]:[&_.button]:min-h-target-coarse max-[700px]:[&_.button]:min-w-target-coarse">
     <title>MCP gateway · neenmachine</title>
     <PageHeader title="MCP gateway" description="One MCP server for every machine: upstream servers, client keys, and recent calls."
-      action={loaded && <Button ref={add} className="primary" aria-haspopup="dialog" onClick={event => openDialog(event, () => setAction({ kind: 'create' }))}>add client</Button>} />
+      action={<Button ref={add} className={loaded ? 'primary' : 'primary invisible'} aria-haspopup="dialog" onClick={event => openDialog(event, () => setAction({ kind: 'create' }))}>add client</Button>} />
     {denied && <Note tone="warn" role="status" label="read only" className="max-w-none!">
       <p>managing the gateway needs the admin login. open this page signed in to Serve as the login set in <code>NM_ADMIN_LOGIN</code> on this host. until then servers, clients, and calls stay hidden.</p>
       <p>to connect a machine, ask the admin for a one-time enrollment code, then follow the steps below.</p>
     </Note>}
     {failed && <Note tone="danger" role="alert" className="max-w-none!"><p>cannot load the gateway: {loadFailure(mcp.servers.error)}</p>
-      <Retry query={mcp.servers} section="servers" /></Note>}
+      <Retry query={mcp.reload} section="servers" /></Note>}
+    {down && <p role="alert" className="mt-4 mb-0 flex flex-wrap items-center gap-x-2 font-mono text-xs text-danger">cannot refresh the gateway {short(mcp.servers.error)}. showing what loaded earlier. <Retry query={mcp.reload} section="servers" className="ghost px-1.5" /></p>}
     {code && <CodeResult code={code} done={() => {
       setCode(undefined)
       const target = opener.current?.isConnected ? opener.current : add.current
       if (target) land(target)
     }} />}
     {!denied && !failed && <>
-      <Servers mcp={mcp} />
-      <Clients mcp={mcp} onAction={setAction} opener={opener} />
-      <Calls mcp={mcp} />
+      <Servers mcp={mcp} down={down} />
+      <Clients mcp={mcp} down={down} onAction={setAction} opener={opener} />
+      <Calls mcp={mcp} down={down} />
     </>}
     <Connect />
     {action && <ActionDialog key={action.kind + ('client' in action ? action.client.id : '')} mcp={mcp} action={action} close={() => setAction(undefined)}

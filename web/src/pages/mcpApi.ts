@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { isWriteRefusal, readJson, UnknownWrite } from '../api'
 
@@ -36,22 +37,30 @@ const reason = (status: number, code?: string) => `(${code ? code.replaceAll('_'
 
 // A 4xx is the gateway's answer; a 5xx means it did not answer (busy, down, or broken). 403: the Serve login is not NM_ADMIN_LOGIN.
 export class Refusal extends Error {
+  readonly reason: string
   constructor(readonly status: number, readonly code?: string) {
     super(status === 403 ? 'not the admin login.' : code === 'client_name_in_use' ? 'a client with that name already exists.'
       : code === 'client_not_found' ? 'that client is gone. the list is refreshed.'
       : status >= 500 ? `the gateway did not answer ${reason(status, code)}.` : `the gateway rejected the request ${reason(status, code)}.`)
+    this.reason = reason(status, code)
   }
 }
 export const forbidden = (error: unknown) => error instanceof Refusal && error.status === 403
 // A read that failed for a reason a retry can fix: no answer or a 5xx.
 export const transient = (error: unknown) => !(error instanceof Refusal) || error.status >= 500
 
+// What went wrong with a gateway request, as a sentence: its refusal, an unreadable reply, or no answer at all.
+export const said = (error: unknown) => error instanceof Refusal ? error.message
+  : error instanceof Error && !(error instanceof TypeError) ? 'the gateway sent a reply the page cannot read.' : 'the gateway did not answer.'
+// The same, short enough for a note beside data that loaded earlier.
+export const short = (error: unknown) => error instanceof Refusal ? error.reason
+  : error instanceof Error && !(error instanceof TypeError) ? '(unreadable reply)' : '(no answer)'
+
 // A write with no answer may have applied. The page says so and how to check; the dialog blocks a second try (useUnknownResult).
 class UnknownChange extends UnknownWrite {
   constructor(cause: unknown) {
     super(cause)
-    const said = cause instanceof Refusal ? cause.message : cause instanceof Error && !(cause instanceof TypeError) ? 'the gateway sent a reply the page cannot read.' : 'the gateway did not answer.'
-    this.message = `${said} the change may or may not have applied: reload the page to check, then try again.`
+    this.message = `${said(cause)} the change may or may not have applied: reload the page to check, then try again.`
   }
 }
 
@@ -64,6 +73,9 @@ async function call<T>(path: string, valid: (body: any) => boolean, init: Reques
   }
   return readJson<T>(response, valid)
 }
+
+// A POST that is safe to repeat (a catalog refresh, a new code that replaces the last one): its errors pass through as they are.
+const post = <T>(path: string, valid: (body: any) => boolean) => call<T>(path, valid, { method: 'POST', referrerPolicy: 'origin' })
 
 async function write<T>(path: string, valid: (body: any) => boolean, method: 'POST' | 'PUT' | 'DELETE', body?: object) {
   try {
@@ -96,12 +108,25 @@ export function useMcp() {
     return { calls: rows, skipped: body.calls.length - rows.length }
   }), enabled: admin })
   const settle = () => { void client.invalidateQueries({ queryKey: ['mcp'] }) }
+  // Retry every load at once: after a page-level failure all three failed together.
+  const reload = {
+    error: servers.error ?? clients.error ?? calls.error,
+    isFetching: servers.isFetching || clients.isFetching || calls.isFetching,
+    refetch: async () => {
+      await client.invalidateQueries({ queryKey: ['mcp'] })
+      return { error: [keys.servers, keys.clients, keys.calls].map(key => client.getQueryState(key)?.error).find(Boolean) ?? null }
+    },
+  }
 
+  const failedAt = useRef(0)
   const refresh = useMutation({
-    mutationFn: () => write<{ servers: Record<string, Server> }>('refresh', validServers, 'POST'),
-    onSuccess: body => client.setQueryData(keys.servers, body.servers),
-    onSettled: settle,
+    mutationFn: () => post<{ servers: Record<string, Server> }>('refresh', validServers),
+    onSuccess: body => { client.setQueryData(keys.servers, body.servers); settle() },
+    onError: () => { failedAt.current = Date.now() },
   })
+  // A servers load that works after a failed refresh shows the gateway answers again: the refresh error goes.
+  const { isError: refreshFailed, reset } = refresh
+  useEffect(() => { if (refreshFailed && servers.dataUpdatedAt > failedAt.current) reset() }, [refreshFailed, servers.dataUpdatedAt, reset])
   const create = useMutation({
     mutationFn: async ({ name, loopback }: { name: string; loopback: boolean }): Promise<Code> => {
       const body = await write<Client & { code: string; code_expires_at: string }>('clients', b => validClient(b) && validCode(b), 'POST', { name, loopback })
@@ -112,7 +137,7 @@ export function useMcp() {
   })
   const code = useMutation({
     mutationFn: async (target: Client): Promise<Code> => {
-      const body = await write<{ code: string; code_expires_at: string }>(`clients/${target.id}/code`, validCode, 'POST')
+      const body = await post<{ code: string; code_expires_at: string }>(`clients/${target.id}/code`, validCode)
       return { client: target.id, name: target.name, loopback: target.loopback, code: body.code, expires_at: body.code_expires_at }
     },
     onSettled: settle,
@@ -125,7 +150,7 @@ export function useMcp() {
     mutationFn: ({ target, grants }: { target: Client; grants: Grants }) => write<Client>(`clients/${target.id}/grants`, validClient, 'PUT', { grants }),
     onSettled: settle,
   })
-  return { servers, clients, calls, admin, refresh, create, code, revoke, grant }
+  return { servers, clients, calls, admin, reload, refresh, create, code, revoke, grant }
 }
 
 const level = (value: Access) => value === 'write' ? 'read+write' : 'read only'
