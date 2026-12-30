@@ -472,11 +472,9 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
             : <p role="alert">could not load the ticket context. {retry}</p>)
       : reply === 'failed' ? <p role="alert">details are unavailable. {retry}</p>
       // A missing event (404) has no event to retry; provider errors (403, 502, 503) can pass on a later try.
-      // 403: the repo is outside NM_GITHUB_REPOS. Not a failure; the original page is one click away.
       : reply.status === 404 && artifact ? <p className="text-muted">activity event not found.</p>
       : reply.status === 404 && gitObject ? <div><h3 className="mx-0 mt-7 mb-2 text-[1rem]">{gitName} unavailable</h3><p className="text-muted">it may have been deleted or is no longer visible.</p></div>
       : reply.status === 403 && reply.error === 'GitHub denied access to this object' ? <p className="text-muted">GitHub denied access to this {gitName}.</p>
-      : reply.status === 403 ? <p className="text-muted">details are not enabled for {event?.scope ?? 'this repository'}.</p>
       : reply.error ? <p role="alert">details are unavailable: {reply.error.toLowerCase()}.{reply.event && <> {retry}</>}</p>
       : fileId ? <Uploaded id={fileId} fallbackLink={openArtifact} />
       : artifact ? <p className="text-muted">no artifact preview is available for this event.</p>

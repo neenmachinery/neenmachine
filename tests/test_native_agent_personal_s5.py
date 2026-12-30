@@ -1443,7 +1443,6 @@ def test_doctor_verifies_volume_encryption_and_enforces_capture_gate_without_lea
 ):
     from nm_core import storage_encryption as se
 
-    monkeypatch.setenv("NM_GITHUB_REPOS", "")
     monkeypatch.delenv("NM_AGENT_WEBHOOK_PORT", raising=False)
     monkeypatch.delenv("LINQ_WEBHOOK_SECRET", raising=False)
     data_dir = tmp_path / f"data-{CANARY_VOL_NAME}"
@@ -1649,7 +1648,6 @@ def test_doctor_json_reports_only_safe_check_name_without_volume_or_secret_leaks
     monkeypatch.setenv("NM_HOME", str(repo))
     monkeypatch.setenv("NM_DATA_DIR", str(data_dir))
     monkeypatch.setenv("NM_BACKUP_DIR", CANARY_MOUNT)
-    monkeypatch.setenv("NM_GITHUB_REPOS", "")
     monkeypatch.delenv("NM_AGENT_WEBHOOK_PORT", raising=False)
     monkeypatch.delenv("LINQ_WEBHOOK_SECRET", raising=False)
     env_file = repo / ".env"

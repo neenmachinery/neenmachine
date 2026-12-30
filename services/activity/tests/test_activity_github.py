@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from nm_core import github as gh
 from nm_core.db import connect
+from nm_core.errors import SafeError
 from nm_svc_activity import github, store
 
 _REPO = "example-org/example-repo"
@@ -15,12 +16,11 @@ def requests(tmp_path, monkeypatch):
     """Record PR title requests against an empty data dir and no .env."""
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("NM_HOME", raising=False)
-    monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
-    monkeypatch.setattr(github, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(gh.GitHub, "active_repos", lambda self, **_: [_REPO])
     store.initialize()
     sent, titles = [], {}
 
-    def get(endpoint, accept=None, environ=None, *, deadline=None):
+    def get(endpoint, accept=None, *, client, deadline=None):
         if "/actions/runs?" in endpoint:
             return {"workflow_runs": []}, {}
         sent.append(endpoint)
@@ -35,7 +35,7 @@ def requests(tmp_path, monkeypatch):
 
 def _poll(monkeypatch, rows):
     monkeypatch.setattr(
-        github, "user_events", lambda cursor: (rows, None, "example-user")
+        gh.GitHub, "user_events", lambda self, cursor: (rows, None, "example-user")
     )
     return [event.title for event in github.poll(None)[0]]
 
@@ -52,14 +52,19 @@ def _pr(number, repo=_REPO, event_id=None):
 
 
 def test_map_user_events(requests, monkeypatch):
-    monkeypatch.setenv("NM_GITHUB_REPOS", "")
+    monkeypatch.setattr(gh.GitHub, "active_repos", lambda self, **_: [])
+
+    def not_connected(*_args, **_kwargs):
+        raise gh.GitHubError("not_connected", "GitHub is not connected")
+
+    monkeypatch.setattr(gh, "_get", not_connected)
     rows = json.loads(
         (Path(__file__).parent / "fixtures" / "github-events.json").read_text()
     )
     # A malicious repository name and an unsupported type must not create links.
     rows.insert(0, {**rows[0], "id": "916", "repo": {"name": "example-org/.."}})
     monkeypatch.setattr(
-        github, "user_events", lambda cursor: (rows, "916", "example-user")
+        gh.GitHub, "user_events", lambda self, cursor: (rows, "916", "example-user")
     )
     events, cursor = github.poll(None)
     assert json.loads(cursor) == {"events": "916", "ci": {}, "runs": {}}
@@ -311,9 +316,9 @@ def test_poll_keeps_items_with_smaller_ids_and_skips_old_events_api_ids(
         db.commit()
     # The cursor is a push item, whose id is larger than every PR item's id.
     monkeypatch.setattr(
-        github,
+        gh.GitHub,
         "user_events",
-        lambda cursor: ([merged, stored], "31700000009", "example-user"),
+        lambda self, cursor: ([merged, stored], "31700000009", "example-user"),
     )
     events, _ = github.poll(json.dumps({"events": "31700000008", "ci": {}}))
     assert [event.external_id for event in events] == [f"pr:{_REPO}#5:merged"]
@@ -339,15 +344,14 @@ def _completed_run(run_id, attempt, updated_at, **fields):
 def test_ci_completed_rows_per_run_attempt_on_every_branch(tmp_path, monkeypatch):
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("NM_HOME", raising=False)
-    monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
-    monkeypatch.setattr(github, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(gh.GitHub, "active_repos", lambda self, **_: [_REPO])
     monkeypatch.setattr(
-        github, "user_events", lambda cursor: ([], cursor, "example-user")
+        gh.GitHub, "user_events", lambda self, cursor: ([], cursor, "example-user")
     )
     store.initialize()
     completed: list[dict] = []
 
-    def get(endpoint, accept=None, environ=None, *, deadline=None):
+    def get(endpoint, accept=None, *, client, deadline=None):
         if endpoint.startswith(f"repos/{_REPO}/actions/runs?status=completed"):
             return {"workflow_runs": list(reversed(completed))}, {}
         return {"workflow_runs": []}, {}
@@ -427,14 +431,6 @@ def test_pr_title_is_cached(requests, monkeypatch):
     assert len(sent) == 1
 
 
-def test_pr_title_skips_repos_outside_allowlist(requests, monkeypatch):
-    sent, _ = requests
-    assert _poll(monkeypatch, [_pr(5, repo="example-org/other")]) == [
-        "opened PR #5 in other"
-    ]
-    assert sent == []
-
-
 def test_pr_title_fetches_are_bounded_per_poll(requests, monkeypatch):
     sent, titles = requests
     titles.update({n: f"PR {n}" for n in range(1, 26)})
@@ -457,3 +453,30 @@ def test_issue_comment_uses_payload_title(requests, monkeypatch):
     }
     assert _poll(monkeypatch, [row]) == ["#18 Broken preview"]
     assert sent == []
+
+
+@pytest.mark.parametrize(
+    ("broker", "status"), [(False, "failed"), (True, "not_configured")]
+)
+def test_github_poll_without_a_broker_token_runs_no_gh(
+    tmp_path, monkeypatch, linear_broker, broker, status
+):
+    """No broker: the poll fails closed. A broker with no GitHub connection: the
+    source is not configured. Neither runs gh or reads a token from elsewhere."""
+    from nm_svc_activity import runner
+
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("GH_TOKEN", "parent-token-never-used")
+    store.initialize()
+    if broker:
+        linear_broker({})
+    monkeypatch.setattr(
+        gh, "_read_cli", lambda *_a, **_k: pytest.fail("gh ran without a token")
+    )
+    if status == "failed":
+        with pytest.raises(SafeError, match="GitHub"):
+            runner.poll_github()
+    else:
+        runner.poll_github()
+    [source] = [s for s in store.list_sources()["sources"] if s["name"] == "github"]
+    assert source["status"] == status

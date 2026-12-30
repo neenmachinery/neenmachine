@@ -1,11 +1,13 @@
 import hashlib
 import io
+import json
 import logging
 import shutil
 import sqlite3
 import tempfile
 from contextlib import closing
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,7 +15,7 @@ from nm_core import accounts
 from nm_core.keychain import KeyLoadResult
 from nm_platform import accounts_cli, cli
 from nm_svc_accounts import app as accounts_app
-from nm_svc_accounts import broker, linear
+from nm_svc_accounts import broker, github, linear
 
 # Shaped like a Linear key; planted to prove it never leaves the broker or the vault.
 CANARY = "lin_api_" + "Canary7" * 6
@@ -229,3 +231,120 @@ def test_locked_keychain_fails_closed(service):
             accounts.token("activity", "linear")
         assert accounts.connections("activity")["key"] == "key_unavailable"
     assert [row["outcome"] for row in _grants(root)] == ["unavailable", "unavailable"]
+
+
+GITHUB_CANARY = "ghp_" + "Canary5" * 6
+FULL_SCOPES = "admin:org_hook, admin:repo_hook, repo, workflow, gist"
+
+
+class _GitHubUser:
+    """api.github.com GET /user: records the request, answers like GitHub."""
+
+    requests: ClassVar[list] = []
+    scopes: str | None = FULL_SCOPES
+    status = 200
+
+    def __init__(self, host, timeout):
+        self.host = host
+
+    def request(self, method, path, headers):
+        type(self).requests.append((self.host, method, path, headers))
+
+    def getresponse(self):
+        cls = type(self)
+
+        class Response(io.BytesIO):
+            status = cls.status
+
+            def getheader(self, name):
+                return cls.scopes if name == "X-OAuth-Scopes" else None
+
+        return Response(json.dumps({"login": "octo-user", "id": 42}).encode())
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def github_api(monkeypatch):
+    _GitHubUser.requests, _GitHubUser.scopes, _GitHubUser.status = [], FULL_SCOPES, 200
+    monkeypatch.setattr(github, "HTTPSConnection", _GitHubUser)
+    return _GitHubUser
+
+
+def test_github_import_records_login_id_and_scopes_without_echo(
+    service, github_api, caplog
+):
+    start, root, _ = service
+    with start() as client:
+        code, out, err = _import(GITHUB_CANARY, "github")
+        assert (code, err) == (0, "")
+        assert out == "accounts: github connected as octo-user (status connected)\n"
+        [(host, method, path, headers)] = github_api.requests
+        assert (host, method, path) == ("api.github.com", "GET", "/user")
+        assert headers["Authorization"] == f"Bearer {GITHUB_CANARY}"
+
+        listed = client.get("/accounts/api/connections")
+        assert GITHUB_CANARY not in listed.text
+        [connection] = listed.json()["connections"]
+        assert connection["provider"] == "github"
+        assert connection["identity"] == {"login": "octo-user", "id": 42}
+        assert connection["scopes"] == sorted(s.strip() for s in FULL_SCOPES.split(","))
+        # The hosted agent's git and gh ask with purpose write; activity reads.
+        for client_name, purpose in (("agent", "write"), ("activity", "read")):
+            grant = accounts.token(client_name, "github", purpose)
+            assert grant.access_token == GITHUB_CANARY
+        checks = accounts_cli.doctor_checks(root)
+        assert checks[-1][:3] == ("accounts github", True, "connected")
+        assert GITHUB_CANARY not in str(checks)
+    for path in (root / "accounts").iterdir():
+        if path.is_file():
+            assert GITHUB_CANARY.encode() not in path.read_bytes(), path.name
+    assert "Canary5" not in caplog.text
+
+
+def test_github_import_refuses_wrong_shapes_and_missing_scopes(
+    service, github_api, capsys, caplog
+):
+    start, root, _ = service
+    with pytest.raises(SystemExit) as exit_:
+        cli.parser().parse_args(["accounts-import", "github", GITHUB_CANARY])
+    assert exit_.value.code == 2
+    with start() as client:
+        for value in ("ghx_" + "Canary5" * 6, GITHUB_CANARY + " extra", CANARY):
+            code, out, err = _import(value, "github")
+            assert code == 1 and out == "" and "wrong shape" in err
+        assert github_api.requests == [], "a wrong shape never reaches GitHub"
+        github_api.scopes = "repo, workflow"
+        code, out, err = _import(GITHUB_CANARY, "github")
+        assert code == 1 and "lacks a needed scope" in err and "admin:org_hook" in err
+        github_api.scopes, github_api.status = FULL_SCOPES, 401
+        code, out, err = _import(GITHUB_CANARY, "github")
+        assert code == 1 and "GitHub rejected the value" in err
+        assert client.get("/accounts/api/connections").json()["connections"] == []
+    captured = capsys.readouterr()
+    assert "Canary5" not in captured.out + captured.err + caplog.text
+    assert [row["outcome"] for row in _grants(root)] == [
+        "invalid_shape",
+        "invalid_shape",
+        "invalid_shape",
+        "missing_scopes",
+        "rejected",
+    ]
+
+
+def test_a_secret_the_key_cannot_open_is_unavailable_and_audited(service, caplog):
+    start, root, _ = service
+    with start():
+        assert _import(CANARY)[0] == 0
+        # A database restored on another host: its secrets were sealed under another key.
+        accounts_app.vault.key = bytes(32)
+        with pytest.raises(accounts.Unavailable) as unavailable:
+            accounts.token("activity", "linear")
+        assert unavailable.value.code == "unavailable"
+    rows = _grants(root)
+    assert [(row["client"], row["outcome"]) for row in rows] == [
+        ("accounts-cli", "imported"),
+        ("activity", "unavailable"),
+    ]
+    assert CANARY not in caplog.text
