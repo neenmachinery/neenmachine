@@ -91,28 +91,39 @@ async function disconnect(id: string): Promise<string | undefined> {
 }
 
 // The table has fixed column widths, so opening a scope list moves nothing. When its container is narrower than the
-// columns need (72rem), each row becomes a grid of labelled cells instead, so the page never scrolls sideways. The
-// label is visual only: the sr-only column header already names the cell.
-const cell = 'border-b border-line-soft px-3 py-3 text-left align-top first:ps-0 last:pe-0 @max-[72rem]:flex @max-[72rem]:min-w-0 @max-[72rem]:items-baseline @max-[72rem]:gap-3 @max-[72rem]:border-0 @max-[72rem]:p-0 @max-[72rem]:py-0.5 @max-[72rem]:before:w-[6.5rem] @max-[72rem]:before:flex-none @max-[72rem]:before:text-muted @max-[72rem]:before:content-[attr(data-label)_/_""]'
+// columns need (56rem; a 1280 px window with the sidebar keeps over 3rem to spare, with or without a scrollbar), each
+// row becomes a title line (connection and actions) over a single column of labelled cells, so the page never scrolls
+// sideways. The label is visual only: the sr-only column header already names the cell.
+const cell = 'border-b border-line-soft px-3 py-3 text-left align-top first:ps-0 last:pe-0 @max-[56rem]:flex @max-[56rem]:min-w-0 @max-[56rem]:items-baseline @max-[56rem]:gap-3 @max-[56rem]:border-0 @max-[56rem]:p-0 @max-[56rem]:py-0.5 @max-[56rem]:before:w-[6.5rem] @max-[56rem]:before:flex-none @max-[56rem]:before:text-muted @max-[56rem]:before:content-[attr(data-label)_/_""]'
+// A labelled line of its own in the grid.
+const field = `${cell} @max-[56rem]:col-span-full`
 // Values break only between words; a single word breaks only when it is longer than its whole column.
-const wide = `${cell} wrap-break-word`
-const short = `${cell} whitespace-nowrap`
-const columns = ['provider', 'account', 'status', 'scopes', 'expires', 'last used', 'webhooks', 'actions']
-const widths = ['w-[5.5rem]', '', 'w-[8.5rem]', 'w-[7.5rem]', 'w-[9.5rem]', 'w-[10rem]', 'w-[11rem]', 'w-[8.5rem]']
+const wide = `${field} wrap-break-word`
+// The grid's title line: the connection and its actions side by side, without labels.
+const titleCell = `${cell} @max-[56rem]:row-start-1 @max-[56rem]:pb-1 @max-[56rem]:before:content-none`
+const columns = ['connection', 'status', 'scopes', 'last used', 'actions']
+const widths = ['', 'w-[12rem]', 'w-[13.5rem]', 'w-[12.5rem]', 'w-[8.5rem]']
+
+// An identifier (address, workspace, client) breaks only at its separators, never inside a run of letters.
+const breakable = (text: string) => text.split(/(?<=[@/_-])|(?=\.)/).flatMap((part, index) => index ? [<wbr key={index} />, part] : [part])
 
 function Expires({ iso }: { iso: string | null }) {
-  if (!iso) return <span className="text-muted">never</span>
-  return Date.parse(iso) > Date.now() ? <Until iso={iso} /> : <span className="text-danger">expired <Ago iso={iso} /></span>
+  if (!iso) return <div className="text-2xs text-muted">never expires</div>
+  return Date.parse(iso) > Date.now() ? <div className="text-2xs text-muted">expires <Until iso={iso} /></div>
+    : <div className="text-2xs text-danger">expired <Ago iso={iso} /></div>
 }
 
 function Scopes({ scopes }: { scopes: string[] }) {
   if (!scopes.length) return <span className="text-muted">all the key allows</span>
-  // An own marker, so both engines show the same "+ 21 scopes"; the toggle is only as wide as its text.
-  return <details className="group min-w-0">
-    <summary className="flex w-fit cursor-pointer list-none items-center whitespace-nowrap before:w-[2ch] before:flex-none before:content-['+'] group-open:before:content-['−'] max-[700px]:min-h-target-coarse pointer-coarse:min-h-target-coarse [&::-webkit-details-marker]:hidden">
-      {scopes.length} {scopes.length === 1 ? 'scope' : 'scopes'}</summary>
-    <ul className="m-0 mt-1 list-none p-0 text-2xs text-muted">{scopes.map((scope) => <li key={scope}>{scope}</li>)}</ul>
-  </details>
+  const count = `${scopes.length} ${scopes.length === 1 ? 'scope' : 'scopes'}`
+  // An own marker, so both engines show the same "+ 21 scopes", read as "21 scopes"; the toggle is only as wide as its
+  // text plus room for the focus ring, and a touch target grows into the cell padding, not the row. The sr-only count
+  // names the row, which skips the details group.
+  return <><span className="sr-only">{count}</span><details className="group min-w-0">
+    <summary className="-mx-1 flex w-fit cursor-pointer list-none items-center whitespace-nowrap px-1 before:w-[2ch] before:flex-none before:content-['+'_/_''] group-open:before:content-['−'_/_''] max-[700px]:-my-[12.5px] max-[700px]:py-[12.5px] pointer-coarse:-my-[12.5px] pointer-coarse:py-[12.5px] [&::-webkit-details-marker]:hidden">
+      {count}</summary>
+    <ul className="m-0 mt-1 list-none p-0 text-2xs text-muted">{scopes.map((scope) => <li key={scope}>{scopeName(scope)}</li>)}</ul>
+  </details></>
 }
 
 function Events({ connection }: { connection: Connection }) {
@@ -148,12 +159,16 @@ function Push({ push }: { push: NonNullable<Connection['push']> }) {
 // The short name of a Google scope URL: `https://www.googleapis.com/auth/calendar` -> `calendar`.
 const scopeName = (scope: string) => scope === 'https://mail.google.com/' ? 'gmail' : scope.split('/').pop()
 
+// The status with everything about the key's health under it: expiry, missing scopes, and how updates arrive.
 function Status({ connection, subdued, expired }: { connection: Connection; subdued: boolean; expired: boolean }) {
   // The badge never breaks inside a word; the lines under it break a word only when it is longer than the column.
   return <div className="min-w-0 wrap-break-word [&>span]:wrap-normal">
     <StatusBadge subdued={subdued} tone={expired ? 'bad' : statusTone[connection.status] ?? 'neutral'}>{expired ? 'expired' : statusLabel(connection)}</StatusBadge>
+    <Expires iso={connection.expires_at} />
     {connection.missing_scopes?.length ? <div className="text-2xs text-muted">not granted: {connection.missing_scopes.map(scopeName).join(', ')}. press connect google again and allow every box.</div> : null}
-    {connection.push && <Push push={connection.push} />}
+    <div className="text-2xs">{connection.provider === 'github' || connection.webhooks ? <WebhookState hooks={connection.webhooks} />
+      : connection.provider === 'slack' ? <Events connection={connection} />
+      : connection.push && <Push push={connection.push} />}</div>
   </div>
 }
 
@@ -162,25 +177,24 @@ function Row({ connection, subdued, busy, connecting, onConnect, onDisconnect }:
   onDisconnect: (event: MouseEvent<HTMLButtonElement>) => void
 }) {
   const user = connection.identity.user
-  const [provider, account, status, scopes, expires, used, webhooks, actions] = columns
+  const [account, status, scopes, used, actions] = columns
   // A connection whose key has expired is not usable, whatever the stored status says.
   const expired = connection.status === 'connected' && connection.expires_at !== null && Date.parse(connection.expires_at) <= Date.now()
-  return <tr className="@max-[72rem]:grid @max-[72rem]:grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))] @max-[72rem]:gap-x-6 @max-[72rem]:border-b @max-[72rem]:border-line-soft @max-[72rem]:py-2">
-    <td className={wide} data-label={provider}>{connection.provider}</td>
-    <td className={wide} data-label={account}><div className="min-w-0"><div>{connection.identity.team_name ?? connection.account}</div>{user && <div className="text-2xs text-muted">as {user}</div>}</div></td>
-    <td className={cell} data-label={status}><Status connection={connection} subdued={subdued} expired={expired} /></td>
+  return <tr className="@max-[56rem]:grid @max-[56rem]:grid-cols-[minmax(0,1fr)_auto] @max-[56rem]:gap-x-3 @max-[56rem]:border-b @max-[56rem]:border-line-soft @max-[56rem]:py-2">
+    <td className={`${titleCell} wrap-break-word`} data-label={account}><div className="min-w-0">
+      <div className="font-medium">{breakable(connection.provider)}</div><div>{breakable(connection.identity.team_name ?? connection.account)}</div>
+      {user && <div className="text-2xs text-muted">as {user}</div>}</div></td>
+    <td className={field} data-label={status}><Status connection={connection} subdued={subdued} expired={expired} /></td>
     <td className={wide} data-label={scopes}><Scopes scopes={connection.scopes} /></td>
-    <td className={wide} data-label={expires}><Expires iso={connection.expires_at} /></td>
     <td className={wide} data-label={used}><div className="min-w-0">{connection.last_used_at ? <Ago iso={connection.last_used_at} /> : <span className="text-muted">not yet</span>}
-      {connection.clients.length > 0 && <div className="text-2xs text-muted">{connection.clients.map((item) => item.client).join(', ')}</div>}</div></td>
-    <td className={wide} data-label={webhooks}>{connection.provider === 'github' ? <WebhookState hooks={connection.webhooks} />
-      : connection.provider === 'slack' ? <Events connection={connection} />
-      : <span className="text-muted">{connection.push ? 'calendar push' : 'polling'}</span>}</td>
-    <td className={short} data-label={actions}><div className="flex flex-wrap gap-x-1.5">
-      {canConnect(connection) && <Button className="ghost -my-2.5 @max-[72rem]:my-0" busy={connecting} onClick={onConnect}
+      {/* Each client is one unit: the list breaks after a comma, a name only when it is longer than the column. */}
+      {connection.clients.length > 0 && <div className="text-2xs text-muted">{connection.clients.map((item, index) =>
+        <span key={item.client}>{index > 0 && ' '}<span className="inline-block max-w-full">{breakable(item.client)}{index < connection.clients.length - 1 && ','}</span></span>)}</div>}</div></td>
+    <td className={`${titleCell} whitespace-nowrap @max-[56rem]:col-start-2`} data-label={actions}><div className="-my-2.5 flex flex-wrap justify-end gap-x-1.5 gap-y-1 @max-[56rem]:my-0 @min-[56rem]:justify-start">
+      {canConnect(connection) && <Button className="ghost" busy={connecting} onClick={onConnect}
         aria-label={`${connection.status === 'connected' ? 'reconnect' : 'connect'} slack ${connection.identity.team_name ?? connection.account}`}>
         {connecting ? 'opening slack…' : connection.status === 'connected' ? 'reconnect' : 'connect'}</Button>}
-      <Button className="ghost -my-2.5 @max-[72rem]:my-0" busy={busy} onClick={onDisconnect}
+      <Button className="ghost" busy={busy} onClick={onDisconnect}
         aria-label={`disconnect ${connection.provider} ${connection.account}`}>{busy ? 'disconnecting…' : 'disconnect'}</Button>
     </div></td>
   </tr>
@@ -201,7 +215,11 @@ export function Component() {
     onSettled: () => client.invalidateQueries({ queryKey: ['accounts'] }),
   })
   const slackConnect = useMutation({ mutationFn: (connection: Connection) => connectSlack(connection.id) })
-  const reload = () => { void accounts.refetch({ cancelRefetch: false }) }
+  // The retry button leaves with the error, so focus lands on the region that shows the outcome, not on the body.
+  const reload = () => {
+    if (heading.current) focusLanding(heading.current)
+    void accounts.refetch({ cancelRefetch: false })
+  }
   const data = accounts.data
   const keyState = data?.key
   const connections = data?.connections ?? []
@@ -210,12 +228,12 @@ export function Component() {
   const line = 'mt-4 mb-0 font-mono text-sm'
   const google = data?.google
   const redirect = google?.redirect_uri
-    ? <>register <code className="wrap-anywhere">{google.redirect_uri}</code> as the client's authorized redirect URI.</>
+    ? <>register <code className="wrap-break-word">{breakable(google.redirect_uri)}</code> as the client's authorized redirect URI.</>
     : <>set <code>NM_PAGES_ORIGIN</code> in the deploy .env first: the redirect URI comes from it.</>
   const connectButton = <Button className="mt-2" busy={googleConnect.isPending} onClick={() => googleConnect.mutate()}>{googleConnect.isPending ? 'opening google…' : 'connect google'}</Button>
 
   // Loading and error keep the loaded page's header, so nothing moves when the data arrives.
-  return <main className="mx-auto box-border w-full max-w-data px-12 pt-6 pb-12 max-[900px]:px-5 max-[700px]:pt-3 max-[700px]:[&_button]:min-h-target-coarse">
+  return <main data-stable-gutter className="mx-auto box-border w-full max-w-data px-12 pt-6 pb-12 max-[900px]:px-5 max-[700px]:pt-3 max-[700px]:[&_button]:min-h-target-coarse">
     <title>{`${title} · neenmachine`}</title>
     <PageHeader title={title} description="Connections to outside providers. Secrets stay in the broker; this page never shows or takes one." />
     <div ref={heading} tabIndex={-1} className="outline-none">
@@ -224,20 +242,20 @@ export function Component() {
           {accounts.isError ? 'cannot load accounts. check the connection and retry.' : 'loading accounts…'}</p>
         {accounts.isError && <Button className="mt-3" onClick={reload}>retry</Button>}
       </> : <>
-        {keyState !== 'ok' && <Note tone="danger" role="alert" label="key unavailable">the token store key cannot be read. the login keychain is possibly locked. every caller fails closed. unlock the login keychain, then run <code>bin/nm up accounts</code> from deploy.</Note>}
+        {keyState !== 'ok' && <Note tone="danger" role="alert" label="key unavailable">the token store key cannot be read. the login keychain is possibly locked. every caller fails closed. unlock the login keychain, then run <code className="whitespace-nowrap">bin/nm up accounts</code> from deploy.</Note>}
         {slackConnect.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">cannot open Slack. reload and try again.</p>}
         {remove.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">disconnect failed. reload and try again.</p>}
         {done && <p role="status" className="my-2 mx-0 font-mono text-2xs text-muted">{done}</p>}
         {notice && <p role={notice.ok ? 'status' : 'alert'} className={`my-2 mx-0 font-mono text-2xs ${notice.ok ? 'text-muted' : 'text-deleted'}`}>{notice.text}</p>}
         {googleConnect.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">could not start google sign-in. reload and try again.</p>}
         {connections.length > 0 ? <div className="@container mt-4">
-          <table className="w-full table-fixed border-collapse font-mono text-sm tabular-nums @max-[72rem]:block [&_time]:text-[length:inherit]">
+          <table className="w-full table-fixed border-collapse font-mono text-sm tabular-nums @max-[56rem]:block [&_time]:text-[length:inherit]">
             <colgroup>{widths.map((width, index) => <col key={columns[index]} className={width} />)}</colgroup>
-            <thead className="text-2xs text-muted @max-[72rem]:sr-only">
+            <thead className="text-2xs text-muted @max-[56rem]:sr-only">
               <tr>{columns.map((label) =>
                 <th key={label} scope="col" className="whitespace-nowrap border-b border-line-soft px-3 py-2 text-left font-normal first:ps-0 last:pe-0">{label}</th>)}</tr>
             </thead>
-            <tbody className="@max-[72rem]:block">{connections.map((connection) => <Row key={connection.id} connection={connection} subdued={keyState !== 'ok'}
+            <tbody className="@max-[56rem]:block">{connections.map((connection) => <Row key={connection.id} connection={connection} subdued={keyState !== 'ok'}
               busy={remove.isPending && remove.variables?.id === connection.id}
               connecting={(slackConnect.isPending || slackConnect.isSuccess) && slackConnect.variables?.id === connection.id}
               onConnect={() => slackConnect.mutate(connection)}
@@ -246,13 +264,13 @@ export function Component() {
           <p className="mx-0 mt-2 mb-0 font-mono text-2xs text-muted">{connections.some((connection) => connection.push) ? 'google calendars update by push where the status says so; everything else by polling.' : 'every provider updates by polling.'}</p>
         </div> : <p className={`${line} text-muted`}>no connected accounts yet.</p>}
         {connections.some((connection) => connection.provider === 'slack') && <p className={`${line} text-2xs text-muted`}>
-          another Slack workspace: from the deploy checkout run <code>bin/nm accounts-import slack-config</code> with that workspace's configuration refresh token.</p>}
+          another Slack workspace: from the deploy checkout run <code className="whitespace-nowrap">bin/nm accounts-import slack-config</code> with that workspace's configuration refresh token.</p>}
         {missing.length > 0 && <section className="mt-8">
           <h2 className="mx-0 mt-0 mb-2 font-mono text-sm font-semibold">not connected</h2>
           <ul className="m-0 list-none p-0 font-mono text-sm">{missing.map((item) => <li key={item.provider} className="border-b border-line-soft py-2">
             {item.provider === 'google' && google?.client
               ? <><strong className="font-medium">google</strong>: the client is stored. {redirect}<div>{connectButton}</div></>
-              : <><strong className="font-medium">{item.provider}</strong>: from the deploy checkout run <code>{item.command}</code> and paste the value at the hidden prompt.
+              : <><strong className="font-medium">{item.provider}</strong>: from the deploy checkout run <code className="whitespace-nowrap">{item.command}</code> and paste the value at the hidden prompt.
                 {item.provider === 'google' && <> before that, {redirect}</>}</>}
           </li>)}</ul>
         </section>}
