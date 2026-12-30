@@ -307,21 +307,52 @@ def test_senders_waits_for_a_resume_turn_to_end_before_setting_the_sender(
     assert holder["serve"].senders == [SENDER]
 
 
-def test_senders_gives_up_on_a_root_that_stays_busy(node, monkeypatch, capsys):
-    state(node, project_id=PID, slug=SLUG, session_id=SID)
-    now = [1000.0]
+def fake_clock(module, monkeypatch, now):
     monkeypatch.setattr(
-        node,
+        module,
         "time",
         SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep, time=time.time),
     )
     monkeypatch.setattr(
-        node.Conn, "wait", lambda self, seconds: now.__setitem__(0, now[0] + seconds)
+        module.Conn, "wait", lambda self, seconds: now.__setitem__(0, now[0] + seconds)
     )
+
+
+@pytest.mark.parametrize(
+    "last_reply_s, code", [(None, 5), (2, 0)], ids=["stays-busy", "slow-idle-reply"]
+)
+def test_senders_starts_no_poll_after_300_s(
+    node, monkeypatch, capsys, last_reply_s, code
+):
+    """Polls start every 2 s from 0 s; the last one starts at 298 s.
+
+    stays-busy: no poll starts at or after 300 s, exit 5, no write.
+    slow-idle-reply: the 298 s poll answers idle at 300 s; it is accepted.
+    """
+    state(node, project_id=PID, slug=SLUG, session_id=SID)
+    now = [1000.0]
+    fake_clock(node, monkeypatch, now)
     holder = serve_with(node, monkeypatch, window=NO_CEILING_WINDOW, busy=10**6)
-    assert main(node, "senders", "--sender", SENDER) == 5
-    assert "did not become idle within 300 s" in capsys.readouterr().err
-    assert "set_settings" not in dict(holder["serve"].requests)
+    polls = []
+    original = node.Conn.call
+
+    def call(self, method, params):
+        serve = holder["serve"]
+        if method == "status" and "set_settings" not in dict(serve.requests):
+            polls.append(now[0] - 1000.0)
+            if last_reply_s is not None and polls[-1] == 298:
+                serve.busy = 0  # this poll answers idle, after the bound
+                now[0] += last_reply_s
+        return original(self, method, params)
+
+    monkeypatch.setattr(node.Conn, "call", call)
+    assert main(node, "senders", "--sender", SENDER) == code
+    assert max(polls) == 298
+    if code == 5:
+        assert "did not become idle within 300 s" in capsys.readouterr().err
+        assert "set_settings" not in dict(holder["serve"].requests)
+    else:
+        assert holder["serve"].senders == [SENDER]
 
 
 def test_senders_refuses_a_pending_approval_while_waiting_for_idle(

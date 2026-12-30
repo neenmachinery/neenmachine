@@ -530,8 +530,8 @@ def join(conn, sid, deadline_s=None):
 def wait_idle(conn, sid, deadline_s=IDLE_TIMEOUT):
     """Wait for any running turn on the root to end; never approve anything.
 
-    The deadline only bounds how long we keep polling: an idle root seen on the
-    last poll is accepted (zeta also refuses set_settings unless idle).
+    The deadline bounds when a poll may start: an idle reply to a poll started
+    before it is accepted (zeta also refuses set_settings unless idle).
     """
     deadline = time.monotonic() + deadline_s
     while True:
@@ -540,13 +540,15 @@ def wait_idle(conn, sid, deadline_s=IDLE_TIMEOUT):
             raise Fail(4, "root turn asked for approval; not approving")
         if status.get("state") == "idle":
             return status
-        if time.monotonic() >= deadline:
+        left = deadline - time.monotonic()
+        if left > 0:
+            conn.wait(min(2, left))
+        if time.monotonic() >= deadline:  # no poll starts at or after the bound
             raise Fail(
                 5,
                 f"root did not become idle within {deadline_s} s;"
                 " a turn is still running; run senders again later",
             )
-        conn.wait(2)
 
 
 def wait_live(conn, sid, deadline_s=60):
