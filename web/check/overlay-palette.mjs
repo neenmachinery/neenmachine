@@ -103,7 +103,6 @@ const overlays = [
   { kind: 'Select', rule: 'palette', path: '/activity', opener: (page) => page.getByRole('combobox', { name: 'source all sources', exact: true }), overlay: (page) => page.locator('.choice-popup [role=listbox]'), desktop: true },
   { kind: 'Combobox (Select over 100 options)', rule: 'palette', path: '/activity', opener: (page) => page.getByRole('combobox', { name: 'kind', exact: true }), overlay: (page) => page.locator('.choice-popup [role=listbox]'), desktop: true },
   { kind: 'FilterDisclosure popover', rule: 'palette', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.getByRole('dialog', { name: 'filter tickets' }), desktop: true, check: checkFilter },
-  { kind: 'Popover (failed source)', rule: 'palette', path: '/activity', opener: (page) => page.getByTitle('github poll failed'), overlay: (page) => page.getByRole('dialog', { name: 'github poll failed' }) },
   { kind: 'Popover (new folder)', rule: 'palette', path: '/artifacts', opener: button('new folder'), overlay: (page) => page.getByRole('dialog', { name: 'new folder' }) },
   { kind: 'Popover (upload with curl)', rule: 'palette', path: '/artifacts', opener: button('upload with curl'), overlay: (page) => page.getByRole('dialog', { name: 'upload with curl' }) },
   { kind: 'Popover (? shortcuts)', rule: 'palette', path: '/activity', opener: button('keyboard shortcuts'), overlay: (page) => page.getByRole('dialog', { name: 'keyboard shortcuts' }), desktop: true },

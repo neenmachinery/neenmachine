@@ -5,17 +5,22 @@ import hashlib
 import json
 import logging
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 
 from httpx2 import AsyncClient
 
-from .servers import Server
+from . import credentials
+from .servers import Server, expand
+from .signals import Signals
 from .store import ALL, Store
 from .upstream import MAX_RESULT, Upstream, UpstreamError
 
 _LOG = logging.getLogger("nm_core.mcp")
 MAX_NAME = 48
 PAGE = 100
+# Broker unreadable at a rebuild: rebuild again after 30 s, doubling to 5 minutes.
+RETRY_FIRST, RETRY_MAX = 30.0, 300.0
 # Copied from the upstream definition, byte for byte, when present.
 FIELDS = ("title", "description", "inputSchema", "outputSchema", "annotations")
 HINTS = {
@@ -45,9 +50,21 @@ def tool_class(tool: dict) -> str:
     return "read" if hint else "write"
 
 
-def allowed(grants: dict[str, str], server: str, kind: str) -> bool:
-    granted = grants.get(server, grants.get(ALL))
+def allowed(grants: dict[str, str], server: Server, kind: str) -> bool:
+    """A grant names a definition or `*`; the definition wins. It covers every
+    account the definition expands into, so a connect or disconnect never changes
+    what a client may call."""
+    granted = grants.get(server.definition, grants.get(ALL))
     return granted == "write" or granted == kind == "read"
+
+
+def log_name(server: str) -> str:
+    """A server name for logs: the definition, plus a short hash tag in place of an
+    account slug (the audit table keeps the full name)."""
+    definition = server.split("_", 1)[0]
+    if definition == server:
+        return server
+    return f"{definition}~{hashlib.sha256(server.encode()).hexdigest()[:4]}"
 
 
 @dataclass
@@ -67,26 +84,75 @@ def failure(code: str, server: str | None, tool: str | None, detail=None) -> Out
 
 class Gateway:
     def __init__(
-        self, store: Store, servers: dict[str, Server], invalid: dict[str, str]
+        self, store: Store, definitions: dict[str, Server], invalid: dict[str, str]
     ):
         self.store = store
-        self.servers = servers
+        self.definitions = definitions
         self.invalid = invalid
         self.http = AsyncClient(trust_env=False, follow_redirects=False, timeout=None)
-        self.upstreams = {name: Upstream(s, self.http) for name, s in servers.items()}
+        self.signals = Signals(self.http, store.clock)
+        self.servers: dict[str, Server] = {}
+        self.upstreams: dict[str, Upstream] = {}
+        self._expand(None)
         self.refreshing = asyncio.Lock()
         self.loop: asyncio.AbstractEventLoop | None = None
+        self.broker_read = True  # False while the last broker read failed
+        self.retrying: asyncio.Task | None = None
 
     async def close(self) -> None:
+        if self.retrying:
+            self.retrying.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.retrying
+        await self.signals.close()
         await self.http.aclose()
 
     # catalog
 
+    def _expand(self, connections: list[dict] | None) -> None:
+        """Recompute the servers from the definitions and the broker's accounts;
+        an unchanged server keeps its upstream session."""
+        servers = expand(self.definitions, connections, self.servers)
+        self.upstreams = {
+            name: self.upstreams[name]
+            if self.servers.get(name) == server
+            else Upstream(server, self.http)
+            for name, server in servers.items()
+        }
+        self.servers = servers
+
     async def refresh(self) -> dict[str, str]:
-        """Rebuild every server's catalog; a failed server keeps its last good one."""
+        """Expand the broker-backed definitions, then rebuild every server's catalog;
+        a failed server keeps its last good one."""
         async with self.refreshing:
-            states = await asyncio.gather(*(self._refresh(n) for n in self.upstreams))
-        return dict(zip(self.upstreams, states, strict=True))
+            brokered = any(
+                s.credential and s.credential.provider
+                for s in self.definitions.values()
+            )
+            if brokered:
+                connections = await asyncio.to_thread(credentials.connections)
+                self._expand(connections)
+                self.broker_read = connections is not None
+                if not self.broker_read and self.retrying is None:
+                    self.retrying = asyncio.create_task(self._retry())
+            names = list(self.upstreams)
+            states = await asyncio.gather(*(self._refresh(n) for n in names))
+        return dict(zip(names, states, strict=True))
+
+    async def _retry(self) -> None:
+        """Rebuild again until the broker can be read: a broker that starts after
+        the gateway must not leave its servers unexpanded until the next schedule."""
+        delay = RETRY_FIRST
+        try:
+            while not self.broker_read:
+                await asyncio.sleep(delay)
+                try:
+                    await self.refresh()
+                except Exception as exc:  # noqa: BLE001 - keep retrying; log the type only
+                    _LOG.warning("mcp catalog retry failed: %s", type(exc).__name__)
+                delay = min(delay * 2, RETRY_MAX)
+        finally:
+            self.retrying = None
 
     async def _refresh(self, name: str) -> str:
         try:
@@ -106,41 +172,73 @@ class Gateway:
                     }
                 )
         except UpstreamError as exc:
+            self._credential_signal(name, exc.code)
             await asyncio.to_thread(self.store.catalog_failed, name, exc.code)
-            _LOG.warning("catalog failed server=%s code=%s", name, exc.code)
+            _LOG.warning("catalog failed server=%s code=%s", log_name(name), exc.code)
             return exc.code
         await asyncio.to_thread(self.store.save_catalog, name, entries)
-        _LOG.info("catalog built server=%s tools=%d", name, len(entries))
+        _LOG.info("catalog built server=%s tools=%d", log_name(name), len(entries))
         return "ready"
+
+    def _credential_signal(self, server: str, code: str) -> None:
+        if code == "credential_unavailable":
+            # The definition only (as `Server.definition`): never the account slug.
+            self.signals.credential_failed(server.split("_", 1)[0])
 
     def states(self, catalog: dict[str, dict] | None = None) -> dict[str, dict]:
         catalog = self.store.catalog() if catalog is None else catalog
         states = {}
-        for name in self.servers:
+        for name, server in self.servers.items():
             row = catalog.get(name)
             states[name] = {
                 "valid": True,
+                "definition": server.definition,
                 "state": "pending" if row is None else row["error"] or "ready",
                 "tools": len(row["tools"]) if row else 0,
                 "built_at": row and row["built_at"],
+                "credential": server.credential.source if server.credential else "none",
             }
+            if server.credential and server.credential.provider:
+                states[name]["account"] = server.label
         for name in self.invalid:
             states[name] = {"valid": False, "state": "invalid", "tools": 0}
         return dict(sorted(states.items()))
+
+    def health(self) -> dict[str, dict]:
+        """Per definition, for /healthz, status, and doctor: states, counts, and the
+        credential source; never an account label or an expanded server name."""
+        states = self.states()
+        health = {}
+        for name, definition in self.definitions.items():
+            members = [s for s in self.servers.values() if s.definition == name]
+            codes = [states[s.name]["state"] for s in members]
+            credential = definition.credential
+            health[name] = {
+                "state": next((c for c in codes if c != "ready"), "ready"),
+                "tools": sum(states[s.name]["tools"] for s in members),
+                "credential": credential.source if credential else "none",
+            }
+            if credential and credential.provider:
+                health[name]["accounts"] = sum(s.account is not None for s in members)
+        for name in self.invalid:
+            health[name] = {"state": "invalid", "tools": 0}
+        return dict(sorted(health.items()))
 
     def granted(
         self, grants: dict[str, str], only: str | None = None
     ) -> tuple[str, list[tuple[str, dict]]]:
         """The granted `(server, entry)` pairs in a stable order, and a version tag."""
-        catalog = self.store.catalog()
+        catalog, servers = self.store.catalog(), self.servers
         entries, versions = [], []
-        for name in sorted(self.servers):
+        for name in sorted(servers):
             row = catalog.get(name)
             if row is None or only not in (None, name):
                 continue
             versions.append(f"{name}{row['version']}")
             entries += [
-                (name, e) for e in row["tools"] if allowed(grants, name, e["class"])
+                (name, e)
+                for e in row["tools"]
+                if allowed(grants, servers[name], e["class"])
             ]
         tag = hashlib.sha256(":".join(versions).encode()).hexdigest()[:12]
         return tag, entries
@@ -174,15 +272,16 @@ class Gateway:
             result["nextCursor"] = f"{tag}:{offset + PAGE}"
         return result
 
-    def resolve(self, server: str, key: str, value) -> tuple[str, dict] | None:
+    def resolve(self, server: str, key: str, value) -> tuple[Server, dict] | None:
         """The catalog entry of `server` whose `key` (`name` or `upstream`) is value."""
-        if server not in self.servers or not isinstance(value, str):
+        found = self.servers.get(server)
+        if found is None or not isinstance(value, str):
             return None
         row = self.store.catalog().get(server)
         entry = next(
             (e for e in (row["tools"] if row else ()) if e[key] == value), None
         )
-        return (server, entry) if entry else None
+        return (found, entry) if entry else None
 
     # calls
 
@@ -204,9 +303,9 @@ class Gateway:
         if resolved is None:
             outcome = failure("unknown_tool", None, tool)
         else:
-            server, entry = resolved
-            tool, kind = entry["upstream"], entry["class"]
-            if not allowed(client["grants"], server, kind):
+            found, entry = resolved
+            server, tool, kind = found.name, entry["upstream"], entry["class"]
+            if not allowed(client["grants"], found, kind):
                 outcome = failure("not_granted", server, tool)
             else:
                 outcome = await self._forward(server, tool, arguments)
@@ -225,7 +324,9 @@ class Gateway:
             size_in,
             size_out,
         )
-        _LOG.info("call server=%s outcome=%s ms=%d", server[:64], outcome.code, ms)
+        _LOG.info(
+            "call server=%s outcome=%s ms=%d", log_name(server[:64]), outcome.code, ms
+        )
         return outcome
 
     async def _forward(self, server: str, tool: str, arguments) -> Outcome:
@@ -235,9 +336,12 @@ class Gateway:
         try:
             result = await self.upstreams[server].request("tools/call", params)
         except UpstreamError as exc:
+            self._credential_signal(server, exc.code)
             return failure(exc.code, server, tool, exc.detail)
         except Exception as exc:  # noqa: BLE001 - any other failure is upstream_error
             # No exception text: it could hold the injected credential.
-            _LOG.warning("call failed server=%s type=%s", server, type(exc).__name__)
+            _LOG.warning(
+                "call failed server=%s type=%s", log_name(server), type(exc).__name__
+            )
             return failure("upstream_error", server, tool)
         return Outcome(result, "tool_error" if result.get("isError") is True else "ok")

@@ -120,6 +120,7 @@ const navPaths: Record<string, string> = {
   '/board': 'M3 4h18v16H3zM9 4v16m6-16v16',
   '/documents': 'M4 5h6l2 2h8v12H4zm5 8h6v4H9zm1.5 0v-1.5a1.5 1.5 0 0 1 3 0V13',
   '/health': 'M4 18V6h16v12zM8 22h8m-4-4v4M7 14l3-4 3 4 4-5',
+  '/mcp': 'M9 3v5m6-5v5M6 8h12v3a6 6 0 0 1-12 0zm6 9v4',
   '/media': 'M3 6h14v12H3zM17 10l4-2.5v9L17 14',
   '/pages': 'M6 3h9l4 4v14H6zm8 0v5h5M9 12h7m-7 4h7',
   '/relay': 'm3 7 18-3-6 17-4-8-8-6zm8 6 10-9',
@@ -154,7 +155,7 @@ function NavItem({ path, name, observe, active, onClick }: NavPage & { active: b
   </Link>
 }
 
-export function AppShell({ pages, revision, children }: { pages: NavPage[]; revision?: string; children: ReactNode }) {
+export function AppShell({ pages, children }: { pages: NavPage[]; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   const [palette, setPalette] = useState(false)
   const [sidebarMin] = useState(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-min')))
@@ -348,7 +349,6 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         <div className="relative mt-auto flex flex-wrap items-center gap-[8px] [@media(max-width:700px)]:hidden">
           <Shortcuts />
           {desktop && agentTrigger}
-          {revision && <small className="revision w-full px-3 wrap-anywhere font-mono text-2xs text-muted tabular-nums [&>code]:text-[length:1em]" title="deployed git revision">deployed <code>{revision}</code></small>}
         </div>
         <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={sidebarMin} max={() => 360} column={() => sidebar.current} />
         </TooltipGroup>

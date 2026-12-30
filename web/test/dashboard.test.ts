@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, jest, test } from 'bun:test'
 import { QueryClient } from '@tanstack/react-query'
 import { storageVolumes } from '../src/pages/dashboard'
 import { dashboardQuery } from '../src/pages/dashboardQuery'
@@ -22,5 +22,25 @@ test('dashboard query shows storage unknown when storage is missing or malformed
     } finally {
       client.clear()
     }
+  }
+})
+
+// A read the server or proxy never answers used to leave Home on its loading rows for good.
+test('dashboard query fails with a retry when the service check stalls', async () => {
+  const stalled = ((_: unknown, init?: RequestInit) => new Promise((_, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(init.signal!.reason))
+  })) as unknown as typeof fetch
+  globalThis.fetch = stalled
+  jest.useFakeTimers()
+  const client = new QueryClient()
+  try {
+    const read = client.fetchQuery(dashboardQuery).then(() => 'answered', (error: Error) => error.message)
+    jest.advanceTimersByTime(10_001)
+    jest.useRealTimers()
+    const outcome = await Promise.race([read, new Promise((resolve) => setTimeout(resolve, 1000, 'still loading'))])
+    expect(outcome).toBe('the service check did not answer in 10 s. retry.')
+  } finally {
+    jest.useRealTimers()
+    client.clear()
   }
 })

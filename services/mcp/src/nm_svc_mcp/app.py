@@ -16,14 +16,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import jobs, servers
 from .gateway import Gateway
-from .store import Store, StoreError
+from .store import ALL, KeyRefused, Store, StoreError
 
 manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 API = f"{manifest.route}/api"
 MAX_BODY = 1024 * 1024
 PROTOCOLS = ("2025-03-26", "2025-06-18", "2025-11-25")
 CLIENT_NAME = r"^[a-z0-9][a-z0-9-]{0,31}$"
-GRANT_SERVER = re.compile(r"^(\*|[a-z][a-z0-9]{1,11})$")
 
 
 class NoStoreJSON(JSONResponse):
@@ -105,11 +104,16 @@ async def _payload[T: Payload](request: Request, model: type[T]) -> T:
 
 
 async def _client(store: Store, request: Request) -> dict:
-    """The caller's live client and grants; 401 for a missing or bad key."""
+    """The caller's live client and grants; 401 for a missing or bad key. A revoked
+    key, or one no client has, also posts one activity signal."""
     key = _key(request)
     if key is None:
         raise StoreError(401, "unauthorized")
-    return await asyncio.to_thread(store.authenticate, key, *_caller(request))
+    try:
+        return await asyncio.to_thread(store.authenticate, key, *_caller(request))
+    except KeyRefused as exc:
+        request.app.state.gateway.signals.key_refused(exc.client_id)
+        raise
 
 
 def _admin(request: Request) -> None:
@@ -156,14 +160,8 @@ def create_app(
 
     @app.get(f"{manifest.route}/healthz")
     async def healthz():
-        states = await asyncio.to_thread(app.state.gateway.states)
-        return {
-            "status": "ok",
-            "servers": {
-                name: {"state": s["state"], "tools": s["tools"]}
-                for name, s in states.items()
-            },
-        }
+        health = await asyncio.to_thread(app.state.gateway.health)
+        return {"status": "ok", "servers": health}
 
     async def initialize(_client, params):
         version = params.get("protocolVersion")
@@ -298,7 +296,10 @@ def create_app(
     @admin.put("/clients/{id}/grants")
     async def set_grants(id: str, request: Request):
         body = await _payload(request, Grants)
-        if not all(GRANT_SERVER.match(server) for server in body.grants):
+        # `*` or a definition: never an expanded per-account name, which changes
+        # when an account connects or disconnects.
+        names = {ALL, *app.state.gateway.definitions}
+        if not set(body.grants) <= names:
             raise StoreError(422, "invalid_request")
         return await asyncio.to_thread(store.set_grants, _id(id), body.grants)
 

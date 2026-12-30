@@ -53,7 +53,7 @@ const fixtures = [
     },
   },
   {
-    label: 'home', path: '/', sentinel: (page) => page.getByText('ux-shell-service', { exact: true }),
+    label: 'home', path: '/', sentinel: (page) => page.locator('main.home .rows').getByText('ux-shell-service', { exact: true }),
     responses: {
       '/api/services': {
         checked_at: now, error: null, revision: 'ux-shell-revision',
@@ -112,7 +112,7 @@ const fixtures = [
     },
   },
   {
-    label: 'health', path: '/health', sentinel: (page) => page.getByRole('article', { name: 'fixture desktop' }),
+    label: 'health', path: '/health', sentinel: (page) => page.getByRole('list', { name: 'machines' }).getByText('fixture desktop', { exact: true }),
     responses: { '/api/machines': { machines: healthFixture() } },
   },
   {
@@ -152,6 +152,16 @@ const fixtures = [
         plan: null, import_record: null, deliveries: [], delivery_state: 'none',
         first_seen_at: now, stable_since: now, updated_at: now,
       },
+    },
+  },
+  {
+    label: 'mcp', path: '/mcp', sentinel: (page) => page.getByRole('heading', { name: 'ux-laptop', exact: true }),
+    responses: {
+      '/mcp/api/admin/servers': { servers: { exa: { valid: true, state: 'ready', tools: 2, built_at: now }, github: { valid: true, state: 'credential_unavailable', tools: 0, built_at: null } } },
+      '/mcp/api/admin/clients': { clients: [{ id: 'c'.repeat(32), name: 'ux-laptop', loopback: false, enrolled: true, login_bound: true, grants: { '*': 'write' },
+        created_at: now, enrolled_at: now, last_used_at: now, revoked_at: null }] },
+      '/mcp/api/admin/calls': { calls: [{ id: 1, at: now, client_id: 'c'.repeat(32), server: 'exa', tool: 'web_search_exa', class: 'read', outcome: 'ok', ms: 812, bytes_in: 120, bytes_out: 4096 },
+        { id: 2, at: now, client_id: 'c'.repeat(32), server: 'nope', tool: 'nope__x', class: 'unknown', outcome: 'unknown_tool', ms: 0, bytes_in: 90, bytes_out: 0 }] },
     },
   },
   {
@@ -252,7 +262,8 @@ async function inspect(page, label, minimum, tabKey) {
     const modal = document.querySelector('.dialog[data-open]')
     const visible = (node) => {
       const style = getComputedStyle(node)
-      return (!modal || modal.contains(node)) && style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0
+      // checkVisibility also hides the content of a closed <details> (content-visibility), which keeps its boxes.
+      return (!modal || modal.contains(node)) && style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0 && node.checkVisibility()
     }
     const failures = []
     const measured = []
@@ -406,7 +417,7 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
 }
 
 async function assertNav(nav, path) {
-  const routes = ['/', '/accounts', '/activity', '/agent', '/artifacts', '/board', '/documents', '/health', '/media', '/pages', '/relay', '/tasks', '/timeline']
+  const routes = ['/', '/accounts', '/activity', '/agent', '/artifacts', '/board', '/documents', '/health', '/mcp', '/media', '/pages', '/relay', '/tasks', '/timeline']
   const current = path === '/' ? '/' : routes.slice(1).find(route => path === route || path.startsWith(`${route}/`))
   assert.deepEqual(await nav.locator('a').evaluateAll(links => links.map(link => [link.getAttribute('href'), link.querySelectorAll('svg[aria-hidden=true] path[d]').length,
     link.getAttribute('aria-current')])),

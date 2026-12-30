@@ -254,9 +254,11 @@ class PagePublisher:
     def backfill_artifact_previews(self):
         # Fail startup rather than advertise an interactive URL without a valid snapshot.
         with self.storage.write_blobs() as affected:
+            # Candidates come from the trigram name index (active rows, casefolded), so startup
+            # reads only names holding '.htm', not every file; is_html keeps the exact rule.
             rows = self.storage.db.execute("""
-                SELECT f.id, f.name FROM files f
-                WHERE f.deleted_at IS NULL
+                SELECT f.id, f.name FROM files_name_fts n JOIN files f ON f.rowid = n.rowid
+                WHERE n.name GLOB '*.htm*'
                   AND NOT EXISTS (SELECT 1 FROM artifact_previews p WHERE p.artifact_id = f.id)
                 ORDER BY f.id
             """)

@@ -1,6 +1,7 @@
 """mcp.db: clients and keys, grants, the catalog cache, and the call audit."""
 
 import json
+import logging
 import secrets
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
@@ -9,6 +10,8 @@ from time import time
 from uuid import uuid4
 
 from nm_core.db import connect, transaction
+
+_LOG = logging.getLogger("nm_core.mcp")
 
 CODE_TTL = 300
 AUDIT_DAYS = 90
@@ -54,6 +57,14 @@ class StoreError(Exception):
         self.code = code
 
 
+class KeyRefused(StoreError):
+    """A key of a revoked client (its id) or of no client (None): a 401."""
+
+    def __init__(self, client_id: str | None):
+        super().__init__(401, "unauthorized")
+        self.client_id = client_id
+
+
 def digest(secret: str) -> bytes:
     return sha256(secret.encode("utf-8")).digest()
 
@@ -78,7 +89,51 @@ class Store:
     def initialize(self):
         with closing(connect("mcp")) as db:
             db.executescript(SCHEMA)
+        self._fold_account_grants()
         self.prune()
+
+    def _fold_account_grants(self) -> None:
+        """Grants name `*` or a definition only. Fold each stored per-account key
+        (`<definition>_<slug>`) into its definition without widening anything: the
+        narrowest class wins, and a definition with no grant of its own gets one only
+        when it is not wider than the client's `*` (else the key is dropped and the
+        account falls back to `*`, which is narrower)."""
+        rank = {None: -1, "read": 0, "write": 1}
+        folded = dropped = 0
+        with self._db(write=True) as (db, _):
+            rows = db.execute("SELECT client_id, server, class FROM grants").fetchall()
+            by_client: dict[str, dict[str, str]] = {}
+            for row in rows:
+                by_client.setdefault(row["client_id"], {})[row["server"]] = row["class"]
+            for client_id, grants in by_client.items():
+                narrowest: dict[str, str] = {}
+                for key, kind in grants.items():
+                    if "_" not in key:
+                        continue
+                    definition = key.split("_", 1)[0]
+                    held = narrowest.get(definition, kind)
+                    narrowest[definition] = min(held, kind, key=rank.__getitem__)
+                    db.execute(
+                        "DELETE FROM grants WHERE client_id = ? AND server = ?",
+                        (client_id, key),
+                    )
+                for definition, kind in narrowest.items():
+                    own = grants.get(definition)
+                    if own is not None:
+                        kind = min(own, kind, key=rank.__getitem__)
+                    elif rank[kind] > rank[grants.get(ALL)]:
+                        dropped += 1
+                        continue
+                    db.execute(
+                        "INSERT INTO grants (client_id, server, class) VALUES (?, ?, ?) "
+                        "ON CONFLICT (client_id, server) DO UPDATE SET class = excluded.class",
+                        (client_id, definition, kind),
+                    )
+                    folded += 1
+        if folded or dropped:
+            _LOG.info(
+                "mcp grants folded to definitions: %d, dropped: %d", folded, dropped
+            )
 
     def prune(self) -> int:
         with self._db(write=True) as (db, now):
@@ -158,12 +213,14 @@ class Store:
         """The live client for a key and its grants, else 401."""
         with self._db(write=True) as (db, now):
             client = db.execute(
-                "SELECT id, name, loopback, login FROM clients "
-                "WHERE secret = ? AND revoked_at IS NULL",
+                "SELECT id, name, loopback, login, revoked_at FROM clients "
+                "WHERE secret = ?",
                 (digest(key),),
             ).fetchone()
             if client is None:
-                raise StoreError(401, "unauthorized")
+                raise KeyRefused(None)
+            if client["revoked_at"] is not None:
+                raise KeyRefused(client["id"])
             if client["loopback"]:
                 if via_gateway:
                     raise StoreError(401, "unauthorized")
