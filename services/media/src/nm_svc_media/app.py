@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from asyncio import to_thread
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -68,6 +69,9 @@ from .model import (
     validate_list_bounds,
 )
 from .mount import MountCheckResult, MountGuard
+from .reconciler import _RECONCILE_LOCK
+from .upload_api import build_upload_router
+from .uploads import UPLOAD_OWNER, UploadError, Uploads
 
 logger = logging.getLogger("nm_core.media")
 manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
@@ -84,6 +88,9 @@ _HTTP_STATUS_RESPONSES: dict[int, tuple[str, str]] = {
 ConfigLoader = Callable[[], MediaConfig]
 MountChecker = Callable[[MediaConfig], MountCheckResult]
 JellyfinProber = Callable[[MediaConfig], JellyfinProbeResult]
+MountGuardFactory = Callable[[MediaConfig], MountGuard]
+
+_GATE_WAIT_SECONDS = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,6 +334,7 @@ def _build_api_router(
     mount_checker: MountChecker,
     jellyfin_prober: JellyfinProber,
     database: Path | None,
+    reconcile_lock: threading.Lock,
 ) -> APIRouter:
     api = APIRouter(prefix=f"{manifest.route}/api")
 
@@ -413,14 +421,27 @@ def _build_api_router(
         candidate_id: str,
         payload: ManualImportRequest,
     ) -> ManualImportResponse:
-        cand, plan = await to_thread(
-            storage.queue_review_import,
-            candidate_id,
-            expected_version=payload.expected_version,
-            title=payload.title,
-            year=payload.year,
-            database=database,
-        )
+        def _queue_under_gate():
+            # Manual queue shares the reconcile mutation gate; contention fails promptly.
+            if not reconcile_lock.acquire(timeout=_GATE_WAIT_SECONDS):
+                raise UploadError(
+                    409,
+                    "item_busy",
+                    "This item is being processed. Try again.",
+                    retry_after=5,
+                )
+            try:
+                return storage.queue_review_import(
+                    candidate_id,
+                    expected_version=payload.expected_version,
+                    title=payload.title,
+                    year=payload.year,
+                    database=database,
+                )
+            finally:
+                reconcile_lock.release()
+
+        cand, plan = await to_thread(_queue_under_gate)
         logger.info("media: manual_import_queued version=%d", cand.version)
         return ManualImportResponse(
             status="queued",
@@ -448,6 +469,9 @@ def create_app(
     jellyfin_prober: JellyfinProber = probe_jellyfin,
     database: Path | None = None,
     enable_scheduler: bool = True,
+    mount_guard_factory: MountGuardFactory = MountGuard,
+    reconcile_lock: threading.Lock = _RECONCILE_LOCK,
+    upload_owner: threading.Lock = UPLOAD_OWNER,
 ) -> FastAPI:
     """Create the guarded media FastAPI app with injectable runtime probes."""
 
@@ -527,11 +551,39 @@ def create_app(
             reasons=state.reasons,
         )
 
+    @application.exception_handler(UploadError)
+    async def on_upload_error(_request: Request, exc: UploadError) -> JSONResponse:
+        logger.warning(
+            "media: request_rejected code=%s status=%d", exc.code, exc.status
+        )
+        body: dict[str, object] = {"code": exc.code, "detail": exc.detail}
+        if exc.offset is not None:
+            body["offset"] = exc.offset
+        headers = dict(_NO_STORE_HEADERS)
+        if exc.retry_after is not None:
+            headers["Retry-After"] = str(exc.retry_after)
+        return JSONResponse(body, status_code=exc.status, headers=headers)
+
     application.include_router(
         _build_api_router(
             config_loader=config_loader,
             mount_checker=mount_checker,
             jellyfin_prober=jellyfin_prober,
+            database=database,
+            reconcile_lock=reconcile_lock,
+        )
+    )
+    application.include_router(
+        build_upload_router(
+            prefix=f"{manifest.route}/api",
+            config_loader=config_loader,
+            uploads=Uploads(
+                config_loader=config_loader,
+                mount_guard_factory=mount_guard_factory,
+                database=database,
+                owner=upload_owner,
+                reconcile=reconcile_lock,
+            ),
             database=database,
         )
     )
