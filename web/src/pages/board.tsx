@@ -7,9 +7,9 @@ import { createPortal } from 'react-dom'
 import { Link, useNavigate, useParams } from 'react-router'
 import { boardBlockedChords, shortcuts } from '../shortcuts'
 import { classifyScene, elbowNotice, imageNotice, invalidSceneNotice, linkNotice } from '../boardScene'
-import { Dialog, openDialog } from '../Dialog'
+import { Dialog } from '../Dialog'
 import { ListMore, ListRows } from '../ListDetail'
-import { NameField, buttonStyle, composing, Button, Icon, Note, PageState, StatusBadge } from '../ui'
+import { NameField, buttonStyle, composing, Button, Glyph, Icon, IconButton, Menu, Note, PageState, StatusBadge } from '../ui'
 import { BoardFailure, renderPng, type Change } from './boardApi'
 import { BoardSession } from './boardSession'
 import { boardTrashPath, moveBoardToTrash } from './boardTrash'
@@ -204,6 +204,7 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
   const [marks, setMarks] = useState<readonly ExcalidrawElement[]>([])
   const [zoom, setZoom] = useState(1)
   const [trashing, setTrashing] = useState(false)
+  const actionsMenu = useRef<HTMLButtonElement>(null)
   const navigate = useNavigate()
   const fitted = useRef(false)
   const attach = useCallback((api: ExcalidrawImperativeAPI) => { editor.current = api; session.attach({ getSceneElementsIncludingDeleted: api.getSceneElementsIncludingDeleted, replace: elements => api.updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER }) }) }, [session])
@@ -276,16 +277,20 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
     dismissBlockedNotice()
   }}>
     <title>{`${view.title} · board · neenmachine`}</title>
-    <header className="z-[5] flex min-h-[52px] min-w-0 flex-none items-center gap-2 bg-toolbar pr-3 pl-[8px] [@media(width<=700px)]:grid [@media(width<=700px)]:grid-cols-[auto_minmax(0,1fr)] [@media(width<=700px)]:p-[8px]">
+    <header className="z-[5] flex min-h-[52px] min-w-0 flex-none items-center gap-2 bg-toolbar pr-3 pl-[8px] [@media(width<=700px)]:p-[8px]">
       <Link data-primitive="" data-ui="button" className={`${buttonStyle} button ghost min-h-target-pointer min-w-target-pointer flex-none [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse`} to="/board" aria-label="back to boards"><span aria-hidden="true">←</span><span className="[@media(width<=700px)]:hidden">boards</span></Link>
-      <div className="board-title min-w-0 flex-1"><BoardTitle title={view.title} rename={session.rename} notices={notices} editable={editable} /><p className="m-0 mt-[2px] flex min-w-0 gap-[8px] pl-[11px] font-mono text-2xs tabular-nums text-muted pointer-coarse:[.board-title:has(.board-title-input)_>_&]:hidden" role="status"><span className={`board-connection ${view.transport} wrap-anywhere before:mr-[5px] before:mb-px before:inline-block before:size-[6px] before:rounded-[50%] ${view.transport === 'live' ? 'before:bg-positive' : view.transport === 'disconnected' ? 'before:bg-muted' : 'before:bg-warning'}`}>{view.transport === 'resync' ? 'refresh required' : view.transport}</span>{!editable && <span>read only</span>}<span>{view.saving ? 'saving…' : view.dirty ? 'draft unsaved' : `revision ${view.revision}`}</span></p></div>
-      <div className="flex items-center gap-[8px] [@media(width<=700px)]:flex-wrap [@media(width<=700px)]:col-span-full [@media(width<=700px)]:justify-start">
-        {view.peers.length > 0 && <details className="board-peers relative z-[5] font-mono text-2xs"><summary className="flex min-h-target-pointer min-w-target-pointer cursor-pointer items-center px-2 text-muted [@media(width<=700px)]:min-h-target-coarse [@media(width<=700px)]:min-w-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse">{view.peers.length} here</summary><ul className="absolute right-0 m-0 min-w-[190px] list-none border border-solid border-[var(--color-line-control)] rounded-[var(--radius-control)] bg-canvas p-[8px]">{view.peers.map(peer => <li className="p-[4px] wrap-anywhere" key={peer.presence_id}>{peer.actor.name} · {peer.presence_id.slice(-4)} · {peer.connected ? peer.status : 'reconnecting'}</li>)}</ul></details>}
-        <Button className="min-h-target-pointer min-w-target-pointer [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" onClick={event => openDialog(event, () => { setPanel('history'); void session.showHistory(true) })}>history</Button>
-        <Button className="min-h-target-pointer min-w-target-pointer [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" onClick={event => openDialog(event, () => setPanel('image'))}>view board image</Button>
-        <Button className="danger [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" busy={trashing} disabled={!editable} aria-disabled={conflicted || undefined} aria-describedby={conflicted ? 'board-trash-blocked' : undefined} onClick={() => void moveToTrash()}>{trashing ? 'moving to trash…' : 'move to trash'}</Button>
-        {conflicted && <span id="board-trash-blocked" className="font-mono text-2xs text-muted">resolve the conflict to move to trash</span>}
-      </div>
+      <div className="board-title min-w-0 flex-1"><BoardTitle title={view.title} rename={session.rename} notices={notices} editable={editable} /><p className={editable ? 'sr-only' : 'm-0 mt-[2px] flex min-w-0 gap-[8px] pl-[11px] font-mono text-2xs tabular-nums text-muted pointer-coarse:[.board-title:has(.board-title-input)_>_&]:hidden'} role="status"><span className={`board-connection ${view.transport} wrap-anywhere before:mr-[5px] before:mb-px before:inline-block before:size-[6px] before:rounded-[50%] ${view.transport === 'disconnected' ? 'before:bg-muted' : 'before:bg-warning'}`}>{view.transport === 'resync' ? 'refresh required' : view.transport}</span>{!editable && <span>read only</span>}{(view.saving || view.dirty) && <span>{view.saving ? 'saving…' : 'draft unsaved'}</span>}</p></div>
+      <Menu label="board actions" trigger={<IconButton ref={actionsMenu} className="min-h-target-pointer min-w-target-pointer flex-none [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" aria-label="board actions" title="board actions" aria-busy={trashing || undefined}><Glyph name="more" /></IconButton>}
+        note={<span className="grid max-w-[16rem] gap-[2px] wrap-anywhere">
+          <span>revision {view.revision}</span>
+          {view.peers.length > 0 && <span className="grid gap-[2px] border-t border-line-soft pt-1"><span>here now</span>
+            {view.peers.map(peer => <span key={peer.presence_id} className="text-fg">{peer.actor.name} · {peer.presence_id.slice(-4)} · {peer.connected ? peer.status : 'reconnecting'}</span>)}</span>}
+          {conflicted && <span>resolve the conflict to move to trash</span>}
+        </span>}>
+        <button type="button" onClick={() => { actionsMenu.current?.focus(); setPanel('history'); void session.showHistory(true) }}>history…</button>
+        <button type="button" onClick={() => { actionsMenu.current?.focus(); setPanel('image') }}>view board image…</button>
+        <button type="button" className="danger" disabled={!editable || conflicted || trashing} onClick={() => void moveToTrash()}>move to trash</button>
+      </Menu>
     </header>
     {view.conflict.length > 0 ? <section className="flex flex-none items-center justify-between gap-[8px] border-b [border-bottom-style:solid] border-line-soft bg-canvas px-[12px] py-[8px] font-mono text-2xs [@media(width<=700px)]:flex-col [@media(width<=700px)]:items-start" aria-label="edit conflict">
       <div role="alert"><strong>changes overlap. your draft is kept.</strong><Revisions changes={view.conflict} /></div>

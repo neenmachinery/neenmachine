@@ -46,7 +46,7 @@ export function Component() {
 const workspaceStyle = 'tasks mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-6 max-[900px]:px-5 max-[700px]:pt-3'
 
 function TasksHeader({ noun, opener, onCreate }: { noun?: string; opener?: Ref<HTMLButtonElement>; onCreate?: () => void }) {
-  return <PageHeader title="Tasks" description="Browse and triage tickets." action={noun && (
+  return <PageHeader title="Tasks" description={null} action={noun && (
     <Button ref={opener} className="primary shrink-0 px-[14px] max-[700px]:min-h-target-coarse max-[700px]:px-[10px]"
       disabled={!onCreate} onClick={onCreate} aria-label={`new ${noun}`}><Glyph name="plus" />New {noun}</Button>
   )} />
