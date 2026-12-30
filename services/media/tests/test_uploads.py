@@ -59,7 +59,7 @@ def _app(env: Env, locks):
         database=env.db,
         enable_scheduler=False,
         mount_guard_factory=env.guard,
-        reconcile_lock=reconcile,
+        reconcile_lock=reconcile_lock,
         upload_owner=owner,
     )
 
@@ -80,7 +80,7 @@ def _reconcile(env: Env, locks, now: datetime | None = None):
         now_fn=(lambda: now) if now else None,
         execute_plans=False,
         deliver_outboxes=False,
-        lock=reconcile,
+        lock=reconcile_lock,
         upload_owner=owner,
     )
 
