@@ -6,6 +6,7 @@ via `os._exit` in a child process, and deterministic barriers (no sleeps).
 
 from __future__ import annotations
 
+import io
 import os
 import shutil
 import subprocess
@@ -16,9 +17,9 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from media_upload_env import Env, make_env
+from media_upload_env import TEST_UUID, Env, make_env
 from nm_svc_media import app as media_app
-from nm_svc_media import links, removals, storage
+from nm_svc_media import links, rebind_cli, removals, storage
 from nm_svc_media.app import create_app
 from nm_svc_media.fs import PosixMediaFilesystem
 from nm_svc_media.jellyfin import (
@@ -29,6 +30,7 @@ from nm_svc_media.jellyfin import (
     JellyfinSearchResult,
 )
 from nm_svc_media.mount import MountCheckResult
+from nm_svc_media.outbox import verify_import_destination
 from nm_svc_media.reconciler import reconcile_once
 from nm_svc_media.removals import Removals, refresh_dirty_library
 
@@ -531,3 +533,86 @@ def test_dirty_refresh_waits_for_the_verified_volume(client, env, lock):
     )
     assert out.error == "destination_mount_unavailable" and jf.refreshes == 0
     assert _dirty(env) == (1, 1)
+
+
+# --- offline drive move: verified rebind ------------------------------------------
+
+
+def _moved(env: Env, lock, tmp_path: Path):
+    movie, clip = _place(env, lock)
+    (tmp_path / "new").mkdir()
+    new = make_env(tmp_path / "new")
+    for part in ("Movies", "review"):
+        shutil.rmtree(new.root / part)
+        shutil.copytree(env.root / part, new.root / part, copy_function=shutil.copy2)
+
+    def factory(cfg):
+        return env.guard(cfg) if str(cfg.root) == str(env.root) else new.guard(cfg)
+
+    def run(*args: str) -> tuple[int, str]:
+        out = io.StringIO()
+        code = rebind_cli.run_cli(
+            ["--database", str(env.db), *args],
+            config_loader=lambda: new.cfg,
+            guard_factory=factory,
+            stdout=out,
+        )
+        return code, out.getvalue()
+
+    return movie, clip, new, run
+
+
+def test_rebind_proves_copies_then_c3_and_removal_work_on_the_new_drive(
+    env, lock, tmp_path
+):
+    movie, clip, new, run = _moved(env, lock, tmp_path)
+    src = ["--source-root", str(env.root), "--source-volume-uuid", TEST_UUID]
+    pending = storage.list_pending_outbox_items(database=env.db)[0]
+    assert not verify_import_destination(
+        new.cfg, pending, mount_guard_factory=new.guard
+    ).ok
+    code, out = run(*src)
+    assert code == 1 and "verified copies to rebind: 2" in out
+    v_before = _version(env, movie)
+    assert run(*src, "--apply")[0] == 0
+    assert _version(env, movie) == v_before + 1
+    assert run(*src)[0] == 0  # idempotent: already bound
+    pending = storage.list_pending_outbox_items(database=env.db)[0]
+    assert verify_import_destination(new.cfg, pending, mount_guard_factory=new.guard).ok
+    # The old copy stays; removal on the new drive deletes only the new copy.
+    remover = Removals(
+        config_loader=lambda: new.cfg,
+        mount_guard_factory=new.guard,
+        database=env.db,
+        reconcile=lock,
+    )
+    remover.remove(movie, _version(env, movie))
+    remover.remove(clip, _version(env, clip))
+    assert not (new.root / MOVIE).exists() and (env.root / MOVIE).is_dir()
+    assert not (new.root / "review" / clip).exists()
+
+
+def test_rebind_refuses_changed_copies_and_unsettled_work(env, lock, tmp_path):
+    movie, _clip, new, run = _moved(env, lock, tmp_path)
+    copy = new.root / MOVIE / "Amber Horizon (2001).mkv"
+    copy.write_bytes(b"x" * 4096)
+    code, out = run("--trust-recorded-hashes", "--apply")
+    assert code == 2 and "unresolved groups: 1" in out
+    with storage._tx(env.db) as db:
+        assert (
+            db.execute(
+                "SELECT count(*) FROM candidate_files WHERE source_ino = ?",
+                (copy.stat().st_ino,),
+            ).fetchone()[0]
+            == 0
+        )
+    copy.unlink()
+    shutil.copy2(env.root / MOVIE / copy.name, copy)
+    assert run("--trust-recorded-hashes", "--apply")[0] == 0
+    with storage._tx(env.db, write=True) as db:  # an unsettled removal intent
+        db.execute(
+            "INSERT INTO media_removals VALUES (?, ?, 'claimed', 0, 1, 1, 1, 1, 1,"
+            " 'x', 1, '[]', 'now', 'now')",
+            (movie, "e" * 32),
+        )
+    assert run("--trust-recorded-hashes")[0] == 2
