@@ -26,6 +26,11 @@ from nm_core.sealed import Sealed, open_sealed, seal
 SERVICE = "accounts"
 KEY_VERSION = 1
 GRANT_RETENTION = timedelta(days=90)
+WEBHOOK_SECRET = "webhook_secret"
+PREVIOUS_WEBHOOK_SECRET = "webhook_secret_previous"
+# After a rotation the old secret stays valid this long, so deliveries GitHub
+# signed before the hooks were updated still verify.
+PREVIOUS_SECRET_KEEP = timedelta(hours=24)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS connections (
@@ -64,6 +69,16 @@ CREATE TABLE IF NOT EXISTS grants (
     executable TEXT,
     fingerprint TEXT
 );
+CREATE TABLE IF NOT EXISTS hooks (
+    connection_id TEXT NOT NULL REFERENCES connections (id) ON DELETE CASCADE,
+    target TEXT NOT NULL,
+    hook_id INTEGER NOT NULL,
+    secret_fingerprint TEXT NOT NULL,
+    state TEXT NOT NULL,
+    last_delivery_at TEXT,
+    reconciled_at TEXT NOT NULL,
+    PRIMARY KEY (connection_id, target)
+);
 CREATE INDEX IF NOT EXISTS grants_at ON grants (at);
 CREATE INDEX IF NOT EXISTS grants_connection ON grants (connection_id, client, at);
 """
@@ -87,6 +102,10 @@ def initialize() -> None:
     os.chmod(database, 0o600)
     with closing(connect(SERVICE)) as db:
         db.executescript(_SCHEMA)
+        # Additive (S10): the last hook reconcile's summary; older code ignores it.
+        columns = {row[1] for row in db.execute("PRAGMA table_info(connections)")}
+        if "webhooks" not in columns:
+            db.execute("ALTER TABLE connections ADD COLUMN webhooks TEXT")
 
 
 def _context(provider: str, connection_id: str, kind: str, version: int) -> str:
@@ -131,10 +150,11 @@ def save_connection(
     account_id: str,
     identity: dict,
     scopes: list[str],
-    kind: str,
-    value: str,
+    secrets_by_kind: dict[str, str],
+    expires_at: str | None = None,
 ) -> dict:
-    """Insert or replace the connection for (provider, account id) and seal its secret."""
+    """Insert or replace the connection for (provider, account id) and seal its
+    secrets (kind -> value); `expires_at` is the access credential's expiry."""
     stamp = now()
     with closing(connect(SERVICE)) as db, transaction(db, write=True):
         row = db.execute(
@@ -146,10 +166,11 @@ def save_connection(
             """
             INSERT INTO connections (id, provider, account, account_id, identity, scopes,
                 status, expires_at, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'connected', NULL, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, 'connected', ?, ?, ?)
             ON CONFLICT (id) DO UPDATE SET account = excluded.account,
                 identity = excluded.identity, scopes = excluded.scopes,
-                status = 'connected', expires_at = NULL, updated_at = excluded.updated_at
+                status = 'connected', expires_at = excluded.expires_at,
+                updated_at = excluded.updated_at
             """,
             (
                 connection_id,
@@ -158,30 +179,247 @@ def save_connection(
                 account_id,
                 json.dumps(identity),
                 json.dumps(scopes),
+                expires_at,
                 stamp,
                 stamp,
             ),
         )
-        sealed = seal(
-            key,
-            value.encode(),
-            _context(provider, connection_id, kind, KEY_VERSION),
-        )
-        db.execute(
-            """
-            INSERT INTO secrets (connection_id, kind, nonce, ciphertext, key_version, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT (connection_id, kind) DO UPDATE SET nonce = excluded.nonce,
-                ciphertext = excluded.ciphertext, key_version = excluded.key_version,
-                created_at = excluded.created_at
-            """,
-            (connection_id, kind, sealed.nonce, sealed.ciphertext, KEY_VERSION, stamp),
-        )
+        for kind, value in secrets_by_kind.items():
+            _put_secret(db, key, provider, connection_id, kind, value, stamp)
         return _metadata(
             db.execute(
                 "SELECT * FROM connections WHERE id = ?", (connection_id,)
             ).fetchone()
         )
+
+
+def _put_secret(
+    db: sqlite3.Connection,
+    key: bytes,
+    provider: str,
+    connection_id: str,
+    kind: str,
+    value: str,
+    stamp: str,
+) -> None:
+    sealed = seal(
+        key, value.encode(), _context(provider, connection_id, kind, KEY_VERSION)
+    )
+    db.execute(
+        """
+        INSERT INTO secrets (connection_id, kind, nonce, ciphertext, key_version, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (connection_id, kind) DO UPDATE SET nonce = excluded.nonce,
+            ciphertext = excluded.ciphertext, key_version = excluded.key_version,
+            created_at = excluded.created_at
+        """,
+        (connection_id, kind, sealed.nonce, sealed.ciphertext, KEY_VERSION, stamp),
+    )
+
+
+def _open_row(key: bytes, provider: str, connection_id: str, kind: str, row) -> str:
+    return open_sealed(
+        key,
+        Sealed(row["nonce"], row["ciphertext"]),
+        _context(provider, connection_id, kind, row["key_version"]),
+    ).decode()
+
+
+def webhook_secret(key: bytes, connection: Connection) -> str:
+    """The connection's current webhook secret; made (32 random bytes, hex) and
+    sealed the first time it is asked for."""
+    with closing(connect(SERVICE)) as db, transaction(db, write=True):
+        row = db.execute(
+            "SELECT nonce, ciphertext, key_version FROM secrets "
+            "WHERE connection_id = ? AND kind = ?",
+            (connection.id, WEBHOOK_SECRET),
+        ).fetchone()
+        if row is not None:
+            return _open_row(
+                key, connection.provider, connection.id, WEBHOOK_SECRET, row
+            )
+        value = secrets.token_hex(32)
+        _put_secret(
+            db, key, connection.provider, connection.id, WEBHOOK_SECRET, value, now()
+        )
+        return value
+
+
+def rotate_webhook_secret(key: bytes, connection: Connection) -> None:
+    """A new current secret; the old one becomes the previous for 24 h."""
+    stamp = now()
+    with closing(connect(SERVICE)) as db, transaction(db, write=True):
+        row = db.execute(
+            "SELECT nonce, ciphertext, key_version FROM secrets "
+            "WHERE connection_id = ? AND kind = ?",
+            (connection.id, WEBHOOK_SECRET),
+        ).fetchone()
+        if row is not None:
+            old = _open_row(
+                key, connection.provider, connection.id, WEBHOOK_SECRET, row
+            )
+            _put_secret(
+                db,
+                key,
+                connection.provider,
+                connection.id,
+                PREVIOUS_WEBHOOK_SECRET,
+                old,
+                stamp,
+            )
+        _put_secret(
+            db,
+            key,
+            connection.provider,
+            connection.id,
+            WEBHOOK_SECRET,
+            secrets.token_hex(32),
+            stamp,
+        )
+
+
+def webhook_secrets(key: bytes, provider: str) -> list[dict]:
+    """Each connected connection's current webhook secret and, for 24 h after a
+    rotation, its previous one: the broker's answer to activity, nothing else."""
+    cutoff = (datetime.now(UTC) - PREVIOUS_SECRET_KEEP).strftime(
+        "%Y-%m-%dT%H:%M:%S.%fZ"
+    )
+    with closing(connect(SERVICE)) as db:
+        rows = db.execute(
+            """
+            SELECT c.id, s.kind, s.nonce, s.ciphertext, s.key_version, s.created_at
+            FROM connections c JOIN secrets s ON s.connection_id = c.id
+            WHERE c.provider = ? AND c.status = 'connected' AND s.kind IN (?, ?)
+            ORDER BY c.id
+            """,
+            (provider, WEBHOOK_SECRET, PREVIOUS_WEBHOOK_SECRET),
+        ).fetchall()
+    found: dict[str, dict] = {}
+    for row in rows:
+        if row["kind"] == PREVIOUS_WEBHOOK_SECRET and row["created_at"] < cutoff:
+            continue
+        name = "current" if row["kind"] == WEBHOOK_SECRET else "previous"
+        found.setdefault(row["id"], {"connection": row["id"]})[name] = _open_row(
+            key, provider, row["id"], row["kind"], row
+        )
+    return [entry for entry in found.values() if "current" in entry]
+
+
+def update_secrets(
+    key: bytes,
+    connection: Connection,
+    secrets_by_kind: dict[str, str],
+    expires_at: str | None,
+) -> None:
+    """Replace some sealed secrets of a connection and its expiry (a token refresh)."""
+    stamp = now()
+    with closing(connect(SERVICE)) as db, transaction(db, write=True):
+        for kind, value in secrets_by_kind.items():
+            _put_secret(db, key, connection.provider, connection.id, kind, value, stamp)
+        db.execute(
+            "UPDATE connections SET expires_at = ?, updated_at = ? WHERE id = ?",
+            (expires_at, stamp, connection.id),
+        )
+
+
+def set_status(connection_id: str, status: str) -> None:
+    with closing(connect(SERVICE)) as db, transaction(db, write=True):
+        db.execute(
+            "UPDATE connections SET status = ?, updated_at = ? WHERE id = ?",
+            (status, now(), connection_id),
+        )
+
+
+def get_connection(connection_id: str) -> Connection | None:
+    with closing(connect(SERVICE)) as db:
+        row = db.execute(
+            "SELECT * FROM connections WHERE id = ?", (connection_id,)
+        ).fetchone()
+    return None if row is None else _connection(row)
+
+
+def connections_of(provider: str) -> list[Connection]:
+    """Every connected connection of a provider."""
+    with closing(connect(SERVICE)) as db:
+        rows = db.execute(
+            "SELECT * FROM connections WHERE provider = ? AND status = 'connected'"
+            " ORDER BY id",
+            (provider,),
+        ).fetchall()
+    return [_connection(row) for row in rows]
+
+
+def hooks(connection_id: str) -> list[dict]:
+    with closing(connect(SERVICE)) as db:
+        rows = db.execute(
+            "SELECT target, hook_id, secret_fingerprint, state, last_delivery_at,"
+            " reconciled_at FROM hooks WHERE connection_id = ? ORDER BY target",
+            (connection_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def replace_hooks(connection_id: str, rows: list[dict]) -> None:
+    """The connection's hook rows after a reconcile, all at once."""
+    with closing(connect(SERVICE)) as db, transaction(db, write=True):
+        if (
+            db.execute(
+                "SELECT 1 FROM connections WHERE id = ?", (connection_id,)
+            ).fetchone()
+            is None
+        ):
+            return  # disconnected while the reconcile ran
+        db.execute("DELETE FROM hooks WHERE connection_id = ?", (connection_id,))
+        db.executemany(
+            """
+            INSERT INTO hooks (connection_id, target, hook_id, secret_fingerprint,
+                state, last_delivery_at, reconciled_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    connection_id,
+                    row["target"],
+                    row["hook_id"],
+                    row["secret_fingerprint"],
+                    row["state"],
+                    row["last_delivery_at"],
+                    row["reconciled_at"],
+                )
+                for row in rows
+            ],
+        )
+
+
+def set_webhooks(connection_id: str, summary: dict) -> None:
+    """The reconcile's summary (metadata only) for the page and for activity."""
+    with closing(connect(SERVICE)) as db, transaction(db, write=True):
+        db.execute(
+            "UPDATE connections SET webhooks = ? WHERE id = ?",
+            (json.dumps(summary, separators=(",", ":")), connection_id),
+        )
+
+
+def _webhooks(connection_id: str, summary: str | None, hook_rows: list) -> dict | None:
+    if summary is None:
+        return None
+    rows = [row for row in hook_rows if row["connection_id"] == connection_id]
+    deliveries = [row["last_delivery_at"] for row in rows if row["last_delivery_at"]]
+    return json.loads(summary) | {
+        "ok": sum(row["state"] == "ok" for row in rows),
+        "failing": sum(row["state"] != "ok" for row in rows),
+        "last_delivery_at": max(deliveries, default=None),
+    }
+
+
+def _connection(row: sqlite3.Row) -> Connection:
+    return Connection(
+        row["id"],
+        row["provider"],
+        row["account"],
+        tuple(json.loads(row["scopes"])),
+        row["expires_at"],
+    )
 
 
 def list_connections() -> list[dict]:
@@ -196,12 +434,22 @@ def list_connections() -> list[dict]:
             GROUP BY connection_id, client ORDER BY client
             """
         ).fetchall()
+        hook_rows = db.execute(
+            "SELECT connection_id, state, last_delivery_at FROM hooks"
+        ).fetchall()
     used: dict[str, list[dict]] = {}
     for row in clients:
         used.setdefault(row["connection_id"], []).append(
             {"client": row["client"], "last_used_at": row["at"]}
         )
-    return [_metadata(row) | {"clients": used.get(row["id"], [])} for row in rows]
+    return [
+        _metadata(row)
+        | {
+            "clients": used.get(row["id"], []),
+            "webhooks": _webhooks(row["id"], row["webhooks"], hook_rows),
+        }
+        for row in rows
+    ]
 
 
 class Ambiguous(Exception):
@@ -225,14 +473,7 @@ def select_connection(provider: str, account: str | None) -> Connection:
         raise NotConnected
     if len(rows) > 1:
         raise Ambiguous
-    row = rows[0]
-    return Connection(
-        row["id"],
-        row["provider"],
-        row["account"],
-        tuple(json.loads(row["scopes"])),
-        row["expires_at"],
-    )
+    return _connection(rows[0])
 
 
 def open_secret(key: bytes, connection: Connection, kind: str) -> str:
@@ -244,11 +485,7 @@ def open_secret(key: bytes, connection: Connection, kind: str) -> str:
         ).fetchone()
     if row is None:
         raise NotConnected
-    return open_sealed(
-        key,
-        Sealed(row["nonce"], row["ciphertext"]),
-        _context(connection.provider, connection.id, kind, row["key_version"]),
-    ).decode()
+    return _open_row(key, connection.provider, connection.id, kind, row)
 
 
 def delete_connection(connection_id: str) -> bool:

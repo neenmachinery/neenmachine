@@ -3,10 +3,15 @@
 Endpoints:
 - `POST /v1/token {client, provider, purpose, account?}` -> `{access_token, expires_at,
   scopes, account}`; `409 ambiguous_account` when several connections match.
-- `GET /v1/webhook-secrets/{provider}` (activity) -> `{secrets: [...]}`.
+- `GET /v1/webhook-secrets/{provider}` (activity) -> `{secrets: [{connection, current,
+  previous?}]}`; `previous` only for 24 h after a rotation.
+- `POST /v1/reconcile/github` (activity) -> `{}`; the GitHub hooks are reconciled
+  soon on a background thread (a new GitHub repo).
 - `GET /v1/connections` -> `{key, connections}`; metadata only.
 - `POST /v1/import {provider, kind, value}` (accounts-cli) -> `{connection, account,
   scopes, status}`; never echoes the value.
+- `POST /v1/reconcile/google {account}` (activity) -> `{reconciling}`: the account's
+  calendar list changed, so its Calendar channels are made again in the background.
 
 Every token answer and refusal is a `grants` row with the peer pid, the executable's
 base name, and the token's fingerprint, never the token. Same-user processes are
@@ -31,9 +36,10 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from nm_core.accounts import CLIENT_HEADER
+from nm_core.google_api import GoogleUnavailable
 from nm_core.sealed import KeyUnavailable, SealedOpenError, load_or_create_key
 
-from . import github, linear, policy, store
+from . import github, github_hooks, google, linear, policy, store
 from .errors import ImportRefused
 
 _LOG = logging.getLogger("nm_core.accounts.broker")
@@ -45,6 +51,8 @@ MAX_VALUE = 4096
 IMPORTS = {("linear", "api_key"): linear, ("github", "classic"): github}
 # The credential kind each provider's token comes from.
 TOKEN_KIND = {"linear": "api_key", "github": "classic"}
+# Imports that store a provider's client rather than a connection.
+CLIENT_IMPORTS = {("google", "client"): google.import_client}
 
 
 class Vault:
@@ -162,11 +170,19 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _Refusal(403, "forbidden")
             return 200, {
                 "key": self.server.vault.state,
-                "connections": store.list_connections(),
+                "connections": google.with_push(store.list_connections()),
             }
+        if method == "POST" and path == "/v1/reconcile/google":
+            return self._reconcile_google(client, self._body())
         prefix = "/v1/webhook-secrets/"
         if method == "GET" and path.startswith(prefix):
             return self._webhook_secrets(client, unquote(path.removeprefix(prefix)))
+        if method == "POST" and path == "/v1/reconcile/github":
+            self._body()
+            if client not in policy.RECONCILE:
+                raise _Refusal(403, "forbidden")
+            github_hooks.request(self.server.vault)
+            return 200, {}
         raise _Refusal(404, "not_found")
 
     def _audit(self, **fields) -> None:
@@ -194,7 +210,13 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _Refusal(503, "unavailable")
             try:
                 connection = store.select_connection(provider, account)
-                token = store.open_secret(key, connection, TOKEN_KIND[provider])
+                if provider == google.PROVIDER:
+                    token, expires_at = google.access_token(key, connection)
+                else:
+                    token = store.open_secret(key, connection, TOKEN_KIND[provider])
+                    expires_at = connection.expires_at
+            except GoogleUnavailable:
+                raise _Refusal(503, "unavailable") from None
             except store.NotConnected, KeyError:
                 raise _Refusal(404, "not_connected") from None
             except store.Ambiguous:
@@ -215,7 +237,7 @@ class _Handler(BaseHTTPRequestHandler):
         )
         return 200, {
             "access_token": token,
-            "expires_at": connection.expires_at,
+            "expires_at": expires_at,
             "scopes": list(connection.scopes),
             "account": connection.account,
         }
@@ -234,9 +256,36 @@ class _Handler(BaseHTTPRequestHandler):
         except _Refusal as refusal:
             self._audit(**audit, outcome=refusal.code)
             raise
-        # Provider hooks and their secrets arrive with the hook slices; none exist yet.
+        # Google: one row per Calendar channel, its token as `current`. Other
+        # providers: each connection's webhook secret (GitHub hooks).
+        try:
+            if provider == google.PROVIDER:
+                rows = google.channel_secrets(self.server.vault.key)
+            else:
+                rows = store.webhook_secrets(self.server.vault.key, provider)
+        except SealedOpenError:
+            _LOG.warning("broker could not open a sealed secret")
+            self._audit(**audit, outcome="unavailable")
+            raise _Refusal(503, "unavailable") from None
         self._audit(**audit, outcome="granted")
-        return 200, {"secrets": []}
+        return 200, {"secrets": rows}
+
+    def _reconcile_google(self, client: str, body: dict) -> tuple[int, dict]:
+        if client not in policy.RECONCILE:
+            raise _Refusal(403, "forbidden")
+        if set(body) != {"account"}:
+            raise _Refusal(400, "bad_request")
+        account = _text(body, "account")
+        key = self.server.vault.key
+        if key is None:
+            raise _Refusal(503, "unavailable")
+        threading.Thread(
+            target=google.reconcile_account,
+            args=(key, account),
+            name="accounts-google-reconcile",
+            daemon=True,
+        ).start()
+        return 200, {"reconciling": True}
 
     def _import(self, client: str, body: dict) -> tuple[int, dict]:
         if set(body) != {"provider", "kind", "value"}:
@@ -249,7 +298,8 @@ class _Handler(BaseHTTPRequestHandler):
             if client not in policy.IMPORT:
                 raise _Refusal(403, "forbidden")
             importer = IMPORTS.get((provider, kind))
-            if importer is None:
+            client_import = CLIENT_IMPORTS.get((provider, kind))
+            if importer is None and client_import is None:
                 raise _Refusal(422, "unsupported_kind")
             if (
                 not isinstance(value, str)
@@ -261,21 +311,29 @@ class _Handler(BaseHTTPRequestHandler):
             if key is None:
                 raise _Refusal(503, "unavailable")
             try:
-                importer.check_shape(value)
-                found = importer.identify(value)
+                if client_import is not None:
+                    stored = client_import(key, value)
+                else:
+                    importer.check_shape(value)
+                    found = importer.identify(value)
             except ImportRefused as refused:
                 raise _Refusal(422, refused.code) from None
         except _Refusal as refusal:
             self._audit(**audit, outcome=refusal.code)
             raise
+        if client_import is not None:
+            self._audit(**audit, outcome="imported")
+            return 200, stored
         saved = store.save_connection(
-            key, provider=provider, kind=kind, value=value, **found
+            key, provider=provider, secrets_by_kind={kind: value}, **found
         )
         self._audit(
             **audit | {"account": saved["account"]},
             connection_id=saved["id"],
             outcome="imported",
         )
+        if provider == "github":
+            github_hooks.request(self.server.vault)
         return 200, {
             "connection": saved["id"],
             "account": saved["account"],

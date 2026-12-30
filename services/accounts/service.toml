@@ -6,3 +6,13 @@ port = 8111
 name = "prune-grants"
 cron = "20 4 * * *"
 target = "nm_svc_accounts.store:prune_grants"
+
+[[schedule]]
+name = "github-hooks"
+cron = "*/15 * * * *"
+target = "nm_svc_accounts.app:reconcile_github"
+
+[[schedule]]
+name = "google-reconcile"
+cron = "*/15 * * * *"
+target = "nm_svc_accounts.google:reconcile_all"

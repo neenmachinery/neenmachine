@@ -8,7 +8,8 @@ export type Grants = Record<string, Access>
 // gives one server per account (`linear_acme`); grants name the definition, which covers all of them.
 export type Server = { valid: boolean; state: string; tools: number; built_at?: string | null; definition?: string
   // Where its credential comes from: `broker` is an account connected in /accounts, `env` the deploy .env.
-  credential?: string }
+  // `account`: the label of the connected account a broker-backed server uses.
+  credential?: string; account?: string }
 export type Client = {
   id: string; name: string; loopback: boolean; enrolled: boolean; grants: Grants
   created_at: string; enrolled_at: string | null; last_used_at: string | null
@@ -30,7 +31,7 @@ const id = (value: unknown) => text(value) && /^[0-9a-f]{32}$/.test(value as str
 const access = (value: unknown) => value === 'read' || value === 'write'
 const validGrants = (g: unknown) => !!g && typeof g === 'object' && Object.values(g).every(access)
 const validServer = (s: any) => typeof s?.valid === 'boolean' && text(s.state) && Number.isInteger(s.tools) && maybeWhen(s.built_at) &&
-  (s.definition === undefined || text(s.definition))
+  (s.definition === undefined || text(s.definition)) && (s.account === undefined || text(s.account))
 const validClient = (c: any) => id(c?.id) && text(c.name) && typeof c.loopback === 'boolean' && typeof c.enrolled === 'boolean' &&
   validGrants(c.grants) && when(c.created_at) && maybeWhen(c.enrolled_at) && maybeWhen(c.last_used_at)
 const validCall = (c: any) => Number.isInteger(c?.id) && when(c.at) && text(c.client_id) && text(c.server) && text(c.tool) &&
@@ -176,13 +177,17 @@ export function grantable(grants: Grants, names: string[]) {
 const level = (value: Access) => value === 'write' ? 'read+write' : 'read only'
 
 // Every named server shows, even one at the base level: it keeps that level when the base changes later.
-export function grantSummary(grants: Grants) {
+// `names`: the current server definitions, when known. A saved name outside them does nothing and shows as such.
+export function grantSummary(grants: Grants, names?: string[]) {
   const base = grants[ALL]
+  const live = (server: string) => !names || names.includes(server)
   const named = Object.entries(grants).filter(([server]) => server !== ALL).sort(([a], [b]) => a.localeCompare(b))
-  const parts = named.map(([server, value]) => `${server} ${level(value)}${value === base ? ' (pinned)' : ''}`)
-  if (base) return [`all servers, ${level(base)}`, ...parts].join(' · ')
-  return parts.length ? `only ${parts.join(' · ')}` : 'no servers'
+  const parts = named.filter(([server]) => live(server)).map(([server, value]) => `${server} ${level(value)}${value === base ? ', pinned' : ''}`)
+  const dead = named.filter(([server]) => !live(server)).map(([server]) => `${server}: no server now`)
+  if (base) return [`all servers, ${level(base)}`, ...parts, ...dead].join(' · ')
+  return [parts.length ? `only ${parts.join(' · ')}` : 'no servers', ...dead].join(' · ')
 }
 
-// "all servers, read+write" is the default a new client gets; less than that anywhere is a narrowed grant.
-export const isDefault = (grants: Grants) => grants[ALL] === 'write' && Object.values(grants).every(value => value === 'write')
+// "all servers, read+write" is the default a new client gets; less than that on a current server is a narrowed grant.
+export const isDefault = (grants: Grants, names?: string[]) => grants[ALL] === 'write' &&
+  Object.entries(grants).every(([server, value]) => value === 'write' || (server !== ALL && !!names && !names.includes(server)))

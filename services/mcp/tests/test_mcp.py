@@ -574,6 +574,23 @@ async def test_plain_tools_and_call_share_grants_and_audit(env, fake):
     assert ARG.encode() not in stored and RESULT.encode() not in stored
 
 
+async def test_unknown_tool_audit_rows_name_the_tool_like_resolved_rows(env, fake):
+    async with gateway(fake) as client:
+        _, headers = await enroll(client)
+        for name in ("fake__nope", "elsewhere__x", "fake_tool"):
+            result = await rpc(client, headers, "tools/call", {"name": name})
+            assert error(result) == "unknown_tool"
+        rows = (await request(client, "GET", f"{API}/admin/calls", headers=ADMIN))[
+            "calls"
+        ]
+        # A known server's prefix goes, as on resolved rows; anything else stays as sent.
+        assert [(r["server"], r["tool"]) for r in rows] == [
+            ("fake_tool", "fake_tool"),
+            ("elsewhere", "elsewhere__x"),
+            ("fake", "nope"),
+        ]
+
+
 async def test_result_cap(env, fake):
     async with gateway(fake) as client:
         _, headers = await enroll(client)

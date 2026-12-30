@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime, timedelta
 
 from nm_core.db import connect, transaction
+from nm_core.redaction import REDACTED, redact_secrets
 
 from .model import EXTRA_KEYS, INGEST_KINDS, KINDS, Event, utc_timestamp
 
@@ -73,6 +74,12 @@ def initialize() -> None:
                     status TEXT NOT NULL,
                     error TEXT
                 );
+                CREATE TABLE IF NOT EXISTS webhook_receipts (
+                    delivery_id TEXT PRIMARY KEY,
+                    received_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS webhook_receipts_received
+                    ON webhook_receipts (received_at);
                 CREATE TABLE IF NOT EXISTS pr_titles (
                     repo TEXT NOT NULL,
                     number INTEGER NOT NULL,
@@ -84,7 +91,7 @@ def initialize() -> None:
             """)
             # Additive: older code writes title only and leaves these null.
             columns = {row[1] for row in db.execute("PRAGMA table_info(pr_titles)")}
-            for column in ("merge_sha", "author"):
+            for column in ("merge_sha", "author", "closed_at"):
                 if column not in columns:
                     db.execute(f"ALTER TABLE pr_titles ADD COLUMN {column} TEXT")
             db.executemany(
@@ -104,17 +111,37 @@ _INSERT = """
 """
 
 
+def _clean(text: str | None) -> str | None:
+    return None if text is None else redact_secrets(text)
+
+
+def _clean_extra(extra: dict) -> dict:
+    """Each string value with its secrets redacted, whole under a secret-named key
+    (`api_key`, `password`, ...); a key that is itself a secret goes."""
+    clean = {}
+    for key, value in extra.items():
+        if redact_secrets(key) != key:
+            continue
+        if isinstance(value, str):
+            named = redact_secrets(f"{key}=x") != f"{key}=x"
+            value = REDACTED if named else redact_secrets(value)
+        clean[key] = value
+    return clean
+
+
 def _row(e: Event, received_at: str) -> tuple:
+    """The stored row: every text the event carries, from any writer (webhook,
+    poll, ingest), passes `redact_secrets` here, the one place it is checked."""
     return (
         e.source,
         e.kind,
-        e.title,
-        e.url,
-        e.scope,
+        _clean(e.title),
+        _clean(e.url),
+        _clean(e.scope),
         e.actor,
         utc_timestamp(datetime.fromisoformat(e.occurred_at)),
-        e.external_id,
-        json.dumps(e.extra, separators=(",", ":"), allow_nan=False),
+        redact_secrets(e.external_id),
+        json.dumps(_clean_extra(e.extra), separators=(",", ":"), allow_nan=False),
         received_at,
     )
 
@@ -177,7 +204,7 @@ def ingest_event(event: Event) -> tuple[int, bool]:
     with closing(connect("activity")) as db, transaction(db, write=True):
         existing = db.execute(
             "SELECT id FROM events WHERE source = ? AND external_id = ?",
-            (event.source, event.external_id),
+            (event.source, redact_secrets(event.external_id)),
         ).fetchone()
         if existing is not None:
             return existing[0], False
@@ -186,6 +213,30 @@ def ingest_event(event: Event) -> tuple[int, bool]:
         ).fetchone()
     changed()
     return row[0], True
+
+
+RECEIPT_RETENTION = timedelta(days=7)
+
+
+def record_delivery(delivery_id: str, events: list[Event]) -> bool:
+    """Store a verified webhook's receipt and its events in one transaction; false
+    (nothing written) when the delivery id was already received. An error leaves
+    neither, so the provider's redelivery of the same id does the work."""
+    with closing(connect("activity")) as db, transaction(db, write=True):
+        received_at = utc_timestamp(datetime.now(UTC))
+        new = db.execute(
+            "INSERT INTO webhook_receipts (delivery_id, received_at) VALUES (?, ?)"
+            " ON CONFLICT (delivery_id) DO NOTHING",
+            (delivery_id, received_at),
+        ).rowcount
+        if not new:
+            return False
+        before = db.total_changes
+        upsert_events(db, events)
+        inserted = db.total_changes > before
+    if inserted:
+        changed()
+    return True
 
 
 # Retention: rows older than this go, except each source's newest KEEP_PER_SOURCE.
@@ -211,6 +262,10 @@ def prune_events() -> None:
             )
             """,
             (cutoff, KEEP_PER_SOURCE),
+        )
+        db.execute(
+            "DELETE FROM webhook_receipts WHERE received_at < ?",
+            (utc_timestamp(datetime.now(UTC) - RECEIPT_RETENTION),),
         )
 
 

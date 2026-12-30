@@ -164,19 +164,36 @@ def test_ingest_stores_once(client):
         {"occurred_at": "2026-12-17T08:00:00"},
         {"title": "x" * 501},
         {"url": "javascript:alert(1)"},
-        {"extra": {"auth": "token ghp_" + "a" * 30}},
-        {"extra": {"line": "password=hunter22"}},
-        {"extra": {"api_key": "abcdef123456"}},
-        {"extra": {"password": "hunter22"}},
         {"occurred_at": "0001-01-01T00:00:00+01:00"},
         {"occurred_at": "9999-12-31T23:59:59-01:00"},
-        {"title": "see https://user:pass@example.test/"},
     ],
 )
 def test_ingest_refuses(client, fields):
     response = client.post(ROUTE, json=_ingest(**fields))
     assert response.status_code == 422
     assert client.get(ROUTE, params={"after": 0}).json()["events"] == []
+
+
+def test_ingest_stores_secrets_redacted(client):
+    """The store redacts every text it writes (webhook, poll, and ingest alike)."""
+    token = "ghp_" + "a" * 30
+    extra = {
+        "auth": f"token {token}",
+        "line": "password=hunter22",
+        "api_key": "abcdef123456",
+        "count": 3,
+        token: "a key that is a token",
+    }
+    body = _ingest(title="see https://user:pass@example.test/", extra=extra)
+    assert client.post(ROUTE, json=body).status_code == 200
+    [event] = client.get(ROUTE, params={"after": 0}).json()["events"]
+    assert event["title"] == "see https://[redacted]@example.test/"
+    assert event["extra"] == {
+        "auth": "token [redacted]",
+        "line": "password=[redacted]",
+        "api_key": "[redacted]",
+        "count": 3,
+    }
 
 
 def test_ingest_improvement_kinds_allowlisted_and_deduped(client):
@@ -226,15 +243,10 @@ def test_ingest_improvement_kinds_allowlisted_and_deduped(client):
         assert first.json()["created"] is True
         assert again.json() == {"id": first.json()["id"], "created": False}
 
-    # Cross-source mismatches and secret-bearing payloads remain rejected.
+    # Cross-source mismatches remain rejected.
     for bad in (
         {"source": "agent", "kind": "improvement-review"},
         {"source": "schedule", "kind": "improvement_batch_ready"},
-        {
-            "source": "agent",
-            "kind": "improvement_batch_ready",
-            "extra": {"batch_id": "BAT-999", "leak": "sk-1234567890abcdef1234"},
-        },
     ):
         assert client.post(ROUTE, json=_ingest(**bad)).status_code == 422
 
@@ -270,20 +282,8 @@ def test_ingest_personal_reminder_kind_allowlisted_and_deduped(client):
     assert next_event.status_code == 200
     assert next_event.json() == {"id": first.json()["id"] + 1, "created": True}
 
-    # Cross-source mismatch and secret-bearing payloads are rejected.
-    for bad in (
-        {"source": "schedule", "kind": "personal_reminder"},
-        {
-            "source": "agent",
-            "kind": "personal_reminder",
-            "extra": {
-                "record_type": "person",
-                "record_id": "per_abc123",
-                "record_version": 1,
-                "stage": "sk-1234567890abcdef1234",
-            },
-        },
-    ):
+    # A cross-source mismatch is rejected.
+    for bad in ({"source": "schedule", "kind": "personal_reminder"},):
         assert client.post(ROUTE, json=_ingest(**bad)).status_code == 422
 
 

@@ -121,6 +121,8 @@ def test_feed_cursors_take_over_the_combined_cursor_once(monkeypatch, tmp_path):
     runner.initialize_feeds()
     assert _feed_row("tasks")[0] == "18" and _feed_row("pages")[0] == "11"
     assert [row["name"] for row in store.list_sources()["sources"]] == [
+        "calendar",
+        "email",
         "github",
         "linear",
         "neenmachine",

@@ -144,7 +144,7 @@ def test_rejects_renamed_repository_responses(fake_gh, query):
         read = partial(client.workflow_runs, branch="main")
     else:
         replies.append(response([dict(event(1), repo={"name": renamed})]))
-        read = client.poll_events
+        read = partial(client.repo_events, cursor="1")
     with pytest.raises(GitHubError, match="unexpected GitHub response") as error:
         read("example/repo")
     assert error.value.kind == "response"
@@ -170,36 +170,36 @@ def test_workflow_filters_are_get_query_data_not_cli_arguments(fake_gh):
     }
 
 
-def test_event_cursor_stops_at_last_seen_and_deduplicates_pages(fake_gh):
+def test_repo_events_start_now_stop_at_cursor_and_take_the_window_after_a_gap(
+    fake_gh,
+):
     client, calls, replies = fake_gh
     replies.extend(
         [
-            response([event(2), event(1)]),
+            response([event(2)]),
             response([event(5), event(4)], _NEXT),
             response([event(4), event(3), event(2), event(1)], _NEXT),
             response([event(5)]),
-            response([event(5)]),
+            response([event(5), event(4)]),
         ]
     )
-    initial = client.poll_events("example/repo")
-    assert initial.cursor == "2"
-    assert [event.id for event in initial.events] == ["1", "2"]
-    poll = client.poll_events("example/repo", initial.cursor)
-    assert poll.cursor == "5"
-    assert [event.id for event in poll.events] == ["3", "4", "5"]
-    assert len(calls) == 3
-    idle = client.poll_events("example/repo", poll.cursor)
-    assert idle.cursor == "5" and not idle.events
-    with pytest.raises(GitHubError) as gap:
-        client.poll_events("example/repo", "2")
-    assert gap.value.kind == "cursor_expired"
+    # No cursor: start at the newest item, store nothing old.
+    assert client.repo_events("example/repo") == ([], "2")
+    assert parse_qs(calls[0].query)["per_page"] == ["1"]
+    assert client.repo_events("example/repo", "2") == (
+        [event(5), event(4), event(3)],
+        "5",
+    )
+    assert client.repo_events("example/repo", "5") == ([], "5")
+    # An aged-out cursor gives the retained window; the store dedupes.
+    assert client.repo_events("example/repo", "2") == ([event(5), event(4)], "5")
 
 
 def test_unbounded_next_links_fail_instead_of_returning_a_partial_result(fake_gh):
     client, calls, replies = fake_gh
     replies.extend(response([], _NEXT) for _ in range(10))
     with pytest.raises(GitHubError) as error:
-        client.poll_events("example/repo")
+        client.repo_events("example/repo", "1")
     assert error.value.kind == "page_cap"
     assert len(calls) == 10
 
@@ -245,33 +245,6 @@ def test_errors_omit_headers_child_output_and_query_data(fake_gh, capsys):
         assert private not in rendered and "Authorization:" not in rendered
     captured = capsys.readouterr()
     assert not captured.out and not captured.err
-
-
-def test_user_events_pages_and_stops_at_cursor(fake_gh):
-    client, calls, replies = fake_gh
-    recent = {**event(9), "repo": {"name": "another/repo"}, "public": False}
-    replies.extend(
-        [
-            response({"login": "example-user"}),
-            response([recent, event(8)], _NEXT),
-            response([event(8), event(7), event(6)], _NEXT),
-        ]
-    )
-    assert client.user_events("7") == ([recent, event(8)], "9", "example-user")
-    assert [call.path for call in calls] == [
-        "user",
-        "users/example-user/events",
-        "users/example-user/events",
-    ]
-    assert parse_qs(calls[-1].query)["page"] == ["2"]
-
-
-def test_user_events_rejects_login_path_injection(fake_gh):
-    client, calls, replies = fake_gh
-    replies.append(response({"login": "other/events?foo="}))
-    with pytest.raises(GitHubError, match="unexpected GitHub response"):
-        client.user_events()
-    assert [call.path for call in calls] == ["user"]
 
 
 def test_gh_child_gets_the_broker_token_and_no_inherited_credential(monkeypatch):

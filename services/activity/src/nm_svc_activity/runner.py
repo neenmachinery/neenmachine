@@ -4,12 +4,14 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from nm_core import accounts
 from nm_core.db import connect, transaction
 from nm_core.errors import SafeError
 
-from . import detail, github, linear, neenmachine, store
+from . import calendar, detail, github, gmail, linear, neenmachine, store
 from .model import Event, NotConfigured, utc_timestamp
 
 # Events per source whose detail panel is prefetched after each poll: this many of the
@@ -135,6 +137,36 @@ def poll_github() -> None:
     _poll_and_warm("github", github.poll)
 
 
+# A webhook wake runs the source's poll this long after the first wake, so a burst
+# of deliveries (a matrix of finished CI runs, a busy minute of CI) is one poll.
+WAKE_SECONDS = 60.0
+_woken: set[str] = set()
+_woken_guard = threading.Lock()
+_WAKES = {"github": poll_github}
+
+
+def wake(source: str) -> None:
+    """Run the source's poll soon on its own thread, debounced. A wake while that
+    poll runs schedules one more run (polls of a source never overlap)."""
+    with _woken_guard:
+        if source in _woken:
+            return
+        _woken.add(source)
+    timer = threading.Timer(WAKE_SECONDS, _run_woken, (source,))
+    timer.daemon = True
+    timer.start()
+
+
+def _run_woken(source: str) -> None:
+    with _woken_guard:
+        _woken.discard(source)
+    try:
+        _WAKES[source]()
+    except Exception as exc:  # noqa: BLE001 - the cron run records the failure too
+        message = str(exc) if isinstance(exc, SafeError) else f"{source} poll failed"
+        _LOG.warning("woken poll: %s", message)
+
+
 def poll_neenmachine() -> None:
     run_poll("neenmachine", neenmachine.poll)
     # Pruning deletes upload events: never beside the artifacts feed's own poll.
@@ -209,5 +241,245 @@ def start_feeds() -> Callable[[], None]:
         thread.join(STOP_SECONDS)
         if thread.is_alive():  # a daemon: it ends with the process
             _LOG.warning("activity feeds did not stop within %ss", STOP_SECONDS)
+
+    return close
+
+
+# Google (NM-305 S13): one thread reads every connected Google account. Gmail push
+# needs Pub/Sub, so Gmail is read every 15 s; Calendar is read when a channel
+# notification wakes the loop (debounced), with a backstop every 5 minutes while
+# push works and every 60 s while Google refuses the push address. Calendars whose
+# own watch Google refuses (`poll_only`) are read every 60 s either way.
+GMAIL_SECONDS = 15.0
+CALENDAR_PUSH_SECONDS = 300.0
+CALENDAR_POLL_SECONDS = 60.0
+STARTING_SECONDS = 60.0
+CHANNELS_SECONDS = 60.0
+DEBOUNCE_SECONDS = 1.0
+_GOOGLE_SOURCES = (gmail.SOURCE, calendar.SOURCE)
+
+
+@dataclass(frozen=True)
+class _Account:
+    email: str
+    connection: str  # the id: logs name it, never the email
+    pushed: bool  # push works for the account
+    poll_only: frozenset[str]
+
+
+def _account(item: dict) -> _Account | None:
+    if (
+        item.get("provider") != "google"
+        or item.get("status") != "connected"
+        or not isinstance(item.get("account"), str)
+    ):
+        return None
+    push = item.get("push") or {}
+    poll_only = push.get("poll_only") or []
+    return _Account(
+        item["account"],
+        str(item["id"]),
+        push.get("state") == "ok",
+        frozenset(cal for cal in poll_only if isinstance(cal, str)),
+    )
+
+
+def _ensure_source_row(name: str) -> None:
+    with closing(connect("activity")) as db, transaction(db, write=True):
+        db.execute(
+            "INSERT INTO source_state (name, status) VALUES (?, 'never')"
+            " ON CONFLICT(name) DO NOTHING",
+            (name,),
+        )
+
+
+def _mark(source: str, status: str, error: str | None) -> None:
+    """The source's own row: the summary of its per-account rows."""
+    stamp = utc_timestamp(datetime.now(UTC))
+    with closing(connect("activity")) as db, transaction(db, write=True):
+        db.execute(
+            "UPDATE source_state SET status = ?, error = ?, last_polled_at = ?,"
+            " last_success_at = CASE WHEN ? = 'ok' THEN ? ELSE last_success_at END"
+            " WHERE name = ?",
+            (status, error, stamp, status, stamp, source),
+        )
+
+
+class GoogleLoop:
+    """The Google read loop; `channels` checks the webhook route's notifications."""
+
+    def __init__(self) -> None:
+        self.wakeup = threading.Event()
+        self.channels = calendar.Channels(self.wake, self.refresh_channels)
+        self._pending: dict[str, set[str]] = {}
+        self._guard = threading.Lock()
+        self._refresh = True
+        self._failing: set[str] = set()
+
+    def wake(self, account: str, calendar_id: str) -> None:
+        """A verified notification: read that calendar soon (`""`: the list)."""
+        with self._guard:
+            self._pending.setdefault(account, set()).add(calendar_id)
+        self.wakeup.set()
+
+    def refresh_channels(self) -> None:
+        self._refresh = True
+        self.wakeup.set()
+
+    def _load_channels(self) -> None:
+        try:
+            payload = accounts.request(
+                "GET", "/v1/webhook-secrets/google", gmail.CLIENT
+            )
+            rows = payload["secrets"]
+            if not isinstance(rows, list):
+                raise TypeError
+        except accounts.AccountsError, KeyError, TypeError:
+            return  # keep the channels it has; the next refresh tries again
+        self.channels.replace(rows)
+
+    def _accounts(self) -> list[_Account] | None:
+        try:
+            listed = accounts.connections(gmail.CLIENT)["connections"]
+            found = [_account(item) for item in listed]
+        except accounts.AccountsError, KeyError, TypeError, AttributeError:
+            return None
+        return [item for item in found if item]
+
+    def _poll(self, row: str, label: str, poll) -> bool:
+        """`label` names the read in logs (kind and connection id, never the email)."""
+        _ensure_source_row(row)
+        try:
+            run_poll(row, poll)
+        except Exception:  # noqa: BLE001 - one account never stops the others
+            if row not in self._failing:
+                self._failing.add(row)
+                _LOG.warning("google %s read failed", label)
+            return False
+        if row in self._failing:
+            self._failing.discard(row)
+            _LOG.info("google %s read recovered", label)
+        return True
+
+    def tick(self, due: dict[tuple[str, str], float], now: float) -> None:
+        """One pass: whatever is due, plus every woken calendar."""
+        with self._guard:
+            pending, self._pending = self._pending, {}
+        listed = self._accounts()
+        if not listed:
+            status = "not_configured" if listed == [] else "failed"
+            error = None if listed == [] else "accounts broker unavailable"
+            for source in _GOOGLE_SOURCES:
+                _mark(source, status, error)
+            return
+        results: dict[str, list[bool]] = {source: [] for source in _GOOGLE_SOURCES}
+        for account in listed:
+            self._read(account, pending.get(account.email), due, now, results)
+        for source, outcomes in results.items():
+            if outcomes:
+                ok = all(outcomes)
+                _mark(
+                    source,
+                    "ok" if ok else "failed",
+                    None if ok else f"{source} read failed",
+                )
+
+    def _read(
+        self,
+        account: _Account,
+        woken: set[str] | None,
+        due: dict[tuple[str, str], float],
+        now: float,
+        results: dict[str, list[bool]],
+    ) -> None:
+        email, label = account.email, account.connection
+        if now >= due.get(("gmail", email), 0):
+            due[("gmail", email)] = now + GMAIL_SECONDS
+            results[gmail.SOURCE].append(
+                self._poll(f"email:{email}", f"gmail {label}", gmail.poll(email))
+            )
+        read, calendars = _calendars_due(account, woken, due, now)
+        if read:
+            results[calendar.SOURCE].append(
+                self._poll(
+                    f"calendar:{email}",
+                    f"calendar {label}",
+                    calendar.sync(email, calendars),
+                )
+            )
+            if woken and calendar.LIST in woken:
+                self._reconcile(email)
+        if now >= due.get(("starting", email), 0):
+            due[("starting", email)] = now + STARTING_SECONDS
+            self._poll(
+                f"calendar:{email}:starting",
+                f"calendar starting {label}",
+                calendar.starting(email),
+            )
+
+    def _reconcile(self, account: str) -> None:
+        """The calendar list changed: accounts makes the channels of new calendars."""
+        try:
+            accounts.request(
+                "POST", "/v1/reconcile/google", gmail.CLIENT, {"account": account}
+            )
+        except accounts.AccountsError:
+            pass
+
+    def run(self, stop: threading.Event) -> None:
+        due: dict[tuple[str, str], float] = {}
+        next_channels = 0.0
+        while not stop.is_set():
+            now = time.monotonic()
+            if self._refresh or now >= next_channels:
+                self._refresh = False
+                next_channels = now + CHANNELS_SECONDS
+                self._load_channels()
+            self.tick(due, now)
+            wait = min([next_channels, *due.values()], default=now + GMAIL_SECONDS)
+            if self.wakeup.wait(max(0.05, wait - time.monotonic())):
+                self.wakeup.clear()
+                stop.wait(DEBOUNCE_SECONDS)  # a burst of notifications: one read
+
+
+def _calendars_due(
+    account: _Account,
+    woken: set[str] | None,
+    due: dict[tuple[str, str], float],
+    now: float,
+) -> tuple[bool, set[str] | None]:
+    """Whether to read the account's calendars now, and which (None: all): every
+    calendar at the backstop, the poll-only ones every 60 s, and the woken ones."""
+    email = account.email
+    if now >= due.get(("calendar", email), 0):
+        period = CALENDAR_PUSH_SECONDS if account.pushed else CALENDAR_POLL_SECONDS
+        due[("calendar", email)] = now + period
+        due[("poll_only", email)] = now + CALENDAR_POLL_SECONDS
+        return True, None
+    targets = set(woken or ())
+    poll_only_due = now >= due.get(("poll_only", email), 0)
+    if account.pushed and account.poll_only and poll_only_due:
+        due[("poll_only", email)] = now + CALENDAR_POLL_SECONDS
+        targets |= account.poll_only
+    return bool(targets), targets
+
+
+GOOGLE = GoogleLoop()
+
+
+def start_google() -> Callable[[], None]:
+    """Run the Google loop on its own thread; returns its stop."""
+    stop = threading.Event()
+    thread = threading.Thread(
+        target=GOOGLE.run, args=(stop,), name="activity-google", daemon=True
+    )
+    thread.start()
+
+    def close() -> None:
+        stop.set()
+        GOOGLE.wakeup.set()
+        thread.join(STOP_SECONDS)
+        if thread.is_alive():
+            _LOG.warning("activity google loop did not stop within %ss", STOP_SECONDS)
 
     return close

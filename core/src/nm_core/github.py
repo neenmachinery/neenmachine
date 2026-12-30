@@ -25,7 +25,6 @@ _REPO = re.compile(
 )
 _HEX_SHA = re.compile(r"[0-9a-fA-F]{40}")
 _EVENT_ID = re.compile(r"[0-9]+")
-_LOGIN = re.compile(r"[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*")
 _PAGE_CAP = 10
 _TIMEOUT = 10
 
@@ -84,20 +83,6 @@ class CompletedRun:
     conclusion: str | None
     pr: int | None  # the first associated PR in this repo; forks list none
     updated_at: str
-
-
-@dataclass(frozen=True)
-class RepositoryEvent:
-    id: str
-    type: str
-    created_at: str
-    actor: str
-
-
-@dataclass(frozen=True)
-class EventPoll:
-    events: tuple[RepositoryEvent, ...]
-    cursor: str | None
 
 
 def _invalid_response() -> GitHubError:
@@ -317,30 +302,6 @@ class GitHub:
         self._client = client
         self._deadline = deadline
 
-    def user_events(
-        self, cursor: str | None = None
-    ) -> tuple[list[dict], str | None, str]:
-        """Read the authenticated user's retained activity, without a repository query.
-
-        Returns (events newest first, the next cursor, the authenticated login).
-        """
-        user, _ = _get("user", client=self._client)
-        login = _field(user, "login", str)
-        if len(login) > 39 or not _LOGIN.fullmatch(login):
-            raise _invalid_response()
-
-        # If the old ID aged out, take the remaining window and let the store deduplicate.
-        events: dict[str, dict] = {}
-        for page in _pages(f"users/{login}/events", client=self._client):
-            for row in page:
-                event_id = _field(row, "id", str)
-                if not _EVENT_ID.fullmatch(event_id):
-                    raise _invalid_response()
-                if event_id == cursor:
-                    return list(events.values()), next(iter(events), cursor), login
-                events.setdefault(event_id, row)
-        return list(events.values()), next(iter(events), cursor), login
-
     def active_repos(self, *, days: int = 14, limit: int = 20) -> list[str]:
         """The repos the account reaches that saw a push in the last `days`, newest
         first, at most `limit`: one request (GitHub sorts by the last push)."""
@@ -558,38 +519,35 @@ class GitHub:
             )
         return runs
 
-    def poll_events(self, repo: str, cursor: str | None = None) -> EventPoll:
-        """Read retained events, stopping at the last seen ID. An absent old ID is a gap."""
+    def repo_events(
+        self, repo: str, cursor: str | None = None
+    ) -> tuple[list[dict], str | None]:
+        """A repo's retained Events API items after `cursor`, newest first, and the
+        next cursor. No cursor starts at the newest item and returns no items; an
+        aged-out cursor gives the whole window (the store dedupes).
+        """
         repo = _repository(repo)
-        endpoint = f"repos/{repo}/events"
-        if cursor is not None and (
-            not isinstance(cursor, str) or not _EVENT_ID.fullmatch(cursor)
-        ):
+        if cursor is not None and not _EVENT_ID.fullmatch(cursor):
             raise GitHubError("cursor", "invalid GitHub event cursor")
-        seen: dict[str, RepositoryEvent] = {}
-        for page in _pages(endpoint, client=self._client):
+        if cursor is None:
+            payload, _ = _get(f"repos/{repo}/events?per_page=1", client=self._client)
+            if not isinstance(payload, list):
+                raise _invalid_response()
+            newest = [self._event_id(row, repo) for row in payload[:1]]
+            return [], newest[0] if newest else None
+        events: dict[str, dict] = {}
+        for page in _pages(f"repos/{repo}/events", client=self._client):
             for row in page:
-                _check_repo(_field(row, "repo", dict), "name", repo)
-                event_id = _field(row, "id", str)
-                if not _EVENT_ID.fullmatch(event_id):
-                    raise _invalid_response()
+                event_id = self._event_id(row, repo)
                 if event_id == cursor:
-                    return _event_poll(seen, cursor)
-                if event_id not in seen:
-                    seen[event_id] = RepositoryEvent(
-                        id=event_id,
-                        type=_field(row, "type", str),
-                        created_at=_field(row, "created_at", str),
-                        actor=_field(_field(row, "actor", dict), "login", str),
-                    )
-        if cursor is not None:
-            raise GitHubError(
-                "cursor_expired", "GitHub event cursor is no longer visible"
-            )
-        return _event_poll(seen, cursor)
+                    return list(events.values()), next(iter(events), cursor)
+                events.setdefault(event_id, row)
+        return list(events.values()), next(iter(events), cursor)
 
-
-def _event_poll(seen: dict[str, RepositoryEvent], cursor: str | None) -> EventPoll:
-    events = list(reversed(seen.values()))
-    events.sort(key=lambda event: event.created_at)
-    return EventPoll(tuple(events), next(iter(seen), cursor))
+    @staticmethod
+    def _event_id(row: object, repo: str) -> str:
+        _check_repo(_field(row, "repo", dict), "name", repo)
+        event_id = _field(row, "id", str)
+        if not _EVENT_ID.fullmatch(event_id):
+            raise _invalid_response()
+        return event_id

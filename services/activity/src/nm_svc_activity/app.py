@@ -10,7 +10,6 @@ from typing import Annotated, Literal
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from nm_core.manifest import load_manifest
-from nm_core.redaction import redact_secrets
 from nm_core.scheduler import scheduled
 from nm_core.web import install_guard
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -25,6 +24,7 @@ CURSOR = r"^[1-9][0-9]{0,18}$"
 MAX_EXTRA_BYTES = 4096
 
 manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
+ingress = webhooks.Ingress()
 
 
 @asynccontextmanager
@@ -32,17 +32,21 @@ async def lifespan(app: FastAPI):
     await to_thread(store.initialize)
     await to_thread(runner.initialize_feeds)
     stop_feeds = runner.start_feeds()
+    stop_google = runner.start_google()
+    refresh = asyncio.create_task(ingress.github.run())
     # A failed bind (None) is logged and leaves the API and the polls running.
-    server = await webhooks.serve(webhooks.listener())
+    server = await ingress.serve()
     try:
         async with scheduled(manifest):
             yield
     finally:
+        refresh.cancel()
         if server is not None:
             server.close()
             server.close_clients()
             await server.wait_closed()
         await to_thread(stop_feeds)
+        await to_thread(stop_google)
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None)
@@ -204,12 +208,6 @@ def ingest(body: IngestEvent, response: Response):
     extra = json.dumps(body.extra, separators=(",", ":"), allow_nan=False)
     if len(extra.encode()) > MAX_EXTRA_BYTES:
         raise HTTPException(422, f"extra is over {MAX_EXTRA_BYTES} bytes")
-    # The serialized form keeps each key next to its value, as in "api_key":"...".
-    texts = [body.title, body.url or "", body.scope or "", body.external_id, extra]
-    texts += [*body.extra]
-    texts += [value for value in body.extra.values() if isinstance(value, str)]
-    if any(redact_secrets(text) != text for text in texts):
-        raise HTTPException(422, "event holds a secret-looking value")
     event = Event(
         body.source,
         body.kind,
@@ -273,6 +271,12 @@ def event_image(id: str, url: str = Query(max_length=4096)):
 def sources(response: Response):
     response.headers["Cache-Control"] = "no-store"
     return store.list_sources()
+
+
+@app.get(f"{manifest.route}/api/webhooks")
+def webhook_status(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return ingress.status()
 
 
 @app.get(f"{manifest.route}/healthz")
