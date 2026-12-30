@@ -116,7 +116,7 @@ async function round(browser, width, colorScheme, gap, label) {
     await toggles.last().waitFor()
     assert.equal(await toggles.count(), order.length)
     await page.evaluate(() => document.fonts.ready)
-    if (touch) await surface.evaluate(node => node.scrollIntoView({ block: 'start' }))
+    await rows.first().evaluate(node => node.scrollIntoView({ block: 'start' }))
     const metaFontSize = await rows.locator('.page-note-meta').evaluateAll(items => [...new Set(items.map(item => getComputedStyle(item).fontSize))])
     await page.addStyleTag({ content: '.page-note .page-note-meta { font-size: 14px; }' }) // about 125% of the default 11px.
     const timeLabels = () => rows.locator('.page-note-meta time').allTextContents()
