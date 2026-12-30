@@ -836,14 +836,17 @@ export async function stubBoardWatch(page) {
 }
 
 // Use the sweep's existing browser, serially. Each state gets a fresh navigation history and storage.
-export async function assertRouteWidths(browser, engine, base) {
+export async function assertRouteWidths(browser, engine, base, shard) {
   const failures = []
   const directory = process.env.SWEEP_WIDTH_SCREENSHOTS
   if (directory) await mkdir(directory, { recursive: true })
   let cases = 0
-  const selected = fixtures.filter(fixture => !process.env.SWEEP_WIDTH_PREFIX || fixture.label.startsWith(process.env.SWEEP_WIDTH_PREFIX))
-  assert.ok(selected.length, 'width fixture selection must not be empty')
-  for (const fixture of selected) for (const viewport of fixture.viewports ?? viewports) for (const colorScheme of ['light', 'dark']) {
+  const prefix = process.env.SWEEP_WIDTH_PREFIX
+  assert.ok(fixtures.some(fixture => !prefix || fixture.label.startsWith(prefix)), 'width fixture selection must not be empty')
+  let index = 0
+  for (const fixture of fixtures) for (const viewport of fixture.viewports ?? viewports) for (const colorScheme of ['light', 'dark']) {
+    const inShard = shard.includes(index++)
+    if (!inShard || (prefix && !fixture.label.startsWith(prefix))) continue
     const label = `${engine} ${viewport.width}x${viewport.height} ${colorScheme} ${fixture.label} ${fixture.path}`
     const mobile = viewport.mobile ?? viewport.width === 390
     const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, deviceScaleFactor: viewport.deviceScaleFactor ?? 1, colorScheme, hasTouch: mobile, isMobile: mobile, serviceWorkers: 'block', reducedMotion: 'reduce' })
@@ -929,8 +932,8 @@ export async function assertRouteWidths(browser, engine, base) {
       await context.close()
     }
   }
-  assert.ok(!failures.length, `route width gate (${cases} rendered cases):\n${failures.join('\n')}`)
-  console.log(`PASS ${engine} route width gate: ${cases} rendered cases`)
+  assert.ok(!failures.length, `route width gate${shard.suffix} (${cases} rendered cases):\n${failures.join('\n')}`)
+  console.log(`PASS ${engine} route width gate${shard.suffix}: ${cases} rendered cases`)
 }
 
 export { activity, agent, artifactResponses, board, boardApi, boardPath, boards, editor, folders, home, presence, tasks }

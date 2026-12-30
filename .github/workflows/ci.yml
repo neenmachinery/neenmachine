@@ -44,7 +44,6 @@ jobs:
       - run: uv run pytest -rs -n auto
 
   web:
-    # Pinned until the pinned Playwright version supports Ubuntu 26.04 dependencies.
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -62,11 +61,31 @@ jobs:
         working-directory: web
       - run: bun run test
         working-directory: web
-      # The page kit mermaid check and the interaction sweep run on Chromium only here; WebKit and the other web/check scripts stay manual.
+
+  sweep:
+    # Pinned until the pinned Playwright version supports Ubuntu 26.04 dependencies.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+        working-directory: web
+      - run: bun run --bun build
+        working-directory: web
+      # Run the sweep and page kit mermaid check on Chromium; WebKit and the other web/check scripts stay manual.
       # No browser cache: apt deps, not the 5s download, take most of this step's ~20s.
       - run: ./node_modules/.bin/playwright install --with-deps --only-shell chromium
         working-directory: web
+      # This separate check runs once, not once per interaction shard.
       - name: page kit mermaid (chromium)
+        if: matrix.shard == 1
         working-directory: web
         env:
           SWEEP_BROWSER: chromium
@@ -75,6 +94,7 @@ jobs:
         working-directory: web
         env:
           SWEEP_BROWSER: chromium
+          SWEEP_SHARD: ${{ matrix.shard }}/3
         run: |
           ./node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort &
           trap "kill $!" EXIT
