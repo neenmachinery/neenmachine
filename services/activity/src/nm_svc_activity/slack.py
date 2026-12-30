@@ -572,11 +572,15 @@ def _read_history(
     """New messages within the call budget, the conversations checked longest ago
     first, so each one is read within a few polls however many there are. `state`
     ({"seen": channel -> last ts, "checked": channel -> poll stamp}) is updated in
-    place; a conversation the budget cuts off keeps its last ts: no gap."""
+    place; a conversation the budget cuts off, or whose read Slack refuses (for
+    example `channel_not_found`), keeps its last ts: no gap, and it goes to the
+    back of the queue so it never blocks the others. Conversations the user left
+    are dropped from both maps."""
     seen, checked = state["seen"], state["checked"]
-    for channel in list(checked):
-        if channel not in conversations:
-            del checked[channel]
+    for stamps in (seen, checked):
+        for channel in list(stamps):
+            if channel not in conversations:
+                del stamps[channel]
     events, calls = [], 0
     try:
         for channel in sorted(conversations, key=lambda c: (checked.get(c, ""), c)):
@@ -587,23 +591,29 @@ def _read_history(
             if calls >= HISTORY_CALLS:
                 break
             oldest, newest, cursor, done = seen[channel], seen[channel], None, False
-            while calls < HISTORY_CALLS:
-                calls += 1
-                params = {"channel": channel, "oldest": oldest, "limit": 200}
-                page = _api(
-                    token,
-                    "conversations.history",
-                    params | ({"cursor": cursor} if cursor else {}),
+            try:
+                while calls < HISTORY_CALLS:
+                    calls += 1
+                    params = {"channel": channel, "oldest": oldest, "limit": 200}
+                    page = _api(
+                        token,
+                        "conversations.history",
+                        params | ({"cursor": cursor} if cursor else {}),
+                    )
+                    for msg in page.get("messages") or ():
+                        found = message(ws, channel, conversations[channel], msg)
+                        if found is not None:
+                            events.append(found)
+                            newest = max(newest, found.extra["ts"], key=float)
+                    cursor = (page.get("response_metadata") or {}).get("next_cursor")
+                    if not page.get("has_more") or not cursor:
+                        done = True
+                        break
+            except (ValueError, TypeError) as exc:
+                _LOG.info(
+                    "Slack history read failed for one conversation: %s",
+                    type(exc).__name__,
                 )
-                for msg in page.get("messages") or ():
-                    found = message(ws, channel, conversations[channel], msg)
-                    if found is not None:
-                        events.append(found)
-                        newest = max(newest, found.extra["ts"], key=float)
-                cursor = (page.get("response_metadata") or {}).get("next_cursor")
-                if not page.get("has_more") or not cursor:
-                    done = True
-                    break
             checked[channel] = now
             if done:
                 seen[channel] = newest
