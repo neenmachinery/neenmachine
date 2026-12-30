@@ -7,8 +7,8 @@ import os
 import re
 import sqlite3
 import stat
-from collections import Counter
-from contextlib import contextmanager
+from collections import Counter, deque
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import count, islice
@@ -1200,29 +1200,64 @@ class Storage:
         ]
         return rows, total
 
+    def _folder_walk(self, first: str, params: tuple, skip: str | None):
+        """Folder ids breadth first from the first query, then their subfolders, skipping skip's subtree.
+
+        Each query is read one row per step, so a stopped walk has read only the rows it yielded.
+        """
+        queue = deque()
+        with closing(self.db.execute(first, params)) as rows:
+            for (folder_id,) in rows:
+                yield folder_id
+                queue.append(folder_id)
+        while queue:
+            with closing(
+                self.db.execute(
+                    "SELECT id FROM folders WHERE parent_id = ? AND id IS NOT ?",
+                    (queue.popleft(), skip),
+                )
+            ) as rows:
+                for (folder_id,) in rows:
+                    yield folder_id
+                    queue.append(folder_id)
+
     def _folders_outside(self, exclude: str) -> list[str | None] | None:
         """The folder ids outside exclude's tree (None: the root), or None when the tree is the smaller side.
 
-        Walks only the outside forest, stopping past half of all folders, so the cost follows the smaller side.
+        Walks the tree and the outside forest in step and stops once one side is known to be the
+        smaller one, so the cost is about twice the smaller side. A leaf ends after one empty read.
         """
-        total = self.db.execute("SELECT count(*) FROM folders").fetchone()[0]
         # Trashed folders count too: the scan in _list_files does not filter them either.
-        outside = [
-            row[0]
-            for row in self.db.execute(
-                """WITH RECURSIVE outside(id) AS (
-                       SELECT id FROM folders WHERE parent_id IS NULL AND id != :exclude
-                       UNION ALL
-                       SELECT f.id FROM folders f JOIN outside o ON f.parent_id = o.id
-                       WHERE f.id != :exclude LIMIT :cap
-                   ) SELECT id FROM outside""",
-                {"exclude": exclude, "cap": total // 2 + 1},
-            )
-        ]
-        # The root bucket (folder_id NULL) is one more walk outside the tree.
-        if len(outside) + 1 >= total - len(outside):
-            return None
-        return [None, *outside]
+        inside = self._folder_walk(
+            "SELECT id FROM folders WHERE parent_id = ?", (exclude,), None
+        )
+        around = self._folder_walk(
+            "SELECT id FROM folders WHERE parent_id IS NULL AND id != ?",
+            (exclude,),
+            exclude,
+        )
+        with closing(inside), closing(around):
+            tree = 1  # the excluded folder itself
+            outside: list[str | None] = [None]  # the root bucket is one more walk
+            tree_done = outside_done = False
+            # The tree is the smaller side when len(outside) >= tree.
+            while not (tree_done and outside_done):
+                if tree_done and len(outside) >= tree:
+                    return None
+                if outside_done and tree > len(outside):
+                    return outside
+                if not tree_done and (outside_done or tree <= len(outside)):
+                    if next(inside, None) is None:
+                        tree_done = True
+                    else:
+                        tree += 1
+                else:
+                    folder_id = next(around, None)
+                    if folder_id is None:
+                        outside_done = True
+                    else:
+                        outside.append(folder_id)
+            return None if len(outside) >= tree else outside
 
     def _merge_folders(
         self,
@@ -1242,20 +1277,23 @@ class Storage:
                 for folder_id in folders
             )
             offset = min(offset, total)
-        cursors = [
-            self.db.execute(
-                f"SELECT rowid AS _rowid, {_FILE_COLUMNS} FROM files INDEXED BY files_folder_id"
-                " WHERE folder_id IS ? AND deleted_at IS NULL ORDER BY rowid DESC",
-                (folder_id,),
-            )
-            for folder_id in folders
-        ]
-        try:
+        with ExitStack() as stack:
+            # Each cursor closes on the way out, even when a later one fails to open.
+            cursors = [
+                stack.enter_context(
+                    closing(
+                        self.db.execute(
+                            f"SELECT rowid AS _rowid, {_FILE_COLUMNS} FROM files INDEXED BY files_folder_id"
+                            " WHERE folder_id IS ? AND deleted_at IS NULL ORDER BY rowid DESC",
+                            (folder_id,),
+                        )
+                    )
+                )
+                for folder_id in folders
+            ]
             merged = heapq.merge(*cursors, key=lambda row: -row["_rowid"])
-            rows = [dict(row) for row in islice(merged, offset, offset + limit)]
-        finally:
-            for cursor in cursors:
-                cursor.close()
+            # Skip and take apart: offset + limit can pass sys.maxsize, which islice refuses.
+            rows = [dict(row) for row in islice(islice(merged, offset, None), limit)]
         for row in rows:
             del row["_rowid"]
         return rows, total

@@ -1866,47 +1866,92 @@ def test_excluded_listing_work_follows_the_kept_side(tmp_path):
         db.close()
 
 
-def test_excluded_listing_matches_one_plain_query(tmp_path):
-    rng = random.Random(308)
-    for case in range(30):
-        folders, ids = [], []
-        for i in range(rng.randrange(1, 40)):
-            parent = rng.choice([None, *ids]) if ids else None
-            trashed = "t" if rng.random() < 0.1 else None
-            folders.append((f"d{i}", parent, f"d{i}", trashed))
-            ids.append(f"d{i}")
-        files = [
-            (
-                f"f{n}",
-                rng.choice(["a", "b"]),
-                rng.choice([None, *ids]),
-                "t" if rng.random() < 0.15 else None,
+def _tree(prefix, parent, width, depth, trashed=()):
+    """Folder rows: width children per folder, depth levels below parent."""
+    rows, level = [], [parent]
+    for d in range(depth):
+        below = []
+        for above in level:
+            for _ in range(width):
+                fid = f"{prefix}{d}-{len(below)}"
+                rows.append((fid, above, fid, "t" if fid in trashed else None))
+                below.append(fid)
+        level = below
+    return rows
+
+
+# name: (folder rows, excluded folder, whether the kept folders are merged)
+_EXCLUDED_SHAPES = {
+    "merge-scratch-root": (
+        [("scratch", None, "scratch", None), *_tree("s", "scratch", 6, 2)]
+        + [(f"k{i}", None, f"k{i}", None) for i in range(3)],
+        "scratch",
+        True,
+    ),
+    "merge-nested-with-trash": (
+        [("top", None, "top", None), ("mid", "top", "mid", None)]
+        + [("side", "top", "side", "t")]
+        + _tree("s", "mid", 4, 2, trashed={"s1-3", "s0-2"}),
+        "mid",
+        True,
+    ),
+    "scan-leaf": (
+        [("leaf", None, "leaf", None), *_tree("k", None, 5, 2)],
+        "leaf",
+        False,
+    ),
+    "scan-small-subtree": (
+        [*_tree("k", None, 4, 3), ("small", "k1-3", "small", None)]
+        + [("small-child", "small", "small-child", None)],
+        "small",
+        False,
+    ),
+    "scan-even-split": (
+        [("a", None, "a", None), ("a1", "a", "a1", None), ("b", None, "b", None)],
+        "a",
+        False,
+    ),
+}
+
+# The last two pass SQLite's signed 64-bit OFFSET, which list clamps to.
+_EXCLUDED_PAGES = (
+    (1, 0),
+    (7, 3),
+    (50, 0),
+    (200, 40),
+    (5, 500),
+    (5, 1 << 63),
+    (5, 1 << 70),
+)
+
+
+@pytest.mark.parametrize("everywhere", [False, True])
+@pytest.mark.parametrize("shape", sorted(_EXCLUDED_SHAPES))
+def test_excluded_listing_matches_one_plain_query(tmp_path, shape, everywhere):
+    folders, exclude, merges = _EXCLUDED_SHAPES[shape]
+    ids = [row[0] for row in folders]
+    # Trashing a folder trashes its files, as the store does.
+    trashed = {row[0] for row in folders if row[3]}
+    rng = random.Random(shape)
+    files = []
+    for n in range(300):
+        parent = rng.choice([None, *ids])
+        gone = parent in trashed or rng.random() < 0.15
+        files.append((f"f{n}", "a", parent, "t" if gone else None))
+    # everywhere lists every folder's files, whichever folder is open.
+    folder = ids[-1] if everywhere else None
+    db, store = _listing_store(tmp_path, folders, files)
+    try:
+        assert (store._folders_outside(exclude) is not None) == merges
+        for limit, offset in _EXCLUDED_PAGES:
+            want, total = _reference_listing(
+                db, exclude, limit, min(offset, (1 << 63) - 1)
             )
-            for n in range(rng.randrange(0, 120))
-        ]
-        directory = tmp_path / str(case)
-        directory.mkdir()
-        db, store = _listing_store(directory, folders, files)
-        try:
-            for exclude in rng.sample(ids, min(4, len(ids))):
-                if store.db.execute(
-                    "SELECT deleted_at FROM folders WHERE id = ?", (exclude,)
-                ).fetchone()[0]:
-                    continue
-                for limit, offset in ((1, 0), (7, 3), (50, 0), (200, 40), (5, 500)):
-                    want, total = _reference_listing(db, exclude, limit, offset)
-                    for include_total in (True, False):
-                        rows, got_total, _, _ = store.list(
-                            "",
-                            limit,
-                            offset,
-                            None,
-                            False,
-                            exclude,
-                            False,
-                            include_total,
-                        )
-                        assert [row["id"] for row in rows] == want
-                        assert got_total == (total if include_total else None)
-        finally:
-            db.close()
+            for include_total in (True, False):
+                rows, got_total, _, _ = store.list(
+                    "", limit, offset, folder, everywhere, exclude, False, include_total
+                )
+                assert [row["id"] for row in rows] == want, (limit, offset)
+                assert got_total == (total if include_total else None)
+    finally:
+        db.close()
