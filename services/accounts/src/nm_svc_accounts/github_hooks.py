@@ -155,7 +155,9 @@ class _Reconcile:
         """Ask once for each delivery that failed since the last reconcile (every
         attempt failed and none is a redelivery); the hook's state and last delivery."""
         old = self.old.get(target)
-        since = _time(old["reconciled_at"]) if old and old["hook_id"] == hook_id else None
+        since = (
+            _time(old["reconciled_at"]) if old and old["hook_id"] == hook_id else None
+        )
         deliveries = [
             item
             for item in self.api.list_all(
@@ -167,18 +169,28 @@ class _Reconcile:
             return "ok", None
         newest = deliveries[0]
         state = "ok" if _succeeded(newest) else "failing"
-        last = newest.get("delivered_at") if isinstance(newest.get("delivered_at"), str) else None
+        last = (
+            newest.get("delivered_at")
+            if isinstance(newest.get("delivered_at"), str)
+            else None
+        )
         if since is None:
             return state, last
         attempts: dict[str, list[dict]] = {}
         for item in deliveries:
             attempts.setdefault(str(item.get("guid")), []).append(item)
         for tries in attempts.values():
-            if any(_succeeded(item) or item.get("redelivery") is True for item in tries):
+            if any(
+                _succeeded(item) or item.get("redelivery") is True for item in tries
+            ):
                 continue
             original = tries[-1]
             delivered = _time(original.get("delivered_at"))
-            if delivered is None or delivered < since or type(original.get("id")) is not int:
+            if (
+                delivered is None
+                or delivered < since
+                or type(original.get("id")) is not int
+            ):
                 continue
             try:
                 self.api.call(
@@ -216,29 +228,34 @@ def _owner_orgs(api: Api) -> list[str]:
     for item in memberships:
         org = item.get("organization") if isinstance(item, dict) else None
         login = org.get("login") if isinstance(org, dict) else None
-        if item.get("role") == "admin" and isinstance(login, str) and _NAME.fullmatch(login):
+        if (
+            item.get("role") == "admin"
+            and isinstance(login, str)
+            and _NAME.fullmatch(login)
+        ):
             orgs.add(login)
     return sorted(orgs, key=str.lower)
 
 
-def _admin_repos(api: Api) -> list[str]:
+def _repos(api: Api) -> tuple[list[str], list[str]]:
+    """(repos where the account has admin, every repo it reaches), unarchived,
+    most recently pushed first."""
     repos = api.list_all(
-        "/user/repos?affiliation=owner,collaborator,organization_member&per_page=100"
+        "/user/repos?affiliation=owner,collaborator,organization_member"
+        "&sort=pushed&direction=desc&per_page=100"
     )
-    found = set()
+    admin, reached = [], []
     for item in repos:
         if not isinstance(item, dict) or item.get("archived") is True:
             continue
-        permissions = item.get("permissions")
         name = item.get("full_name")
-        if (
-            isinstance(permissions, dict)
-            and permissions.get("admin") is True
-            and isinstance(name, str)
-            and _REPO.fullmatch(name)
-        ):
-            found.add(name)
-    return sorted(found, key=str.lower)
+        if not isinstance(name, str) or not _REPO.fullmatch(name) or name in reached:
+            continue
+        reached.append(name)
+        permissions = item.get("permissions")
+        if isinstance(permissions, dict) and permissions.get("admin") is True:
+            admin.append(name)
+    return admin, reached
 
 
 def reconcile(key: bytes, connection: store.Connection) -> dict:
@@ -250,17 +267,17 @@ def reconcile(key: bytes, connection: store.Connection) -> dict:
         url = public_url(PATH, os.environ)
     except ValueError:
         # No public origin configured: nothing to point a hook at; polls cover all.
-        summary |= {"state": "no_public_url", "orgs": [], "repos": [], "sso_required": []}
+        summary |= {"state": "no_public_url", "orgs": [], "repos": [], "poll": []}
         store.set_webhooks(connection.id, summary)
         return summary
     token = store.open_secret(key, connection, github.KIND)
     run = _Reconcile(Api(token), url, store.webhook_secret(key, connection), old)
     try:
         orgs = _owner_orgs(run.api)
-        repos = _admin_repos(run.api)
+        repos, reached = _repos(run.api)
     except ApiError as error:
         summary |= {"state": "unauthorized" if error.status == 401 else "error"}
-        summary |= {"orgs": [], "repos": [], "sso_required": []}
+        summary |= {"orgs": [], "repos": [], "poll": []}
         store.set_webhooks(connection.id, summary)
         return summary
     hooked_orgs = [org for org in orgs if run.ensure(f"org:{org}")]
@@ -272,10 +289,17 @@ def reconcile(key: bytes, connection: store.Connection) -> dict:
     ]
     run.remove_stale({row["target"] for row in run.rows})
     store.replace_hooks(connection.id, run.rows)
+    hooked = {repo.lower() for repo in hooked_repos}
     summary |= {
         "state": "ok" if not run.errors and not run.sso_required else "partial",
         "orgs": hooked_orgs,
         "repos": hooked_repos,
+        # Reached repos no hook covers, newest push first: activity polls these.
+        "poll": [
+            repo
+            for repo in reached
+            if repo.split("/")[0].lower() not in covered and repo.lower() not in hooked
+        ],
         "sso_required": [target.partition(":")[2] for target in run.sso_required],
         "errors": run.errors,
     }
@@ -349,4 +373,7 @@ def _loop(vault) -> None:
                 _thread = None
                 return
             _again = False
-        reconcile_all(vault.key)
+        try:
+            reconcile_all(vault.key)
+        except Exception as exc:  # noqa: BLE001 - the thread must clear its slot
+            _LOG.error("github hooks reconcile failed: %s", type(exc).__name__)

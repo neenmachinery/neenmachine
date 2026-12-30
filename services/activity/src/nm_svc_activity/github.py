@@ -3,6 +3,7 @@ import logging
 import re
 import sqlite3
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import quote
 
@@ -27,6 +28,9 @@ _RED = frozenset({"failure", "timed_out", "startup_failure"})
 _TITLE_FETCHES = 20
 _TITLE_CHARS = 200
 
+# Reached repos with no hook read per poll (newest push first): one request each.
+_POLL_REPOS = 30
+_ORG = re.compile(r"[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*")
 _REPO = re.compile(r"[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*/[a-zA-Z0-9_.-]{1,100}")
 _SHA = re.compile(r"[a-fA-F0-9]{40}")
 
@@ -670,39 +674,71 @@ def _stored_ids(db: sqlite3.Connection, rows: list[dict]) -> set[str]:
     return {row[0] for row in found}
 
 
-def _hooked() -> tuple[str | None, set[str], set[str]]:
-    """(the account's login, orgs with our org hook, repos with our repo hook), all
-    lower-case, from the accounts metadata. An unreadable broker knows no hook, so
-    the backstop then reads every active repo."""
+@dataclass(frozen=True)
+class _Hooks:
+    """From the accounts metadata, lower-case: the account's login, orgs with our
+    org hook, repos with our repo hook, and reached repos with no hook (newest push
+    first). An unreadable broker knows no hook, so every listed repo is read."""
+
+    login: str | None = None
+    orgs: frozenset[str] = frozenset()
+    repos: frozenset[str] = frozenset()
+    poll: tuple[str, ...] = ()
+
+    def covers(self, repo: str) -> bool:
+        return repo.split("/")[0] in self.orgs or repo in self.repos
+
+
+def _hooks() -> _Hooks:
     try:
         payload = accounts.connections(_CLIENT)
     except accounts.AccountsError:
-        return None, set(), set()
+        return _Hooks()
     for item in payload.get("connections") or []:
         if not isinstance(item, dict) or item.get("provider") != "github":
             continue
         if item.get("status") != "connected":
             continue
-        identity = item.get("identity") if isinstance(item.get("identity"), dict) else {}
-        hooks = item.get("webhooks") if isinstance(item.get("webhooks"), dict) else {}
-        return (
-            _text(identity.get("login")),
-            _lower_names(hooks.get("orgs")),
-            _lower_names(hooks.get("repos")),
+        identity = (
+            item.get("identity") if isinstance(item.get("identity"), dict) else {}
         )
-    return None, set(), set()
+        hooks = item.get("webhooks") if isinstance(item.get("webhooks"), dict) else {}
+        return _Hooks(
+            _text(identity.get("login")),
+            frozenset(_lower_names(hooks.get("orgs"))),
+            frozenset(_lower_names(hooks.get("repos"))),
+            tuple(_lower_names(hooks.get("poll")))[:_POLL_REPOS],
+        )
+    return _Hooks()
 
 
-def _lower_names(values: object) -> set[str]:
+def _lower_names(values: object) -> list[str]:
+    """Valid repo or org names, lower-cased, in order, each once."""
     if not isinstance(values, list):
-        return set()
-    return {value.lower() for value in values if isinstance(value, str)}
+        return []
+    names = (
+        value.lower()
+        for value in values
+        if isinstance(value, str) and (_REPO.fullmatch(value) or _ORG.fullmatch(value))
+    )
+    return list(dict.fromkeys(names))
+
+
+def _red(ci: dict) -> list[str]:
+    """Repos with a red workflow in the CI cursor: read until they pass again, even
+    when no push keeps them in the active list."""
+    return [
+        repo
+        for repo, colors in ci.items()
+        if isinstance(colors, dict) and "red" in colors.values()
+    ]
 
 
 def poll(cursor: str | None) -> tuple[list[Event], str | None]:
-    """The backstop: Events API items of active repos that have no hook (hooked
-    repos arrive by webhook, and accounts redelivers failed deliveries), and CI
-    rows of every active repo."""
+    """The backstop. CI rows of every active repo and every repo with a red
+    workflow; Events API items of those and of the reached repos accounts lists
+    with no hook, skipping hooked ones (they arrive by webhook, and accounts
+    redelivers failed deliveries)."""
     repo_cursors, ci, runs = _cursor(cursor)
     github = GitHub(_CLIENT)
     try:
@@ -711,13 +747,14 @@ def poll(cursor: str | None) -> tuple[list[Event], str | None]:
         if exc.kind == "not_connected":
             raise NotConfigured from None
         raise
-    login, orgs, hooked = _hooked()
+    hooks = _hooks()
+    ci_repos = list(dict.fromkeys([*repos, *_red(ci)]))
     cursors: dict[str, str | None] = {}
     events: list[Event] = []
     with closing(connect("activity")) as db:
         pulls = _Pulls(db)
-        for repo in repos:
-            if repo.split("/")[0] in orgs or repo in hooked:
+        for repo in dict.fromkeys([*ci_repos, *hooks.poll]):
+            if hooks.covers(repo):
                 continue
             try:
                 rows, cursors[repo] = github.repo_events(repo, repo_cursors.get(repo))
@@ -730,9 +767,9 @@ def poll(cursor: str | None) -> tuple[list[Event], str | None]:
                 e
                 for row in rows
                 if row.get("id") not in stored
-                and (e := _map_event(row, pulls, login)) is not None
+                and (e := _map_event(row, pulls, hooks.login)) is not None
             ]
-    ci_events, ci, runs = _poll_ci(github, repos, ci, runs)
+    ci_events, ci, runs = _poll_ci(github, ci_repos, ci, runs)
     return events + ci_events, json.dumps(
         {"repos": cursors, "ci": ci, "runs": runs}, separators=(",", ":")
     )

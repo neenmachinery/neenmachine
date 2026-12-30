@@ -17,6 +17,11 @@ type Connection = {
   expires_at: string | null
   last_used_at: string | null
   clients: { client: string; last_used_at: string }[]
+  webhooks: Webhooks | null
+}
+type Webhooks = {
+  state: string; orgs: string[]; repos: string[]; poll: string[]; sso_required?: string[]
+  ok: number; failing: number; last_delivery_at: string | null
 }
 type Setup = { provider: string; command: string; revoke: string }
 type Snapshot = { key: 'ok' | 'key_unavailable'; connections: Connection[]; setup: Setup[] }
@@ -54,6 +59,20 @@ function Scopes({ scopes }: { scopes: string[] }) {
   </details>
 }
 
+// GitHub hooks from the last reconcile: what has a hook, its health, and what the poll still covers.
+function WebhookState({ hooks }: { hooks: Webhooks | null }) {
+  if (!hooks) return <span className="text-muted">polling</span>
+  if (hooks.state === 'no_public_url') return <span className="text-muted">polling (no public url)</span>
+  if (hooks.state === 'unauthorized' || hooks.state === 'error') return <span className="text-danger">reconcile failed</span>
+  const sso = hooks.sso_required?.length ?? 0
+  return <div>
+    <div>{hooks.orgs.length} orgs, {hooks.repos.length} repos{' '}
+      <span className={hooks.failing ? 'text-danger' : 'text-muted'}>{hooks.ok} ok{hooks.failing ? `, ${hooks.failing} failing` : ''}</span></div>
+    <div className="text-2xs text-muted">last delivery {hooks.last_delivery_at ? <Ago iso={hooks.last_delivery_at} /> : 'none yet'}
+      {hooks.poll.length > 0 && `, ${hooks.poll.length} polled`}{sso > 0 && `, ${sso} need sso`}</div>
+  </div>
+}
+
 function Row({ connection, subdued, busy, onDisconnect }: {
   connection: Connection; subdued: boolean; busy: boolean; onDisconnect: (event: MouseEvent<HTMLButtonElement>) => void
 }) {
@@ -67,7 +86,7 @@ function Row({ connection, subdued, busy, onDisconnect }: {
     <td className={short} data-label={expires}><Expires iso={connection.expires_at} /></td>
     <td className={short} data-label={used}><div>{connection.last_used_at ? <Ago iso={connection.last_used_at} /> : <span className="text-muted">not yet</span>}
       {connection.clients.length > 0 && <div className="text-2xs text-muted">{connection.clients.map((item) => item.client).join(', ')}</div>}</div></td>
-    <td className={short} data-label={webhooks}><span className="text-muted">polling</span></td>
+    <td className={short} data-label={webhooks}><WebhookState hooks={connection.webhooks} /></td>
     <td className={short} data-label={actions}>
       <Button className="ghost -my-2 max-[700px]:my-0" busy={busy} onClick={onDisconnect}
         aria-label={`disconnect ${connection.provider} ${connection.account}`}>{busy ? 'disconnecting…' : 'disconnect'}</Button>

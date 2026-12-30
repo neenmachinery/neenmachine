@@ -198,7 +198,9 @@ def _put_secret(
     value: str,
     stamp: str,
 ) -> None:
-    sealed = seal(key, value.encode(), _context(provider, connection_id, kind, KEY_VERSION))
+    sealed = seal(
+        key, value.encode(), _context(provider, connection_id, kind, KEY_VERSION)
+    )
     db.execute(
         """
         INSERT INTO secrets (connection_id, kind, nonce, ciphertext, key_version, created_at)
@@ -229,7 +231,9 @@ def webhook_secret(key: bytes, connection: Connection) -> str:
             (connection.id, WEBHOOK_SECRET),
         ).fetchone()
         if row is not None:
-            return _open_row(key, connection.provider, connection.id, WEBHOOK_SECRET, row)
+            return _open_row(
+                key, connection.provider, connection.id, WEBHOOK_SECRET, row
+            )
         value = secrets.token_hex(32)
         _put_secret(
             db, key, connection.provider, connection.id, WEBHOOK_SECRET, value, now()
@@ -247,7 +251,9 @@ def rotate_webhook_secret(key: bytes, connection: Connection) -> None:
             (connection.id, WEBHOOK_SECRET),
         ).fetchone()
         if row is not None:
-            old = _open_row(key, connection.provider, connection.id, WEBHOOK_SECRET, row)
+            old = _open_row(
+                key, connection.provider, connection.id, WEBHOOK_SECRET, row
+            )
             _put_secret(
                 db,
                 key,
@@ -328,9 +334,12 @@ def hooks(connection_id: str) -> list[dict]:
 def replace_hooks(connection_id: str, rows: list[dict]) -> None:
     """The connection's hook rows after a reconcile, all at once."""
     with closing(connect(SERVICE)) as db, transaction(db, write=True):
-        if db.execute(
-            "SELECT 1 FROM connections WHERE id = ?", (connection_id,)
-        ).fetchone() is None:
+        if (
+            db.execute(
+                "SELECT 1 FROM connections WHERE id = ?", (connection_id,)
+            ).fetchone()
+            is None
+        ):
             return  # disconnected while the reconcile ran
         db.execute("DELETE FROM hooks WHERE connection_id = ?", (connection_id,))
         db.executemany(
