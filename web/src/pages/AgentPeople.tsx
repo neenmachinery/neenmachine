@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { Button, focusLanding } from '../ui'
+import { useOwnedWrite } from './agentOutage'
 import { useUrlParams } from '../urlParams'
 import {
   type CommitmentDeleteResult,
@@ -116,8 +117,10 @@ export function AgentPeople({
     triggerRefresh()
   }
 
+  // A refused or unconfirmed write goes to the surface's alert; the banner keeps it as plain text.
+  useOwnedWrite(() => false, { outcome: notice?.tone === 'danger' && notice.text })
   const statusBanner = notice && <div ref={noticeRef} tabIndex={-1}
-    role={notice.tone === 'danger' ? 'alert' : 'status'}
+    role={notice.tone === 'danger' ? undefined : 'status'}
     className={`flex min-h-target-pointer shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-line-soft bg-stripe px-gutter py-2 font-mono text-xs outline-none focus:focus-indicator focus:-outline-offset-2 ${
       notice.tone === 'danger' ? 'text-danger' : notice.tone === 'warn' ? 'text-orange' : 'text-fg'
     }`}>

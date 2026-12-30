@@ -3,48 +3,14 @@ import { Link } from 'react-router'
 import { Markdown } from '../Markdown'
 import { notice } from '../notice'
 import { size } from '../size'
-import { Glyph, Icon, IconButton, Note, StateMessage } from '../ui'
+import { Glyph, IconButton, Note, StateMessage } from '../ui'
 import { copiedStatus, useCopy } from '../useCopy'
 import { type Attachment, type Message, type Step } from './agentApi'
-import { ActivityGroup, detailCache, type Readers } from './AgentSteps'
+import { AgentDetails } from './AgentDetails'
+import { hostEvent } from './hostEvent'
+import { groupTurns, type Turn } from './agentTurns'
+import { detailCache, TurnDetails } from './AgentSteps'
 import { useTranscriptDisclosures } from './useTranscriptDisclosures'
-type Row = { type: 'message'; message: Message } | { type: 'steps'; key: string; steps: Step[] }
-
-// A committed step row as a step; other rows are none.
-function stepOf(message: Message): Step | undefined {
-  if (message.tool) return { kind: 'tool', id: message.id, tool: message.tool }
-  if (message.role !== 'reasoning') return
-  const fields = message.reasoning
-  return { kind: 'reasoning', id: message.id, reasoning: { id: message.id, text: message.text, summary: !!fields?.provider_summary,
-    clipped: !!fields?.clipped, live: false } }
-}
-
-function groupRows(messages: Message[], live: Step[]) {
-  const rows: Row[] = []
-  let activity: Extract<Row, { type: 'steps' }> | undefined
-  // One group per run of steps between other rows, keyed by its first step: step ids are the same live and committed,
-  // so the group keeps its node when the turn's user row is committed before it. A reply that splits it, or older rows
-  // that join it, give it new nodes; `useTranscriptDisclosures` keeps openness and focus by id across that.
-  const add = (step: Step) => {
-    if (!activity) {
-      activity = { type: 'steps', key: `step:${step.id}`, steps: [] }
-      rows.push(activity)
-    }
-    activity.steps.push(step)
-  }
-  for (const message of messages) {
-    const step = stepOf(message)
-    if (step) add(step)
-    else {
-      rows.push({ type: 'message', message })
-      activity = undefined
-    }
-  }
-  // A live step can outlast the arrival of a later committed step.
-  live.forEach(add)
-  return rows
-}
-
 // Image types every supported browser draws inline; any other file is a link.
 const inline = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
 
@@ -90,21 +56,22 @@ export type TranscriptView = {
   messages: Message[]; live: Step[]; partial?: { id: string; text: string }; running: boolean; loaded: boolean
 }
 
-export function AgentTranscript({ view, sending, read }: { view: TranscriptView; sending: boolean; read?: Readers }) {
+export function AgentTranscript({ view, sending, read }: { view: TranscriptView; sending: boolean; read?: boolean }) {
   const { messages, live, partial, running, loaded } = view
   const [cache] = useState(detailCache)
-  const rows = groupRows(messages, live)
-  const tail = rows.at(-1)
-  // Until the turn shows reasoning, a step, or reply text.
-  const thinking = !partial && (running || sending) && tail?.type === 'message'
-    && tail.message.role === 'user'
-  // The block that streams now: live reasoning that is the running turn's latest row.
-  const last = tail?.type === 'steps' ? tail.steps.at(-1) : undefined
-  const streaming = running && !partial && last?.kind === 'reasoning' && last.reasoning.live ? last.id : undefined
-  if (partial) rows.push({ type: 'message', message: { ...partial, role: 'assistant', state: null, tool: null, delivery_id: null } })
+  const { rows, last } = groupTurns(messages, live, partial && { ...partial, role: 'assistant', state: null, tool: null, delivery_id: null })
+  const busy = running || sending
+  const tail = messages.at(-1)
+  // Until the turn shows reasoning, a step, or reply text. Its details row waits until then.
+  const thinking = !partial && busy && !live.length && tail?.role === 'user'
+  const pending = thinking ? last : undefined
+  // The block that streams now: live reasoning that is the running turn's latest step.
+  const latest = live.at(-1)
+  const streaming = running && !partial && latest?.kind === 'reasoning' && latest.reasoning.live ? latest.id : undefined
 
   const hasRows = rows.length > 0
-  const groups = rows.flatMap((row) => row.type === 'steps' ? [row.steps.map((step) => step.id)] : [])
+  const members = (turn: Turn) => [...turn.steps.map((step) => step.id), turn.key]
+  const groups = rows.flatMap((row) => row.type === 'turn' ? [members(row)] : [])
   // New rows, reply text, or streamed reasoning (and each reply's parsed body, `rendered`): the only changes in the list
   // that may pin the view. A key, not a sum: a commit that adds rows and removes live ones always changes it.
   const streamed = live.reduce((sum, step) => sum + (step.kind === 'reasoning' ? step.reasoning.text.length : 0), 0)
@@ -116,20 +83,19 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
     onScroll={onScroll}>
     {hasRows ? <ol className={`${scrollColumn} my-0 flex flex-none list-none flex-col gap-[26px] pt-[28px] pb-[44px] [.agent-dock_&]:gap-[18px] [.agent-dock_&]:pt-[18px] [.agent-dock_&]:pb-[28px] [@media(max-width:700px)]:gap-[20px] [@media(max-width:700px)]:pt-[18px] [@media(max-width:700px)]:pb-[28px]`} role="list" ref={list}>
       {rows.map((row) => {
-        if (row.type === 'steps') return <ActivityGroup key={row.key} steps={row.steps} streaming={streaming} read={read} cache={cache} disclosures={disclosures} />
+        // Keyed by its first member, as its disclosure is found: a live step that commits into its turn keeps its nodes.
+        if (row.type === 'turn') return row === pending ? null : <TurnDetails key={members(row)[0]} members={members(row)} steps={row.steps}
+          facts={{ at: row.user?.created_at, host: row.host, replies: row.replies }}
+          live={row === last && busy} streaming={streaming} read={read} cache={cache} disclosures={disclosures} />
         const { message } = row
-        // state 'sent': the agent texted it to the operator with message().
-        const texted = message.state === 'sent' && <span className="inline-flex items-center gap-1 font-mono text-2xs text-muted [&_.icon]:size-3" aria-hidden="true"><Icon name="agent" />imessage</span>
         if (message.role === 'assistant' && message.attachment) return <li className="agent-assistant grid min-w-0 gap-[4px]" key={message.id} data-row={message.id}>
-          <span className="sr-only">{texted ? 'Assistant attached via imessage' : 'Assistant attached'}</span>
-          {texted}
+          <span className="sr-only">Assistant attached</span>
           <AttachedFile file={message.attachment} />
         </li>
         if (message.role === 'assistant') {
           const streaming = message.id === partial?.id
           return <li className="agent-assistant group w-full min-w-0" key={message.id} data-row={message.id}>
-            <span className="sr-only">{texted ? 'Assistant via imessage' : 'Assistant'}</span>
-            {texted && <div className="mb-0.5 flex items-center gap-2">{texted}</div>}
+            <span className="sr-only">Assistant</span>
             <div className="relative box-border w-full min-w-0 pe-9 [&>.markdown]:leading-(--text-base--line-height)!">
               <Markdown text={message.text} agent streaming={streaming} onRender={rendered} />
               {!streaming && message.text && <MessageCopy source={message.text} />}
@@ -138,6 +104,12 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
         }
         if (message.role === 'notice') return <li className="agent-notice min-w-0" key={message.id} data-row={message.id}>
           <Note tone="warn" label="notice" className="my-0! w-full max-w-none! leading-(--text-base--line-height)! [&>:first-child]:text-xs! [&>:first-child]:tracking-normal! [&>:first-child]:normal-case!"><p className="whitespace-pre-wrap">{message.text}</p></Note>
+        </li>
+        const host = message.role === 'user' ? hostEvent(message.text) : null
+        if (host) return <li className="agent-host min-w-0" key={message.id} data-row={message.id}>
+          <AgentDetails label={<span className="wrap-anywhere">{host.line}</span>}>
+            <pre className="m-0 max-h-[24rem] overflow-auto whitespace-pre-wrap bg-stripe p-2 font-mono text-xs/[18px] text-fg wrap-anywhere">{host.payload}</pre>
+          </AgentDetails>
         </li>
         return <li className="agent-user grid min-w-0 max-w-[min(82%,38rem)] justify-items-end gap-[4px] self-end wrap-anywhere" key={message.id} data-row={message.id}>
           <span className="sr-only">You</span>

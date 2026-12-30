@@ -1,9 +1,10 @@
-// Generation-safe paginated read owner for filtered lists (`ProposalsTab`, `CorrectionsTab`, `BatchesTab`,
+// Generation-safe paginated owned read for filtered lists (`ProposalsTab`, `CorrectionsTab`, `BatchesTab`,
 // `PeopleOverview`, `PersonDetail`). Switching `scope` aborts all in-flight reads, clears prior-scope pages
 // immediately, and ignores any late resolution or rejection from an earlier generation. Refreshing within the
 // same `scope` keeps cached rows visible while refetching and surfaces stale-banner errors without dropping
 // the last loaded view.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type Failure, useOwnedRead } from './agentOutage'
 
 export type PaginatedReadOptions<TPage, TItem> = {
   scope: string
@@ -13,6 +14,11 @@ export type PaginatedReadOptions<TPage, TItem> = {
   nextOf: (page: TPage) => number | null
   seqOf?: (item: TItem) => number
   idOf?: (item: TItem) => string
+  // The surface's line for a failed first page (`stale`: the last loaded rows stay shown) and for a failed older page;
+  // each retry reads only that page again. `land`: where a retry of the first page puts focus.
+  describe: (cause: unknown, stale: boolean) => Failure
+  describeMore: (cause: unknown) => Failure
+  land?: () => void
 }
 
 export type PaginatedReadResult<TPage, TItem> = {
@@ -71,7 +77,7 @@ function emptyState<TPage, TItem>(scope: string, loadGen = 0): State<TPage, TIte
   return { scope, loadGen, settledGen: 0, extraPages: [], nextBefore: null, patches: EMPTY_PATCHES }
 }
 
-export function usePaginatedRead<TPage, TItem>({
+export function useOwnedPages<TPage, TItem>({
   scope,
   refreshKey,
   read,
@@ -79,13 +85,28 @@ export function usePaginatedRead<TPage, TItem>({
   nextOf,
   seqOf,
   idOf,
+  describe,
+  describeMore,
+  land,
 }: PaginatedReadOptions<TPage, TItem>): PaginatedReadResult<TPage, TItem> {
   const [state, setState] = useState<State<TPage, TItem>>(() => emptyState(scope))
   const [retryCount, setRetryCount] = useState(0)
+  const retry = useCallback(() => {
+    setRetryCount((n) => n + 1)
+  }, [])
+  const inScope = state.scope === scope
+  const pageFailed = inScope && !!state.error
+  const pageRead = useOwnedRead<TPage>((cause) => pageFailed && describe(cause, !!(state.fresh ?? state.cached)), { again: retry, land })
+  const moreRead = useOwnedRead<TPage>((cause) => inScope && state.moreState === 'failed' && describeMore(cause),
+    { again: () => void loadOlderRef.current() })
+  const { run: runPage, abort: stopPage } = pageRead
+  const { run: runMore, abort: stopMore } = moreRead
 
   const genRef = useRef(0)
-  const initialCtrlRef = useRef<AbortController | null>(null)
-  const moreCtrlRef = useRef<AbortController | null>(null)
+  // The read in flight for page 1 and for an older page (a newer generation drops both).
+  const initialCtrlRef = useRef<object | null>(null)
+  const moreCtrlRef = useRef<object | null>(null)
+  const loadOlderRef = useRef<() => Promise<void>>(async () => {})
 
   const readRef = useRef(read)
   const itemsOfRef = useRef(itemsOf)
@@ -100,11 +121,10 @@ export function usePaginatedRead<TPage, TItem>({
 
   useEffect(() => {
     const gen = ++genRef.current
-    initialCtrlRef.current?.abort()
-    moreCtrlRef.current?.abort()
+    stopMore()
     moreCtrlRef.current = null
 
-    const ctrl = new AbortController()
+    const ctrl = {}
     initialCtrlRef.current = ctrl
 
     setState((prev) =>
@@ -121,9 +141,9 @@ export function usePaginatedRead<TPage, TItem>({
         : emptyState(scope, gen),
     )
 
-    void readRef.current(null, ctrl.signal).then(
-      (page) => {
-        if (ctrl.signal.aborted || genRef.current !== gen) return
+    void runPage((signal) => readRef.current(null, signal), {
+      value: (page) => {
+        if (genRef.current !== gen) return
         if (initialCtrlRef.current === ctrl) initialCtrlRef.current = null
         setState({
           scope,
@@ -136,8 +156,8 @@ export function usePaginatedRead<TPage, TItem>({
           patches: EMPTY_PATCHES,
         })
       },
-      (cause) => {
-        if (ctrl.signal.aborted || genRef.current !== gen) return
+      error: (cause) => {
+        if (genRef.current !== gen) return
         if (initialCtrlRef.current === ctrl) initialCtrlRef.current = null
         setState((prev) =>
           prev.scope === scope && prev.loadGen === gen
@@ -145,17 +165,17 @@ export function usePaginatedRead<TPage, TItem>({
             : prev,
         )
       },
-    )
+    })
 
     return () => {
       // Advance generation on cleanup so any un-aborted promise cannot land after scope change or unmount.
       if (genRef.current === gen) genRef.current = gen + 1
-      ctrl.abort()
+      stopPage()
       if (initialCtrlRef.current === ctrl) initialCtrlRef.current = null
-      moreCtrlRef.current?.abort()
+      stopMore()
       moreCtrlRef.current = null
     }
-  }, [scope, refreshKey, retryCount])
+  }, [scope, refreshKey, retryCount, runPage, stopPage, stopMore])
 
   const loadOlder = useCallback(async () => {
     const loadGen = genRef.current
@@ -168,7 +188,7 @@ export function usePaginatedRead<TPage, TItem>({
     ) return
 
     const cursor = state.nextBefore
-    const ctrl = new AbortController()
+    const ctrl = {}
     moreCtrlRef.current = ctrl
 
     setState((prev) =>
@@ -177,9 +197,8 @@ export function usePaginatedRead<TPage, TItem>({
         : prev,
     )
 
-    try {
-      const page = await readRef.current(cursor, ctrl.signal)
-      if (ctrl.signal.aborted || genRef.current !== loadGen) return
+    await runMore((signal) => readRef.current(cursor, signal), { value: (page) => {
+      if (genRef.current !== loadGen) return
       if (moreCtrlRef.current === ctrl) moreCtrlRef.current = null
       const rows = itemsOfRef.current(page)
       const next = nextOfRef.current(page)
@@ -207,16 +226,17 @@ export function usePaginatedRead<TPage, TItem>({
           landingId,
         }
       })
-    } catch (moreCause) {
-      if (ctrl.signal.aborted || genRef.current !== loadGen) return
+    }, error: (moreCause) => {
+      if (genRef.current !== loadGen) return
       if (moreCtrlRef.current === ctrl) moreCtrlRef.current = null
       setState((prev) =>
         prev.scope === scope && prev.loadGen === loadGen
           ? { ...prev, moreState: 'failed', moreCause }
           : prev,
       )
-    }
-  }, [scope, state.scope, state.loadGen, state.settledGen, state.nextBefore])
+    } })
+  }, [scope, state.scope, state.loadGen, state.settledGen, state.nextBefore, runMore])
+  loadOlderRef.current = loadOlder
 
   const clearLanding = useCallback(() => {
     setState((prev) =>
@@ -224,10 +244,6 @@ export function usePaginatedRead<TPage, TItem>({
         ? prev
         : { ...prev, landingSeq: undefined, landingId: undefined },
     )
-  }, [])
-
-  const retry = useCallback(() => {
-    setRetryCount((n) => n + 1)
   }, [])
 
   const patchItem = useCallback((fresh: TItem) => {
@@ -242,7 +258,6 @@ export function usePaginatedRead<TPage, TItem>({
     })
   }, [scope])
 
-  const inScope = state.scope === scope
   const value = inScope ? state.fresh : undefined
   const shown = inScope ? (state.fresh ?? state.cached) : undefined
   const error = inScope && !!state.error

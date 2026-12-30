@@ -21,7 +21,7 @@ assert.ok(args.length === 0 || ((shots || only) && args.length === 2), 'usage: a
 const now = '2026-12-17T12:00:00Z'
 
 // ---- fixture API -------------------------------------------------------------------------------------------------
-const message = (id, role, text, extra) => ({ id, role, text, state: null, tool: null, delivery_id: null, ...extra })
+const message = (id, role, text, extra) => ({ id, role, text, created_at: now, state: null, tool: null, delivery_id: null, ...extra })
 // A row from before NM-254: a stored name and a status, no args, no detail.
 const toolRow = (n, status = 'done') => message(`tool-${n}`, 'tool', '', { tool: { call_id: `call-${n}`, name: ['tickets.list', 'activity.list', 'artifact.get'][n % 3], status } })
 // NM-254 step rows: the row id is the call id (live and committed), and the steps endpoint answers by it.
@@ -57,7 +57,22 @@ const reasoningTurn = () => [
   reasoningRow('r-claude', previewOf(claudeThought), false, true),
   stepRow(stepTool('think-ls', 'bash', 'done', { args: 'ls', result: 'a.txt', exit_code: 0, duration_ms: 500 })),
   reasoningRow('r-codex', 'Two files; report them.', true, false),
-  message('a-think', 'assistant', 'listed **two** files.'),
+  message('a-think', 'assistant', 'listed **two** files.', { state: 'sent' }),
+]
+// A joined (or steered) turn: the server projects its head and each joined text as separate user rows, then its steps
+// and replies (main_thread._project_turn). One turn, one details row.
+const joinedTurn = () => [
+  message('u-join', 'user', 'what is on the calendar', { delivery_id: 'd-join', state: 'sent' }),
+  message('u-join-2', 'user', 'and tomorrow too', { delivery_id: 'd-join-2', state: 'sent' }),
+  stepRow(stepTool('join-cal', 'nm__nm_query', 'done', { args: 'resource="calendar.list"', result: '[]', duration_ms: 30 })),
+  message('a-join', 'assistant', 'nothing today or tomorrow.'),
+]
+// A text turn that sent nothing, then the host's reminder (its own turn, main_thread queues it after the turn ends) and
+// the reminder's reply: two details rows, the reply in the reminder's.
+const reminderTurn = () => [
+  message('u-silent', 'user', 'remind me later', { delivery_id: 'd-silent', state: 'sent' }),
+  message('u-remind', 'user', 'host event host_notice: {"kind":"host_notice","payload":{"event_id":"d-silent"}}', { delivery_id: 'd-remind', state: 'sent' }),
+  message('a-remind', 'assistant', 'noted: nothing to send.'),
 ]
 const stepDetails = {
   'r-claude': { text: claudeThought, provider_summary: false },
@@ -76,7 +91,7 @@ const longTranscript = () => {
     if (n % 4 === 0) rows.push(toolRow(n))
     rows.push(message(`a-${n}`, 'assistant', n % 5 === 0 ? `| column | value |\n|---|---|\n| long | ${'x'.repeat(160)} |\n\n\`\`\`\n${'code '.repeat(60)}\n\`\`\`` : `answer ${n}: the deploy is **green**.`))
   }
-  rows.push(...stepTurn(), ...reasoningTurn())
+  rows.push(...stepTurn(), ...reasoningTurn(), ...joinedTurn(), ...reminderTurn())
   rows.push(message('u-final', 'user', 'anything else?', { delivery_id: 'd-final', state: 'sent' }), message('a-final', 'assistant', 'final answer: nothing else.'))
   rows.push(message('notice-1', 'notice', 'the account reached its limit. choose another account, then send again.'))
   return rows
@@ -260,7 +275,12 @@ async function tabUntil(page, name, limit = 12) {
   throw new Error(`focus never reached "${name}" (at ${await focusName(page)})`)
 }
 
-const stepGroup = (page) => page.locator('.agent-tool-group').filter({ hasText: 'worked 4.3s · 6 tools · 2 failed · 1 canceled' })
+// A turn's details row: by its operator message, or by one of its steps (its disclosure id names both).
+const turnOf = (page, id) => page.locator('.agent-tool-group').filter({ has: page.locator(`summary[data-disclosure^="group:"][data-disclosure$="turn:${id}"]`) })
+const turnWith = (page, stepId) => page.locator('.agent-tool-group').filter({ has: page.locator(`summary[data-disclosure^="group:"][data-disclosure*="${stepId}"]`) })
+// The work summary is the first thing an opened turn says after its facts.
+const workOf = (group) => group.locator('.agent-group-summary').innerText()
+const stepGroup = (page) => turnOf(page, 'u-steps')
 // Opens the NM-254 turn: its group and every step (full output directly); then the 256-tool group (its steps closed) and reasoning.
 async function openSteps(page) {
   const group = stepGroup(page)
@@ -271,13 +291,13 @@ async function openSteps(page) {
     await steps.nth(n).locator('summary').first().click()
     await steps.nth(n).locator('pre[tabindex="0"]').first().waitFor()
   }
-  await page.locator('.agent-tool-group').filter({ hasText: '256 tools' }).locator('summary').first().click()
+  await turnOf(page, 'u-many').locator('summary').first().click()
   const thought = reasoningGroup(page)
   await thought.locator('summary').first().click()
   await thought.locator('.agent-step').first().locator('summary').first().click()
-  await thought.getByRole('region', { name: 'reasoning' }).getByText(/done\.$/).waitFor()
+  await thought.getByRole('region', { name: 'reasoning' }).getByText(/done\.$/).first().waitFor()
 }
-const reasoningGroup = (page) => page.locator('.agent-tool-group').filter({ hasText: 'worked 0.5s · 1 tool · 2 reasoning' })
+const reasoningGroup = (page) => turnOf(page, 'u-think')
 
 async function open(browser, viewport, colorScheme, origin) {
   const mobile = viewport.width < 700
@@ -289,8 +309,9 @@ async function open(browser, viewport, colorScheme, origin) {
   page.on('pageerror', (error) => errors.push(error.message))
   await page.goto(origin + route)
   await page.getByRole('heading', { name: 'main agent', level: 1 }).waitFor()
-  await page.getByText('final answer').waitFor()
-  await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent === 'ready')
+  await page.getByText('final answer').first().waitFor()
+  // Ready: the composer takes input and the thread shows no problem (a ready thread has no status line).
+  await page.waitForFunction(() => document.querySelector('.agent-thread-state')?.textContent === '' && !document.querySelector('.agent-main textarea')?.hasAttribute('aria-disabled'))
   // Markdown renders in a worker: wait for it before measuring or capturing.
   await page.locator('.agent-assistant strong').last().waitFor()
   if (browser.browserType().name() === 'webkit') {
@@ -333,7 +354,7 @@ async function scenarios(browser, origin, viewport) {
   await step('ready: header, no new action, long transcript, queue', async (page) => {
     assert.equal(await page.getByRole('button', { name: /new/i }).count(), 0, 'no "new conversation" action')
     // The newest-200 line describes the search field on the desktop and the phone alike.
-    await page.getByText('showing the newest 200 messages').waitFor()
+    await page.getByText('showing the newest 200 messages').first().waitFor({ state: 'attached' })
     if (phone) {
       // The summary row names the running turn and the waiting messages above the fold.
       await page.getByRole('button', { name: /running 1 · waiting 2/ }).waitFor()
@@ -344,7 +365,7 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await page.locator('[data-event="e-run"] button').count(), 0, 'no stop on the queue row')
     assert.equal(await page.getByRole('button', { name: 'cancel queued web message 1' }).count(), 1)
     assert.equal(await page.getByRole('button', { name: 'cancel queued imessage message 2' }).count(), 1)
-    assert.equal(await page.getByRole('status').first().getAttribute('aria-live'), 'polite')
+    assert.equal(await page.locator('.agent-thread-state').getAttribute('aria-live'), 'polite')
     // Keyboard path: composer, its stop, then the queue (cancel, cancel).
     await page.getByLabel('message to the main agent').focus()
     const order = []
@@ -375,12 +396,15 @@ async function scenarios(browser, origin, viewport) {
     // The server dropped e-im without a queue event: the page still shows it, and the cancel is refused.
     fx.queue = fx.queue.filter((row) => row.event_id !== 'e-im')
     await page.getByRole('button', { name: 'cancel queued imessage message 2' }).click()
-    const reason = page.getByText('that message is no longer queued.')
+    // The page's one alert announces it; the queue shows it in place as plain text.
+    await page.getByRole('alert').filter({ hasText: 'that message is no longer queued.' }).waitFor()
+    const reason = page.getByRole('region', { name: 'queue' }).getByText('that message is no longer queued.')
     await reason.waitFor()
     // The stale row is gone with its cancel, and the reason is in view (on the phone: right below the summary row).
     await page.locator('[data-event="e-im"]').waitFor({ state: 'detached' })
     assert.ok(await reason.evaluate((el) => { const box = el.getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight
-      && document.elementFromPoint(box.left + 2, box.top + box.height / 2)?.closest('[role=alert]') !== null }), 'the reason is visible')
+      && el.contains(document.elementFromPoint(box.left + 2, box.top + box.height / 2)) }), 'the reason is visible')
+    assert.equal(await page.getByRole('alert').count(), 1, 'one alert on the page')
     await focusIs(page, /^h2 queue|^button queue · /, 'focus on the heading (or the phone summary)')
   })
 
@@ -390,10 +414,10 @@ async function scenarios(browser, origin, viewport) {
     await focusIs(page, /^textarea/, 'focus moves to the composer')
     await announced(page, 'stopping: check the backup status')
     await announced(page, 'stopped: check the backup status')
-    await page.getByText('no partial reply was sent.').waitFor()
+    await page.getByText('no partial reply was sent.').first().waitFor()
     assert.equal(await page.getByRole('button', { name: /stop(ping)? running turn/ }).count(), 0)
     await page.reload()
-    await page.getByText('no partial reply was sent.').waitFor()
+    await page.getByText('no partial reply was sent.').first().waitFor()
     await expand(page)
     assert.deepEqual(fx.writes, ['POST /agent/api/main/queue/e-run/abort'])
     await page.getByRole('button', { name: 'dismiss' }).click()
@@ -406,7 +430,7 @@ async function scenarios(browser, origin, viewport) {
     emitQueue()
     await page.locator('[data-event="e-run"]').waitFor({ state: 'detached' }).catch(() => {})
     emitQueue({ event_id: 'e-run', channel: 'imessage', reason: 'user_stop', requested_by: 'web' })
-    await page.getByText('no partial reply was sent.').waitFor()
+    await page.getByText('no partial reply was sent.').first().waitFor()
   })
 
   await step('steps: closed by default, one line each, detail fetched once, full output', async (page) => {
@@ -416,8 +440,12 @@ async function scenarios(browser, origin, viewport) {
     const summary = group.locator('summary').first()
     await summary.focus()
     await page.keyboard.press('Enter')
+    // Closed, the turn names only what is wrong; open, its steps, then its facts and work summary.
+    assert.equal(await summary.innerText(), '2 failed')
     const steps = group.locator('.agent-step')
     await steps.nth(5).waitFor()
+    assert.equal(await workOf(group), 'worked 4.3s · 6 tools · 2 failed · 1 canceled')
+    assert.match(await group.locator('.agent-turn-facts').innerText(), /^recorded .+\n+replies shown here only, not texted\n/)
     assert.ok(await phantom(page) <= 1, `opening a group adds no blank scroll space (${await phantom(page)} px)`)
     assert.ok(await ringShown(page), 'the group summary shows the focus ring')
     assert.equal(await steps.locator('details[open]').count(), 0, 'every step starts closed')
@@ -449,7 +477,7 @@ async function scenarios(browser, origin, viewport) {
     await ok.focus()
     await page.keyboard.press(' ')
     await steps.nth(0).locator('pre[tabindex="0"]').first().waitFor()
-    await steps.nth(0).getByText('exit 0 · cwd /w/repo').waitFor()
+    await steps.nth(0).getByText('exit 0 · cwd /w/repo').first().waitFor()
     assert.equal(await steps.nth(0).getByText('full output').count(), 0, 'no full output toggle')
     const stepSizes = await steps.nth(0).evaluate((el) => {
       const partLabel = getComputedStyle(el.querySelector('summary ~ div p'))
@@ -474,10 +502,32 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await block.evaluate((el) => getComputedStyle(el).overflowX === 'hidden' || el.scrollWidth <= el.clientWidth), true)
     // A 5,000-character unbroken argument wraps in the summary and the full output.
     await steps.nth(3).locator('summary').first().click()
-    await steps.nth(3).getByText('the text was cut before it was stored.').waitFor()
+    await steps.nth(3).getByText('the text was cut before it was stored.').first().waitFor()
     await steps.nth(3).locator('pre[tabindex="0"]').first().waitFor()
     assert.equal(await steps.nth(3).locator('details details').count(), 0, 'no nested disclosure for long step')
     assert.ok(await phantom(page) <= 1, `no blank scroll space with steps open (${await phantom(page)} px)`)
+  })
+
+  await step('joined turn: one details row after both inputs, its steps inside', async (page) => {
+    for (const id of ['u-join', 'u-join-2']) await page.locator(`[data-row="${id}"]`).waitFor()
+    assert.equal(await turnWith(page, 'join-cal').count(), 1, 'the joined turn has one details row')
+    assert.equal(await turnOf(page, 'u-join-2').count(), 0, 'a joined input opens no turn of its own')
+    const group = turnOf(page, 'u-join')
+    assert.equal(await group.count(), 1)
+    await group.locator('summary').first().click()
+    await group.locator('.agent-step').first().waitFor()
+    assert.equal(await group.locator('.agent-step').count(), 1, 'the head\'s details hold the turn\'s step')
+    await group.locator('summary').first().click()
+  })
+
+  await step('host reminder: its own turn after the silent text turn, with the reminder\'s reply', async (page) => {
+    await page.locator('[data-row="a-remind"]').waitFor()
+    assert.equal(await turnOf(page, 'u-silent').count(), 1, 'the silent text turn keeps its details row')
+    const group = turnOf(page, 'u-remind')
+    assert.equal(await group.count(), 1, 'the reminder is a turn of its own')
+    await group.locator('summary').first().click()
+    assert.match(await group.locator('.agent-turn-facts').innerText(), /^host event\n+recorded .+\n+replies shown here only, not texted/)
+    await group.locator('summary').first().click()
   })
 
   await step('reasoning: closed, label and preview, plain full text directly when opened, fetched once', async (page) => {
@@ -485,6 +535,9 @@ async function scenarios(browser, origin, viewport) {
     await group.locator('summary').first().click()
     const steps = group.locator('.agent-step')
     await steps.nth(2).waitFor()
+    // A texted reply is named in its turn's details, not beside the reply.
+    await group.locator('.agent-turn-facts').getByText('texted to your phone: “listed **two** files.”').first().waitFor()
+    assert.equal(await workOf(group), 'worked 0.5s · 1 tool · 2 reasoning')
     assert.equal(await steps.locator('details[open]').count(), 0, 'every reasoning block starts closed')
     const name = (n) => steps.nth(n).locator('summary > .sr-only').first().textContent()
     const shown = (n) => steps.nth(n).locator('summary > [aria-hidden="true"].line-clamp-2').first().textContent()
@@ -500,7 +553,7 @@ async function scenarios(browser, origin, viewport) {
     await claude.locator('summary').first().focus()
     await page.keyboard.press('Enter')
     const text = claude.getByRole('region', { name: 'reasoning' })
-    await text.getByText(/done\.$/).waitFor()
+    await text.getByText(/done\.$/).first().waitFor()
     assert.ok(await ringShown(page), 'the reasoning summary shows the focus ring')
     assert.equal(await shown(0), 'reasoning', 'open, the label drops the preview the body shows')
     assert.equal(await claude.locator('details details').count(), 0, 'no nested full reasoning disclosure')
@@ -514,7 +567,7 @@ async function scenarios(browser, origin, viewport) {
     await text.waitFor()
     assert.deepEqual(fx.stepReads, ['r-claude'], 'one fetch')
     await steps.nth(2).locator('summary').first().click()
-    await steps.nth(2).getByRole('region', { name: 'reasoning' }).getByText(/^Two files; report them\.$/).waitFor()
+    await steps.nth(2).getByRole('region', { name: 'reasoning' }).getByText(/^Two files; report them\.$/).first().waitFor()
     assert.equal(await steps.nth(2).getByText('full reasoning').count(), 0, 'a short block has no full reasoning')
     assert.deepEqual(fx.stepReads, ['r-claude'], 'an unclipped block needs no fetch')
     assert.ok(await phantom(page) <= 1, `no blank scroll space with reasoning open (${await phantom(page)} px)`)
@@ -523,7 +576,7 @@ async function scenarios(browser, origin, viewport) {
   await step('live reasoning streams closed; the commit keeps it open and focused, one row', async (page) => {
     const id = 'r-live'
     emit('message', message('u-live-r', 'user', 'think about it', { delivery_id: 'd-live-r', state: 'sent' }))
-    await page.getByText('thinking…').waitFor()
+    await page.getByText('thinking…').first().waitFor()
     emit('reasoning', { id, text: 'Let me look ', replace: false, provider_summary: false })
     const group = page.locator('.agent-tool-group').last()
     await group.filter({ hasText: /^reasoning$/ }).waitFor()
@@ -535,17 +588,17 @@ async function scenarios(browser, origin, viewport) {
     await live.locator('summary').first().focus()
     await page.keyboard.press('Enter')
     const region = live.getByRole('region', { name: 'reasoning' })
-    await region.getByText(/^Let me look$/).waitFor()
+    await region.getByText(/^Let me look$/).first().waitFor()
     const rest = `at the files. ${'more '.repeat(80)}end.`
     emit('reasoning', { id, text: rest, replace: false, provider_summary: false })
     const whole = `Let me look ${rest}`
-    await region.getByText(whole, { exact: true }).waitFor()
+    await region.getByText(whole, { exact: true }).first().waitFor()
     assert.equal(await live.locator('details details').count(), 0, 'no nested full reasoning disclosure while streaming')
     assert.deepEqual(fx.stepReads, [], 'a live block shows its own text')
     stepDetails[id] = { text: whole, provider_summary: false }
     emit('message', reasoningRow(id, previewOf(whole), false, true))
     await page.waitForTimeout(300)
-    await region.getByText(whole, { exact: true }).waitFor()
+    await region.getByText(whole, { exact: true }).first().waitFor()
     assert.equal(await page.locator('.agent-step').count(), 1, 'the committed row replaces the live one')
     assert.equal(await live.locator('details').first().getAttribute('open'), '', 'the commit keeps the block open')
     assert.equal(await page.evaluate(() => document.activeElement?.closest('.agent-step')?.querySelector('summary') === document.activeElement), true, 'focus stays on the reasoning summary')
@@ -555,7 +608,7 @@ async function scenarios(browser, origin, viewport) {
   })
 
   await step('a 256-step turn opens at once', async (page) => {
-    const group = page.locator('.agent-tool-group').filter({ hasText: '256 tools' })
+    const group = turnOf(page, 'u-many')
     const started = Date.now()
     await group.locator('summary').first().click()
     await group.locator('.agent-step').nth(255).waitFor()
@@ -584,7 +637,7 @@ async function scenarios(browser, origin, viewport) {
     assert.ok(groupElapsed && stepElapsed === groupElapsed, `group (${groupElapsed}) and step (${stepElapsed}) elapsed text match`)
     await summary.focus()
     await page.keyboard.press('Enter')
-    await live.getByText('no result yet.').waitFor()
+    await live.getByText('no result yet.').first().waitFor()
     fx.liveSteps['live-1'] = { args: { text: 'sleep 9', truncated: false }, result: { text: '', truncated: false, exit_code: 0, stdout: 'slept\n', stderr: '', cwd_after: null, images: 0 } }
     const done = stepTool('live-1', 'bash', 'done', { args: 'sleep 9', result: 'slept', exit_code: 0, started_at: started, duration_ms: 9000 })
     emit('tool', done)
@@ -598,8 +651,8 @@ async function scenarios(browser, origin, viewport) {
     assert.deepEqual(fx.stepReads, ['live-1', 'live-1'], 'one fetch while running, one after it ended')
   })
 
-  // NM-254: a disclosure's node can be replaced (a live row commits, a reply splits a live group, older rows join the first
-  // group). For every commit order and every focus place: open state, keyboard focus and its ring, and the focused row's
+  // NM-254: a disclosure's node can be replaced (a live row commits with its turn's message, older rows join the first
+  // turn). For every commit order and every focus place: open state, keyboard focus and its ring, and the focused row's
   // place in the view are kept, and each step is one row.
   const settledAt = new Date(Date.now() - 5000).toISOString()
   const stepA = (status) => stepTool('live-a', 'bash', status, { args: 'echo live-a', started_at: settledAt, ...(status === 'done' && { result: 'live-a', exit_code: 0, duration_ms: 2000 }) })
@@ -647,7 +700,7 @@ async function scenarios(browser, origin, viewport) {
         emit('tool', stepA('running'))
         emit('tool', stepB('running'))
       }
-      const group = page.locator('.agent-tool-group').filter({ has: page.locator('summary', { hasText: /(^|· )2 tools/ }) }).last()
+      const group = turnWith(page, 'live-a')
       await group.waitFor()
       await group.locator('summary').first().click()
       for (const id of ['live-a', 'live-b']) {
@@ -684,7 +737,7 @@ async function scenarios(browser, origin, viewport) {
         fx.gone = true
         for (const feed of fx.feeds) feed.destroy()
       }
-      await page.getByText(plan.landed, { exact: true }).waitFor({ timeout: 8000 })
+      await page.getByText(plan.landed, { exact: true }).first().waitFor({ timeout: 8000 })
       if (plan.live) await stepOf(page, 'live-b').locator('summary .sr-only', { hasText: 'bash, done' }).waitFor()
       await page.waitForTimeout(300)
       const now = await focusFacts(page)
@@ -692,7 +745,7 @@ async function scenarios(browser, origin, viewport) {
         assert.deepEqual(facts, { id: facts.id, rows: 1, group: true, step: true }, `${order} / ${place}: open state of ${facts.id}`)
       }
       if (plan.landed === 'between the steps') {
-        assert.equal(await page.locator('.agent-tool-group').filter({ has: stepOf(page, 'live-a') }).filter({ has: stepOf(page, 'live-b') }).count(), 0, 'the reply splits the group')
+        assert.equal(await page.locator('.agent-tool-group').filter({ has: stepOf(page, 'live-a') }).filter({ has: stepOf(page, 'live-b') }).count(), 1, 'the turn keeps both steps around its reply')
       }
       // A group is the same disclosure while it holds the first step it held.
       assert.equal(now.kind, before.kind, `${order} / ${place}: focus on the same kind of disclosure`)
@@ -715,7 +768,7 @@ async function scenarios(browser, origin, viewport) {
     fx.liveSteps = { 'live-a': { args: { text: 'echo live-a', truncated: false } }, 'live-b': { args: { text: manyLines, truncated: false } } }
     emit('tool', stepA('running'))
     emit('tool', stepB('running'))
-    const group = page.locator('.agent-tool-group').filter({ has: page.locator('summary', { hasText: /(^|· )2 tools/ }) }).last()
+    const group = turnWith(page, 'live-a')
     await group.waitFor()
     await group.locator('summary').first().click()
     await stepOf(page, 'live-b').waitFor()
@@ -728,7 +781,7 @@ async function scenarios(browser, origin, viewport) {
       const before = await topOf(summary)
       fx.stepDelay = 150
       await summary.click()
-      await stepOf(page, 'live-b').getByText('loading…').waitFor()
+      await stepOf(page, 'live-b').getByText('loading…').first().waitFor()
       await stepOf(page, 'live-b').locator('pre').first().waitFor()
       await page.waitForTimeout(300)
       const now = await topOf(summary)
@@ -752,7 +805,7 @@ async function scenarios(browser, origin, viewport) {
       assert.ok(await stepOf(page, 'live-b').locator('summary').first().evaluate((el) => el === document.activeElement), 'B keeps focus')
       const before = await topOf(row)
       for (const commit of [userRow, stepRow(stepA('done')), stepRow(stepB('done'))]) emit('message', commit)
-      await page.getByText('echo both', { exact: true }).waitFor()
+      await page.getByText('echo both', { exact: true }).first().waitFor()
       await stepOf(page, 'live-b').locator('summary .sr-only', { hasText: 'bash, done' }).waitFor()
       await page.waitForTimeout(300)
       const now = await topOf(row)
@@ -792,6 +845,9 @@ async function scenarios(browser, origin, viewport) {
     views[`live reasoning commits${stop ? ' 2.6 s after a stop' : ''} while open, focus on its ${focusOn}, ${above ? `${above} px above` : 'at'} the bottom`] = async (page) => {
       const id = 'r-swap'
       const whole = `Let me look at the files. ${'more '.repeat(600)}end.`
+      // The turn's message is on the page first, so the commit changes only the block (not the turn it belongs to).
+      emit('message', message('u-swap', 'user', 'look at the files', { delivery_id: 'd-swap', state: 'sent' }))
+      await page.getByText('look at the files', { exact: true }).first().waitFor()
       emit('reasoning', { id, text: whole, replace: true, provider_summary: false })
       const group = page.locator('.agent-tool-group').last()
       await group.filter({ hasText: /^reasoning$/ }).waitFor()
@@ -799,7 +855,7 @@ async function scenarios(browser, origin, viewport) {
       const block = group.locator('.agent-step').first()
       await block.locator('summary').first().click()
       const region = block.getByRole('region', { name: 'reasoning' })
-      await region.getByText(/end\.$/).waitFor()
+      await region.getByText(/end\.$/).first().waitFor()
       await region.evaluate((el) => { el.dataset.check = 'kept' })
       const target = focusOn === 'region' ? region : block.locator('summary').first()
       await target.focus()
@@ -865,20 +921,23 @@ async function scenarios(browser, origin, viewport) {
     await new Promise((resolve) => setTimeout(resolve, 200))
     for (const feed of fx.feeds) feed.destroy()
     emit('tool', { call_id: 'live-2', name: 'activity.list', status: 'running' })
-    await page.waitForFunction(() => /· 2 tools/.test([...document.querySelectorAll('.agent-tool-group')].at(-1)?.textContent ?? ''), null, { timeout: 8000 })
+    await page.waitForFunction(() => ([...document.querySelectorAll('.agent-tool-group')].at(-1)?.textContent ?? '').startsWith('running tickets.list, activity.list'), null, { timeout: 8000 })
     assert.equal(fx.opens.at(-1), last, 'the reconnect resumes with the last frame id, shown or not')
     // Commit both calls, then reload: the snapshot carries them.
     for (const call of ['live-1', 'live-2']) fx.messages = [...fx.messages, message(`m-${call}`, 'tool', '', { tool: { call_id: call, name: 'tickets.list', status: 'done' } })]
     await page.reload()
-    await page.getByText('final answer').waitFor()
-    assert.match(await group.innerText(), /^2 tools$/)
+    await page.getByText('final answer').first().waitFor()
+    // Closed, a finished turn reads "details"; its counts are inside.
+    assert.match(await group.innerText(), /^details$/)
+    await group.locator('summary').first().click()
+    assert.equal(await workOf(group), '2 tools')
   })
 
   await step('committed assistant message clears a partial from a different key', async (page) => {
     emit('delta', { message_key: 'wake-delta', text: 'unfinished wake response' })
-    await page.getByText('unfinished wake response', { exact: true }).waitFor()
+    await page.getByText('unfinished wake response', { exact: true }).first().waitFor()
     emit('message', message('settled-turn', 'assistant', 'settled reply'))
-    await page.getByText('settled reply', { exact: true }).waitFor()
+    await page.getByText('settled reply', { exact: true }).first().waitFor()
     assert.equal(await page.getByText('unfinished wake response', { exact: true }).count(), 0)
   })
 
@@ -888,9 +947,9 @@ async function scenarios(browser, origin, viewport) {
     await field.fill('restart the backup')
     await page.getByRole('button', { name: 'send message' }).click()
     await focusIs(page, /^textarea/, 'send keeps focus in the composer')
-    await page.getByText('sending, retrying (attempt 2)').waitFor()
+    await page.getByText('sending, retrying (attempt 2)').first().waitFor()
     assert.equal(await field.inputValue(), 'restart the backup', 'the draft stays while retrying')
-    await page.getByText('queued, position 3').waitFor({ timeout: 8000 })
+    await page.getByText('queued, position 3').first().waitFor({ timeout: 8000 })
     assert.equal(await field.inputValue(), '')
     assert.equal(fx.sends.length, 3)
     assert.equal(new Set(fx.sends.map((row) => row.delivery_id)).size, 1, 'one delivery id for every attempt')
@@ -913,7 +972,7 @@ async function scenarios(browser, origin, viewport) {
     await stopRetrying.waitFor({ timeout: 4000 })
     await stopRetrying.click()
     await focusIs(page, /^textarea/, 'stop retrying: focus on the composer')
-    await page.getByText('stopped retrying').waitFor()
+    await page.getByText('stopped retrying').first().waitFor()
     await field.fill('a new draft')
     await new Promise((resolve) => setTimeout(resolve, 4500))
     assert.equal(fx.sends.length, 2, 'no attempt after stop retrying')
@@ -928,11 +987,11 @@ async function scenarios(browser, origin, viewport) {
     await field.fill('first try')
     await field.press('Enter').catch(() => {})
     if (phone) await page.getByRole('button', { name: 'send message' }).click()
-    await page.getByText('sending is off: the engine is unavailable. your draft is kept.').waitFor()
+    await page.getByText('sending is off: the engine is unavailable. your draft is kept.').first().waitFor()
     assert.equal(await page.getByText('protocol_mismatch').count(), 0, 'fixed copy: the server detail is not echoed')
     assert.equal(await field.inputValue(), 'first try')
     await page.getByRole('button', { name: 'send message' }).click()
-    await page.getByText('sent.', { exact: true }).waitFor()
+    await page.getByText('sent.', { exact: true }).first().waitFor()
     assert.equal(await field.inputValue(), '')
     assert.notEqual(fx.sends[0].delivery_id, fx.sends[1].delivery_id, 'a confirmed failure gets a new delivery id on resend')
   })
@@ -948,8 +1007,8 @@ async function scenarios(browser, origin, viewport) {
       const field = page.getByLabel('message to the main agent')
       await field.fill('keep this draft')
       emit('runner_status', { state: 'blocked', cause })
-      const header = page.getByRole('status').first()
-      await page.waitForFunction((text) => document.querySelector('[role=status]')?.textContent === text, expected)
+      const header = page.locator('.agent-thread-state')
+      await page.waitForFunction((text) => document.querySelector('.agent-thread-state')?.textContent === text, expected)
       assert.equal(await page.getByText(cause).count(), 0, 'no raw cause token shown')
       assert.equal(await header.getAttribute('aria-live'), 'polite')
       const off = kind !== 'transport'
@@ -968,12 +1027,14 @@ async function scenarios(browser, origin, viewport) {
       // The composer consequence has the block's tone: danger only for configuration, on the desktop and the phone alike.
       const tone = await hint.evaluate((el) => el.closest('.text-danger, .text-orange')?.classList.contains('text-danger') ? 'danger' : 'warn')
       assert.equal(tone, kind === 'configuration' ? 'danger' : 'warn', 'composer consequence tone')
-      // The block reason is stated once, in the header badge; the composer states only the consequence.
-      const statements = await page.getByText(expected).filter({ visible: true }).count()
+      // The block reason is stated once, in the composer's badge, beside the consequence.
+      // The visually hidden live status (for screen readers) does not count as a visible statement.
+      const statements = await page.getByText(expected).filter({ visible: true }).evaluateAll((els) => els.filter((el) => !el.closest('.sr-only')).length)
       assert.equal(statements, 1, `${statements} statements of the block reason`)
       if (phone) {
         const height = await transcriptHeight(page)
-        assert.ok(height >= readyHeight - 60, `phone transcript ${height} px blocked vs ${readyHeight} px ready`)
+        // The block reason and its consequence share the composer's hint row, which can wrap to two lines on the phone.
+        assert.ok(height >= readyHeight - 80, `phone transcript ${height} px blocked vs ${readyHeight} px ready`)
         console.log(`    phone transcript ${height} px blocked, ${readyHeight} px ready`)
       }
       await expand(page)
@@ -1031,14 +1092,14 @@ async function scenarios(browser, origin, viewport) {
     await focusIs(page, /^textarea/, 'unmounting focused stop moves focus to composer')
   })
 
-  if (phone) await step('empty thread: quiet idle summary holds the slot so the composer does not shift', async (page) => {
+  if (phone) await step('empty thread: an empty idle slot holds the composer in place, with no queue text', async (page) => {
     fx.messages = []
     fx.active = null
     fx.queue = []
     await page.reload()
-    await page.getByText('no messages yet').waitFor()
+    await page.getByText('no messages yet').first().waitFor()
     assert.equal(await page.locator('aside[aria-label="queue"] button[aria-expanded]').count(), 0, 'no show/hide toggle with nothing to show')
-    await page.locator('aside[aria-label="queue"]').getByText('queue · idle', { exact: true }).waitFor()
+    assert.equal((await page.locator('aside[aria-label="queue"]').innerText()).trim(), '', 'an idle queue shows no text')
     const composerTop = () => page.locator('form').evaluate((el) => el.getBoundingClientRect().top)
     const idleTop = await composerTop()
     fx.active = item('e-run-phone', 'web', 'running', null, 'start a turn')
@@ -1169,7 +1230,9 @@ async function scenarios(browser, origin, viewport) {
     await page.mouse.move(0, 0)
     await page.getByLabel('message to the main agent').focus()
     await page.keyboard.press(engine === 'webkit' ? 'Alt+Shift+Tab' : 'Shift+Tab')
-    await focusIs(page, /^button Copy message/, 'Shift+Tab from the composer lands on the last reply\'s copy')
+    await focusIs(page, /^summary details/, 'Shift+Tab from the composer lands on the last turn\'s details')
+    await page.keyboard.press(engine === 'webkit' ? 'Alt+Shift+Tab' : 'Shift+Tab')
+    await focusIs(page, /^button Copy message/, 'then on the last reply\'s copy')
     assert.equal(await opacity(), '1', 'copy shows on keyboard focus')
     assert.equal(await ringShown(page), true, 'the focused copy shows its ring')
   }, { active: null, queue: [] })
@@ -1178,31 +1241,26 @@ async function scenarios(browser, origin, viewport) {
     const search = page.getByRole('searchbox', { name: 'search the main thread' })
     await search.fill('deploy')
     await page.locator('mark', { hasText: 'deploy' }).waitFor()
-    await page.getByText('1 message', { exact: true }).waitFor()
+    await page.getByText('1 message', { exact: true }).first().waitFor({ state: 'attached' })
     const clear = page.getByRole('button', { name: 'clear search' })
     const clearBox = await clear.boundingBox()
     assert.ok(clearBox.width >= (phone ? 44 : 40) && clearBox.height >= (phone ? 44 : 40), `clear target ${clearBox.width}x${clearBox.height}`)
     await search.press('Escape')
     assert.equal(await search.inputValue(), '')
     assert.equal(await search.evaluate((el) => el === document.activeElement), true, 'Escape with query keeps focus in search')
-    await page.getByText('final answer').waitFor()
+    await page.getByText('final answer').first().waitFor()
     await search.press('Escape')
     await focusIs(page, /^textarea/, 'Escape on empty search moves focus to composer')
   })
 
   await step('legacy history: read-only list and detail, focus returns', async (page) => {
-    if (phone) {
-      await page.getByRole('button', { name: 'agent panels' }).focus()
-      await page.keyboard.press('Enter')
-      await page.getByRole('menuitem', { name: 'legacy history' }).focus()
-      await page.keyboard.press('Enter')
-    } else {
-      await page.getByRole('link', { name: 'legacy history' }).focus()
-      await page.keyboard.press('Enter')
-    }
+    await page.getByRole('button', { name: 'agent settings' }).focus()
+    await page.keyboard.press('Enter')
+    await page.getByRole('menuitem', { name: 'legacy history' }).focus()
+    await page.keyboard.press('Enter')
     await page.waitForFunction(() => document.activeElement?.id === 'legacy-history-title')
     assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineOffset), '3px', 'the heading ring keeps off its glyphs')
-    await page.locator('[data-conversation="old-2"]').getByText('archived', { exact: true }).waitFor()
+    await page.locator('[data-conversation="old-2"]').getByText('archived', { exact: true }).first().waitFor()
     assert.equal(await page.locator('[data-conversation="old-1"]').getByText('archived', { exact: true }).count(), 0, 'archived marker only on archived rows')
     assert.deepEqual(await fonts(page), [], 'legacy list fonts')
     await page.getByRole('link', { name: /backup follow-up/ }).click()
@@ -1222,43 +1280,43 @@ async function scenarios(browser, origin, viewport) {
     await page.goBack()
     await page.waitForFunction(() => document.activeElement?.getAttribute('data-conversation') === 'old-2')
     await page.getByRole('button', { name: 'back to main agent' }).click()
-    await page.waitForFunction((isPhone) => isPhone
-      ? document.activeElement?.getAttribute('aria-label') === 'agent panels'
-      : document.activeElement?.textContent === 'legacy history', phone)
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'agent settings')
     assert.deepEqual(fx.writes, [])
   })
 
   for (const colorScheme of ['light', 'dark']) {
     await step(`tools panel (/agent?tools, ${colorScheme}): opens via UI, validates panel, focus returns on close`, async (page) => {
       assert.equal(await page.evaluate((scheme) => matchMedia(`(prefers-color-scheme: ${scheme})`).matches, colorScheme), true, `color scheme is ${colorScheme}`)
-      if (phone) {
-        await page.getByRole('button', { name: 'agent panels' }).focus()
-        await page.keyboard.press('Enter')
-        await page.getByRole('menuitem', { name: 'tools' }).focus()
-        await page.keyboard.press('Enter')
-      } else {
-        await page.getByRole('link', { name: 'tools' }).focus()
-        await page.keyboard.press('Enter')
-      }
+      await page.getByRole('button', { name: 'agent settings' }).focus()
+      await page.keyboard.press('Enter')
+      await page.getByRole('menuitem', { name: 'tools' }).focus()
+      await page.keyboard.press('Enter')
       await page.waitForFunction(() => document.activeElement?.id === 'agent-tools-title')
       assert.equal(new URL(page.url()).searchParams.has('tools'), true, 'URL reflects /agent?tools')
       assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineOffset), '3px', 'tools heading ring keeps off its glyphs')
-      await page.getByRole('heading', { name: /tools\s+mcp servers/, level: 2 }).waitFor()
+      await page.getByRole('heading', { name: 'tools', exact: true, level: 2 }).waitFor()
       await page.getByRole('region', { name: 'mcp servers', exact: true }).waitFor()
-      await page.locator('li[data-server="nm"]').getByText('managed, read-only').waitFor()
+      // A row shows its name and actions; its facts are behind the row's details.
+      const facts = async (server, text) => {
+        const row = page.locator(`li[data-server="${server}"]`)
+        if (!await row.locator('details[open]').count()) {
+          assert.equal(await row.getByText(text).filter({ visible: true }).count(), 0, `${server}: "${text}" is not on the row`)
+          await row.locator('summary', { hasText: 'details' }).click()
+        }
+        await row.getByText(text).first().waitFor()
+      }
+      await facts('nm', 'managed, read-only')
       assert.equal(await page.locator('li[data-server="nm"] button').count(), 0, 'nm is read-only with no action buttons')
-      await page.locator('li[data-server="docs"]').getByText('4 tools').waitFor()
-      await page.locator('li[data-server="docs"]').getByText('headers: Authorization').waitFor()
-      await page.locator('li[data-server="linear"]').getByText('oauth').waitFor()
+      await facts('docs', '4 tools')
+      await facts('docs', 'headers: Authorization')
+      await facts('linear', 'oauth')
       assert.deepEqual(await overflow(page), [], `tools panel (${colorScheme}) overflow`)
       assert.deepEqual(await fonts(page), [], `tools panel (${colorScheme}) fonts`)
       const back = page.getByRole('button', { name: 'back to main agent' })
       await back.focus()
       await page.keyboard.press('Enter')
       await page.waitForFunction(() => !new URL(location.href).searchParams.has('tools'))
-      await page.waitForFunction((isPhone) => isPhone
-        ? document.activeElement?.getAttribute('aria-label') === 'agent panels'
-        : document.activeElement?.textContent === 'tools', phone)
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'agent settings')
       assert.deepEqual(fx.writes, [])
     }, undefined, colorScheme)
   }
@@ -1271,10 +1329,10 @@ async function edges(browser, origin) {
     reset({ broken: true })
     const { context, page } = await openBare(browser, { width, height: width < 700 ? 844 : 900 }, origin)
     try {
-      // One wording for the state: the header badge and the body say the same words.
+      // The body states the load error once; the thread has no other status line.
       await page.locator('[role=alert]', { hasText: 'cannot load the main thread. retrying…' }).waitFor()
-      assert.equal(await page.locator('[role=status]').first().textContent(), 'cannot load the main thread. retrying…')
-      await page.getByText('sending is off until the thread loads.').waitFor()
+      assert.equal(await page.locator('.agent-thread-state').textContent(), '')
+      await page.getByText('sending is off until the thread loads.').first().waitFor()
       assert.equal(await page.getByText('loading main thread').count(), 0)
     } finally { await context.close() }
     console.log(`  pass ${engine} ${width} load error: the composer says sending is off`)
@@ -1284,7 +1342,7 @@ async function edges(browser, origin) {
     const { context, page } = await open(browser, { width, height: 900 }, 'light', origin)
     try {
       emit('runner_status', { state: 'blocked', cause: 'policy_mismatch' })
-      await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent === 'engine unavailable (policy mismatch)')
+      await page.waitForFunction(() => document.querySelector('.agent-thread-state')?.textContent === 'engine unavailable (policy mismatch)')
       const hint = await page.getByText('sending is off until the engine configuration is fixed').filter({ visible: true }).count()
       assert.equal(hint, 1, `${engine} ${width}: consequence shown once in composer hint (${hint})`)
       assert.equal(await page.getByText('policy_mismatch').count(), 0, `${engine} ${width}: no raw cause token`)
@@ -1330,7 +1388,7 @@ try {
       ready: async () => {},
       policy: async (page) => {
         emit('runner_status', { state: 'blocked', cause: 'policy_mismatch' })
-        await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent.startsWith('engine unavailable'))
+        await page.waitForFunction(() => document.querySelector('.agent-thread-state')?.textContent.startsWith('engine unavailable'))
       },
       'send-refused': async (page) => {
         fx.sendPlan = [{ status: 503, body: { code: 'engine_unavailable', retryable: false, detail: 'engine unavailable' } }]
@@ -1342,7 +1400,7 @@ try {
         await expand(page)
         fx.queue = fx.queue.filter((row) => row.event_id !== 'e-web')
         await page.getByRole('button', { name: 'cancel queued web message 1' }).click()
-        await page.getByText('that message is no longer queued.').waitFor()
+        await page.getByRole('region', { name: 'queue' }).getByText('that message is no longer queued.').first().waitFor()
       },
       'steps-closed': async (page) => {
         await stepGroup(page).evaluate((el) => el.scrollIntoView({ block: 'center' }))
@@ -1371,7 +1429,7 @@ try {
         const viewport = { width, height: width < 700 ? 844 : 900 }
         const { context, page } = name in before ? await openBare(browser, viewport, origin) : await open(browser, viewport, 'light', origin)
         try {
-          if (name === 'empty') await page.getByText('no messages yet').waitFor()
+          if (name === 'empty') await page.getByText('no messages yet').first().waitFor()
           if (name === 'load-error') await page.locator('[role=alert]', { hasText: 'cannot load the main thread' }).waitFor()
           await run(page)
           await capture(page, `${name}-${width}`)
@@ -1394,10 +1452,8 @@ try {
           await openSteps(page)
           assert.deepEqual(await overflow(page), [], `${engine.name()} ${width} ${colorScheme}: open steps overflow`)
           assert.deepEqual(await fonts(page), [], `${engine.name()} ${width} ${colorScheme}: open steps fonts`)
-          if (width < 1240) {
-            await page.getByRole('button', { name: 'agent panels' }).click()
-            await page.getByRole('menuitem', { name: 'legacy history' }).click()
-          } else await page.getByRole('link', { name: 'legacy history' }).click()
+          await page.getByRole('button', { name: 'agent settings' }).click()
+          await page.getByRole('menuitem', { name: 'legacy history' }).click()
           await page.getByRole('link', { name: /backup follow-up/ }).waitFor()
           assert.deepEqual(await overflow(page), [], `${engine.name()} ${width} ${colorScheme}: history overflow`)
           assert.deepEqual(await fonts(page), [], `${engine.name()} ${width} ${colorScheme}: history fonts`)

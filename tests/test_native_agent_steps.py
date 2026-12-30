@@ -493,6 +493,47 @@ def test_reasoning_rows_are_shaped_for_the_api_and_stay_out_of_search(monkeypatc
     asyncio.run(check())
 
 
+def test_a_host_event_search_hit_is_its_whole_stored_text():
+    """An excerpt can cut a host event's JSON anywhere, so the web could not
+    show its human line: a host row's hit is its whole stored text, marked;
+    every other row stays an excerpt."""
+
+    async def check():
+        main, _, client, _ = await mounted()
+        conversation = main.conversation_id
+        filler = "lorem " * 60
+        receipt = await main.enqueue_host_event(
+            "watch_hit",
+            {"event": {"title": f"zebra crossing {filler}"}, "watcher": {"name": "w"}},
+            "watch:zebra",
+        )
+        ((stored,),) = [
+            tuple(row.values())
+            for row in rows(
+                "SELECT text FROM main_thread_events WHERE delivery_id=?",
+                (receipt.delivery_id,),
+            )
+        ]
+        web = f"{filler} zebra {filler}"
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            for id, text, delivery in (
+                ("host-row", stored, receipt.delivery_id),
+                ("web-row", web, "web-delivery"),
+            ):
+                _project_message(
+                    db, conversation, message(id, "user", text, delivery_id=delivery)
+                )
+        async with client:
+            hits = await within(client.get("/agent/api/main/search?q=zebra"))
+        found = {hit["message_id"]: hit["snippet"] for hit in hits.json()["results"]}
+        assert "".join(part["text"] for part in found["host-row"]) == stored
+        assert {"text": "zebra", "hit": True} in found["host-row"]
+        excerpt = "".join(part["text"] for part in found["web-row"])
+        assert excerpt != web and "…" in excerpt, "other rows stay excerpts"
+
+    asyncio.run(check())
+
+
 def test_live_reasoning_frames_resume_after_last_event_id():
     async def check():
         _, service, _, _ = await mounted()

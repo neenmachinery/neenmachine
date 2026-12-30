@@ -54,6 +54,8 @@ try {
     try {
       for (const width of [1440, 390]) for (const colorScheme of ['light', 'dark']) {
         writes.length = 0
+        // Set once the dock opens a panel: the panel's reads get the engine-unavailable answer.
+        let leaving = false
         const touch = width < 700
         const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme, hasTouch: touch, isMobile: touch, serviceWorkers: 'block', reducedMotion: 'reduce' })
         try {
@@ -69,6 +71,7 @@ try {
             if (pathname.startsWith('/agent/api/main/steps/')) return route.fulfill({ json: detail })
             if (pathname === '/agent/api/main') return route.fulfill({ json: { conversation_id: 'main', messages, queue: [], active: null, warnings: [], has_older: false, status: { state: 'ready' }, last_event_id: 0 } })
             if (pathname === '/agent/api/accounts') return route.fulfill({ json: { accounts: [], providers: [], resident_conversation_id: 'main' } })
+            if (leaving && pathname.startsWith('/agent/api/')) return route.fulfill({ status: 503, json: { code: 'engine_unavailable', detail: 'fixture' } })
             if (pathname.startsWith('/agent/api/') && pathname !== '/agent/api/status') throw new Error(`unexpected agent route ${pathname}`)
             return route.fulfill({ json: { engine: 'ready', items: [], events: [], sources: [], services: [], checked_at: '2026-12-17T00:00:00Z', next: null, storage: null, error: null } })
           })
@@ -88,16 +91,18 @@ try {
             const box = await closeBtn.boundingBox()
             assert.ok(box && box.width >= 44 && box.height >= 44, `phone dock close button is 44px (${box?.width}x${box?.height})`)
           }
-          // Quiet idle summary holds the queue slot in the dock so starting a turn does not shift the composer.
-          await dock.getByText('ready', { exact: true }).waitFor()
-          await dock.locator('aside[aria-label="queue"]').getByText('queue · idle', { exact: true }).waitFor()
+          // An empty idle slot holds the queue's place in the dock so starting a turn does not shift the composer; a ready
+          // thread shows no status and an idle queue no text.
+          await dock.getByText('one change.').waitFor()
+          assert.equal(await dock.locator('.agent-thread-state').textContent(), '')
+          assert.equal((await dock.locator('aside[aria-label="queue"]').innerText()).trim(), '')
           const composerTop = () => dock.locator('form').evaluate((el) => el.getBoundingClientRect().top)
           const idleTop = await composerTop()
           emitQueue({ event_id: 'e-dock-run', channel: 'web', state: 'running', position: null, preview: 'run in dock', sent_at: '2026-12-17T12:00:00Z', abort_requested: false })
           await dock.getByRole('button', { name: 'stop running turn' }).waitFor()
           assert.equal(await composerTop(), idleTop, `dock composer top: idle vs running at ${width}`)
           emitQueue(null)
-          await dock.locator('aside[aria-label="queue"]').getByText('queue · idle', { exact: true }).waitFor()
+          await dock.getByRole('button', { name: 'stop running turn' }).waitFor({ state: 'detached' })
           assert.equal(await composerTop(), idleTop, `dock composer top: idle vs ended at ${width}`)
           // Focus path: no <body> stop after desktop dock; visible ring on first Tab in sheet (WebKit included).
           await composer.fill('')
@@ -109,7 +114,7 @@ try {
               visible: document.activeElement?.matches(':focus-visible') ?? false,
               outline: document.activeElement ? getComputedStyle(document.activeElement).outlineStyle : 'none',
             }))
-            assert.equal(state.label, 'open agent page', `sheet Tab wrapped to open agent page (got ${state.label})`)
+            assert.equal(state.label, 'agent settings', `sheet Tab wrapped to agent settings (got ${state.label})`)
             assert.equal(state.visible, true, `first focused control in sheet matches :focus-visible (${engine.name()})`)
             assert.notEqual(state.outline, 'none', `first focused control in sheet draws an outline (${engine.name()})`)
           } else {
@@ -120,8 +125,10 @@ try {
           // Steps in the dock: closed by default; opened, a long argument and its full output wrap.
           const group = dock.locator('.agent-tool-group')
           assert.equal(await group.locator('details[open]').count(), 0)
-          assert.match(await group.locator('summary').first().innerText(), /worked 1\.3s · 3 tools · 1 reasoning · 1 failed/)
+          // Closed, a finished turn names only what failed; its time and counts are the first line inside.
+          assert.equal((await group.locator('summary').first().innerText()).trim(), '1 failed')
           await group.locator('summary').first().click()
+          assert.equal(await group.locator('.agent-group-summary').innerText(), 'worked 1.3s · 3 tools · 1 reasoning · 1 failed')
           await group.locator('.agent-step').nth(3).waitFor()
           // Reasoning: closed; opened, shows full text directly whose long unbroken text wraps.
           const thinking = group.locator('.agent-step').first()
@@ -154,6 +161,14 @@ try {
           assert.deepEqual(Object.keys(writes[0]).sort(), ['delivery_id', 'text'])
           assert.equal(writes[0].text, 'one resident draft')
           assert.equal(streams, 1, 'only the current view keeps a stream open')
+          // The dock has the page's settings entry: a panel opens on the agent page and the dock closes behind it.
+          await page.goBack()
+          await opener.click()
+          leaving = true
+          await dock.getByRole('button', { name: 'agent settings', exact: true }).click()
+          await page.getByRole('menuitem', { name: 'requests', exact: true }).click()
+          await page.waitForURL(`${base}/agent?requests`)
+          await dock.waitFor({ state: 'hidden' })
           console.log(`pass dock ${engine.name()} ${width} ${colorScheme}`)
         } finally { await context.close() }
       }

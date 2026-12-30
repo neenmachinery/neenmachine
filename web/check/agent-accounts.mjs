@@ -44,6 +44,10 @@ async function verify(browser, name, width, colorScheme) {
   let selected = false
   let refreshed = false
   let callbacks = 0
+  // Engine outage fixtures: a 503 on the login status read and on the accounts read; `reads` counts status reads.
+  let loginDown = false
+  let accountsDown = false
+  let reads = 0
   const callback = 'http://localhost:1455/auth/callback?code=fixture&state=fixture'
   const status = { engine: 'ready', zeta_revision: '0123456789abcdef', protocol_version: '1.2',
     capabilities: ['account_list_idle_v1', 'send_host_context'], last_reconnect_at: now, degraded_cause: null,
@@ -68,7 +72,9 @@ async function verify(browser, name, width, colorScheme) {
     switch (path) {
       case '/agent/api/status': return reply({ ...status, login_callback: capable })
       case '/agent/api/main': return reply({ conversation_id: row.id, messages: [], warnings: [], queue: [], active: null, has_older: false, status: { state: 'ready' }, last_event_id: 0 })
-      case '/agent/api/accounts': return reply({ revision: 1, accounts: accounts(), resident_conversation_id: row.id, login_callback: capable, providers: [{ id: 'codex', credentials_present: true }, { id: 'claude', credentials_present: true }] })
+      case '/agent/api/accounts':
+        if (accountsDown) return reply({ code: 'engine_unavailable', detail: 'down' }, 503)
+        return reply({ revision: 1, accounts: accounts(), resident_conversation_id: row.id, login_callback: capable, providers: [{ id: 'codex', credentials_present: true }, { id: 'claude', credentials_present: true }] })
       case '/agent/api/accounts/switch':
         assert.deepEqual(req.postDataJSON(), { account: 'codex:backup', confirm: true })
         selected = true; return reply({ account: 'codex:backup', replay: false, accounts: accounts() })
@@ -81,6 +87,8 @@ async function verify(browser, name, width, colorScheme) {
       case '/agent/api/accounts/login/codex':
         if (method === 'POST') { login = 'pending'; return reply({ state: login, authorization_url: 'https://login.example.invalid/start' }, 202) }
         if (method === 'DELETE') login = 'cancelled'
+        if (method === 'GET') reads++
+        if (method === 'GET' && loginDown) return reply({ code: 'engine_unavailable', detail: 'down' }, 503)
         return reply({ state: login })
       case '/agent/api/accounts/login/codex/callback':
         assert.equal(req.postDataJSON().callback_url === callback, true)
@@ -114,35 +122,39 @@ async function verify(browser, name, width, colorScheme) {
   try {
     await page.goto(`${base}/agent`)
     await page.getByRole('heading', { name: 'main agent' }).waitFor()
-    const pill = page.getByRole('button', { name: 'accounts and limits: codex, 22% used' })
+    // The header shows no provider or usage; accounts and limits open from the agent settings menu.
+    const opener = page.getByRole('button', { name: 'agent settings', exact: true })
+    async function openAccounts() {
+      await press(opener)
+      await press(page.getByRole('menuitem', { name: 'accounts and limits…' }))
+    }
     assert.equal(await page.getByText('auto-approve', { exact: true }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: /^accounts and limits/ }).count(), 0, 'no usage pill in the header')
     if (!touch) {
-      await pill.waitFor()
-      const track = await pill.locator('[role=meter]').boundingBox()
-      assert.deepEqual([track.width, track.height], [28, 4])
-      await checkMeter(pill.locator('[role=meter]'), 22)
       await page.screenshot({ path: join(shots, `${stem}-header.png`) })
-      await press(pill)
+      await openAccounts()
+      await page.waitForFunction(() => {
+        const popup = document.querySelector('.agent-settings[data-open]')
+        return popup && getComputedStyle(popup).opacity === '1'
+      })
       const close = button(dialog, 'Close')
       const [popup, target] = await Promise.all([dialog.boundingBox(), close.boundingBox()])
-      assert.ok(target.x + target.width >= popup.x + popup.width - 12 && target.y - popup.y <= 12)
+      assert.ok(target.x + target.width >= popup.x + popup.width - 12 && target.y - popup.y <= 12, `close ${JSON.stringify(target)} in dialog ${JSON.stringify(popup)}`)
       await press(close)
       await dialog.waitFor({ state: 'hidden' })
-      assert.equal(await pill.evaluate((node) => node === document.activeElement), true)
+      assert.equal(await opener.evaluate((node) => node === document.activeElement), true)
     }
     const message = page.getByRole('textbox', { name: 'message to the main agent', exact: true })
     await message.fill('preserve this draft')
     await press(button(page, 'send message'))
-    await page.getByText(/sending is off: the engine is unavailable/).waitFor()
+    await page.getByText(/sending is off: the engine is unavailable/).first().waitFor()
     assert.equal(await message.inputValue(), 'preserve this draft')
-    const opener = page.getByRole('button', { name: /^accounts and limits/ })
-    async function openAccounts() { await press(opener) }
     await openAccounts()
     await dialog.getByRole('button', { name: 'sign in again to work', exact: true }).waitFor()
     await dialog.getByText('7-day usage window', { exact: true }).first().waitFor()
     assert.doesNotMatch(await dialog.innerText(), /168 hr/)
     const meters = dialog.locator('[role=meter]')
-    await dialog.getByText('Sonnet 7-day usage window', { exact: true }).waitFor()
+    await dialog.getByText('Sonnet 7-day usage window', { exact: true }).first().waitFor()
     for (const [i, percent, token] of [[0, 22, '--color-positive'], [1, 80, '--color-orange'], [2, 95, '--color-danger'],
       [3, 100, '--color-danger']]) {
       await checkMeter(meters.nth(i), percent, token)
@@ -168,24 +180,24 @@ async function verify(browser, name, width, colorScheme) {
     await press(button(dialog, `switch to ${label}`))
     assert.equal(selected, false)
     assert.equal(await button(dialog, 'back').evaluate((node) => node === document.activeElement), true)
-    await dialog.getByText(/no message will be resent/).waitFor()
+    await dialog.getByText(/no message will be resent/).first().waitFor()
     await shot('confirm')
     await press(button(dialog, 'confirm switch'))
-    await dialog.getByText('account switched. send again when ready.').waitFor()
+    await dialog.getByText('account switched. send again when ready.').first().waitFor()
     await press(button(dialog, 'remove primary locally'))
     assert.equal(removed, false)
     await press(button(dialog, 'confirm removal'))
-    await dialog.getByText('account removed locally.').waitFor()
+    await dialog.getByText('account removed locally.').first().waitFor()
     await press(button(dialog, 'refresh usage'))
-    await dialog.getByText(/latest usage refresh failed/).waitFor()
+    await dialog.getByText(/latest usage refresh failed/).first().waitFor()
     assert.equal(sends, 1)
-    await dialog.getByText('open sign-in, then paste the URL your browser shows.').waitFor()
+    await dialog.getByText('open sign-in, then paste the URL your browser shows.').first().waitFor()
     await openLogin()
     const field = dialog.getByLabel('sign-in callback URL')
     for (const error of [/URL not accepted/, /URL is from a different sign-in/, /sign-in expired/]) {
       await field.fill(callback)
       await press(button(dialog, 'submit URL'))
-      await dialog.getByText(error).waitFor()
+      await dialog.getByText(error).first().waitFor()
       assert.equal((await dialog.innerText()).includes(callback), false)
       if (error.source.includes('expired')) assert.equal(await field.count(), 0)
       else assert.equal(await field.inputValue(), '')
@@ -194,12 +206,12 @@ async function verify(browser, name, width, colorScheme) {
     await openLogin()
     await field.fill(callback)
     await press(button(dialog, 'submit URL'))
-    await dialog.getByText('signed in to codex.').waitFor()
+    await dialog.getByText('signed in to codex.').first().waitFor()
     capable = false
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'hidden' })
     await openAccounts()
-    await dialog.getByText(/open sign-in in a browser on the agent host/).waitFor()
+    await dialog.getByText(/open sign-in in a browser on the agent host/).first().waitFor()
     if (touch) {
       await page.keyboard.press('Escape')
       await dialog.waitFor({ state: 'detached' })
@@ -227,10 +239,60 @@ async function verify(browser, name, width, colorScheme) {
       assert.equal(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth), true)
     }
     await openLogin()
-    await dialog.getByText(/waiting for codex/).waitFor()
+    await dialog.getByText(/waiting for codex/).first().waitFor()
     assert.equal(await field.count(), 0)
     await press(button(dialog, 'cancel sign-in'))
-    await dialog.getByText('sign-in cancelled.').waitFor()
+    await dialog.getByText('sign-in cancelled.').first().waitFor()
+    // An engine outage during a pending sign-in: one inline failure, no more automatic reads, and a read-only check.
+    loginDown = true
+    await openLogin()
+    await dialog.getByText('cannot check the codex sign-in: the agent engine is unavailable.').first().waitFor()
+    const stalledReads = reads
+    await page.waitForTimeout(2_500)
+    assert.equal(reads, stalledReads, 'polling stops while the engine is unavailable')
+    assert.equal(await dialog.getByText(/waiting for codex/).count(), 0)
+    loginDown = false
+    await press(button(dialog, 'retry'))
+    await dialog.getByText(/waiting for codex/).first().waitFor()
+    assert.ok(reads > stalledReads)
+    await press(button(dialog, 'cancel sign-in'))
+    await dialog.getByText('sign-in cancelled.').first().waitFor()
+    // Both reads fail while a pasteable sign-in is pending: one outage line, and the paste field stays.
+    capable = true
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    await openAccounts()
+    await openLogin()
+    await field.waitFor()
+    loginDown = true
+    accountsDown = true
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    await openAccounts()
+    // One line holds both failed reads, in the order they failed.
+    await dialog.getByRole('alert').filter({ hasText: 'cannot read accounts' }).filter({ hasText: 'cannot check the codex sign-in' }).waitFor()
+    assert.equal(await dialog.getByRole('alert').count(), 1, 'one outage line for both reads')
+    await field.waitFor()
+    assert.equal(await button(dialog, 'refresh usage').count(), 0, 'no account write while the list is unknown')
+    loginDown = false
+    accountsDown = false
+    await press(button(dialog, 'retry'))
+    await dialog.getByText(/waiting for codex/).first().waitFor()
+    await button(dialog, 'refresh usage').waitFor()
+    await press(button(dialog, 'cancel sign-in'))
+    await dialog.getByText('sign-in cancelled.').first().waitFor()
+    capable = false
+    // A failed accounts read: one error with a read-only retry, and no sign-in or refresh controls.
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    accountsDown = true
+    await openAccounts()
+    await dialog.getByText(/^cannot read accounts/).first().waitFor()
+    for (const name of ['refresh usage', 'sign in to codex']) assert.equal(await button(dialog, name).count(), 0, name)
+    assert.equal(await dialog.getByText(/open sign-in in a browser on the agent host/).count(), 0)
+    accountsDown = false
+    await press(button(dialog, 'retry'))
+    await button(dialog, 'sign in to codex').waitFor()
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'hidden' })
     assert.equal(await opener.evaluate((node) => node === document.activeElement), true)

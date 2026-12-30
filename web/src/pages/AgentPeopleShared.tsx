@@ -1,4 +1,5 @@
 // Shared presentational rows, banners, and commitment completion helper for PeopleOverview and PersonDetail (NM-267 S4).
+import { useOwnedRead, useOwnedWrite } from './agentOutage'
 import { useCallback, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { openDialog } from '../Dialog'
@@ -64,13 +65,15 @@ export function commitmentSavedMessage(updated: CommitmentRecord, action: 'edit'
   return `updated ${quoteShort(updated.summary)} (v${updated.version}).`
 }
 
-export function StaleBanner({ what, detail, onRetry }: { what: string; detail: string; onRetry: () => void }) {
-  return <div role="alert"
-    className="mx-gutter my-2 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border border-orange bg-stripe px-3 py-2 font-mono text-xs text-orange">
-    <span className="min-w-0 flex-1 wrap-anywhere">showing last loaded {what} — {detail}</span>
-    <Button className={peopleActionStyle} onClick={onRetry}>retry</Button>
-  </div>
+// The rows stay while a refresh failed; the failed read is on the surface's alert, with its retry.
+export function StaleBanner({ what, detail }: { what: string; detail: string }) {
+  return <p className="mx-gutter my-2 border border-orange bg-stripe px-3 py-2 font-mono text-xs text-orange wrap-anywhere">showing last loaded {what} — {detail}</p>
 }
+
+// A people list's first page (`stale`: the last rows stay) and older page, as the surface says them.
+export const pageFailure = (what: string, fallback: string) => (cause: unknown, stale: boolean) =>
+  stale ? `cannot refresh ${what}.` : personalErrorText(cause, fallback).text
+export const moreFailure = (fallback: string) => (cause: unknown) => personalErrorText(cause, fallback).text
 
 export function StoreSeparationBar({ onOpenSavedGroup, compact = false }: {
   onOpenSavedGroup: (group: 'people' | 'commitments') => void
@@ -102,22 +105,20 @@ export function LoadMoreRow({
   loadedCount,
   total,
   moreState,
-  moreError,
   onLoadMore,
 }: {
   label: string
   loadedCount: number
   total: number
   moreState: 'loading' | 'failed' | undefined
-  moreError: string
   onLoadMore: () => void
 }) {
   const loading = moreState === 'loading'
+  // A failed page is the list's owned read on the surface's alert; its retry, like the button, reads the same page.
   return <div className="flex flex-wrap items-center gap-2 px-gutter py-3">
     <Button className={peopleActionStyle} busy={loading} failed={moreState === 'failed'} onClick={onLoadMore}>
       {loading ? 'loading more…' : `load more ${label} (${loadedCount} of ${total})`}
     </Button>
-    {moreError && <span role="alert" className="font-mono text-xs text-danger wrap-anywhere">{moreError}</span>}
   </div>
 }
 
@@ -135,13 +136,16 @@ export function useCompleteCommitment({
   onRefresh: () => void
 }) {
   const [completingId, setCompletingId] = useState<string | null>(null)
+  // The completion's outcome is the row's notice; the owned write and its reread hold only their own runs here.
+  const completes = useOwnedWrite(() => false)
+  const reread = useOwnedRead<CommitmentRecord>(() => false)
 
   const complete = useCallback(async (commitment: CommitmentRecord) => {
     if (completingId) return
     setCompletingId(commitment.id)
     onNotice(undefined)
     try {
-      const completed = await completeCommitment(commitment.id, commitment.version)
+      const completed = await completes.run(() => completeCommitment(commitment.id, commitment.version))
       onClearOpenIfMatch(commitment.id)
       onPatchCommitment(completed)
       const text = `completed ${quoteShort(commitment.summary)}.`
@@ -151,8 +155,10 @@ export function useCompleteCommitment({
     } catch (err) {
       const info = personalErrorText(err, 'could not complete this commitment.')
       if (info.conflict || info.invalidState || info.unknown) {
-        try {
-          const fresh = await readCommitment(commitment.id, new AbortController().signal)
+        const got: { fresh?: CommitmentRecord } = {}
+        await reread.run((signal) => readCommitment(commitment.id, signal), { value: (value) => { got.fresh = value } })
+        const { fresh } = got
+        if (fresh) {
           onPatchCommitment(fresh)
           onNotice({
             tone: 'warn',
@@ -162,7 +168,7 @@ export function useCompleteCommitment({
                 : `commitment changed (now v${fresh.version}). current state has been reloaded — try again.`)
               : `commitment is already ${fresh.status} (v${fresh.version}). current state has been reloaded.`,
           })
-        } catch {
+        } else {
           onNotice({ tone: 'warn', text: info.text })
         }
         onRefresh()
@@ -175,7 +181,7 @@ export function useCompleteCommitment({
     } finally {
       setCompletingId(null)
     }
-  }, [completingId, onAnnounce, onClearOpenIfMatch, onNotice, onPatchCommitment, onRefresh])
+  }, [completingId, onAnnounce, onClearOpenIfMatch, onNotice, onPatchCommitment, onRefresh, completes.run, reread.run])
 
   return { completingId, complete }
 }

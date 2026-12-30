@@ -1298,8 +1298,9 @@ class MainThread:
                 attachment_fields(dict(row) | step_fields(row["role"], row["tool"]))
                 for row in db.execute(
                     """SELECT m.rowid AS seq,m.id,m.role,m.text,m.created_at,
-                    m.delivery_id,m.state,m.tool,a.artifact_id,a.name,a.mime,a.size
+                    m.delivery_id,m.state,m.tool,t.turn,a.artifact_id,a.name,a.mime,a.size
                     FROM messages m LEFT JOIN message_attachment a ON a.message_id=m.id
+                    LEFT JOIN message_turns t ON t.message_id=m.id
                     WHERE m.conversation_id=? AND m.rowid>?
                     ORDER BY m.rowid LIMIT 128""",
                     (self.conversation_id, after),
@@ -2576,6 +2577,37 @@ def _notice_text(event_id):
 
 
 def _project_turn(db, conversation, session, turn):
+    """Project one engine turn and mark every row it added with that turn: its
+    event's id, a wake's engine turn id, or (a wake with none) its first row.
+
+    The mark is read-only data for the web, which groups a turn's rows by it;
+    rows from before it, and host notes outside any turn, have none.
+    """
+    before = db.execute("SELECT coalesce(max(rowid), 0) FROM messages").fetchone()[0]
+    _project_turn_rows(db, conversation, session, turn)
+    first = db.execute(
+        "SELECT id FROM messages WHERE rowid>? AND conversation_id=? ORDER BY rowid LIMIT 1",
+        (before, conversation),
+    ).fetchone()
+    if not first:
+        return
+    event = (
+        turn.delivery_id
+        and db.execute(
+            """SELECT e.id FROM main_thread_events e
+        LEFT JOIN main_thread_usage_retries r ON r.event_id=e.id
+        WHERE e.delivery_id=? OR r.delivery_id=?""",
+            (turn.delivery_id, turn.delivery_id),
+        ).fetchone()
+    )
+    db.execute(
+        """INSERT OR IGNORE INTO message_turns(message_id,turn)
+        SELECT id,? FROM messages WHERE rowid>? AND conversation_id=?""",
+        (event[0] if event else turn.id or first[0], before, conversation),
+    )
+
+
+def _project_turn_rows(db, conversation, session, turn):
     event = None
     if turn.delivery_id:
         event = db.execute(
