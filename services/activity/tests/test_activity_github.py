@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from nm_core import github as gh
 from nm_core.db import connect
+from nm_core.errors import SafeError
 from nm_svc_activity import github, store
 
 _REPO = "example-org/example-repo"
@@ -452,3 +453,30 @@ def test_issue_comment_uses_payload_title(requests, monkeypatch):
     }
     assert _poll(monkeypatch, [row]) == ["#18 Broken preview"]
     assert sent == []
+
+
+@pytest.mark.parametrize(
+    ("broker", "status"), [(False, "failed"), (True, "not_configured")]
+)
+def test_github_poll_without_a_broker_token_runs_no_gh(
+    tmp_path, monkeypatch, linear_broker, broker, status
+):
+    """No broker: the poll fails closed. A broker with no GitHub connection: the
+    source is not configured. Neither runs gh or reads a token from elsewhere."""
+    from nm_svc_activity import runner
+
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("GH_TOKEN", "parent-token-never-used")
+    store.initialize()
+    if broker:
+        linear_broker({})
+    monkeypatch.setattr(
+        gh, "_read_cli", lambda *_a, **_k: pytest.fail("gh ran without a token")
+    )
+    if status == "failed":
+        with pytest.raises(SafeError, match="GitHub"):
+            runner.poll_github()
+    else:
+        runner.poll_github()
+    [source] = [s for s in store.list_sources()["sources"] if s["name"] == "github"]
+    assert source["status"] == status

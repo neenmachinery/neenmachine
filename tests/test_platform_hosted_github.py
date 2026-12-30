@@ -251,3 +251,25 @@ def test_without_a_connection_commits_get_no_author(broker):
     hosted_github.provision(broker.data, Path(sys.executable))
     text = (github_directory(broker.data) / "gitconfig").read_text()
     assert text == "[user]\n\tuseConfigOnly = true\n"
+
+
+def test_code_flow_status_names_states_only(broker, monkeypatch, caplog):
+    from nm_platform.agent_status import code_flow_state
+    from nm_svc_agent import code_flow, main_service
+
+    monkeypatch.setattr(main_service, "data_dir", lambda: broker.data)
+    monkeypatch.setattr(code_flow, "data_dir", lambda: broker.data)
+    accounts.token(
+        "agent", "github", "write", at=broker.data / "accounts" / "broker.sock"
+    )
+    status = main_service._code_flow_status(True)
+    assert status == {"engine": "ready", "github": "connected", "state": "ready"}
+    assert code_flow.gate_open(True) is True
+    broker.connected = 0
+    status = main_service._code_flow_status(True)
+    assert code_flow_state({"code_flow": status}) == (
+        "unavailable (engine ready, github missing)"
+    )
+    assert code_flow.gate_open(True) is False
+    assert TOKEN not in json.dumps(status) + caplog.text
+    assert "octo-user" not in json.dumps(status), "not even the account"
