@@ -51,7 +51,7 @@ def locks() -> tuple[threading.Lock, threading.Lock]:
 
 
 def _app(env: Env, locks):
-    _reconcile_lock, owner = locks
+    reconcile_lock, owner = locks
     return create_app(
         config_loader=lambda: env.cfg,
         mount_checker=lambda _c: MountCheckResult(ok=True, layout_verified=True),
@@ -71,7 +71,7 @@ def client(env: Env, locks):
 
 
 def _reconcile(env: Env, locks, now: datetime | None = None):
-    _reconcile_lock, owner = locks
+    reconcile_lock, owner = locks
     return reconcile_once(
         config_loader=lambda: env.cfg,
         mount_guard_factory=env.guard,
