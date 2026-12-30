@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 import stat
-from collections import Counter, deque
+from collections import Counter
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -284,6 +284,10 @@ MAX_ACTIVITY_AUTHOR_NAME_BYTES = 400
 MAX_ACTIVITY_AUTHOR_LOGIN_CHARS = 320
 MAX_ACTIVITY_AUTHOR_LOGIN_BYTES = 1280
 MAX_NOTE_BODY_CHARS = 4000
+# Kept folder buckets one excluded listing may merge (the root bucket counts). Each costs one
+# cursor and one index read, so a bigger outside falls back to the plain scan. Live needs 109:
+# 108 folders outside the synced scratch tree plus the root.
+MAX_MERGE_FOLDERS = 256
 MAX_INT32 = 2**31 - 1
 MAX_INT64 = 2**63 - 1
 ACTIVITY_EVENT_KINDS = (
@@ -1200,64 +1204,29 @@ class Storage:
         ]
         return rows, total
 
-    def _folder_walk(self, first: str, params: tuple, skip: str | None):
-        """Folder ids breadth first from the first query, then their subfolders, skipping skip's subtree.
-
-        Each query is read one row per step, so a stopped walk has read only the rows it yielded.
-        """
-        queue = deque()
-        with closing(self.db.execute(first, params)) as rows:
-            for (folder_id,) in rows:
-                yield folder_id
-                queue.append(folder_id)
-        while queue:
-            with closing(
-                self.db.execute(
-                    "SELECT id FROM folders WHERE parent_id = ? AND id IS NOT ?",
-                    (queue.popleft(), skip),
-                )
-            ) as rows:
-                for (folder_id,) in rows:
-                    yield folder_id
-                    queue.append(folder_id)
-
     def _folders_outside(self, exclude: str) -> list[str | None] | None:
-        """The folder ids outside exclude's tree (None: the root), or None when the tree is the smaller side.
+        """The folder buckets outside exclude's tree (None: the root), or None to use the plain scan.
 
-        Walks the tree and the outside forest in step and stops once one side is known to be the
-        smaller one, so the cost is about twice the smaller side. A leaf ends after one empty read.
+        A leaf exclusion scans: most rows qualify, so the scan stops early. Otherwise the walk reads
+        at most MAX_MERGE_FOLDERS + 1 folder rows and never enters the excluded tree, so a shape
+        over the cap costs the scan plus at most that many index reads.
         """
+        # INDEXED BY: with ANALYZE stats the planner can turn the root read into SCAN folders.
+        children = (
+            "SELECT id FROM folders INDEXED BY folders_parent_id"
+            " WHERE parent_id IS ? AND id IS NOT ?"
+        )
+        if self.db.execute(children, (exclude, None)).fetchone() is None:
+            return None
         # Trashed folders count too: the scan in _list_files does not filter them either.
-        inside = self._folder_walk(
-            "SELECT id FROM folders WHERE parent_id = ?", (exclude,), None
-        )
-        around = self._folder_walk(
-            "SELECT id FROM folders WHERE parent_id IS NULL AND id != ?",
-            (exclude,),
-            exclude,
-        )
-        with closing(inside), closing(around):
-            tree = 1  # the excluded folder itself
-            outside: list[str | None] = [None]  # the root bucket is one more walk
-            tree_done = outside_done = False
-            # The tree is the smaller side when len(outside) >= tree.
-            while not (tree_done and outside_done):
-                if tree_done and len(outside) >= tree:
-                    return None
-                if outside_done and tree > len(outside):
-                    return outside
-                if not tree_done and (outside_done or tree <= len(outside)):
-                    if next(inside, None) is None:
-                        tree_done = True
-                    else:
-                        tree += 1
-                else:
-                    folder_id = next(around, None)
-                    if folder_id is None:
-                        outside_done = True
-                    else:
-                        outside.append(folder_id)
-            return None if len(outside) >= tree else outside
+        outside: list[str | None] = [None]
+        for parent in outside:  # grows while it is read: breadth first
+            with closing(self.db.execute(children, (parent, exclude))) as rows:
+                for (folder_id,) in rows:
+                    if len(outside) >= MAX_MERGE_FOLDERS:
+                        return None
+                    outside.append(folder_id)
+        return outside
 
     def _merge_folders(
         self,

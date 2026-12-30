@@ -1895,20 +1895,27 @@ _EXCLUDED_SHAPES = {
         "mid",
         True,
     ),
+    "merge-small-subtree": (
+        [*_tree("k", None, 4, 3), ("small", "k1-3", "small", None)]
+        + [("small-child", "small", "small-child", None)],
+        "small",
+        True,
+    ),
+    "merge-even-split": (
+        [("a", None, "a", None), ("a1", "a", "a1", None), ("b", None, "b", None)],
+        "a",
+        True,
+    ),
     "scan-leaf": (
         [("leaf", None, "leaf", None), *_tree("k", None, 5, 2)],
         "leaf",
         False,
     ),
-    "scan-small-subtree": (
-        [*_tree("k", None, 4, 3), ("small", "k1-3", "small", None)]
+    # 17 + 289 kept folders pass MAX_MERGE_FOLDERS.
+    "scan-over-cap": (
+        [*_tree("k", None, 17, 2), ("small", "k0-5", "small", None)]
         + [("small-child", "small", "small-child", None)],
         "small",
-        False,
-    ),
-    "scan-even-split": (
-        [("a", None, "a", None), ("a1", "a", "a1", None), ("b", None, "b", None)],
-        "a",
         False,
     ),
 }
@@ -1953,5 +1960,102 @@ def test_excluded_listing_matches_one_plain_query(tmp_path, shape, everywhere):
                 )
                 assert [row["id"] for row in rows] == want, (limit, offset)
                 assert got_total == (total if include_total else None)
+    finally:
+        db.close()
+
+
+class _CountingDb:
+    """The store's connection, counting the selector's folder rows and the merge's file cursors."""
+
+    def __init__(self, db):
+        self.db, self.folder_rows, self.file_cursors = db, 0, 0
+
+    def __getattr__(self, name):
+        return getattr(self.db, name)
+
+    def execute(self, sql, params=()):
+        cursor = self.db.execute(sql, params)
+        if "INDEXED BY files_folder_id" in sql:
+            self.file_cursors += 1
+        # The selector's child reads; other folder queries (breadcrumbs, folder lists) are not its cost.
+        if not sql.startswith("SELECT id FROM folders"):
+            return cursor
+        counter = self
+
+        class Rows:
+            def __iter__(self):
+                for row in cursor:
+                    counter.folder_rows += 1
+                    yield row
+
+            def fetchone(self):
+                row = cursor.fetchone()
+                counter.folder_rows += row is not None
+                return row
+
+            def close(self):
+                cursor.close()
+
+        return Rows()
+
+
+def test_excluded_listing_selector_reads_a_bounded_number_of_folders(tmp_path):
+    # Nearly even: 600 kept folders beside a 600-folder excluded tree, every file kept.
+    folders = [(f"k{i}", None, f"k{i}", None) for i in range(600)]
+    folders += [("scratch", None, "scratch", None)]
+    folders += [(f"s{i}", "scratch", f"s{i}", None) for i in range(599)]
+    files = [(f"f{i}", "a", f"k{i % 600}", None) for i in range(1200)]
+    db, store = _listing_store(tmp_path, folders, files)
+    counting = _CountingDb(db)
+    cap = 256  # storage.MAX_MERGE_FOLDERS, read after the behavior checks
+    try:
+        store.db = counting
+        rows = store.list("", 50, 0, None, False, "scratch", False, False)[0]
+        store.db = db
+        # Over the cap: the walk stops after MAX_MERGE_FOLDERS + 1 rows and the scan runs.
+        assert counting.folder_rows <= cap + 1, counting.folder_rows
+        assert counting.file_cursors == 0
+        assert [row["id"] for row in rows] == _reference_listing(db, "scratch", 50, 0)[
+            0
+        ]
+    finally:
+        db.close()
+
+
+def test_excluded_listing_over_the_cap_costs_about_the_scan(tmp_path):
+    # Wide root with a small nested exclusion, with ANALYZE stats.
+    folders = [(f"k{i}", None, f"k{i}", None) for i in range(3000)]
+    folders += [("small", "k7", "small", None), ("small-child", "small", "c", None)]
+    files = [(f"f{i}", "a", f"k{i % 3000}", None) for i in range(6000)]
+    files += [(f"x{i}", "a", "small-child", None) for i in range(200)]
+    db, store = _listing_store(tmp_path, folders, files)
+    db.execute("ANALYZE")
+    cap = 256  # storage.MAX_MERGE_FOLDERS, read after the behavior checks
+    steps = 0
+
+    def step():
+        nonlocal steps
+        steps += 1
+
+    def measure():
+        nonlocal steps
+        steps = 0
+        db.set_progress_handler(step, 1)
+        try:
+            return store.list("", 50, 0, None, False, "small", False, True)[:2], steps
+        finally:
+            db.set_progress_handler(None, 1)
+
+    try:
+        head, head_steps = measure()
+        store._folders_outside = lambda exclude: None
+        base, base_steps = measure()
+        assert head == base
+        # The walk is one indexed root read of MAX_MERGE_FOLDERS rows plus the leaf check.
+        assert head_steps < base_steps + 10 * (cap + 1), (
+            head_steps,
+            base_steps,
+        )
+        assert storage.MAX_MERGE_FOLDERS == cap
     finally:
         db.close()
