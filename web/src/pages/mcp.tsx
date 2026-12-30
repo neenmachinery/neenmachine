@@ -106,7 +106,7 @@ const codeFailure = (error: unknown) => error instanceof Refusal && error.status
 const gone = (error: unknown) => error instanceof Refusal && error.code === 'client_not_found'
 
 function ClientRow({ client, mcp, names, onAction, onGone, opener }: {
-  client: Client; mcp: Mcp; names?: string[]; onAction: (action: Action) => void; onGone: (client: Client, error: unknown) => void; opener: RefObject<HTMLElement | null>
+  client: Client; mcp: Mcp; names?: string[]; onAction: (action: Action) => void; onGone: (client: Client) => void; opener: RefObject<HTMLElement | null>
 }) {
   const mine = mcp.code.variables?.id === client.id
   const issuing = mcp.code.isPending && mine
@@ -127,7 +127,7 @@ function ClientRow({ client, mcp, names, onAction, onGone, opener }: {
       <Button className="ghost" busy={issuing} aria-describedby={heading} onClick={event => {
         event.currentTarget.focus({ preventScroll: true })
         opener.current = event.currentTarget
-        mcp.code.mutate(client, { onError: error => { if (gone(error)) onGone(client, error) } })
+        mcp.code.mutate(client, { onError: error => { if (gone(error)) onGone(client) } })
       }}>{issuing ? 'issuing…' : client.enrolled ? 'new code (re-enroll)' : 'new code'}</Button>
       <Button className="ghost" aria-haspopup="dialog" aria-describedby={heading} onClick={event => openDialog(event, () => onAction({ kind: 'grants', client }))}>edit access…</Button>
       <Button className="ghost danger" aria-haspopup="dialog" aria-describedby={heading} onClick={event => openDialog(event, () => onAction({ kind: 'revoke', client }))}>revoke…</Button>
@@ -145,12 +145,13 @@ function Clients({ mcp, down, onAction, opener }: { mcp: Mcp; down: boolean; onA
   const issuing = mcp.code.isPending
   useEffect(() => { if (issuing) setMissing(undefined) }, [issuing])
   // Like a revoke: focus goes to the next client's heading (else the previous one, else the list heading) before the row goes.
-  const onGone = (client: Client, error: unknown) => {
+  const onGone = (client: Client) => {
     const list = clients ?? []
     const at = list.findIndex(item => item.id === client.id)
-    const next = at < 0 ? undefined : (list[at + 1] ?? list[at - 1])?.id
-    setMissing({ text: codeFailure(error), next })
-    const heading = (next && document.getElementById(clientHeading(next))) || sectionHeading('clients')
+    const next = at < 0 ? undefined : list[at + 1]?.id
+    const focus = at < 0 ? undefined : (list[at + 1] ?? list[at - 1])?.id
+    setMissing({ text: `no code was issued: ${client.name} is gone. the list is refreshed.`, next })
+    const heading = (focus && document.getElementById(clientHeading(focus))) || sectionHeading('clients')
     if (heading) land(heading)
   }
   const act = (action: Action) => { setMissing(undefined); onAction(action) }
