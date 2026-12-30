@@ -291,7 +291,11 @@ def task_feed(tmp_path, monkeypatch):
 
         class Connection:
             def __init__(self, host, port, timeout):
-                assert (host, port, timeout) == ("127.0.0.1", manifest.port, 5)
+                assert (host, port, timeout) == (
+                    "127.0.0.1",
+                    manifest.port,
+                    neenmachine.FEED_TIMEOUT,
+                )
 
             def request(self, method, path):
                 assert method == "GET"
@@ -576,7 +580,7 @@ def producer_feeds(tmp_path, monkeypatch):
 
         class Connection:
             def __init__(self, host, port, timeout):
-                assert host == "127.0.0.1" and timeout == 5
+                assert host == "127.0.0.1" and timeout == neenmachine.FEED_TIMEOUT
                 assert port in ports
                 self.name, self.route = ports[port]
 

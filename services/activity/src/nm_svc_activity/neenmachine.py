@@ -46,6 +46,9 @@ _ARTIFACT_PAGE, _ARTIFACT_BOUND = 200, 1000
 # shortcut: checks only the newest upload events each poll; page through them if
 # uploads ever outgrow this.
 _PRUNE_LIMIT = 500
+# Seconds per request of a local feed: the artifacts listing takes several seconds
+# when artifacts is busy.
+FEED_TIMEOUT = 20
 # The same limit as `bin/nm doctor`'s backup check.
 _BACKUP_STALE = timedelta(hours=36)
 
@@ -215,7 +218,7 @@ def _poll_artifacts() -> list[Event]:
     try:
         manifest = load_manifest(_ARTIFACTS_MANIFEST)
         with closing(
-            http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=5)
+            http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=FEED_TIMEOUT)
         ) as conn:
             # The poll stops on a short page or a known item; it doesn't need a total.
             files = f"{manifest.route}/api/files?limit={limit}&include_total=0"
@@ -385,7 +388,7 @@ def _poll_tasks(after: int) -> tuple[list[Event], int]:
     try:
         manifest = load_manifest(_TASKS_MANIFEST)
         with closing(
-            http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=5)
+            http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=FEED_TIMEOUT)
         ) as conn:
             conn.request(
                 "GET", f"{manifest.route}/api/events?after={after}&limit={_TASK_PAGE}"
@@ -736,7 +739,7 @@ def _poll_producer_feed(
     try:
         manifest = load_manifest(manifest_path)
         with closing(
-            http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=5)
+            http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=FEED_TIMEOUT)
         ) as conn:
             for _ in range(_MAX_FEED_PAGES):
                 conn.request(

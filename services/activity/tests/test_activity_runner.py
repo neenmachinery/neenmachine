@@ -1,4 +1,5 @@
 import json
+import logging
 import threading
 import time
 from contextlib import closing
@@ -157,6 +158,7 @@ def test_page_note_reaches_a_waiter_within_the_feed_interval(monkeypatch, tmp_pa
     monkeypatch.setattr(neenmachine, "_poll_tasks", tasks_down)
     monkeypatch.setattr(neenmachine, "_poll_boards", lambda after: ([], after))
     monkeypatch.setattr(neenmachine, "_poll_artifacts", list)
+    monkeypatch.setattr(runner, "FEED_FAILURES", 1)
     stop = runner.start_feeds()
     try:
         assert first_read.wait(5)
@@ -170,10 +172,39 @@ def test_page_note_reaches_a_waiter_within_the_feed_interval(monkeypatch, tmp_pa
             elapsed = time.monotonic() - started
     finally:
         stop()
-    assert "activity-feeds" not in {thread.name for thread in threading.enumerate()}
+    assert not any(
+        thread.name.startswith("activity-feed") for thread in threading.enumerate()
+    )
     body = response.json()
     assert [event["external_id"] for event in body["events"]] == ["page_event:7"]
     assert elapsed <= runner.FEED_SECONDS + 1.5
     # A failing feed is recorded and does not stop the others.
     assert _feed_row("tasks") == (None, "failed", "skipping tasks activity: down")
     assert _feed_row("pages")[:2] == ("7", "ok")
+
+
+def test_a_feed_fails_only_after_three_failed_reads_in_a_row(
+    monkeypatch, tmp_path, caplog
+):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    store.initialize()
+    runner.initialize_feeds()
+    monkeypatch.setattr(runner, "FEED_SECONDS", 0)
+    caplog.set_level(logging.INFO, logger="nm_core.activity.runner")
+    seen, stop = [], threading.Event()
+
+    def tasks(after):
+        seen.append(_feed_row("tasks")[1])  # the row as the previous reads left it
+        if len(seen) == 5:
+            stop.set()
+            return [], after
+        raise neenmachine.FeedUnavailable("skipping tasks activity: slow")
+
+    monkeypatch.setattr(neenmachine, "_poll_tasks", tasks)
+    runner._run_feed(runner.feed_source("tasks"), neenmachine.poll_tasks, stop)
+    # Reads 1-3 fail; only the third marks the row; read 5 succeeds.
+    assert seen == ["never", "never", "never", "failed", "failed"]
+    assert _feed_row("tasks")[1] == "ok"
+    messages = [record.message for record in caplog.records]
+    assert messages.count("skipping tasks activity: slow") == 1
+    assert messages.count("neenmachine:tasks recovered") == 1
