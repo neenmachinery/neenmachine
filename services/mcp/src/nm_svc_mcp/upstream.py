@@ -214,29 +214,46 @@ async def _read_json(response, expect):
     return message if _match(message, expect) else None
 
 
+def _lines(buffer: bytearray, final: bool):
+    """Pop each finished SSE line as text; only CRLF, LF, and CR end a line."""
+    while True:
+        ends = [i for i in (buffer.find(b"\n"), buffer.find(b"\r")) if i >= 0]
+        if not ends:
+            break
+        cut = min(ends)
+        if buffer[cut] == 13 and cut + 1 == len(buffer) and not final:
+            break  # a CR at a chunk end may be the first half of CRLF
+        end = cut + 2 if buffer[cut : cut + 2] == b"\r\n" else cut + 1
+        line = buffer[:cut].decode("utf-8", "replace")
+        del buffer[:end]
+        yield line
+    if final:
+        yield buffer.decode("utf-8", "replace")
+        yield ""
+        buffer.clear()
+
+
 async def _read_sse(response, expect):
     """Read SSE events until the message that answers `expect`."""
-    size, lines = 0, []
-    async with aclosing(response.aiter_lines()) as stream:
-        async for line in stream:
-            size += len(line) + 1
+    size, buffer, data = 0, bytearray(), []
+    async with aclosing(response.aiter_bytes()) as chunks:
+        stream = aiter(chunks)
+        while True:
+            chunk = await anext(stream, None)
+            size += len(chunk or b"")
             if size > MAX_RESULT:
                 raise UpstreamError("result_too_large")
-            if line.startswith("data:"):
-                lines.append(line[5:].removeprefix(" "))
-            elif line == "" and lines:
-                try:
-                    message = json.loads("\n".join(lines))
-                except ValueError:
-                    message = None
-                lines = []
-                if _match(message, expect):
-                    return message
-    if lines:
-        try:
-            message = json.loads("\n".join(lines))
-        except ValueError:
-            return None
-        if _match(message, expect):
-            return message
-    return None
+            buffer += chunk or b""
+            for line in _lines(buffer, chunk is None):
+                if line.startswith("data:"):
+                    data.append(line[5:].removeprefix(" "))
+                elif line == "" and data:
+                    try:
+                        message = json.loads("\n".join(data))
+                    except ValueError:
+                        message = None
+                    data = []
+                    if _match(message, expect):
+                        return message
+            if chunk is None:
+                return None
