@@ -353,7 +353,10 @@ export function AppShell({ pages, children }: { pages: NavPage[]; children: Reac
         <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={sidebarMin} max={() => 360} column={() => sidebar.current} />
         </TooltipGroup>
       </aside>
-      <div className="content has-[>.skeleton-page.route-pending]:[&>:not(.route-pending)]:hidden! min-h-0 min-w-0 [&:not(:has(.board-editor,.board-loading))]:overflow-auto has-[[data-stable-gutter]]:[scrollbar-gutter:stable] scroll-pt-2 scroll-pb-(--focus-space)" ref={content}><PreviewDockSlot.Provider value={desktop || onAgentPage ? null : setPreviewDockSlot}>{children}</PreviewDockSlot.Provider></div>
+      {/* A page with a container breakpoint opts into a permanent scrollbar track (data-stable-gutter), so content that
+          grows past the window never narrows the page under the pointer. scrollbar-gutter does not reserve the track
+          of a styled scrollbar in WebKit. */}
+      <div className="content has-[>.skeleton-page.route-pending]:[&>:not(.route-pending)]:hidden! min-h-0 min-w-0 [&:not(:has(.board-editor,.board-loading))]:overflow-auto has-[[data-stable-gutter]]:overflow-y-scroll! scroll-pt-2 scroll-pb-(--focus-space)" ref={content}><PreviewDockSlot.Provider value={desktop || onAgentPage ? null : setPreviewDockSlot}>{children}</PreviewDockSlot.Provider></div>
       {dockVisible && <AgentDock panel={dockPanel} close={() => setDock(false)} returnFocus={returnDockFocus} />}
       <Palette open={palette} pages={pages} onOpenChange={setPalette} returnFocus={paletteReturn} />
       <SiteMenu open={open && !desktop} pages={pages} destination={intent.destination.pathname} onOpenChange={setMenuOpen} returnFocus={opener => opener?.getClientRects().length ? opener : searchTrigger.current ?? false} />

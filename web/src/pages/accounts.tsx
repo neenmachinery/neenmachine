@@ -177,11 +177,11 @@ function Row({ connection, subdued, busy, connecting, onConnect, onDisconnect }:
   onDisconnect: (event: MouseEvent<HTMLButtonElement>) => void
 }) {
   const user = connection.identity.user
-  const [account, status, scopes, used, actions] = columns
+  const [named, status, scopes, used, actions] = columns
   // A connection whose key has expired is not usable, whatever the stored status says.
   const expired = connection.status === 'connected' && connection.expires_at !== null && Date.parse(connection.expires_at) <= Date.now()
   return <tr className="@max-[56rem]:grid @max-[56rem]:grid-cols-[minmax(0,1fr)_auto] @max-[56rem]:gap-x-3 @max-[56rem]:border-b @max-[56rem]:border-line-soft @max-[56rem]:py-2">
-    <td className={`${titleCell} wrap-break-word`} data-label={account}><div className="min-w-0">
+    <td className={`${titleCell} wrap-break-word`} data-label={named}><div className="min-w-0">
       <div className="font-medium">{breakable(connection.provider)}</div><div>{breakable(connection.identity.team_name ?? connection.account)}</div>
       {user && <div className="text-2xs text-muted">as {user}</div>}</div></td>
     <td className={field} data-label={status}><Status connection={connection} subdued={subdued} expired={expired} /></td>
