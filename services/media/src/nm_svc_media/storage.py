@@ -67,6 +67,8 @@ V1_TABLES: frozenset[str] = frozenset(
         "import_plans",
         "imports",
         "delivery_outbox",
+        "web_uploads",
+        "media_links",
     }
 )
 
@@ -239,6 +241,52 @@ CREATE TABLE IF NOT EXISTS delivery_outbox (
 CREATE INDEX IF NOT EXISTS delivery_outbox_pending_idx
   ON delivery_outbox(state, next_attempt_at)
 """,
+    # NM-309: browser upload journal. One row per tab upload; private stage slots are
+    # never reused. Completed rows keep only ids, candidate id and expiry.
+    """
+CREATE TABLE IF NOT EXISTS web_uploads (
+  id TEXT PRIMARY KEY
+    CHECK (length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
+  client_id TEXT NOT NULL UNIQUE CHECK (length(client_id) = 36),
+  phase TEXT NOT NULL
+    CHECK (phase IN ('creating', 'receiving', 'finalizing', 'complete', 'aborting')),
+  name TEXT CHECK (name IS NULL OR (length(name) > 0 AND instr(name, '/') = 0)),
+  size INTEGER CHECK (size IS NULL OR size > 0),
+  committed INTEGER CHECK (committed IS NULL OR committed >= 0),
+  slot TEXT NOT NULL UNIQUE CHECK (length(slot) > 0 AND instr(slot, '/') = 0),
+  volume_dev INTEGER NOT NULL CHECK (volume_dev >= 0),
+  parent_ino INTEGER NOT NULL CHECK (parent_ino >= 0),
+  stage_ino INTEGER CHECK (stage_ino IS NULL OR stage_ino >= 0),
+  target_leaf TEXT CHECK (target_leaf IS NULL OR instr(target_leaf, '/') = 0),
+  target_mtime_ns INTEGER,
+  incoming_ino INTEGER,
+  candidate_id TEXT REFERENCES candidates(id) ON DELETE SET NULL,
+  error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  CHECK (phase = 'complete' OR (name IS NOT NULL AND size IS NOT NULL AND committed IS NOT NULL)),
+  CHECK (committed IS NULL OR size IS NULL OR committed <= size)
+)
+""",
+    """
+CREATE INDEX IF NOT EXISTS web_uploads_phase_idx ON web_uploads(phase, expires_at)
+""",
+    # NM-309: import-scoped Jellyfin native item link cache (no secrets, no URLs).
+    """
+CREATE TABLE IF NOT EXISTS media_links (
+  import_id TEXT PRIMARY KEY REFERENCES imports(id) ON DELETE CASCADE,
+  video_relpath TEXT NOT NULL
+    CHECK (length(video_relpath) > 0 AND substr(video_relpath, 1, 1) != '/'),
+  item_id TEXT CHECK (item_id IS NULL OR (length(item_id) = 32 AND item_id NOT GLOB '*[^0-9a-f]*')),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  checked_at TEXT,
+  next_check_at TEXT NOT NULL
+)
+""",
+    """
+CREATE INDEX IF NOT EXISTS candidates_first_seen_idx ON candidates(first_seen_at DESC, id DESC)
+""",
 )
 
 
@@ -251,9 +299,25 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
+_SYNCHRONOUS_FULL = 2
+
+
+def _require_synchronous_full(db: sqlite3.Connection) -> None:
+    """Upload journal commits must survive a process kill: never run below FULL."""
+    db.execute("PRAGMA synchronous = FULL")
+    if db.execute("PRAGMA synchronous").fetchone()[0] != _SYNCHRONOUS_FULL:
+        raise sqlite3.OperationalError("could not enable synchronous=FULL")
+
+
 def _open_db(database: Path | None = None) -> sqlite3.Connection:
     if database is None:
-        return connect("media")
+        db = connect("media")
+        try:
+            _require_synchronous_full(db)
+        except BaseException:
+            db.close()
+            raise
+        return db
     database.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(database, timeout=BUSY_TIMEOUT)
     try:
@@ -262,6 +326,7 @@ def _open_db(database: Path | None = None) -> sqlite3.Connection:
         db.execute("PRAGMA foreign_keys = ON")
         if db.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
             raise sqlite3.OperationalError("could not enable foreign keys")
+        _require_synchronous_full(db)
         db.row_factory = sqlite3.Row
     except BaseException:
         db.close()
@@ -384,6 +449,105 @@ def _validate_candidate_file_input(item: CandidateFileInput) -> CandidateFileInp
     )
 
 
+def _insert_candidate_in_tx(
+    db: sqlite3.Connection,
+    *,
+    state: str,
+    location: str,
+    source_relpath: str,
+    files: Sequence[CandidateFileInput],
+    parsed_title: str | None,
+    parsed_year: int | None,
+    proposed_title: str | None,
+    proposed_year: int | None,
+    review_reason: str | None,
+    stable_since: str | None,
+    now: str,
+) -> str:
+    """Insert one candidate and its files inside the caller's write transaction."""
+    candidate_id = new_id()
+    is_active = 1 if state in ACTIVE_CANDIDATE_STATES else 0
+    db.execute(
+        """
+        INSERT INTO candidates (
+          id, state, location, source_relpath,
+          parsed_title, parsed_year, proposed_title, proposed_year,
+          review_reason, version, first_seen_at, stable_since, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+        """,
+        (
+            candidate_id,
+            state,
+            location,
+            source_relpath,
+            parsed_title,
+            parsed_year,
+            proposed_title,
+            proposed_year,
+            review_reason,
+            now,
+            stable_since,
+            now,
+        ),
+    )
+    for item in files:
+        db.execute(
+            """
+            INSERT INTO candidate_files (
+              candidate_id, kind, current_relpath,
+              source_dev, source_ino, size, mtime_ns,
+              sha256, capture_phase, is_active,
+              source_relpath, dest_basename
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                candidate_id,
+                item.kind,
+                item.current_relpath,
+                item.source_dev,
+                item.source_ino,
+                item.size,
+                item.mtime_ns,
+                item.sha256,
+                item.capture_phase,
+                is_active,
+                item.source_relpath,
+                item.dest_basename,
+            ),
+        )
+    return candidate_id
+
+
+def insert_observing_group(
+    db: sqlite3.Connection,
+    *,
+    source_relpath: str,
+    files: Sequence[CandidateFileInput],
+    now: str,
+) -> str:
+    """Register one discovered incoming group as `observing` in the caller's transaction.
+
+    Shared by C1 discovery and the browser upload handoff. The active uniqueness
+    indexes raise `sqlite3.IntegrityError` when another active candidate owns a member.
+    """
+    if not files:
+        raise ValidationError("empty_files", "At least one observed file is required.")
+    return _insert_candidate_in_tx(
+        db,
+        state="observing",
+        location="incoming",
+        source_relpath=validate_relpath(source_relpath),
+        files=[_validate_candidate_file_input(item) for item in files],
+        parsed_title=None,
+        parsed_year=None,
+        proposed_title=None,
+        proposed_year=None,
+        review_reason=None,
+        stable_since=now,
+        now=now,
+    )
+
+
 def create_observed_candidate(
     *,
     source_relpath: str,
@@ -411,60 +575,24 @@ def create_observed_candidate(
 
     clean_source = validate_relpath(source_relpath)
     clean_files = [_validate_candidate_file_input(item) for item in files]
-    candidate_id = new_id()
     ts = utc_now() if now is None else now
-    is_active = 1 if state in ACTIVE_CANDIDATE_STATES else 0
 
     try:
         with _tx(database, write=True) as db:
-            db.execute(
-                """
-                INSERT INTO candidates (
-                  id, state, location, source_relpath,
-                  parsed_title, parsed_year, proposed_title, proposed_year,
-                  review_reason, version, first_seen_at, stable_since, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-                """,
-                (
-                    candidate_id,
-                    state,
-                    location,
-                    clean_source,
-                    parsed_title,
-                    parsed_year,
-                    proposed_title,
-                    proposed_year,
-                    review_reason,
-                    ts,
-                    stable_since,
-                    ts,
-                ),
+            candidate_id = _insert_candidate_in_tx(
+                db,
+                state=state,
+                location=location,
+                source_relpath=clean_source,
+                files=clean_files,
+                parsed_title=parsed_title,
+                parsed_year=parsed_year,
+                proposed_title=proposed_title,
+                proposed_year=proposed_year,
+                review_reason=review_reason,
+                stable_since=stable_since,
+                now=ts,
             )
-            for item in clean_files:
-                db.execute(
-                    """
-                    INSERT INTO candidate_files (
-                      candidate_id, kind, current_relpath,
-                      source_dev, source_ino, size, mtime_ns,
-                      sha256, capture_phase, is_active,
-                      source_relpath, dest_basename
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        candidate_id,
-                        item.kind,
-                        item.current_relpath,
-                        item.source_dev,
-                        item.source_ino,
-                        item.size,
-                        item.mtime_ns,
-                        item.sha256,
-                        item.capture_phase,
-                        is_active,
-                        item.source_relpath,
-                        item.dest_basename,
-                    ),
-                )
             record = _load_candidate_with_files(db, candidate_id)
     except sqlite3.IntegrityError as exc:
         raise ConflictError(

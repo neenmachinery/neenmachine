@@ -25,6 +25,7 @@ from .config import CapacityState, MediaConfig, evaluate_capacity, load_config
 from .discovery import (
     DiscoveredGroup,
     HashChunkHook,
+    HeldIdentities,
     ObservedFile,
     hash_observed_file,
     scan_incoming,
@@ -43,6 +44,7 @@ from .model import CandidateFileInput, CandidateRecord, ConflictError
 from .mount import MountGuard, VerifiedMount
 from .outbox import C3Summary, DeliveryHook, RandomFn, deliver_pending_outboxes
 from .timeline_client import TimelineClient
+from .uploads import UPLOAD_OWNER, Uploads
 
 logger = logging.getLogger("nm_core.media")
 _RECONCILE_LOCK = threading.Lock()
@@ -274,9 +276,11 @@ class GroupValidationResult:
 def _validate_current_incoming_group(
     mount: VerifiedMount,
     expected: DiscoveredGroup,
+    *,
+    held: HeldIdentities,
 ) -> GroupValidationResult:
     """Rescan `incoming/`, resolve `expected` by primary path, and compare exact group state."""
-    current_scan = scan_incoming(mount)
+    current_scan = scan_incoming(mount, held=held)
     current_group = next(
         (
             group
@@ -408,6 +412,7 @@ def _hash_and_validate_group(
     mount: VerifiedMount,
     group: DiscoveredGroup,
     *,
+    held: HeldIdentities,
     on_hash_chunk: HashChunkHook | None,
 ) -> tuple[list[tuple[ObservedFile, str]] | None, GroupValidationResult]:
     """Stream SHA-256 for every member, then validate against a fresh `incoming/` rescan."""
@@ -421,9 +426,9 @@ def _hash_and_validate_group(
             on_chunk=on_hash_chunk,
         )
         if not hres.ok or hres.sha256 is None:
-            return None, _validate_current_incoming_group(mount, group)
+            return None, _validate_current_incoming_group(mount, group, held=held)
         hashed.append((member, hres.sha256))
-    validation = _validate_current_incoming_group(mount, group)
+    validation = _validate_current_incoming_group(mount, group, held=held)
     if validation.status != "unchanged":
         return None, validation
     return hashed, validation
@@ -436,6 +441,7 @@ def _plan_stable_candidate(
     cand: CandidateRecord,
     group: DiscoveredGroup,
     *,
+    held: HeldIdentities,
     now_dt: datetime,
     now_iso: str,
     database: Path | None,
@@ -448,6 +454,7 @@ def _plan_stable_candidate(
     hashed, hash_validation = _hash_and_validate_group(
         mount,
         group,
+        held=held,
         on_hash_chunk=on_hash_chunk,
     )
     if hashed is None:
@@ -469,7 +476,7 @@ def _plan_stable_candidate(
         proposed_title: str | None = None,
         proposed_year: int | None = None,
     ) -> tuple[int, int, int, int]:
-        validation = _validate_current_incoming_group(mount, group)
+        validation = _validate_current_incoming_group(mount, group, held=held)
         if validation.status != "unchanged":
             return _restart_or_conflict_on_group_change(
                 cand,
@@ -565,7 +572,7 @@ def _plan_stable_candidate(
 
     dest_by_source = {t.source_basename: t.dest_basename for t in target_plan.members}
     import_files = _to_import_plan_inputs(hashed, dest_by_source)
-    validation = _validate_current_incoming_group(mount, group)
+    validation = _validate_current_incoming_group(mount, group, held=held)
     if validation.status != "unchanged":
         return _restart_or_conflict_on_group_change(
             cand,
@@ -797,6 +804,7 @@ def _plan_ready_candidates(
     jf: JellyfinClient,
     ready_to_plan: list[tuple[CandidateRecord, DiscoveredGroup]],
     *,
+    held: HeldIdentities,
     now_dt: datetime,
     now_iso: str,
     database: Path | None,
@@ -815,6 +823,7 @@ def _plan_ready_candidates(
             jf,
             cand,
             group,
+            held=held,
             now_dt=now_dt,
             now_iso=now_iso,
             database=database,
@@ -873,6 +882,7 @@ def reconcile_once(
     execute_plans: bool = True,
     deliver_outboxes: bool = True,
     lock: threading.Lock | None = None,
+    upload_owner: threading.Lock = UPLOAD_OWNER,
 ) -> ReconcileSummary:
     """Run one serialized media reconciler pass (C2 recovery/moves + C1 discovery/planning + C3 delivery)."""
     active_lock = _RECONCILE_LOCK if lock is None else lock
@@ -890,6 +900,16 @@ def reconcile_once(
 
         now_dt = clock()
         now_iso = _format_utc(now_dt)
+
+        # Phase 0a: settle durable browser-upload handoffs and read their intake holds.
+        held = Uploads(
+            config_loader=lambda: cfg,
+            mount_guard_factory=mount_guard_factory,
+            database=database,
+            owner=upload_owner,
+            reconcile=active_lock,
+            now_fn=lambda: now_dt,
+        ).reconcile_pass()
 
         # Phase 0: recover and execute any already-durable C2 plans before scanning incoming/review.
         c2_pre = (
@@ -967,8 +987,22 @@ def reconcile_once(
                 mount, now_iso=now_iso, database=database
             )
 
+            if held is None:
+                # Intake scope cannot be established: no C1 mutations this pass.
+                return _maybe_log_summary(
+                    ReconcileSummary(
+                        skipped_reason="upload_holds_unavailable",
+                        capacity_state=capacity.state,
+                        imported=c2_pre.imported,
+                        review_placed=c2_pre.review_placed,
+                        blocked_space=c2_pre.blocked_space,
+                        conflicts=c2_pre.conflicts + review_conflicts,
+                        review_verified=review_verified,
+                    )
+                )
+
             # Phase 2: direct scan of `incoming/` and active candidate reconciliation.
-            incoming_scan = scan_incoming(mount)
+            incoming_scan = scan_incoming(mount, held=held)
             obs_by_relpath, group_by_relpath = _index_incoming_groups(
                 incoming_scan.groups
             )
@@ -1023,6 +1057,7 @@ def reconcile_once(
                 mount,
                 jf,
                 ready_to_plan,
+                held=held,
                 now_dt=now_dt,
                 now_iso=now_iso,
                 database=database,

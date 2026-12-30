@@ -259,17 +259,27 @@ def group_incoming_files(files: Sequence[ObservedFile]) -> tuple[DiscoveredGroup
     return tuple(groups)
 
 
-def scan_incoming(mount: VerifiedMount) -> IncomingScanResult:
-    """Read-only direct scan and grouping of `incoming/` via verified `dir_fd`."""
+HeldIdentities = frozenset[tuple[int, int]]
+"""`(st_dev, st_ino)` of files that an unresolved durable intent owns (browser upload handoffs)."""
+
+
+def scan_incoming(mount: VerifiedMount, *, held: HeldIdentities) -> IncomingScanResult:
+    """Read-only direct scan and grouping of `incoming/` via verified `dir_fd`.
+
+    Every C1 scan site passes the same `held` identities: files owned by an unresolved
+    intent are dropped *before* grouping, wherever they sit in `incoming/`, so a held
+    file can never join, split, or block an unrelated group by name.
+    """
     incoming_fd = mount.child_fds["incoming"]
     files, ignored = _scan_direct_regular_files(
         incoming_fd,
         relpath_prefix="incoming",
         expected_dev=mount.root_dev,
     )
+    visible = [f for f in files if (f.source_dev, f.source_ino) not in held]
     return IncomingScanResult(
-        groups=group_incoming_files(files),
-        ignored_count=ignored,
+        groups=group_incoming_files(visible),
+        ignored_count=ignored + (len(files) - len(visible)),
     )
 
 
