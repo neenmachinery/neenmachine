@@ -15,7 +15,7 @@ from nm_core.scheduler import scheduled
 from nm_core.web import REPO_ROOT, install_guard
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from . import detail, image, linear, runner, store
+from . import detail, image, linear, runner, store, webhooks
 from .model import INGEST_KINDS, KINDS, Event, utc_timestamp
 
 KNOWN_KINDS = frozenset(
@@ -32,10 +32,16 @@ async def lifespan(app: FastAPI):
     await to_thread(store.initialize)
     await to_thread(runner.initialize_feeds)
     stop_feeds = runner.start_feeds()
+    # A failed bind (None) is logged and leaves the API and the polls running.
+    server = await webhooks.serve(webhooks.listener())
     try:
         async with scheduled(manifest):
             yield
     finally:
+        if server is not None:
+            server.close()
+            server.close_clients()
+            await server.wait_closed()
         await to_thread(stop_feeds)
 
 
