@@ -1072,3 +1072,52 @@ def test_patch_reply_is_the_receipt_of_its_own_commit(tmp_path: Path, crossing: 
             assert body["expires_at"] != after["expires_at"]
     finally:
         rig.close()
+
+
+# --- abort by client UUID: lookup is not admission -----------------------------------
+
+
+def _slot_create(name, flags, *a, **k) -> bool:
+    return isinstance(name, str) and name.endswith(".part") and bool(flags & os.O_CREAT)
+
+
+def test_enospc_after_the_durable_intent_is_aborted_by_client_uuid(rig: Rig):
+    """The create intent commits, then the slot create hits ENOSPC: every POST of the
+    same UUID answers 507, so the id is never learned. DELETE by the client UUID still
+    resolves the row under reconcile → owner without creating the slot."""
+    cid = str(uuid.uuid4())
+    body = {"client_id": cid, "name": NAME, "size": 3}
+    enospc = OSError(errno.ENOSPC, "No space left on device")
+
+    def always(real):
+        def fn(*a, **k):
+            if _slot_create(*a, **k):
+                raise enospc
+            return real(*a, **k)
+
+        return fn
+
+    with _patched(os, "open", always):
+        for _ in range(2):
+            r = rig.c.post(f"{API}/uploads", json=body)
+            assert (r.status_code, r.json()["code"]) == (507, "space_reserve")
+        assert [row["phase"] for row in _rows(rig.env)] == ["creating"]
+        r = rig.c.delete(f"{API}/uploads/by-client/{cid}")
+        assert r.status_code == 204, r.text
+    assert _rows(rig.env) == []
+    assert os.listdir(rig.env.private) == []
+    with storage._tx(rig.env.db) as db:
+        assert db.execute("SELECT count(*) FROM upload_tombstones").fetchone()[0] == 0
+    # Unknown UUIDs and a repeat are already settled.
+    assert rig.c.delete(f"{API}/uploads/by-client/{cid}").status_code == 204
+    r = rig.c.delete(f"{API}/uploads/by-client/not-a-uuid")
+    assert r.status_code == 400
+
+
+def test_abort_by_client_uuid_tombstones_a_received_partial(rig: Rig):
+    cid = str(uuid.uuid4())
+    r = rig.c.post(f"{API}/uploads", json={"client_id": cid, "name": NAME, "size": 6})
+    uid = r.json()["id"]
+    assert rig.patch(uid, 0, b"abc").status_code == 200
+    assert rig.c.delete(f"{API}/uploads/by-client/{cid}").status_code == 204
+    _aborted(rig, uid)
