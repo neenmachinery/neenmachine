@@ -351,11 +351,13 @@ export function Component() {
     ? <>register <code className="wrap-break-word">{breakable(google.redirect_uri)}</code> as the client's authorized redirect URI.</>
     : <>set <code>NM_PAGES_ORIGIN</code> in the deploy .env: the redirect URI comes from it.</>
   // The Cloud console steps no API can do; the scope list is the one the consent asks for.
-  const cloud = google && <ol className="m-0 mt-1 ps-5 text-2xs text-muted">
+  const cloud = google && <ol className="m-0 mt-1 ps-5 text-2xs text-muted [&_code]:[font:inherit]">
     <li>in the client's Google Cloud project, enable the Gmail API, Google Calendar API, and Google Drive API, and the MCP services <code>gmailmcp.googleapis.com</code>, <code>calendarmcp.googleapis.com</code>, and <code>drivemcp.googleapis.com</code>.</li>
     <li>in Google Auth Platform &gt; Clients, open the client and select "Use this client for an AI-powered agent".</li>
     <li>in Google Auth Platform &gt; Data Access &gt; Add or Remove Scopes, add: <span className="wrap-anywhere">{google.scopes.join(' ')}</span></li>
   </ol>
+  // The Cloud steps show once, under the first Google row that lacks scopes.
+  const cloudHelpRow = connections.find((connection) => connection.provider === 'google' && (needsReconnect(connection) || connection.status === 'missing_scopes'))?.id
   const googleOpening = (row?: string) => (googleConnect.isPending || googleConnect.isSuccess) && googleConnect.variables === row
   // Any number of Google accounts connect, so the button stays once one is connected; it is the page's main action.
   const connectButton = google?.client && <Button className="primary" busy={googleOpening()} disabled={keyState !== 'ok'} onClick={() => googleConnect.mutate(undefined)}>{googleOpening() ? 'opening google…' : 'connect google'}</Button>
@@ -387,13 +389,13 @@ export function Component() {
               busy={remove.isPending && remove.variables?.id === connection.id}
               connecting={connection.provider === 'google' ? googleOpening(connection.id)
                 : (slackConnect.isPending || slackConnect.isSuccess) && slackConnect.variables?.id === connection.id}
-              help={connection.provider === 'google' && (needsReconnect(connection) || connection.status === 'missing_scopes')
+              help={connection.id === cloudHelpRow
                 ? <div className="font-mono text-2xs text-muted">when the consent does not offer a scope, check the client's Cloud project:{cloud}</div> : undefined}
               onConnect={() => connection.provider === 'google' ? googleConnect.mutate(connection.id) : slackConnect.mutate(connection)}
               onDisconnect={(event) => openDialog(event, () => setConfirm(connection))} />)}</tbody>
           </table>
         </div> : !missing.length && <p className={`${line} text-muted`}>no connected accounts yet.</p>}
-        {connections.some((connection) => connection.provider === 'slack') && <p className="mt-4 mb-0 font-mono text-2xs text-muted">
+        {connections.some((connection) => connection.provider === 'slack') && <p className="mt-4 mb-0 font-mono text-2xs text-muted [&_code]:[font:inherit]">
           another Slack workspace: from the deploy checkout run <code className="whitespace-nowrap">bin/nm accounts-import slack-config</code> with that workspace's configuration refresh token.</p>}
         {missing.length > 0 && <section className="mt-8">
           <h2 className="mx-0 mt-0 mb-2 font-mono text-sm font-semibold">not connected</h2>

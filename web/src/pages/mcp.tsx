@@ -73,9 +73,9 @@ function Servers({ mcp, down }: { mcp: Mcp; down: boolean }) {
   const servers = Object.entries(data ?? {})
   const ready = servers.filter(([, s]) => s.valid && s.state === 'ready').length
   const { refresh } = mcp
-  // The count stays whole; "rebuilt every 6 h" may wrap like prose (keeping "6 h" together), so it never runs under the button.
+  // The meta wraps like prose (keeping "6 h" together), so no part of it runs under the button at narrow widths.
   // The ready count shows only when a server is not ready; each such row says why.
-  return <Section title="servers" meta={data ? <><span className="whitespace-nowrap">{ready < servers.length ? `${ready} of ${count(servers.length, 'server')} ready` : count(servers.length, 'server')}</span>{' '}
+  return <Section title="servers" meta={data ? <><span>{ready < servers.length ? `${ready} of ${count(servers.length, 'server')} ready` : count(servers.length, 'server')}</span>{' '}
     <span>· rebuilt every 6&nbsp;h</span></> : ''}
     action={<Button className={data ? undefined : 'invisible'} busy={refresh.isPending} onClick={event => { event.currentTarget.focus({ preventScroll: true }); refresh.mutate() }}>
       {refresh.isPending ? 'refreshing…' : 'refresh catalog'}</Button>}>
