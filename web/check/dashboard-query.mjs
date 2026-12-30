@@ -90,6 +90,7 @@ async function check(browser, options) {
       { name: 'activity', route: '/activity', health: { state: 'down', latency_ms: null, detail: 'timeout' }, schedule: [job('poll', '2026-12-03T11:58:00Z', 'failed'), job('prune', null, null)] },
       { name: long, route: '/pages', health: { state: 'up', latency_ms: 1, detail: null }, schedule: [job(`${long}-job`, null, 'unreadable', null)] },
       { name: 'relay', route: '/relay', health: { state: 'up', latency_ms: 1, detail: null }, schedule: [] },
+      { name: 'documents', route: '/documents', health: { state: 'down', latency_ms: null, detail: 'not reachable' }, schedule: [] },
     ]
     for (const [storage, expected] of [
       [{ shared: true, data: { total: 250 * gb, free: 82 * gb }, artifacts: { total: 250 * gb, free: 82 * gb } }, ['shared volume 82 GB free of 250 GB · 33%']],
@@ -120,6 +121,18 @@ async function check(browser, options) {
     assert.ok(await serviceRow(page, 'activity').getByRole('button', { name: 'retry activity' }).isVisible())
     assert.equal(await serviceRow(page, 'media').getByRole('link').first().getAttribute('href'), '/media', 'the name opens the service')
     assert.deepEqual(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, 'no horizontal overflow')
+    // A down service is the row the page exists for: its state and retry never squeeze the name into a broken word.
+    const viewport = page.viewportSize()
+    for (const width of [viewport.width, 320]) {
+      await page.setViewportSize({ ...viewport, width })
+      const lines = await serviceRow(page, 'documents').locator('.row-title').evaluate((title) => {
+        const range = document.createRange()
+        range.selectNodeContents(title)
+        return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size
+      })
+      assert.equal(lines, 1, `a down service name renders on one line at ${width} px`)
+    }
+    await page.setViewportSize(viewport)
     rich = null
   }
   const row = (page, version) => page.locator('.row-title').getByText(`${version} service`, { exact: true })

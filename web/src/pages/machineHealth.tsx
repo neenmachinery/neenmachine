@@ -67,48 +67,59 @@ function Disk({ machine }: { machine: Machine }) {
   </div>
 }
 
-function MachineRow({ machine, locked, notice, onRetire, onRestore }: {
-  machine: Machine; locked: boolean; notice?: string; onRetire: () => void; onRestore: () => void
-}) {
-  const id = useId()
+// Who the machine is, how fresh its report is, and its system facts.
+function Identity({ machine, id }: { machine: Machine; id: string }) {
   const { latest, warnings, state } = machine
-  const retired = state === 'retired'
   const stale = state === 'stale' || warnings.includes('stale')
-  const lastKnown = retired || stale || state === 'checking'
-  const { sync, scratch, worktrees, system, battery } = latest ?? {}
+  const lastKnown = state === 'retired' || stale || state === 'checking'
+  const { system, battery } = latest ?? {}
   const about = [
     system && `${system.os} ${system.os_version}`,
     system && `up ${uptime(system.uptime_seconds)}`,
     battery && `battery ${battery.maximum_capacity_percent}% · ${count(battery.cycle_count, 'cycle')} · ${battery.condition.replaceAll('_', ' ')}`,
   ].filter(Boolean).join(' · ')
+  return <div className="min-w-0">
+    <div className="flex items-baseline justify-between gap-3"><h3 className="m-0 min-w-0 font-mono text-sm font-semibold" id={id}>{machine.name}</h3><div className="shrink-0"><StatusBadge tone={stateTone[state]}>{state}</StatusBadge></div></div>
+    <p className="m-0 mt-1 font-mono text-2xs text-muted">reported <Ago iso={machine.last_report_at} />{lastKnown && <> · last known</>}</p>
+    {stale && <p className={`m-0 font-mono text-2xs/[15px] ${state === 'critical' ? 'text-danger' : 'text-orange'}`}>no report since <Time iso={machine.last_report_at} /></p>}
+    {lastKnown && !stale && <p className="m-0 font-mono text-2xs text-muted">last received <Time iso={machine.last_report_at} /></p>}
+    {latest && latest.observed_at !== machine.last_report_at && <p className="m-0 font-mono text-2xs text-muted">measured <Ago iso={latest.observed_at} /></p>}
+    {about && <p className="m-0 mt-1 font-mono text-2xs text-muted">{about}</p>}
+  </div>
+}
 
+// The last sync, what scratch and worktrees hold, and the retire or restore action.
+function Cleanup({ machine, locked, notice, onRetire, onRestore }: MachineRowProps) {
+  const { latest, state } = machine
+  const retired = state === 'retired'
+  const { sync, scratch, worktrees } = latest ?? {}
+  return <div className="flex min-w-0 flex-col items-start gap-1 font-mono text-2xs/[15px]">
+    {sync ? <>
+      <p className="m-0">last full sync <strong className={`font-normal ${sync.ok ? 'text-fg' : 'text-danger'}`}>{sync.ok ? 'succeeded' : 'failed'}</strong>{' · '}<Ago iso={sync.finished_at} />
+        {sync.failed_count > 0 && <span className="text-danger"> · {count(sync.failed_count, 'failure')}</span>}</p>
+      <p className="m-0 text-muted">uploaded {size(sync.uploaded_bytes)} · freed {size(sync.freed_bytes)} · {count(sync.worktrees_removed, 'worktree')} removed ({size(sync.worktrees_freed_bytes)})</p>
+    </> : <p className="m-0">{missing('sync result unavailable')}</p>}
+    <p className="m-0 text-muted">scratch {scratch ? size(scratch.bytes) : 'unavailable'} · worktrees {worktrees ? `${size(worktrees.bytes)} · ${count(worktrees.count, 'worktree')}` : 'unavailable'}</p>
+    {latest?.path_detail === 'aggregate' ? <p className="m-0 text-muted">path names hidden on this machine</p> : <>
+      <Largest label="scratch" paths={scratch?.largest ?? []} />
+      <Largest label="worktree" paths={worktrees?.largest ?? []} />
+    </>}
+    <Button className={`ghost mt-auto${retired ? '' : ' [@media(max-width:700px)]:min-h-target-coarse'}`} busy={locked || state === 'checking'} onClick={(event) => {
+      if (retired) { event.currentTarget.focus({ preventScroll: true }); onRestore() }
+      else openDialog(event, onRetire)
+    }}>{retired ? 'restore' : 'retire machine'}</Button>
+    {notice && <p role="alert" className="m-0 text-deleted">{notice}</p>}
+  </div>
+}
+
+type MachineRowProps = { machine: Machine; locked: boolean; notice?: string; onRetire: () => void; onRestore: () => void }
+
+function MachineRow(props: MachineRowProps) {
+  const id = useId()
   return <article className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1fr)] gap-x-6 gap-y-3 px-4 py-3 wrap-anywhere tabular-nums max-[900px]:grid-cols-1" aria-labelledby={id}>
-    <div className="min-w-0">
-      <div className="flex items-baseline justify-between gap-3"><h3 className="m-0 min-w-0 font-mono text-sm font-semibold" id={id}>{machine.name}</h3><div className="shrink-0"><StatusBadge tone={stateTone[state]}>{state}</StatusBadge></div></div>
-      <p className="m-0 mt-1 font-mono text-2xs text-muted">reported <Ago iso={machine.last_report_at} />{lastKnown && <> · last known</>}</p>
-      {stale && <p className={`m-0 font-mono text-2xs/[15px] ${state === 'critical' ? 'text-danger' : 'text-orange'}`}>no report since <Time iso={machine.last_report_at} /></p>}
-      {lastKnown && !stale && <p className="m-0 font-mono text-2xs text-muted">last received <Time iso={machine.last_report_at} /></p>}
-      {latest && latest.observed_at !== machine.last_report_at && <p className="m-0 font-mono text-2xs text-muted">measured <Ago iso={latest.observed_at} /></p>}
-      {about && <p className="m-0 mt-1 font-mono text-2xs text-muted">{about}</p>}
-    </div>
-    <Disk machine={machine} />
-    <div className="flex min-w-0 flex-col items-start gap-1 font-mono text-2xs/[15px]">
-      {sync ? <>
-        <p className="m-0">last full sync <strong className={`font-normal ${sync.ok ? 'text-fg' : 'text-danger'}`}>{sync.ok ? 'succeeded' : 'failed'}</strong>{' · '}<Ago iso={sync.finished_at} />
-          {sync.failed_count > 0 && <span className="text-danger"> · {count(sync.failed_count, 'failure')}</span>}</p>
-        <p className="m-0 text-muted">uploaded {size(sync.uploaded_bytes)} · freed {size(sync.freed_bytes)} · {count(sync.worktrees_removed, 'worktree')} removed ({size(sync.worktrees_freed_bytes)})</p>
-      </> : <p className="m-0">{missing('sync result unavailable')}</p>}
-      <p className="m-0 text-muted">scratch {scratch ? size(scratch.bytes) : 'unavailable'} · worktrees {worktrees ? `${size(worktrees.bytes)} · ${count(worktrees.count, 'worktree')}` : 'unavailable'}</p>
-      {latest?.path_detail === 'aggregate' ? <p className="m-0 text-muted">path names hidden on this machine</p> : <>
-        <Largest label="scratch" paths={scratch?.largest ?? []} />
-        <Largest label="worktree" paths={worktrees?.largest ?? []} />
-      </>}
-      <Button className={`ghost mt-auto${retired ? '' : ' [@media(max-width:700px)]:min-h-target-coarse'}`} busy={locked || machine.state === 'checking'} onClick={(event) => {
-        if (retired) { event.currentTarget.focus({ preventScroll: true }); onRestore() }
-        else openDialog(event, onRetire)
-      }}>{retired ? 'restore' : 'retire machine'}</Button>
-      {notice && <p role="alert" className="m-0 text-deleted">{notice}</p>}
-    </div>
+    <Identity machine={props.machine} id={id} />
+    <Disk machine={props.machine} />
+    <Cleanup {...props} />
   </article>
 }
 
@@ -116,6 +127,7 @@ export function Component() {
   const { snapshot, machines, change, pending, notice } = useMachineHealth()
   const [confirm, setConfirm] = useState<Machine>()
   const refresh = useRef<HTMLButtonElement>(null)
+  const heading = useId()
   const reload = () => { void snapshot.refetch({ cancelRefetch: false }) }
   if (!machines) return <PageState title={title} role={snapshot.isError ? 'alert' : undefined}
     message={snapshot.isError ? 'cannot load machine health. check the connection and retry.' : snapshot.isPaused ? 'waiting for a connection…' : 'loading machine health…'}
@@ -138,7 +150,9 @@ export function Component() {
       {notice && !rowNotice && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">{notice.text}</p>}
       {!active.length && <StateMessage message={machines.length ? 'no active machines. restore a retired machine below.' : <>no reports yet. update the <code>nm-sync</code> client on a machine, then run <code>nm-sync run</code>. reports appear after its first full run.</>}
         action={!machines.length && <a data-primitive="" className={`${buttonStyle} button -ml-[10px] min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} data-ui="button" href="/sync/cli" download="nm-sync">download nm-sync</a>} />}
-      {machines.length > 0 && <section className="machines [&>article:nth-of-type(odd)]:bg-stripe" aria-label="machines">
+      {/* The active rows sit under this heading and the retired rows under Retired, so the machine names are one level below. */}
+      {machines.length > 0 && <h2 className="sr-only" id={heading}>Machines</h2>}
+      {machines.length > 0 && <section className="machines [&>article:nth-of-type(odd)]:bg-stripe" aria-labelledby={heading}>
         {reports.flatMap((machine, index) => [
           ...index === active.length ? [<h2 key="retired" className={`${groupHeading} mt-6`}>Retired</h2>] : [],
           <MachineRow key={machine.id} machine={machine} locked={!!pending} notice={notice?.id === machine.id ? notice.text : undefined}

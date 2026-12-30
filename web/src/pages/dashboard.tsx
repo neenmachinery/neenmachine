@@ -13,7 +13,9 @@ const unreadable = (job: Job) => job.status === 'unreadable'
 const serviceGlyph: Record<string, string> = { activity: 'audio', agent: 'terminal', artifacts: 'folder', board: 'table', dashboard: 'terminal', documents: 'file', media: 'video', relay: 'open-page', tasks: 'done' }
 
 const groupHeading = 'm-0 flex h-[48px] items-center bg-toolbar px-[16px] font-mono text-sm font-semibold'
-// The link keeps a full target, and its negative margin keeps the job line at text height.
+// The link keeps a full target, and its negative margin keeps the job line at text height. Two failed job lines in a
+// row move apart by the rest of the target height, so their targets never overlap.
+const failedLine = 'job-failed [.job-failed+&]:mt-[21px] [@media(max-width:700px),(any-pointer:coarse)]:[.job-failed+&]:mt-[25px]'
 const problemLink = `${focusStyle} inline-flex min-h-target-pointer -my-[12.5px] items-center align-middle text-danger underline decoration-current underline-offset-[.2em] [@media(max-width:700px),(any-pointer:coarse)]:min-h-target-coarse [@media(max-width:700px),(any-pointer:coarse)]:-my-[14.5px]`
 const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 0 })
 
@@ -28,14 +30,14 @@ function Snapshot({ storage, checkedAt, revision }: { storage: Storage; checkedA
     {revision && <span>platform <code className="text-fg" title={revision}>{revision.slice(0, 7)}</code></span>}
     <span>checked {checkedAt ? <Ago iso={checkedAt} /> : 'unavailable'}</span>
     {storage.data || storage.artifacts ? storageVolumes(storage).map(([label, disk]) => <span key={label}>
-      {label.toLowerCase()} {disk ? <><span className="text-fg">{size(disk.free)}</span> free of {size(disk.total)} · {percent.format(disk.free / disk.total)}</> : 'unavailable'}
+      {label.toLowerCase()} {disk && disk.total > 0 ? <><span className="text-fg">{size(disk.free)}</span> free of {size(disk.total)} · {percent.format(disk.free / disk.total)}</> : 'unavailable'}
     </span>) : <span>storage unavailable</span>}
   </p>
 }
 
 // A failed job links to the operational issues; a job that never ran and one whose history cannot be read differ.
 function JobLine({ job }: { job: Job }) {
-  return <li className="min-w-0 wrap-anywhere">
+  return <li className={`min-w-0 wrap-anywhere${failed(job) ? ` ${failedLine}` : ''}`}>
     <span className="text-fg">{job.name}</span>{' · '}<code>{job.cron}</code>{' · '}
     {job.last_run_at ? <>ran <Ago iso={job.last_run_at} />{' '}{failed(job)
       ? <Link className={problemLink} to="/activity?kind=operational" aria-label={`${job.name} ${job.status} — view operational issues`}>{job.status}</Link>
@@ -61,18 +63,19 @@ function useServiceTarget(services: Service[]) {
   return list
 }
 
+// On a phone the state and retry take their own line under the name, so a down service's name keeps the full width.
 function ServiceRow({ service, retry }: { service: Service; retry: () => void }) {
   const { name, route, health, schedule } = service
   const down = health.state === 'down'
-  return <li data-service={name} tabIndex={-1} className="row grid scroll-mt-6 grid-cols-[minmax(0,16rem)_minmax(0,12rem)_minmax(0,1fr)] items-start gap-x-3 pr-3 outline-none odd:bg-stripe max-[900px]:grid-cols-[minmax(0,1fr)_auto] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover">
+  return <li data-service={name} tabIndex={-1} className="row grid scroll-mt-6 grid-cols-[minmax(0,16rem)_minmax(0,12rem)_minmax(0,1fr)] items-start gap-x-3 pr-3 outline-none odd:bg-stripe max-[900px]:grid-cols-[minmax(0,1fr)_auto] max-[700px]:grid-cols-1 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover">
     <ListRow className="flex min-h-[54px]! min-w-0 items-center gap-3 px-4 font-mono text-sm font-semibold text-fg no-underline" to={route} end aria-current={false} viewTransition>
       <Glyph name={serviceGlyph[name] ?? 'terminal'} /><span className="row-title min-w-0 wrap-anywhere">{name}</span>
     </ListRow>
-    <span className={`flex min-h-[54px] min-w-0 flex-wrap items-center gap-x-3 font-mono text-2xs/[15px] wrap-anywhere ${down ? 'text-danger' : 'text-muted'} max-[900px]:justify-end`}>
+    <span className={`flex min-h-[54px] min-w-0 flex-wrap items-center gap-x-3 font-mono text-2xs/[15px] wrap-anywhere ${down ? 'text-danger' : 'text-muted'} max-[900px]:justify-end max-[700px]:min-h-0 max-[700px]:justify-start max-[700px]:pb-3 max-[700px]:pl-[44px]`}>
       <span>{health.state}{health.detail && ` · ${health.detail}`}</span>
       {down && <Button className="ghost" aria-label={`retry ${name}`} onClick={retry}>retry</Button>}
     </span>
-    {schedule.length > 0 && <ul className="m-0 flex min-w-0 list-none flex-col justify-center gap-1 p-0 py-[19.5px] font-mono text-2xs/[15px] text-muted max-[900px]:col-span-2 max-[900px]:pt-0 max-[900px]:pb-3 max-[900px]:pl-[44px]">
+    {schedule.length > 0 && <ul className="m-0 flex min-w-0 list-none flex-col justify-center gap-1 p-0 py-[19.5px] font-mono text-2xs/[15px] text-muted max-[900px]:col-span-full max-[900px]:pt-0 max-[900px]:pb-3 max-[900px]:pl-[44px]">
       {schedule.map((job) => <JobLine key={job.name} job={job} />)}
     </ul>}
   </li>
