@@ -1,0 +1,121 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { isWriteRefusal, readJson, UnknownWrite } from '../api'
+
+export type Access = 'read' | 'write'
+export type Grants = Record<string, Access>
+export type Server = { valid: boolean; state: string; tools: number; built_at?: string | null }
+export type Client = {
+  id: string; name: string; loopback: boolean; enrolled: boolean; grants: Grants
+  created_at: string; enrolled_at: string | null; last_used_at: string | null
+}
+export type Call = { id: number; at: string; client_id: string; server: string; tool: string; class: Access; outcome: string; ms: number }
+// A one-time enrollment code. It lives only in page state: never in the query cache, storage, or a log.
+export type Code = { client: string; name: string; loopback: boolean; code: string; expires_at: string }
+
+const api = '/mcp/api/admin'
+export const clientName = /^[a-z0-9][a-z0-9-]{0,31}$/
+export const ALL = '*'
+const text = (value: unknown) => typeof value === 'string'
+const when = (value: unknown) => text(value) && Number.isFinite(Date.parse(value as string))
+const maybeWhen = (value: unknown) => value === null || value === undefined || when(value)
+const id = (value: unknown) => text(value) && /^[0-9a-f]{32}$/.test(value as string)
+const access = (value: unknown) => value === 'read' || value === 'write'
+const validGrants = (g: unknown) => !!g && typeof g === 'object' && Object.values(g).every(access)
+const validServer = (s: any) => typeof s?.valid === 'boolean' && text(s.state) && Number.isInteger(s.tools) && maybeWhen(s.built_at)
+const validClient = (c: any) => id(c?.id) && text(c.name) && typeof c.loopback === 'boolean' && typeof c.enrolled === 'boolean' &&
+  validGrants(c.grants) && when(c.created_at) && maybeWhen(c.enrolled_at) && maybeWhen(c.last_used_at)
+const validCall = (c: any) => Number.isInteger(c?.id) && when(c.at) && text(c.client_id) && text(c.server) && text(c.tool) &&
+  access(c.class) && text(c.outcome) && Number.isFinite(c.ms)
+const validServers = (body: any) => !!body?.servers && typeof body.servers === 'object' && Object.values(body.servers).every(validServer)
+const validCode = (body: any) => text(body?.code) && when(body.code_expires_at)
+
+// 403: the Serve login is not NM_ADMIN_LOGIN.
+export class Refusal extends Error {
+  constructor(readonly status: number, readonly code?: string) {
+    super(status === 403 ? 'not the admin login.' : code === 'client_name_in_use' ? 'a client with that name already exists.'
+      : code === 'client_not_found' ? 'that client is gone. the list is refreshed.' : `the gateway refused the request (${code ?? status}).`)
+  }
+}
+export const forbidden = (error: unknown) => error instanceof Refusal && error.status === 403
+
+async function call<T>(path: string, valid: (body: any) => boolean, init: RequestInit = {}) {
+  // no-store: admin replies never enter the HTTP cache (the service also sends no-store).
+  const response = await fetch(`${api}/${path}`, { cache: 'no-store', mode: 'same-origin', redirect: 'error', ...init })
+  if (!response.ok) {
+    const body = await response.json().catch(() => null)
+    throw new Refusal(response.status, typeof body?.code === 'string' ? body.code : undefined)
+  }
+  return readJson<T>(response, valid)
+}
+
+async function write<T>(path: string, valid: (body: any) => boolean, method: 'POST' | 'PUT' | 'DELETE', body?: object) {
+  try {
+    // WebKit sends Origin: null with the app's no-referrer default. Send only the origin.
+    return await call<T>(path, valid, { method, referrerPolicy: 'origin', ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) })
+  } catch (error) {
+    if (error instanceof Refusal && isWriteRefusal(error.status)) throw error
+    // Neither a broken response nor a server error proves rejection. Never retry automatically.
+    throw new UnknownWrite(error)
+  }
+}
+
+const keys = { servers: ['mcp', 'servers'], clients: ['mcp', 'clients'], calls: ['mcp', 'calls'] } as const
+const read = <T>(key: readonly string[], path: string, valid: (body: any) => boolean, pick: (body: any) => T) => ({
+  queryKey: key,
+  queryFn: async ({ signal }: { signal: AbortSignal }) => pick(await call(path, valid, { signal })),
+  retry: (count: number, error: unknown) => !(error instanceof Refusal) && count < 2,
+})
+
+export function useMcp() {
+  const client = useQueryClient()
+  const servers = useQuery(read(keys.servers, 'servers', validServers, body => body.servers as Record<string, Server>))
+  const admin = !servers.error || !forbidden(servers.error)
+  const clients = useQuery({ ...read(keys.clients, 'clients', body => Array.isArray(body?.clients) && body.clients.every(validClient),
+    body => body.clients as Client[]), enabled: admin && servers.isSuccess })
+  const calls = useQuery({ ...read(keys.calls, 'calls?limit=100', body => Array.isArray(body?.calls) && body.calls.every(validCall),
+    body => body.calls as Call[]), enabled: admin && servers.isSuccess })
+  const settle = () => { void client.invalidateQueries({ queryKey: ['mcp'] }) }
+
+  const refresh = useMutation({
+    mutationFn: () => write<{ servers: Record<string, Server> }>('refresh', validServers, 'POST'),
+    onSuccess: body => client.setQueryData(keys.servers, body.servers),
+    onSettled: settle,
+  })
+  const create = useMutation({
+    mutationFn: async ({ name, loopback }: { name: string; loopback: boolean }): Promise<Code> => {
+      const body = await write<Client & { code: string; code_expires_at: string }>('clients', b => validClient(b) && validCode(b), 'POST', { name, loopback })
+      // Select fields explicitly: only the code leaves this call, and only into page state.
+      return { client: body.id, name: body.name, loopback: body.loopback, code: body.code, expires_at: body.code_expires_at }
+    },
+    onSettled: settle,
+  })
+  const code = useMutation({
+    mutationFn: async (target: Client): Promise<Code> => {
+      const body = await write<{ code: string; code_expires_at: string }>(`clients/${target.id}/code`, validCode, 'POST')
+      return { client: target.id, name: target.name, loopback: target.loopback, code: body.code, expires_at: body.code_expires_at }
+    },
+    onSettled: settle,
+  })
+  const revoke = useMutation({
+    mutationFn: (target: Client) => write(`clients/${target.id}`, body => body?.ok === true, 'DELETE'),
+    onSettled: settle,
+  })
+  const grant = useMutation({
+    mutationFn: ({ target, grants }: { target: Client; grants: Grants }) => write<Client>(`clients/${target.id}/grants`, validClient, 'PUT', { grants }),
+    onSettled: settle,
+  })
+  return { servers, clients, calls, admin, refresh, create, code, revoke, grant }
+}
+
+const level = (value: Access) => value === 'write' ? 'read+write' : 'read only'
+
+// "all servers, read+write" is the default a new client gets; anything else is a narrowed grant.
+export function grantSummary(grants: Grants) {
+  const base = grants[ALL]
+  const named = Object.entries(grants).filter(([server, value]) => server !== ALL && value !== base).sort(([a], [b]) => a.localeCompare(b))
+  const parts = named.map(([server, value]) => `${server} ${level(value)}`)
+  if (base) return [`all servers, ${level(base)}`, ...parts].join(' · ')
+  return parts.length ? `only ${parts.join(' · ')}` : 'no servers'
+}
+
+export const isDefault = (grants: Grants) => grantSummary(grants) === 'all servers, read+write'
