@@ -10,6 +10,12 @@ if (shots) await mkdir(shots, { recursive: true })
 const button = (scope, name) => scope.getByRole('button', { name, exact: true })
 const card = (page, suffix) => page.getByRole('article', { name: `fixture ${suffix}`, exact: true })
 const focused = (target) => target.and(target.page().locator(':focus')).waitFor()
+const rows = (page) => page.getByRole('list', { name: 'machines', exact: true }).locator('> li')
+const summary = (page) => page.locator('main details > summary')
+async function openDetails(page) {
+  if (!await page.locator('main details[open]').count()) await summary(page).click()
+  await page.locator('main details[open]').waitFor()
+}
 
 async function fixtures(page) {
   const api = { machines: healthFixture(), failRead: false, failWrite: false, loseWriteResponse: false, writes: [] }
@@ -74,39 +80,45 @@ async function matrix(page, api, width, engine, theme) {
   const critical = card(page, 'critical disk')
   const stale = card(page, 'stale')
   const retired = card(page, 'retired')
-  const toggle = button(page, 'show retired')
   const refresh = button(page, 'refresh')
   const retire = button(desktop, 'retire machine')
   const dialog = page.getByRole('dialog', { name: 'retire machine?' })
   await page.goto(`${base}/health`)
   await page.getByRole('heading', { name: 'Machine health', exact: true }).waitFor()
-  await page.getByText('6 machines · 4 warnings', { exact: true }).waitFor()
-  await critical.getByText('free space until at least 25 GB and 10% are available; the next full nm-sync run refreshes this report.', { exact: true }).waitFor()
-  for (const telemetry of [desktop.locator('figcaption'), desktop.getByText('cleanup', { exact: true }), desktop.getByText('system', { exact: true })]) {
-    assert.equal(await telemetry.count(), 1)
-    assert.equal(await telemetry.isVisible(), false)
-  }
-  for (const machine of [desktop, low, critical, card(page, 'failed sync'), card(page, 'missing data')]) {
-    const summary = machine.locator('details > summary')
-    await summary.evaluate((node) => node.focus({ preventScroll: true }))
-    await page.keyboard.press('Enter')
-    await machine.locator('details[open]').waitFor()
-  }
+  // The page lists active machines; only a machine with a problem says more, with how to clear it.
+  await rows(page).first().waitFor()
+  const row = (suffix) => rows(page).filter({ has: page.getByText(`fixture ${suffix}`, { exact: true }) })
+  assert.deepEqual(await rows(page).locator('> span').allTextContents(),
+    ['fixture critical disk', 'fixture low disk', 'fixture failed sync', 'fixture stale', 'fixture desktop', 'fixture missing data'])
+  await row('critical disk').getByText('free space until at least 25 GB and 10% are available; the next full nm-sync run refreshes this report.', { exact: true }).waitFor()
+  assert.match(await row('critical disk').innerText(), /no report since .* · critical disk · sync failed/)
+  assert.deepEqual((await row('low disk').innerText()).split(/\n+/), ['fixture low disk', 'low disk'])
+  assert.equal(await row('stale').locator('time').getAttribute('datetime'), api.machines.at(-1).last_report_at)
+  for (const quiet of ['desktop', 'missing data']) assert.equal(await row(quiet).innerText(), `fixture ${quiet}`, 'a healthy row shows only its name')
+  assert.equal(await page.getByText(/machines? ·|show retired|last refreshed/).filter({ visible: true }).count(), 0, 'no summary on the page')
+  // Every report, retired ones included, waits behind the one details entry.
+  const reports = page.locator('main details article')
+  assert.equal(await reports.count(), 7)
+  assert.equal(await reports.first().isVisible(), false)
+  await summary(page).evaluate((node) => node.focus({ preventScroll: true }))
+  await page.keyboard.press('Enter')
+  await page.locator('main details[open]').waitFor()
   await desktop.getByRole('img', { name: /^90-day history · lowest .* · latest 142 GB$/ }).waitFor()
   assert.match(await desktop.locator('polyline').getAttribute('points'), /^(?:\S+ ){89}\S+$/)
   await desktop.getByText('healthy', { exact: true }).waitFor()
   await desktop.getByText('battery unavailable', { exact: true }).waitFor()
   assert.deepEqual(await desktop.getByRole('list').first().locator('li > span').allTextContents(), ['5.7 GB', '2.3 GB'])
-  await low.getByText('low disk', { exact: true }).waitFor()
   await low.getByText('path names hidden on this machine', { exact: true }).waitFor()
   assert.equal(await low.locator('code').count(), 0)
-  await critical.getByText('critical disk · sync failed', { exact: true }).waitFor()
+  await critical.getByText('critical', { exact: true }).waitFor()
   await card(page, 'failed sync').getByText('failed', { exact: true }).waitFor()
   await card(page, 'missing data').getByText('disk unavailable', { exact: true }).waitFor()
   await card(page, 'missing data').getByText('sync result unavailable', { exact: true }).waitFor()
   await stale.getByText(/last known/).waitFor()
   assert.equal(await stale.getByText(/^last received/).locator('time').getAttribute('datetime'), api.machines.at(-1).last_report_at)
-  assert.equal(await retired.count(), 0, 'retired is hidden by default')
+  await retired.getByText('retired', { exact: true }).waitFor()
+  await button(retired, 'restore').waitFor()
+  await page.getByText(/^last refreshed/).waitFor()
   const columns = await card(page, 'desktop').locator('..').evaluate((node) => getComputedStyle(node).gridTemplateColumns.split(' ').length)
   assert.equal(phone ? columns === 1 : columns > 1, true, 'phone stacks cards; desktop keeps a grid')
   await measure(page, minimum, 'main [data-ui], main details > summary')
@@ -116,13 +128,8 @@ async function matrix(page, api, width, engine, theme) {
   }
   await refresh.focus()
   await page.keyboard.press(engine === 'webkit' ? 'Alt+Tab' : 'Tab')
-  await focused(toggle)
-  assert.ok(await toggle.evaluate((node) => node.matches(':focus-visible') && parseFloat(getComputedStyle(node).outlineWidth) === 2))
-  await toggle.press('Space')
-  await retired.getByText('retired', { exact: true }).waitFor()
-  assert.equal(await page.getByText('6 machines · 4 warnings', { exact: true }).count(), 1)
-  await toggle.press('Space')
-  await retired.waitFor({ state: 'detached' })
+  await focused(summary(page))
+  assert.ok(await summary(page).evaluate((node) => node.matches(':focus-visible') && parseFloat(getComputedStyle(node).outlineWidth) === 2))
   await retire.click()
   await dialog.getByText(/keeps history/).waitFor()
   await focused(button(dialog, 'cancel'))
@@ -147,17 +154,17 @@ async function matrix(page, api, width, engine, theme) {
     try {
       await retire.press('Enter')
       await button(dialog, 'retire machine').click()
-      await desktop.waitFor({ state: 'detached' })
-      await focused(refresh)
+      await desktop.getByText('retired', { exact: true }).waitFor()
+      await row('desktop').waitFor({ state: 'detached' })
     } finally { release() }
     if (fail) {
       await page.getByRole('alert').filter({ hasText: 'could not retire machine' }).waitFor()
-      await retire.waitFor()
-    } else await page.getByText('5 machines · 4 warnings', { exact: true }).waitFor()
+      await focused(retire)
+      await row('desktop').waitFor()
+    } else await focused(button(desktop, 'restore'))
   }
   await retireWith(true)
   await retireWith(false)
-  await toggle.click()
   const restore = button(desktop, 'restore')
   await restore.waitFor()
   for (const fail of [true, false]) {
@@ -166,7 +173,7 @@ async function matrix(page, api, width, engine, theme) {
     try {
       await restore.press('Enter')
       await desktop.getByText('checking', { exact: true }).waitFor()
-      await page.getByText('6 machines · 4 warnings', { exact: true }).waitFor()
+      await row('desktop').waitFor()
     } finally { release() }
     if (fail) {
       await page.getByRole('alert').filter({ hasText: 'could not restore machine' }).waitFor()
@@ -211,6 +218,7 @@ async function behaviorCases(page, api, engine) {
       if (duplicate) api.machines[0].state = 'retired'
       await page.goto(`${base}/health`)
       await ready()
+      await openDetails(page)
       if (badge) {
         const machine = card(page, suffix)
         const report = api.machines.find(({ name }) => name === `fixture ${suffix}`)
@@ -221,7 +229,6 @@ async function behaviorCases(page, api, engine) {
         assert.ok(await status.evaluate((node, tone) => node.classList.contains(tone), badge === 'critical' ? 'text-danger' : 'text-orange'),
           'badge styling must match the authoritative state')
       } else {
-        await button(page, 'show retired').click()
         api.failRead = !!recover
         await button(restored, 'restore').click()
         let whileRemounting
@@ -261,6 +268,7 @@ async function behaviorCases(page, api, engine) {
           }
         }
         if (failWrite) await alerts.filter({ hasText: refused }).waitFor()
+        await openDetails(page)
         await restored.getByText(failWrite ? 'retired' : 'healthy', { exact: true }).waitFor()
         await ready()
         assert.deepEqual(await alerts.allTextContents(), notice, 'settled read must show the expected write notice exactly once')
@@ -307,7 +315,7 @@ async function readStates(page, api) {
   api.machines = full.slice(0, 1)
   const refresh = button(page, 'refresh')
   await refresh.click()
-  await page.getByText('1 machine · all clear', { exact: true }).waitFor()
+  await rows(page).getByText('fixture desktop', { exact: true }).waitFor()
   api.failRead = true
   const finish = api.holdRead()
   try {
@@ -315,11 +323,11 @@ async function readStates(page, api) {
     const busy = button(page, 'refreshing…')
     await focused(busy)
     assert.equal(await busy.getAttribute('aria-disabled'), 'true')
-    await card(page, 'desktop').waitFor()
+    await rows(page).getByText('fixture desktop', { exact: true }).waitFor()
   } finally { finish() }
   await page.getByRole('alert').filter({ hasText: 'refresh failed' }).waitFor()
   await focused(refresh)
-  await card(page, 'desktop').waitFor()
+  await page.locator('main details article').first().waitFor({ state: 'attached' })
 }
 
 const failures = []
