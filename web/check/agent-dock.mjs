@@ -91,8 +91,8 @@ try {
             const box = await closeBtn.boundingBox()
             assert.ok(box && box.width >= 44 && box.height >= 44, `phone dock close button is 44px (${box?.width}x${box?.height})`)
           }
-          // An empty idle slot holds the queue's place in the dock so starting a turn does not shift the composer; a ready
-          // thread shows no status and an idle queue no text.
+          // The queue sits above the composer, so starting a turn does not shift it; a ready thread shows no status and an
+          // idle queue no text. The running row itself is shown.
           await dock.getByText('one change.').waitFor()
           assert.equal(await dock.locator('.agent-thread-state').textContent(), '')
           assert.equal((await dock.locator('aside[aria-label="queue"]').innerText()).trim(), '')
@@ -101,6 +101,7 @@ try {
           emitQueue({ event_id: 'e-dock-run', channel: 'web', state: 'running', position: null, preview: 'run in dock', sent_at: '2026-12-17T12:00:00Z', abort_requested: false })
           await dock.getByRole('button', { name: 'stop running turn' }).waitFor()
           assert.equal(await composerTop(), idleTop, `dock composer top: idle vs running at ${width}`)
+          await dock.locator('[data-event="e-dock-run"]').waitFor()
           emitQueue(null)
           await dock.getByRole('button', { name: 'stop running turn' }).waitFor({ state: 'detached' })
           assert.equal(await composerTop(), idleTop, `dock composer top: idle vs ended at ${width}`)

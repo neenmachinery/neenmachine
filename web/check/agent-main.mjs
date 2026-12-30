@@ -260,11 +260,6 @@ async function focusIs(page, pattern, what) {
   assert.match(await focused(page), pattern, what)
 }
 
-// The phone folds the queue into a summary row: open it before using it.
-async function expand(page) {
-  const summary = page.locator('aside[aria-label="queue"] button[aria-expanded="false"]')
-  if (await summary.count()) await summary.click()
-}
 const transcriptHeight = (page) => page.locator('.agent-history').evaluate((el) => el.clientHeight)
 
 async function tabUntil(page, name, limit = 12) {
@@ -355,11 +350,9 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await page.getByRole('button', { name: /new/i }).count(), 0, 'no "new conversation" action')
     // The newest-200 line describes the search field on the desktop and the phone alike.
     await page.getByText('showing the newest 200 messages').first().waitFor({ state: 'attached' })
-    if (phone) {
-      // The summary row names the running turn and the waiting messages above the fold.
-      await page.getByRole('button', { name: /running 1 · waiting 2/ }).waitFor()
-      await expand(page)
-    }
+    // Every width shows the running turn and each waiting message, with no toggle in front of them.
+    assert.equal(await page.locator('aside[aria-label="queue"] [aria-expanded], aside[aria-label="queue"] details').count(), 0, 'the queue has no disclosure')
+    for (const event of ['e-run', 'e-web', 'e-im']) assert.ok(await page.locator(`[data-event="${event}"]`).isVisible(), `${event} is shown`)
     // One stop control, in the composer; the running row shows its state only.
     assert.equal(await page.getByRole('button', { name: 'stop running turn' }).count(), 1)
     assert.equal(await page.locator('[data-event="e-run"] button').count(), 0, 'no stop on the queue row')
@@ -377,19 +370,17 @@ async function scenarios(browser, origin, viewport) {
   })
 
   await step('cancel a queued message from web (Q5): focus moves on, one polite line', async (page) => {
-    await expand(page)
     await page.getByRole('button', { name: 'cancel queued web message 1' }).click()
     await page.locator('[data-event="e-web"]').waitFor({ state: 'detached' })
     await focusIs(page, /^li queued.* imessage message: is the build green/, 'focus moves to the next row itself, not its control')
     await announced(page, 'cancelled: summarize the open NM tickets')
     await page.getByRole('button', { name: /cancel queued imessage message/ }).click()
     await page.locator('[data-event="e-im"]').waitFor({ state: 'detached' })
-    await focusIs(page, phone ? /^button queue · / : /^h2 queue/, 'the last row gone: focus on the queue heading (or phone summary)')
+    await focusIs(page, /^h2 queue/, 'the last row gone: focus on the queue heading')
     assert.deepEqual(fx.writes, ['POST /agent/api/main/queue/e-web/cancel', 'POST /agent/api/main/queue/e-im/cancel'])
   })
 
   await step('a confirmed cancel removes the row without a queue event; a stale cancel says so', async (page) => {
-    await expand(page)
     fx.quietCancel = true
     await page.getByRole('button', { name: 'cancel queued web message 1' }).click()
     await page.locator('[data-event="e-web"]').waitFor({ state: 'detached' })
@@ -400,16 +391,15 @@ async function scenarios(browser, origin, viewport) {
     await page.getByRole('alert').filter({ hasText: 'that message is no longer queued.' }).waitFor()
     const reason = page.getByRole('region', { name: 'queue' }).getByText('that message is no longer queued.')
     await reason.waitFor()
-    // The stale row is gone with its cancel, and the reason is in view (on the phone: right below the summary row).
+    // The stale row is gone with its cancel, and the reason is in view.
     await page.locator('[data-event="e-im"]').waitFor({ state: 'detached' })
     assert.ok(await reason.evaluate((el) => { const box = el.getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight
       && el.contains(document.elementFromPoint(box.left + 2, box.top + box.height / 2)) }), 'the reason is visible')
     assert.equal(await page.getByRole('alert').count(), 1, 'one alert on the page')
-    await focusIs(page, /^h2 queue|^button queue · /, 'focus on the heading (or the phone summary)')
+    await focusIs(page, /^h2 queue/, 'focus on the queue heading')
   })
 
   await step('stop an imessage-started turn from web: sender notice (Q5), focus moves on', async (page) => {
-    await expand(page)
     await page.getByRole('button', { name: 'stop running turn' }).click()
     await focusIs(page, /^textarea/, 'focus moves to the composer')
     await announced(page, 'stopping: check the backup status')
@@ -418,10 +408,9 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await page.getByRole('button', { name: /stop(ping)? running turn/ }).count(), 0)
     await page.reload()
     await page.getByText('no partial reply was sent.').first().waitFor()
-    await expand(page)
     assert.deepEqual(fx.writes, ['POST /agent/api/main/queue/e-run/abort'])
     await page.getByRole('button', { name: 'dismiss' }).click()
-    await focusIs(page, phone ? /^button queue · / : /^h2 queue/, 'dismiss: focus on the queue heading (or phone summary)')
+    await focusIs(page, /^h2 queue/, 'dismiss: focus on the queue heading')
   })
 
   await step('the "stopped from web" notice comes from `ended` alone', async (page) => {
@@ -1037,8 +1026,7 @@ async function scenarios(browser, origin, viewport) {
         assert.ok(height >= readyHeight - 80, `phone transcript ${height} px blocked vs ${readyHeight} px ready`)
         console.log(`    phone transcript ${height} px blocked, ${readyHeight} px ready`)
       }
-      await expand(page)
-      assert.equal(await page.getByRole('button', { name: 'cancel queued web message 1' }).isEnabled(), true, 'queued items stay cancellable')
+        assert.equal(await page.getByRole('button', { name: 'cancel queued web message 1' }).isEnabled(), true, 'queued items stay cancellable')
     })
   }
 
@@ -1054,8 +1042,7 @@ async function scenarios(browser, origin, viewport) {
   }]]
   for (const [name, keys] of keyCases) {
     await step(`${name} on "cancel": one write`, async (page) => {
-      await expand(page)
-      await page.getByRole('button', { name: 'cancel queued web message 1' }).focus()
+        await page.getByRole('button', { name: 'cancel queued web message 1' }).focus()
       await keys(page)
       await focusIs(page, /^li queued.* imessage message/, 'focus on the next row itself')
       await page.waitForTimeout(600)
@@ -1066,7 +1053,6 @@ async function scenarios(browser, origin, viewport) {
 
   await step('stopping: one "stopping…" label, accessible name matches it', async (page) => {
     fx.stopDelay = 3000
-    await expand(page)
     await page.getByRole('button', { name: 'stop running turn' }).click()
     const stopping = page.getByRole('button', { name: 'stopping running turn' })
     await stopping.waitFor()
@@ -1092,7 +1078,7 @@ async function scenarios(browser, origin, viewport) {
     await focusIs(page, /^textarea/, 'unmounting focused stop moves focus to composer')
   })
 
-  if (phone) await step('empty thread: an empty idle slot holds the composer in place, with no queue text', async (page) => {
+  if (phone) await step('empty thread: an idle queue shows nothing; a started turn shows its row above a composer that stays put', async (page) => {
     fx.messages = []
     fx.active = null
     fx.queue = []
@@ -1105,6 +1091,7 @@ async function scenarios(browser, origin, viewport) {
     fx.active = item('e-run-phone', 'web', 'running', null, 'start a turn')
     emitQueue()
     await page.getByRole('button', { name: 'stop running turn' }).waitFor()
+    await page.locator('[data-event="e-run-phone"]').waitFor()
     assert.equal(await composerTop(), idleTop, 'composer top: idle vs running at 390')
   })
   else await step('newest-200 line describes the search field under the composer', async (page) => {
@@ -1296,20 +1283,17 @@ async function scenarios(browser, origin, viewport) {
       assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineOffset), '3px', 'tools heading ring keeps off its glyphs')
       await page.getByRole('heading', { name: 'tools', exact: true, level: 2 }).waitFor()
       await page.getByRole('region', { name: 'mcp servers', exact: true }).waitFor()
-      // A row shows its name and actions; its facts are behind the row's details.
+      // A row shows its name, then its facts right under it: nothing on the row is behind a toggle.
       const facts = async (server, text) => {
         const row = page.locator(`li[data-server="${server}"]`)
-        if (!await row.locator('details[open]').count()) {
-          assert.equal(await row.getByText(text).filter({ visible: true }).count(), 0, `${server}: "${text}" is not on the row`)
-          await row.locator('summary', { hasText: 'details' }).click()
-        }
-        await row.getByText(text).first().waitFor()
+        assert.equal(await row.locator('details, [aria-expanded]').count(), 0, `${server}: the row has no disclosure`)
+        assert.ok(await row.getByText(text).filter({ visible: true }).count() > 0, `${server}: "${text}" is visible on the row`)
       }
-      await facts('nm', 'managed, read-only')
+      await facts('nm', 'managed · read-only · enabled · stdio · 12 tools')
       assert.equal(await page.locator('li[data-server="nm"] button').count(), 0, 'nm is read-only with no action buttons')
-      await facts('docs', '4 tools')
+      await facts('docs', 'http · 4 tools')
       await facts('docs', 'headers: Authorization')
-      await facts('linear', 'oauth')
+      await facts('linear', 'oauth · tool count after test')
       assert.deepEqual(await overflow(page), [], `tools panel (${colorScheme}) overflow`)
       assert.deepEqual(await fonts(page), [], `tools panel (${colorScheme}) fonts`)
       const back = page.getByRole('button', { name: 'back to main agent' })
@@ -1397,8 +1381,7 @@ try {
         await page.locator('[role=alert]').first().waitFor()
       },
       'stale-cancel': async (page) => {
-        await expand(page)
-        fx.queue = fx.queue.filter((row) => row.event_id !== 'e-web')
+            fx.queue = fx.queue.filter((row) => row.event_id !== 'e-web')
         await page.getByRole('button', { name: 'cancel queued web message 1' }).click()
         await page.getByRole('region', { name: 'queue' }).getByText('that message is no longer queued.').first().waitFor()
       },

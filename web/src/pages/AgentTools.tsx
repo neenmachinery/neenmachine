@@ -5,7 +5,6 @@ import { Button, Checkbox, Input, Segmented, StateMessage, StatusBadge } from '.
 import { addMcp, enableMcp, logoutMcp, type McpAdd, type McpList, type McpRestart, type McpServer, type McpWrite, MainRefusal, readMcp, removeMcp,
   testMcp } from './agentMainApi'
 import { type SignIn, SignInPanel, useMcpSignIn } from './AgentToolsSignIn'
-import { AgentDetails } from './AgentDetails'
 import { useOwnedRead, useOwnedWrite } from './agentOutage'
 import { usePanelLanding } from './agentPanels'
 
@@ -85,11 +84,12 @@ function restartNote(verb: string, restart: McpRestart) {
 
 const broken = new Set(['failed', 'timed-out', 'malformed'])
 
-// The row's quiet details. zeta's list does not read the credential store (it always reports `unauthorized`), so an
-// OAuth row says only that it signs in, and its listed tool count is not a fact: its `test` line gives the real one.
+// The row's metadata line, under its name. zeta's list does not read the credential store (it always reports
+// `unauthorized`), so an OAuth row says only that it signs in, and its listed tool count is not a fact: its `test` line
+// gives the real one. A failed status is the row's badge, not repeated here.
 function facts(server: McpServer) {
-  return [server.reserved && 'managed, read-only', !server.enabled && 'disabled', server.transport === 'streamable-http' ? 'http' : server.transport,
-    server.oauth ? 'oauth' : plural(server.tool_count, 'tool'), server.enabled && !server.oauth && !broken.has(server.status) && server.status].filter(Boolean).join(' · ')
+  return [server.reserved && 'managed · read-only', server.enabled ? 'enabled' : 'disabled', server.transport === 'streamable-http' ? 'http' : server.transport,
+    server.oauth ? 'oauth · tool count after test' : plural(server.tool_count, 'tool'), server.enabled && !server.oauth && !broken.has(server.status) && server.status].filter(Boolean).join(' · ')
 }
 
 type Kind = 'command' | 'url'
@@ -237,6 +237,9 @@ function Row({ server, busy, locked, testing, tested, confirming, signIn, onTest
       <strong className={`min-w-0 font-mono text-base/[21px] font-normal wrap-anywhere ${server.enabled ? '' : 'text-muted'}`}>{server.name}</strong>
       {server.enabled && broken.has(server.status) && <StatusBadge tone="bad">{server.status}</StatusBadge>}
     </span>
+    <span className="font-mono text-2xs text-muted tabular-nums wrap-anywhere">{facts(server)}</span>
+    {(server.env.length > 0 || server.headers.length > 0) && <span className="font-mono text-2xs text-muted wrap-anywhere">
+      {[server.env.length > 0 && `env: ${server.env.join(', ')}`, server.headers.length > 0 && `headers: ${server.headers.join(', ')}`].filter(Boolean).join(' · ')}</span>}
     {/* The test's progress and result are announced here; a refused test is the surface's alert, so the row keeps its
         reason as plain text that describes the test button. */}
     {!server.reserved && <span role="status" className={`font-mono text-2xs wrap-anywhere empty:hidden ${testing ? 'text-muted' : ''}`}>
@@ -253,11 +256,6 @@ function Row({ server, busy, locked, testing, tested, confirming, signIn, onTest
       <Button ref={remove} className="ghost agent-account-remove ms-auto" disabled={confirming} busy={busy || testing} aria-label={`remove ${label}`} onClick={onRemove}>remove</Button>
     </div>}
     {own && <SignInPanel signIn={signIn} />}
-    <AgentDetails>
-      <span className="tabular-nums">{facts(server)}</span>
-      {server.env.length > 0 && <span>env: {server.env.join(', ')}</span>}
-      {server.headers.length > 0 && <span>headers: {server.headers.join(', ')}</span>}
-    </AgentDetails>
     {confirming && <form className="grid gap-2 rounded-panel border border-line-soft p-[8px]" aria-label={`remove ${label}`}
       onSubmit={(event) => { event.preventDefault(); onConfirm() }}
       onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); onBack() } }}>

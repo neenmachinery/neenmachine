@@ -204,7 +204,6 @@ async function checkAccounts(page, { rule, path, opener, overlay }) {
 
 async function checkMemoryDelete(page, { rule, path, opener, overlay }) {
   await page.goto(base + path)
-  await page.getByRole('button', { name: /overlay fact/ }).click()
   const trigger = opener(page)
   await trigger.click()
   return checkOpenOverlay(page, rule, overlay(page), trigger)

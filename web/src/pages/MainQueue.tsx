@@ -44,9 +44,7 @@ function Row({ item, thread, act }: { item: QueueItem; thread: MainThread; act: 
   </li>
 }
 
-// `collapsed`: the phone summary row stands for the list; notices and errors still show.
-// `hideHeading`: the phone summary row already names the queue counts; omit the duplicate heading.
-export function MainQueue({ thread, collapsed, hideHeading, fallback }: { thread: MainThread; collapsed: boolean; hideHeading?: boolean; fallback: () => HTMLElement | null }) {
+export function MainQueue({ thread, fallback }: { thread: MainThread; fallback: () => HTMLElement | null }) {
   const { active, queue, stoppedFromWeb, queueError } = thread
   useShown(thread.queueProblem)
   const waiting = queue.filter((item) => item.event_id !== active?.event_id)
@@ -59,20 +57,16 @@ export function MainQueue({ thread, collapsed, hideHeading, fallback }: { thread
     if (!await thread.cancel(item)) return
     afterRender(() => land(next ? section.current?.querySelector(`[data-event="${CSS.escape(next)}"]`) : null, heading.current, fallback()))
   }
-  if (collapsed && !queueError && !stoppedFromWeb) return null
   return <section ref={section} className="mx-auto box-border grid w-full max-w-[46rem] flex-none gap-2 px-gutter pt-2" aria-label="queue">
-    {/* First, so the phone shows it right below the summary row. */}
     {queueError && <Note tone="danger" className="my-0! max-w-none! text-xs!"><p className="m-0">{queueError}</p></Note>}
-    {!collapsed && <>
-      {/* An idle queue shows nothing; the heading names the queue only while a turn runs or waits. */}
-      {!hideHeading && (active || waiting.length > 0) && <h2 ref={heading} tabIndex={-1} className="m-0 flex flex-wrap items-baseline gap-x-2 font-mono text-xs font-normal text-muted outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
-        queue
-      </h2>}
-      {(active || waiting.length > 0) && <ol className="m-0 grid list-none border border-line-soft p-0" role="list">
-        {active && <Row item={active} thread={thread} act={act} />}
-        {waiting.map((item) => <Row key={item.event_id} item={item} thread={thread} act={act} />)}
-      </ol>}
-    </>}
+    {/* An idle queue shows nothing; the heading names the queue only while a turn runs or waits. */}
+    {(active || waiting.length > 0) && <h2 ref={heading} tabIndex={-1} className="m-0 flex flex-wrap items-baseline gap-x-2 font-mono text-xs font-normal text-muted outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
+      queue
+    </h2>}
+    {(active || waiting.length > 0) && <ol className="m-0 grid list-none border border-line-soft p-0" role="list">
+      {active && <Row item={active} thread={thread} act={act} />}
+      {waiting.map((item) => <Row key={item.event_id} item={item} thread={thread} act={act} />)}
+    </ol>}
     {stoppedFromWeb && <Note tone="warn" className="my-0! max-w-none! text-xs!">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
         <p className="m-0" role="status">stopped the imessage turn. no partial reply was sent.</p>

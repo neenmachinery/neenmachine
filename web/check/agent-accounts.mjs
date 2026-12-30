@@ -159,23 +159,13 @@ async function verify(browser, name, width, colorScheme) {
       [3, 100, '--color-danger']]) {
       await checkMeter(meters.nth(i), percent, token)
     }
-    const diagnostics = dialog.locator('summary').filter({ hasText: 'Engine diagnostics' })
-    const capability = dialog.getByText('account_list_idle_v1, send_host_context', { exact: true })
-    assert.equal(await capability.isVisible(), false)
+    // The engine's facts are on the dialog, not behind a toggle.
+    assert.equal(await dialog.locator('details').count(), 0, 'no disclosure in the accounts dialog')
+    const engineFacts = dialog.getByRole('heading', { name: 'engine', exact: true })
+    await dialog.getByText('account_list_idle_v1, send_host_context', { exact: true }).waitFor()
     await shot('accounts')
-    await diagnostics.scrollIntoViewIfNeeded()
+    await engineFacts.scrollIntoViewIfNeeded()
     await shot('guardrails')
-    await page.emulateMedia({ reducedMotion: 'reduce' })
-    await press(diagnostics)
-    await capability.waitFor()
-    const motion = await diagnostics.locator('.glyph').evaluate((node) => {
-      const style = getComputedStyle(node)
-      return [style.animationName, style.transitionDuration]
-    })
-    assert.deepEqual(motion, ['none', '0s'])
-    await press(diagnostics)
-    await capability.waitFor({ state: 'hidden' })
-    await page.emulateMedia({ reducedMotion: 'no-preference' })
     assert.equal(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth), true)
     await press(button(dialog, `switch to ${label}`))
     assert.equal(selected, false)

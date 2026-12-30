@@ -1,5 +1,5 @@
 import { type KeyboardEvent, type RefObject, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, composing, focusLanding, Glyph, IconButton, Menu, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
+import { Button, composing, focusLanding, Glyph, IconButton, Menu, PageHeader, SearchField, StateMessage, StatusBadge } from '../ui'
 import { useNavigate } from 'react-router'
 import type { ReactNode } from 'react'
 import { useAgentPageContext } from '../AgentContextRef'
@@ -251,20 +251,16 @@ export function AgentMain({ dockControls, fieldRef, onLeave }: { dockControls?: 
   // A failed snapshot read, cold or loaded, whatever the body shows (thread, search, or a panel); its retry reads it now.
   useShown(thread.snapshotProblem)
   const compact = !!dockControls
-  const desktop = useDesktop() && !compact
   // The page from 1100 px keeps the queue column at all times, so the thread column never changes width.
   const queueColumn = useMedia('(min-width: 1100px)') && !compact
   const params = useUrlParams()
   const navigate = useNavigate()
   const panel = compact ? null : panelOf(params)
   const [query, setQuery] = useState('')
-  const [expanded, setExpanded] = useState(false)
   const [accountsOpen, setAccountsOpen] = useState(false)
   const panelMenu = useRef<HTMLButtonElement>(null)
   const ownField = useRef<HTMLTextAreaElement>(null)
   const field = fieldRef ?? ownField
-  const summary = useRef<HTMLElement | null>(null)
-  const summaryRef = (el: HTMLElement | null) => { summary.current = el }
   // Closing a panel (its back button or browser Back) returns focus to the settings menu that opened it.
   const shownPanel = useRef(panel)
   useEffect(() => {
@@ -280,14 +276,10 @@ export function AgentMain({ dockControls, fieldRef, onLeave }: { dockControls?: 
   useEffect(() => { if (!compact && settled) loadPanels().catch(() => {}) }, [compact, settled])
   useEffect(() => compact ? undefined : hostPanels(), [compact])
   const empty = conversation && !thread.messages.length && !thread.live.length && !thread.partial
-  // Compact/phone views fold the queue into one summary row and keep its slot while loaded so the composer does not shift.
+  // Every view shows the running turn and each waiting message; an idle queue takes no room. Below 1100 px the queue sits
+  // above the composer, so the composer keeps its place when a turn starts (it stays after it in the tab order).
   const waiting = queue.filter((item) => item.event_id !== active?.event_id).length
-  // Nothing to expand: the summary is plain text, not a toggle.
-  const idle = conversation && !active && !waiting
-  const summarySlot = !desktop && conversation
-  const showQueueAside = !!(active || waiting > 0 || thread.queueError || thread.stoppedFromWeb || summarySlot)
-  const collapsed = !desktop && (!expanded || idle)
-  const counts = `${active ? 'running 1' : 'idle'} · waiting ${waiting}`
+  const showQueueAside = !!(active || waiting > 0 || thread.queueError || thread.stoppedFromWeb)
   const Surface = compact ? 'section' : 'main'
   // One settings entry, page and dock alike: accounts and limits, then every panel. A panel opens on the agent page, so the
   // dock closes behind it.
@@ -318,18 +310,9 @@ export function AgentMain({ dockControls, fieldRef, onLeave }: { dockControls?: 
             : <AgentTranscript view={{ messages: thread.messages, live: thread.live, partial: thread.partial, running: !!active,
               loaded: conversation }} sending={!!thread.delivery.outgoing} read />}
         </div>
-        <div className="min-w-0 [main_&]:min-[1100px]:col-start-1 [main_&]:min-[1100px]:row-start-2"><Composer thread={thread} field={field} compact={compact} query={query} onQueryChange={setQuery} /></div>
-        <aside className={!showQueueAside && !queueColumn ? 'sr-only' : 'grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain pb-3 max-h-[28dvh] [main_&]:min-[1100px]:max-h-none [main_&]:min-[1100px]:col-start-2 [main_&]:min-[1100px]:row-span-2 [main_&]:min-[1100px]:row-start-1 [main_&]:min-[1100px]:border-s [main_&]:min-[1100px]:border-line-soft [main_&]:min-[1100px]:pt-2 max-[700px]:pb-1'} aria-label="queue">
-          {summarySlot && <div className="px-gutter">
-            {/* Idle: an empty slot of the summary's height, so the composer does not move when a turn starts. */}
-            {idle
-              ? <div aria-hidden="true" className="min-h-target-pointer pointer-coarse:min-h-target-coarse max-[700px]:min-h-target-coarse" />
-              : <Button ref={summaryRef} className="w-full justify-between! px-2! no-underline! max-[700px]:min-h-target-coarse" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
-                <span className="min-w-0 text-start wrap-anywhere tabular-nums">queue · {counts}</span>
-                <span className={`shrink-0 transition-transform duration-150 motion-reduce:transition-none ${expanded ? 'rotate-90' : ''}`} aria-hidden="true"><Glyph name="chevron" /></span>
-              </Button>}
-          </div>}
-          {(showQueueAside || queueColumn) && <MainQueue thread={thread} collapsed={collapsed} hideHeading={!desktop} fallback={() => summary.current ?? field.current} />}
+        <div className="row-start-3 min-w-0 [main_&]:min-[1100px]:col-start-1 [main_&]:min-[1100px]:row-start-2"><Composer thread={thread} field={field} compact={compact} query={query} onQueryChange={setQuery} /></div>
+        <aside className={!showQueueAside && !queueColumn ? 'sr-only' : 'row-start-2 grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain pb-3 max-h-[28dvh] [main_&]:min-[1100px]:max-h-none [main_&]:min-[1100px]:col-start-2 [main_&]:min-[1100px]:row-span-2 [main_&]:min-[1100px]:row-start-1 [main_&]:min-[1100px]:border-s [main_&]:min-[1100px]:border-line-soft [main_&]:min-[1100px]:pt-2 max-[700px]:pb-1'} aria-label="queue">
+          {(showQueueAside || queueColumn) && <MainQueue thread={thread} fallback={() => field.current} />}
           <p className="sr-only" role="status" aria-live="polite">{thread.announcement}</p>
         </aside>
       </div>

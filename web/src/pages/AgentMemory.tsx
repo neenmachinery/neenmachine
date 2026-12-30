@@ -8,7 +8,6 @@ import { Ago } from '../Time'
 import { Button, focusLanding, Glyph, Meter, SearchField, Segmented, StateMessage } from '../ui'
 import { useUrlParams } from '../urlParams'
 import { type Failure, OutageSurface, type Problem, SurfaceAlert, useOwnedRead, useOwnedValue, useOwnedWrite, useShown } from './agentOutage'
-import { AgentDetails } from './AgentDetails'
 import { AgentCompactions } from './AgentCompactions'
 import {
   actionButtonStyle, AddEntryForm, code, ConflictGoneRow, type EditingState, endSentence, failure,
@@ -256,17 +255,15 @@ const entryMatches = (entry: MemoryEntry, terms: string[]) => {
 }
 
 function ExpandedEntry({
-  detailId, entry, kindKey, kindName, index, stateLabel, busy, locked, keptForEdit, overviewRevision, detailAttempt, editing,
+  detailId, entry, kindKey, kindName, index, locked, keptForEdit, overviewRevision, detailAttempt, editing,
   toggleRef, editButtonRef, onMountEditor, onDetailBodyLoaded, onStartEdit, onDraftChange, onUseSavedText,
-  onSaveEdit, onReadAgain, onRetryReload, onCancelEdit, onAccept, onRequestDelete,
+  onSaveEdit, onReadAgain, onRetryReload, onCancelEdit,
 }: {
   detailId: string
   entry: MemoryEntry
   kindKey: string
   kindName: string
   index: number
-  stateLabel: string
-  busy: boolean
   locked: boolean
   keptForEdit?: boolean
   overviewRevision: string
@@ -283,8 +280,6 @@ function ExpandedEntry({
   onReadAgain: () => void
   onRetryReload: () => void
   onCancelEdit: (editButtonRef: RefObject<HTMLButtonElement | null>, toggleRef: RefObject<HTMLButtonElement | null>) => void
-  onAccept: (entry: MemoryEntry, toggle: HTMLButtonElement | null) => void
-  onRequestDelete: (target: DeleteTarget) => void
 }) {
   const truncatedNoteId = useId()
   // Keyed on entry.id + overviewRevision + detailAttempt: clears fresh `value` synchronously on revision change or save,
@@ -311,9 +306,6 @@ function ExpandedEntry({
     {keptForEdit && <p className="m-0 font-mono text-xs text-muted wrap-anywhere">
       shown because you are editing it
     </p>}
-    <p className="m-0 font-mono text-sm text-muted wrap-anywhere [&_time]:text-sm">
-      {stateLabel}{entry.updated_at && <> · updated <Ago iso={entry.updated_at} /></>}
-    </p>
     {error ? <ReadFailure error={cause} />
       : !shown ? <p className="m-0 text-sm text-muted">loading details…</p>
       : <div aria-busy={refreshing || undefined} className={`grid gap-3${refreshing ? ' opacity-60' : ''}`}>
@@ -350,15 +342,6 @@ function ExpandedEntry({
           aria-label={detailLoading ? `loading… ${quote(entry.summary)}` : `edit ${quote(entry.summary)}`}
           onClick={() => { if (value && !value.truncated) onStartEdit(entry, kindKey, kindName, index, value.body) }}>
           {detailLoading ? 'loading…' : 'edit'}
-        </Button>
-        {entry.automatic && !entry.accepted && <Button className={actionButtonStyle} busy={busy} disabled={locked && !busy}
-          aria-label={`accept ${quote(entry.summary)}`} onClick={() => onAccept(entry, toggleRef.current)}>
-          {busy ? 'accepting…' : 'accept'}
-        </Button>}
-        <Button className={`danger ${actionButtonStyle}`} aria-haspopup="dialog" disabled={locked}
-          aria-label={`delete ${quote(entry.summary)}`}
-          onClick={(event) => openDialog(event, () => onRequestDelete({ entry, kindKey, index }))}>
-          delete
         </Button>
         {showTruncatedNote && <span id={truncatedNoteId} className="text-sm text-muted wrap-anywhere">
           this entry is too long to edit here.
@@ -425,12 +408,26 @@ function EntryRow({
         new
       </span>}
     </button>
+    {/* Its state, when it changed, and the commands that need no full text stay on the row; opening it reads the full
+        text, its source and history, and offers edit. */}
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-gutter pb-2 ps-[calc(var(--spacing-gutter)+24px)] font-mono text-2xs text-muted [&_time]:text-2xs">
+      <span className="min-w-0 wrap-anywhere">{stateLabel}{entry.updated_at && <> · updated <Ago iso={entry.updated_at} /></>}</span>
+      {entry.automatic && !entry.accepted && <Button className={actionButtonStyle} busy={busy} disabled={locked && !busy}
+        aria-label={`accept ${quote(entry.summary)}`} onClick={() => onAccept(entry, toggleRef.current)}>
+        {busy ? 'accepting…' : 'accept'}
+      </Button>}
+      <Button className={`danger ${actionButtonStyle}`} aria-haspopup="dialog" disabled={locked}
+        aria-label={`delete ${quote(entry.summary)}`}
+        onClick={(event) => openDialog(event, () => onRequestDelete({ entry, kindKey, index }))}>
+        delete
+      </Button>
+    </div>
     {open && <ExpandedEntry detailId={detailId} entry={entry} kindKey={kindKey} kindName={kindName} index={index}
-      stateLabel={stateLabel} busy={busy} locked={locked} keptForEdit={keptForEdit} overviewRevision={overviewRevision} detailAttempt={detailAttempt}
+      locked={locked} keptForEdit={keptForEdit} overviewRevision={overviewRevision} detailAttempt={detailAttempt}
       editing={editing} toggleRef={toggleRef} editButtonRef={editButtonRef} onMountEditor={onMountEditor}
       onDetailBodyLoaded={onDetailBodyLoaded} onStartEdit={onStartEdit} onDraftChange={onDraftChange}
       onUseSavedText={onUseSavedText} onSaveEdit={onSaveEdit} onReadAgain={onReadAgain} onRetryReload={onRetryReload}
-      onCancelEdit={onCancelEdit} onAccept={onAccept} onRequestDelete={onRequestDelete} />}
+      onCancelEdit={onCancelEdit} />}
   </li>
 }
 
@@ -471,10 +468,8 @@ function Diff({ text }: { text: string }) {
   </pre>
 }
 
-function VersionDetail({ version, pending, onRequestUndo, onDiffLoaded, focus }: {
+function VersionDetail({ version, onDiffLoaded, focus }: {
   version: MemoryVersion
-  pending: boolean
-  onRequestUndo: (version: MemoryVersion) => void
   onDiffLoaded: (diff: string, version: MemoryVersion) => void
   focus: () => void
 }) {
@@ -499,17 +494,11 @@ function VersionDetail({ version, pending, onRequestUndo, onDiffLoaded, focus }:
         onClick={() => setShowDiff((shown) => !shown)}>
         {showDiff ? 'hide raw diff' : 'show raw diff'}
       </Button> : <span className="text-sm text-muted">no text diff.</span>}
-      <Button className={`danger ${actionButtonStyle}`} aria-haspopup="dialog" disabled={pending}
-        aria-label={`undo ${versionHeadline(version)}`}
-        onClick={(event) => openDialog(event, () => onRequestUndo(version))}>
-        undo
-      </Button>
     </div>
     {showDiff && value.diff && <div id={diffId} className="grid gap-1">
       <Diff text={value.diff} />
       {value.diff_truncated && <p className="m-0 text-xs text-muted">the diff is shortened to 64 KiB by the engine.</p>}
     </div>}
-    <p className="m-0 font-mono text-xs text-muted">change {version.version.slice(0, 8)}</p>
   </div>
 }
 
@@ -540,8 +529,17 @@ function VersionRow({ version, entriesById, pending, onRequestUndo, onDiffLoaded
         <VersionEntries version={version} entriesById={entriesById} />
       </span>
     </button>
+    {/* Its id and undo stay on the row; opening it reads its source and raw diff. */}
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-gutter pb-2 ps-[calc(var(--spacing-gutter)+24px)] font-mono text-2xs text-muted">
+      <span>change {version.version.slice(0, 8)}</span>
+      <Button className={`danger ${actionButtonStyle}`} aria-haspopup="dialog" disabled={pending}
+        aria-label={`undo ${headline}`}
+        onClick={(event) => openDialog(event, () => onRequestUndo(version))}>
+        undo
+      </Button>
+    </div>
     {open && <div id={detailId} className="grid gap-3 border-x border-b border-line-strong bg-stripe px-gutter py-3 ps-[calc(var(--spacing-gutter)+24px)]">
-      <VersionDetail version={version} pending={pending} onRequestUndo={onRequestUndo} onDiffLoaded={onDiffLoaded} focus={() => toggleRef.current?.focus()} />
+      <VersionDetail version={version} onDiffLoaded={onDiffLoaded} focus={() => toggleRef.current?.focus()} />
     </div>}
   </li>
 }
@@ -1153,6 +1151,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
                 add
               </Button>}
             </div>
+            {kind.description && <p className="m-0 px-gutter pt-1.5 font-mono text-2xs text-muted wrap-anywhere">{kind.description}</p>}
             {addingHere && <AddEntryForm adding={addingHere}
               onMountChange={editor.setOpenEditorMounted}
               onDraftChange={editor.onDraftChangeAdd}
@@ -1165,11 +1164,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
               : !addingHere && <p className="m-0 px-gutter py-2.5 text-sm text-muted wrap-anywhere">nothing saved.</p>}
           </section>
         })}
-      {/* Host config and what each kind holds: rarely needed, so behind the one quiet entry. */}
-      <AgentDetails className="px-gutter pt-3">
-        <span>automatic saving: {overview.automatic === false ? 'off on this host; the agent saves nothing on its own, existing entries stay' : overview.automatic ? 'on' : 'unknown'}. saved facts stay on this host only.</span>
-        {groups.filter((kind) => kind.description).map((kind) => <span key={kind.key}>{kind.name}: {kind.description}</span>)}
-      </AgentDetails>
+      <p className="m-0 px-gutter pt-3 font-mono text-2xs text-muted wrap-anywhere">automatic saving: {overview.automatic === false ? 'off on this host; the agent saves nothing on its own, existing entries stay' : overview.automatic ? 'on' : 'unknown'}. saved facts stay on this host only.</p>
     </div>
   }
 

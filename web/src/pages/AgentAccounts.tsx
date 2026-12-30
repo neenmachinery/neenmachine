@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Dialog } from '../Dialog'
-import { Button, Facts, Glyph, Icon, Meter, StatusBadge } from '../ui'
+import { Button, Facts, Icon, Meter, StatusBadge } from '../ui'
 import { type Account, type Accounts, AgentRefusal, changeAccount, type EngineDetails, holdAccounts, readEngine } from './agentApi'
 import { useAgentLogin, AgentLogin } from './AgentLogin'
 import { SurfaceAlert, useOwnedRead, useOwnedWrite } from './agentOutage'
@@ -25,20 +25,20 @@ function windowLabel(minutes: number, kind?: string): string {
   return `${minutes}-minute usage window`
 }
 
+// The engine's state and facts, shown with the accounts: a degraded cause is the first row when there is one.
 function EngineFacts({ details, engine }: { details?: Partial<EngineDetails>; engine?: string }) {
   const resident = details?.resident
-  return <>
-    <details className="border-t border-line-soft py-[12px] [&_p]:my-[6px] [&_dt]:text-muted">
-      <summary className="flex min-h-target-pointer cursor-pointer list-none items-center gap-[6px] font-medium pointer-coarse:min-h-target-coarse [&::-webkit-details-marker]:hidden [&>.glyph]:size-[13px] [&>.glyph]:flex-none [details[open]>&>.glyph]:rotate-90 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:transition-transform motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:duration-150 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:ease-out"><Glyph name="chevron" /> Engine diagnostics {engine !== 'ready' && <StatusBadge tone="warn">{engine}</StatusBadge>}</summary>
-      <Facts className="my-0! mt-2! tabular-nums" rows={[
-        ['degraded cause', details?.degraded_cause?.replaceAll('_', ' ')],
-        ['revision / protocol', <><code title={details?.zeta_revision ?? undefined}>{details?.zeta_revision?.slice(0, 8) ?? 'unknown'}</code> · {details?.protocol_version ?? 'unknown'}</>],
-        ['controllers / sessions', resident ? `${resident.controllers}/${resident.controller_limit} controllers · ${resident.sessions}/${resident.session_limit} sessions` : 'unknown'],
-        ['last reconnect', details?.last_reconnect_at ? <AgentTime at={details.last_reconnect_at} /> : 'unknown'],
-        ['capabilities', details?.capabilities?.join(', ') || 'none reported'],
-      ]} />
-    </details>
-  </>
+  return <section className="border-t border-line-soft py-[12px] [&_dt]:text-muted">
+    <div className="flex items-baseline gap-[8px]"><h3 className="mx-0 mt-0 mb-[6px] text-(length:--text-xs)">engine</h3>
+      {engine !== 'ready' && <StatusBadge tone="warn">{engine}</StatusBadge>}</div>
+    <Facts className="my-0! tabular-nums" rows={[
+      ['degraded cause', details?.degraded_cause?.replaceAll('_', ' ')],
+      ['revision / protocol', <><code title={details?.zeta_revision ?? undefined}>{details?.zeta_revision?.slice(0, 8) ?? 'unknown'}</code> · {details?.protocol_version ?? 'unknown'}</>],
+      ['controllers / sessions', resident ? `${resident.controllers}/${resident.controller_limit} controllers · ${resident.sessions}/${resident.session_limit} sessions` : 'unknown'],
+      ['last reconnect', details?.last_reconnect_at ? <AgentTime at={details.last_reconnect_at} /> : 'unknown'],
+      ['capabilities', details?.capabilities?.join(', ') || 'none reported'],
+    ]} />
+  </section>
 }
 
 function Usage({ usage }: { usage: Account['usage'] }) {
