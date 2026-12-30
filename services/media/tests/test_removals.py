@@ -734,3 +734,72 @@ def test_restore_refuses_then_retires_unfinished_imports_without_touching_bytes(
     _reconcile(env, lock, T0 + timedelta(seconds=300))
     assert {p.name: p.read_bytes() for p in review.iterdir()} == before
     assert not any((env.root / "Movies").glob("Mystery*"))
+
+
+class _Interrupt(Exception):
+    pass
+
+
+def test_restore_keeps_a_partly_captured_group_out_of_intake(env, lock, tmp_path):
+    """The backup predates the whole C2 group. C2 stopped after capturing the subtitle,
+    leaving the video in `incoming/`. The restore must not let that video come back as
+    a new drop without its subtitle."""
+    stem = "Amber.Horizon.2001"
+    video = env.incoming / f"{stem}.mkv"
+    video.write_bytes(b"v" * 4096)
+    (env.incoming / f"{stem}.en.srt").write_bytes(b"subtitle")
+    working = tmp_path / "working.db"
+    with (
+        closing(sqlite3.connect(env.db)) as src,
+        closing(sqlite3.connect(working)) as dst,
+    ):
+        src.backup(dst)  # before C1 saw the drop
+
+    _reconcile(env, lock, T0)
+    captured: list[str] = []
+
+    def stop_after_first_capture(step, _cid, detail):
+        if step == "after_capture_member_commit":
+            captured.append(detail)
+            raise _Interrupt
+
+    with pytest.raises(_Interrupt):
+        _reconcile(
+            env, lock, T0 + timedelta(seconds=61), on_transition=stop_after_first_capture
+        )
+    assert captured == [f"incoming/{stem}.en.srt"]
+    assert sorted(p.name for p in env.incoming.iterdir()) == [video.name]
+
+    def restore(*args: str) -> tuple[int, str]:
+        out = io.StringIO()
+        code = restore_cli.run_cli(
+            ["--working", str(working), "--current", str(env.db), *args],
+            config_loader=lambda: env.cfg,
+            guard_factory=env.guard,
+            stdout=out,
+        )
+        return code, out.getvalue()
+
+    code, out = restore("--apply")
+    assert code == 2, out
+    assert "unfinished imports in current: 1" in out
+    assert "unfinished import inputs in intake: 1" in out
+    assert video.exists()
+    code, out = restore("--apply", "--retire-unsettled-imports")
+    assert code == 0, out
+    assert "moved out of intake: 1" in out
+    assert list(env.incoming.iterdir()) == []
+    held = env.root / ".staging" / ".web-uploads" / restore_cli.HELD_DIR / video.name
+    assert held.read_bytes() == b"v" * 4096
+
+    _install(env, working)
+    _reconcile(env, lock, T0 + timedelta(seconds=180))
+    _reconcile(env, lock, T0 + timedelta(seconds=300))
+    with storage._tx(env.db) as db:
+        assert db.execute("SELECT count(*) FROM candidates").fetchone()[0] == 0
+    assert not any(p.is_file() for p in (env.root / "Movies").rglob("*"))
+    assert held.read_bytes() == b"v" * 4096
+    # The captured subtitle stays where C2 left it, inert.
+    assert [p.read_bytes() for p in (env.root / ".staging").rglob("*.srt")] == [
+        b"subtitle"
+    ]
