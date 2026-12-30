@@ -51,7 +51,7 @@ def locks() -> tuple[threading.Lock, threading.Lock]:
 
 
 def _app(env: Env, locks):
-    reconcile, owner = locks
+    _reconcile_lock, owner = locks
     return create_app(
         config_loader=lambda: env.cfg,
         mount_checker=lambda _c: MountCheckResult(ok=True, layout_verified=True),
@@ -71,7 +71,7 @@ def client(env: Env, locks):
 
 
 def _reconcile(env: Env, locks, now: datetime | None = None):
-    reconcile, owner = locks
+    _reconcile_lock, owner = locks
     return reconcile_once(
         config_loader=lambda: env.cfg,
         mount_guard_factory=env.guard,
@@ -591,7 +591,7 @@ def test_held_identity_excluded_before_grouping_at_every_scan_site(client, env, 
     (env.incoming / "Clip.srt").write_bytes(b"subs")
     (env.incoming / "Clip.renamed.srt").write_bytes(b"other")
     t0 = datetime(2030, 1, 1, tzinfo=UTC)
-    reconcile, owner = locks
+    _reconcile_lock, owner = locks
     assert owner.acquire(blocking=False)  # keep the handoff unresolved across passes
     try:
         _reconcile(env, locks, now=t0)
