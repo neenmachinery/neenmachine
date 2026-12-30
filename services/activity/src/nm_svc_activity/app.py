@@ -13,7 +13,7 @@ from nm_core.scheduler import scheduled
 from nm_core.web import REPO_ROOT, install_guard
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from . import detail, image, linear, store
+from . import detail, image, store
 from .model import INGEST_KINDS, KINDS, Event, utc_timestamp
 
 KNOWN_KINDS = frozenset(
@@ -170,12 +170,7 @@ def event_image(id: str, url: str = Query(max_length=4096)):
 @app.get(f"{manifest.route}/api/sources")
 def sources(response: Response):
     response.headers["Cache-Control"] = "no-store"
-    report = store.list_sources()
-    if not linear.is_configured():
-        for source in report["sources"]:
-            if source["name"] == "linear":
-                source.update(status="not_configured", error=None)
-    return report
+    return store.list_sources()
 
 
 @app.get(f"{manifest.route}/healthz")

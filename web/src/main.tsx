@@ -32,6 +32,7 @@ const pages: Page[] = [
   { path: '/relay', name: 'relay', shape: 'chat', lazy: () => import('./pages/relay') },
   { path: '/tasks', name: 'tasks', shape: 'tasks', lazy: () => import('./pages/tasks'), data: () => import('./pages/tasksLoader').then((module) => module.loadTasks) },
   { path: '/timeline', name: 'timeline', lazy: () => import('./pages/timeline') },
+  { path: '/accounts', name: 'accounts', lazy: () => import('./pages/accounts') },
 ]
 
 // Detail routes: pages that are not in the nav.

@@ -8,6 +8,7 @@ from threading import Lock
 from time import monotonic
 from urllib.parse import unquote
 
+from nm_core import accounts
 from nm_core.detail_limits import (
     DetailBudget,
     DetailDeadline,
@@ -44,7 +45,6 @@ _TOKEN_NAMES = (
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
     "GITHUB_ENTERPRISE_TOKEN",
-    "LINEAR_API_KEY",
 )
 
 
@@ -75,8 +75,9 @@ def _text(value, line_limit=None, *, byte_limit=_TEXT_BYTES):
 
 
 def _redact(value):
-    for name in _TOKEN_NAMES:
-        if token := os.environ.get(name, "").strip():
+    tokens = [os.environ.get(name, "").strip() for name in _TOKEN_NAMES]
+    for token in [*tokens, *accounts.cached_tokens()]:
+        if token:
             value = value.replace(token, "[redacted]")
     return value
 
@@ -507,11 +508,11 @@ def _github(event, repo_root, deadline):
 def _linear(event, deadline):
     url = event["url"] or ""
     match = re.match(
-        r"https://linear\.app/[^/#?]+/issue/([a-zA-Z0-9_-]+-[0-9]+)(?=[/#?]|$)", url
+        r"https://linear\.app/([^/#?]+)/issue/([a-zA-Z0-9_-]+-[0-9]+)(?=[/#?]|$)", url
     )
     if not match:
         return None
-    issue = linear.issue_detail(match[1], deadline=deadline)
+    issue = linear.issue_detail(match[1], match[2], deadline=deadline)
     if issue is None:
         return None
     comments = _items(_record(issue["comments"])["nodes"])

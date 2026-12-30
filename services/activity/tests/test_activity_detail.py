@@ -30,13 +30,13 @@ def _fixture(name):
 
 
 @pytest.fixture
-def request_detail(tmp_path, monkeypatch):
+def request_detail(tmp_path, monkeypatch, linear_broker):
     def no_network(*args, **kwargs):
         pytest.fail("unexpected upstream call")
 
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
-    monkeypatch.setenv("LINEAR_API_KEY", "")
+    linear_keys = linear_broker({}).keys
     monkeypatch.setattr(github, "_get", no_network)
     _stub_http(monkeypatch, no_network)
     monkeypatch.setattr(detail, "_cache", {})
@@ -81,6 +81,7 @@ def request_detail(tmp_path, monkeypatch):
                 event_id = 999
             return client.get(f"{_BASE}/{event_id}/detail")
 
+        request.linear_keys = linear_keys
         yield request
 
 
@@ -184,7 +185,7 @@ def test_linear_issue_with_comments(request_detail, monkeypatch):
     nodes.extend([dict(nodes[-1]) for _ in range(4)])
     for n, node in enumerate(nodes):
         node["id"] = str(n)
-    monkeypatch.setenv("LINEAR_API_KEY", "fixture-only-key")
+    request_detail.linear_keys["example"] = "fixture-only-key"
 
     def handle(request):
         assert (request.method, str(request.url)) == (
@@ -651,7 +652,7 @@ def test_poll_warms_linear_details(request_detail, monkeypatch):
 
     fetched = []
 
-    def issue_detail(identifier, *, deadline):
+    def issue_detail(workspace, identifier, *, deadline):
         fetched.append(identifier)
         return _fixture("linear")["data"]["issue"]
 
@@ -693,7 +694,7 @@ def test_warm_skips_one_failing_event_and_stops_at_a_rate_limit(
         url = f"https://linear.app/example/issue/ENG-{n}/title"
         return Event("linear", "comment", "c", url, "ENG", "example", _AT, f"l{n}", {})
 
-    monkeypatch.setenv("LINEAR_API_KEY", "lin_api_fake")
+    request_detail.linear_keys["example"] = "lin_api_fake"
     _stub_http(monkeypatch, handle)
     monkeypatch.setattr(linear, "poll", lambda cursor: (batch, cursor))
     batch[:] = [event(n) for n in range(1, 6)]
@@ -1077,7 +1078,7 @@ def test_github_over_ceiling_never_returns_a_prefix(request_detail, monkeypatch)
 
 
 def test_linear_rejects_oversized_raw_response(request_detail, monkeypatch):
-    monkeypatch.setenv("LINEAR_API_KEY", "fixture-only-key")
+    request_detail.linear_keys["example"] = "fixture-only-key"
 
     _stub_http(
         monkeypatch,
@@ -1156,7 +1157,7 @@ def paged_detail(request_detail, monkeypatch):
             monkeypatch.setattr(github, "_read_cli", cli)
             return source, "issue_opened", f"{_GH}/issues/7"
 
-        monkeypatch.setenv("LINEAR_API_KEY", "fixture-only-key")
+        request_detail.linear_keys["example"] = "fixture-only-key"
         issue = {**_fixture("linear")["data"]["issue"], "description": parent_body}
 
         def handle(request):
@@ -1286,7 +1287,7 @@ def test_warm_inherits_deadline_during_continuation(
 
 def test_linear_cancels_stalled_continuation_body(request_detail, monkeypatch):
     monkeypatch.setattr(detail_limits, "DETAIL_SECONDS", 0.5)
-    monkeypatch.setenv("LINEAR_API_KEY", "fixture-only-key")
+    request_detail.linear_keys["example"] = "fixture-only-key"
     data = _fixture("linear")
     data["data"]["issue"]["description"] = "unpublished parent"
     data["data"]["issue"]["comments"]["pageInfo"] = {

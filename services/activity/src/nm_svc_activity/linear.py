@@ -1,10 +1,10 @@
 import json
 import logging
-import os
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPException, HTTPSConnection
 from itertools import chain
 
+from nm_core import accounts
 from nm_core.detail_limits import (
     CONVERSATION_ITEMS,
     UPSTREAM_BYTES,
@@ -17,6 +17,7 @@ from . import detail_http
 from .model import Event, NotConfigured, utc_timestamp
 
 _LOG = logging.getLogger("nm_core.activity.linear")
+_CLIENT = "activity"
 _PAGE_LIMIT = 5
 _REQUEST_LIMIT = 50
 _OVERLAP = timedelta(minutes=5)
@@ -327,23 +328,45 @@ def _poll(cursor, query):
     return events, _stamp(until)
 
 
-def api_key() -> str:
-    return os.environ.get("LINEAR_API_KEY", "").strip()
+def key(workspace: str) -> str:
+    """The workspace's API key from the accounts broker (cached by the client)."""
+    try:
+        return accounts.token(_CLIENT, "linear", account=workspace).access_token
+    except accounts.NotConnected:
+        raise NotConfigured from None
+    except accounts.AccountsError:
+        raise _PollFailure("Linear account unavailable") from None
 
 
-def is_configured() -> bool:
-    return bool(api_key())
+def _workspaces() -> list[str]:
+    """Every connected Linear workspace, by its URL key."""
+    try:
+        listed = accounts.connections(_CLIENT)["connections"]
+        names = sorted(
+            {
+                connection["account"]
+                for connection in listed
+                if connection["provider"] == "linear"
+                and connection["status"] == "connected"
+            }
+        )
+    except accounts.AccountsError, KeyError, TypeError:
+        raise _PollFailure("Linear account unavailable") from None
+    if not names:
+        raise NotConfigured
+    return names
 
 
 def issue_detail(
-    identifier: str, *, deadline: DetailDeadline | None = None
+    workspace: str, identifier: str, *, deadline: DetailDeadline | None = None
 ) -> dict | None:
     deadline = deadline or DetailDeadline()
-    key = api_key()
-    if not key:
-        raise NotConfigured
+    secret = key(workspace)
     try:
-        return detail_http.run_detail(_issue_detail(identifier, key, deadline))
+        return detail_http.run_detail(_issue_detail(identifier, secret, deadline))
+    except Unavailable:
+        accounts.forget(_CLIENT, "linear")
+        raise
     except (
         detail_http.DetailReadFailed,
         ValueError,
@@ -406,9 +429,20 @@ async def _issue_detail(
 
 
 def poll(cursor: str | None) -> tuple[list[Event], str]:
-    key = api_key()
-    if not key:
-        raise NotConfigured
+    """Poll every connected workspace from the same cursor; the next cursor is the
+    earliest end of their windows."""
+    keys = [key(workspace) for workspace in _workspaces()]
+    try:
+        results = [_poll_workspace(cursor, secret) for secret in keys]
+    except Unavailable:
+        accounts.forget(_CLIENT, "linear")
+        raise
+    return [event for events, _ in results for event in events], min(
+        stamp for _, stamp in results
+    )
+
+
+def _poll_workspace(cursor: str | None, key: str) -> tuple[list[Event], str]:
     conn = HTTPSConnection("api.linear.app", timeout=10)
     remaining = _REQUEST_LIMIT
 
