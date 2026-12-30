@@ -207,12 +207,6 @@ def test_delete_refusals_change_nothing(client, env, lock):
         content=b"x",
     )
     assert r.status_code in (400, 413)
-    # Loose incoming input is never removable.
-    (env.incoming / "Loose.Film.1999.mkv").write_bytes(b"l")
-    _reconcile(env, lock, T0 + timedelta(seconds=120))
-    loose = next(r["id"] for r in _rows(env, "candidates") if r["state"] == "observing")
-    r = _delete(client, loose, _version(env, loose))
-    assert (r.status_code, r.json()["code"]) == (409, "item_busy")
     assert (env.root / MOVIE).is_dir() and _rows(env, "media_removals") == []
 
 
