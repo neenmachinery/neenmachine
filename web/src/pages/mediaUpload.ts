@@ -112,10 +112,14 @@ export function createUploadQueue(
   const publish = () => {
     if (alive.aborted) return
     snapshot = entries.map(({ key, name, size, committed, inflight, phase, error, running, canceled }) => ({ key, name, size, committed, inflight, phase, error, settling: running, canceled }))
-    for (const listener of listeners) listener()
+    for (const listener of listeners) { if (alive.aborted) return; listener() }
   }
   const update = (entry: Entry, patch: Partial<Entry>) => { if (!alive.aborted) { Object.assign(entry, patch); publish() } }
   const drop = (entry: Entry) => { if (!alive.aborted) { entries = entries.filter((e) => e !== entry); publish() } }
+  // The one way the page hears of a completion: checked when it runs, after every await and
+  // after the publication before it (a subscriber may stop the queue), so a reply already
+  // fulfilled when the page left tells it nothing.
+  const complete = (candidateId: string | null) => { if (!alive.aborted) onComplete(candidateId) }
 
   // Admit: the same UUID is the only retry, inside the create window, before any chunk.
   // Returns the create's session (null when already admitted); a UUID the server already
@@ -249,7 +253,7 @@ export function createUploadQueue(
     }
     if (!end) { drop(entry); return }
     update(entry, end)
-    if (end.phase === 'added') onComplete(null)
+    if (end.phase === 'added') complete(null)
   }
 
   const pump = async () => {
@@ -262,11 +266,12 @@ export function createUploadQueue(
         next.running = true
         try {
           const session = await transfer(next)
+          if (alive.aborted) return
           if (session.state === 'complete') {
             // A cancel the finish beat is not confirmed: the file was added, and the row says so.
             if (next.canceled) update(next, { phase: 'added', error: null })
             else drop(next)
-            onComplete(session.candidate_id)
+            complete(session.candidate_id)
           } else {
             update(next, { phase: 'unknown', error: OUTCOME_UNKNOWN })
           }

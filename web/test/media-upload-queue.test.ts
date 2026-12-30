@@ -418,3 +418,42 @@ for (const [label, drive] of lifetimeCases) {
     expect(queue.get()).toBe(shown)
   }, TEST_MS)
 }
+
+// A fulfilled reply cannot be revoked: stop lands after the finish reply resolved, at each
+// point of the queue's continuations, and the page is never told after it.
+test('stop after the finish reply resolved: the page is not told of the completion', async () => {
+  for (let ticks = 0; ticks < 10; ticks++) {
+    const f = fakeApi()
+    let stopped = false
+    const afterStop: (string | null)[] = []
+    const queue = makeQueue((id) => { if (stopped) afterStop.push(id) }, { api: f.api, sleep: noSleep })
+    queue.add([file()])
+    ;(await f.next('create', 0)).reply.resolve(session('s1'))
+    ;(await f.next('chunk', 1)).reply.resolve(session('s1', 3))
+    const complete = await f.next('complete', 2)
+    const stoppedAt = complete.reply.promise.then(async () => {
+      for (let tick = 0; tick < ticks; tick++) await Promise.resolve()
+      queue.stop()
+      stopped = true
+    })
+    complete.reply.resolve(session('s1', 3, 'complete'))
+    await stoppedAt
+    await settle()
+    expect([ticks, afterStop]).toEqual([ticks, []])
+  }
+}, TEST_MS)
+
+test('a subscriber that stops the queue when a lost cancel shows added: the page is not told', async () => {
+  const f = fakeApi()
+  let stopped = false
+  const afterStop: (string | null)[] = []
+  const queue = makeQueue((id) => { if (stopped) afterStop.push(id) }, { api: f.api, sleep: noSleep })
+  queue.subscribe(() => { if (!stopped && queue.get()[0]?.phase === 'added') { queue.stop(); stopped = true } })
+  queue.add([file()])
+  ;(await f.next('create', 0)).reply.reject(reserve())
+  await until(queue, () => queue.get()[0]?.phase === 'blocked' && !queue.get()[0].settling)
+  queue.cancel(queue.get()[0].key)
+  ;(await f.next('abortClient', 1)).reply.reject(new UploadHttpError(409, 'already_complete', '', null, null))
+  await settle()
+  expect([stopped, afterStop]).toEqual([true, []])
+}, TEST_MS)
