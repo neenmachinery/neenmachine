@@ -26,7 +26,15 @@ from nm_core.logging import private_log_dir
 from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
 
-from . import accounts_cli, agent_status, agent_zeta, documents_key, mcp_env, mcp_status, media_init
+from . import (
+    accounts_cli,
+    agent_status,
+    agent_zeta,
+    documents_key,
+    mcp_env,
+    mcp_status,
+    media_init,
+)
 from .doctor import doctor
 from .ports import admin_port, gateway_port, listener_ports
 from .render import (
