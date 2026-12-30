@@ -113,6 +113,9 @@ const wide = `${field} wrap-break-word`
 const titleCell = `${cell} @max-[56rem]:row-start-1 @max-[56rem]:pb-1 @max-[56rem]:before:content-none`
 const columns = ['connection', 'status', 'scopes', 'last used', 'actions']
 const widths = ['', 'w-[12rem]', 'w-[13.5rem]', 'w-[12.5rem]', 'w-[8.5rem]']
+// A Slack row with an app has two actions (connect or reconnect, and disconnect) side by side: the actions column takes
+// the room from scopes and last used, so the connection column and the 56rem flip stay the same.
+const pairedWidths = ['', 'w-[12rem]', 'w-[12.5rem]', 'w-[10rem]', 'w-[12.5rem]']
 
 // An identifier (address, workspace, client) breaks only at its separators, never inside a run of letters.
 const breakable = (text: string) => text.split(/(?<=[@/_-])|(?=\.)/).flatMap((part, index) => index ? [<wbr key={index} />, part] : [part])
@@ -271,7 +274,7 @@ export function Component() {
         {googleConnect.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">could not start google sign-in. reload and try again.</p>}
         {connections.length > 0 ? <div className="@container mt-4">
           <table className="w-full table-fixed border-collapse font-mono text-sm tabular-nums @max-[56rem]:block [&_time]:text-[length:inherit]">
-            <colgroup>{widths.map((width, index) => <col key={columns[index]} className={width} />)}</colgroup>
+            <colgroup>{(connections.some(canConnect) ? pairedWidths : widths).map((width, index) => <col key={columns[index]} className={width} />)}</colgroup>
             <thead className="text-2xs text-muted @max-[56rem]:sr-only">
               <tr>{columns.map((label) =>
                 <th key={label} scope="col" className="whitespace-nowrap border-b border-line-soft px-3 py-2 text-left font-normal first:ps-0 last:pe-0">{label}</th>)}</tr>
