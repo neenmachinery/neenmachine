@@ -7,7 +7,7 @@ import { parseAst } from 'rolldown/parseAst'
 
 const src = join(import.meta.dir, '../src')
 const owner = 'src/pages/agentOutage.tsx'
-const agentFile = /^(Agent|agent|Main|useMainThread|usePendingStatus|useTranscriptDisclosures|hostEvent)[^/]*\.tsx?$/
+const agentFile = /^(Agent|agent|Main|useMainThread|usePendingStatus|useTranscriptDisclosures|useOwned|hostEvent)[^/]*\.tsx?$/
 // An alert role in any form (`role="alert"`, `role={x ? 'alert' : …}`), an assertive live region, or an Alert component.
 const alert = /(["'`])alert\1|aria-live=\{?["'`]assertive|<Alert[\s/>]/
 
@@ -97,7 +97,7 @@ test('agent reads and writes go through the owned helpers', () => {
 test('a composed owned helper is built on the owner', () => {
   const found = files(src).filter((path) => relative(join(src, '..'), path) !== owner).flatMap((path) => {
     const text = readFileSync(path, 'utf8')
-    return [...text.matchAll(/export function (useOwned[A-Za-z]*)/g)].filter(() => !/\buseOwned(Read|Value|Write)\(/.test(text))
+    return [...text.matchAll(/export function (useOwned[A-Za-z]*)/g)].filter(() => !/\buseOwned(Read|Value|Write)(<[^()]*>)?\(/.test(text))
       .map(([, name]) => `${relative(join(src, '..'), path)}: ${name} must run its reads and writes through useOwnedRead, useOwnedValue, or useOwnedWrite from ${owner}.`)
   })
   expect(found).toEqual([])
