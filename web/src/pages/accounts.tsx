@@ -22,7 +22,7 @@ type Setup = { provider: string; command: string; revoke: string }
 type Snapshot = { key: 'ok' | 'key_unavailable'; connections: Connection[]; setup: Setup[] }
 
 const statusTone: Record<string, 'good' | 'warn' | 'bad' | 'neutral'> = { connected: 'good', revoked: 'bad', refresh_failed: 'bad', needs_admin: 'warn' }
-const valid = (body: any) => Array.isArray(body?.connections) && Array.isArray(body?.setup) && typeof body?.key === 'string'
+const valid = (body: any) => Array.isArray(body?.connections) && Array.isArray(body?.setup) && ['ok', 'key_unavailable'].includes(body?.key)
 
 async function readAccounts(signal: AbortSignal): Promise<Snapshot> {
   return readJson(await fetch('/accounts/api/connections', { signal, cache: 'no-store' }), valid)
@@ -67,7 +67,7 @@ export function Component() {
     message={accounts.isError ? 'cannot load accounts. check the connection and retry.' : 'loading accounts…'}
     action={accounts.isError && <Button onClick={reload}>retry</Button>} />
 
-  const { key, connections, setup } = accounts.data
+  const { key: keyState, connections, setup } = accounts.data
   const missing = setup.filter((item) => !connections.some((connection) => connection.provider === item.provider))
   const revoke = setup.find((item) => item.provider === confirm?.provider)?.revoke
 
@@ -75,7 +75,7 @@ export function Component() {
     <title>{`${title} · neenmachine`}</title>
     <PageHeader title={title} description="Connections to outside providers. Secrets stay in the broker; this page never shows or takes one." />
     <div ref={heading} tabIndex={-1} className="outline-none">
-      {key !== 'ok' && <Note tone="danger" role="alert" label="key unavailable">the token store key cannot be read (Keychain locked?). every caller fails closed. unlock the login keychain, then run <code>bin/nm up accounts</code> from deploy.</Note>}
+      {keyState !== 'ok' && <Note tone="danger" role="alert" label="key unavailable">the token store key cannot be read (Keychain locked?). every caller fails closed. unlock the login keychain, then run <code>bin/nm up accounts</code> from deploy.</Note>}
       {remove.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">disconnect failed. reload and try again.</p>}
       {connections.length > 0 ? <div className="mt-4">
         <table className="w-full border-collapse font-mono text-sm tabular-nums max-[700px]:block">
