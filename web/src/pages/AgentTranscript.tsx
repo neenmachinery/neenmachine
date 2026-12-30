@@ -11,7 +11,8 @@ import { hostEvent, hostLine } from './hostEvent'
 import { detailCache, type Readers, TurnDetails } from './AgentSteps'
 import { useTranscriptDisclosures } from './useTranscriptDisclosures'
 // A turn: the operator's message (or host event), what the agent did, and its replies. Its one details row ends it.
-type Turn = { type: 'turn'; key: string; user?: Message; steps: Step[]; replies: Message[] }
+// `user` is its first input; `ended` is set by a notice, after which a new input starts a new turn.
+type Turn = { type: 'turn'; key: string; user?: Message; steps: Step[]; replies: Message[]; ended?: boolean }
 type Row = { type: 'message'; message: Message } | Turn
 
 // A committed step row as a step; other rows are none.
@@ -40,9 +41,14 @@ function groupRows(messages: Message[], live: Step[], partial?: Message) {
       continue
     }
     if (message.role === 'user') {
-      end()
-      turn = { type: 'turn', key: `turn:${message.id}`, user: message, steps: [], replies: [] }
+      // A run of inputs with nothing between them is one turn: the server projects a joined or steered text right after
+      // its head, and no committed field tells it apart from a turn that did nothing, so the run shares one details row.
+      if (!turn.user || turn.steps.length || turn.replies.length || turn.ended) {
+        end()
+        turn = { type: 'turn', key: `turn:${message.id}`, user: message, steps: [], replies: [] }
+      }
     } else if (message.role === 'assistant') turn.replies.push(message)
+    else if (message.role === 'notice') turn.ended = true
     rows.push({ type: 'message', message })
   }
   // Live steps belong to the running turn: the last one, unless it already ended with a reply or notice (the running

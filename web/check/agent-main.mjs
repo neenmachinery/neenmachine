@@ -59,6 +59,14 @@ const reasoningTurn = () => [
   reasoningRow('r-codex', 'Two files; report them.', true, false),
   message('a-think', 'assistant', 'listed **two** files.', { state: 'sent' }),
 ]
+// A joined (or steered) turn: the server projects its head and each joined text as separate user rows, then its steps
+// and replies (main_thread._project_turn). One turn, one details row.
+const joinedTurn = () => [
+  message('u-join', 'user', 'what is on the calendar', { delivery_id: 'd-join', state: 'sent' }),
+  message('u-join-2', 'user', 'and tomorrow too', { delivery_id: 'd-join-2', state: 'sent' }),
+  stepRow(stepTool('join-cal', 'nm__nm_query', 'done', { args: 'resource="calendar.list"', result: '[]', duration_ms: 30 })),
+  message('a-join', 'assistant', 'nothing today or tomorrow.'),
+]
 const stepDetails = {
   'r-claude': { text: claudeThought, provider_summary: false },
   'think-ls': { args: { text: 'ls', truncated: false }, result: { text: 'a.txt', truncated: false, exit_code: 0, stdout: 'a.txt\n', stderr: '', cwd_after: null, images: 0 } },
@@ -76,7 +84,7 @@ const longTranscript = () => {
     if (n % 4 === 0) rows.push(toolRow(n))
     rows.push(message(`a-${n}`, 'assistant', n % 5 === 0 ? `| column | value |\n|---|---|\n| long | ${'x'.repeat(160)} |\n\n\`\`\`\n${'code '.repeat(60)}\n\`\`\`` : `answer ${n}: the deploy is **green**.`))
   }
-  rows.push(...stepTurn(), ...reasoningTurn())
+  rows.push(...stepTurn(), ...reasoningTurn(), ...joinedTurn())
   rows.push(message('u-final', 'user', 'anything else?', { delivery_id: 'd-final', state: 'sent' }), message('a-final', 'assistant', 'final answer: nothing else.'))
   rows.push(message('notice-1', 'notice', 'the account reached its limit. choose another account, then send again.'))
   return rows
@@ -427,7 +435,7 @@ async function scenarios(browser, origin, viewport) {
     const steps = group.locator('.agent-step')
     await steps.nth(5).waitFor()
     assert.equal(await workOf(group), 'worked 4.3s · 6 tools · 2 failed · 1 canceled')
-    assert.match(await group.locator('.agent-turn-facts').innerText(), /^sent .+\n+replies shown here only, not texted\n/)
+    assert.match(await group.locator('.agent-turn-facts').innerText(), /^recorded .+\n+replies shown here only, not texted\n/)
     assert.ok(await phantom(page) <= 1, `opening a group adds no blank scroll space (${await phantom(page)} px)`)
     assert.ok(await ringShown(page), 'the group summary shows the focus ring')
     assert.equal(await steps.locator('details[open]').count(), 0, 'every step starts closed')
@@ -488,6 +496,18 @@ async function scenarios(browser, origin, viewport) {
     await steps.nth(3).locator('pre[tabindex="0"]').first().waitFor()
     assert.equal(await steps.nth(3).locator('details details').count(), 0, 'no nested disclosure for long step')
     assert.ok(await phantom(page) <= 1, `no blank scroll space with steps open (${await phantom(page)} px)`)
+  })
+
+  await step('joined turn: one details row after both inputs, its steps inside', async (page) => {
+    for (const id of ['u-join', 'u-join-2']) await page.locator(`[data-row="${id}"]`).waitFor()
+    assert.equal(await turnWith(page, 'join-cal').count(), 1, 'the joined turn has one details row')
+    assert.equal(await turnOf(page, 'u-join-2').count(), 0, 'a joined input opens no turn of its own')
+    const group = turnOf(page, 'u-join')
+    assert.equal(await group.count(), 1)
+    await group.locator('summary').first().click()
+    await group.locator('.agent-step').first().waitFor()
+    assert.equal(await group.locator('.agent-step').count(), 1, 'the head\'s details hold the turn\'s step')
+    await group.locator('summary').first().click()
   })
 
   await step('reasoning: closed, label and preview, plain full text directly when opened, fetched once', async (page) => {

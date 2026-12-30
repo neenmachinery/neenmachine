@@ -314,13 +314,14 @@ function groupLabel(steps: StepRow[], streaming: boolean, status: ToolStatus): {
 }
 
 // What a turn's details say beyond its steps, from the turn's own rows only (never a current reading such as the
-// account): when its message arrived, whether it was a host event, and which replies went to the phone.
+// account): when its message was recorded (with the finished turn, so not when it was sent), whether it was a host
+// event, and which replies went to the phone.
 export type TurnFacts = { at?: string; host: boolean; replies: Message[] }
 
 const clip = (text: string) => text.length > 60 ? `${text.slice(0, 60).trimEnd()}…` : text
 function factLines({ at, host, replies }: TurnFacts) {
   const time = at && Number.isFinite(Date.parse(at)) ? date.format(new Date(at)) : ''
-  const lines = [host ? `host event${time && ` · ${time}`}` : time && `sent ${time}`]
+  const lines = [host ? `host event${time && ` · ${time}`}` : time && `recorded ${time}`]
   const texted = replies.filter((reply) => reply.state === 'sent')
   if (texted.length) lines.push(...texted.map((reply) => `texted to your phone: ${reply.attachment ? reply.attachment.name : `“${clip(reply.text)}”`}`))
   else if (replies.length) lines.push('replies shown here only, not texted')

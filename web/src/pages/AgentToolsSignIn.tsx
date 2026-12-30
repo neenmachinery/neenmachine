@@ -3,6 +3,7 @@
 // redirect to the engine's loopback address fails, so the operator pastes the address the browser shows.
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { Button, Input } from '../ui'
+import { PendingStatusError, usePendingStatus } from './usePendingStatus'
 import { cancelMcpSignIn, MainRefusal, type McpSignIn, type McpSignInState, readMcpSignIn, startMcpSignIn, submitMcpSignIn } from './agentMainApi'
 
 export type SignInAttempt = { name: string; state: McpSignInState; submitted?: boolean; provider?: string; closed?: true }
@@ -38,40 +39,28 @@ export function useMcpSignIn(refresh: () => void) {
   }, [])
 
   // A new state makes any earlier error stale, so the poll clears it whenever the attempt moves.
-  useEffect(() => {
-    if (!polled || busy) return
-    const ctrl = new AbortController()
-    let timer: ReturnType<typeof setTimeout>
-    async function poll(name: string) {
-      try {
-        const found = await readMcpSignIn(ctrl.signal)
-        if (ctrl.signal.aborted) return
-        if (found.name !== name || !live(found.state)) {
-          setError('')
-          setAttempt({ name, state: found.name === name ? found.state : 'ended' })
-          if (found.name === name && found.state === 'succeeded') refresh()
-          return
-        }
-        setAttempt((current) => {
-          if (!current || (current.state === found.state && current.submitted === found.submitted)) return current
-          setError('')
-          return { ...current, state: found.state, submitted: found.submitted }
-        })
-      } catch {
-        if (ctrl.signal.aborted) return
-      }
-      timer = setTimeout(() => void poll(name), 1_000)
+  const status = usePendingStatus(polled, busy, (_, signal) => readMcpSignIn(signal), (found, name) => {
+    if (found.name !== name || !live(found.state)) {
+      setError('')
+      setAttempt({ name, state: found.name === name ? found.state : 'ended' })
+      if (found.name === name && found.state === 'succeeded') refresh()
+      return false
     }
-    timer = setTimeout(() => void poll(polled), 1_000)
-    return () => { ctrl.abort(); clearTimeout(timer) }
-  }, [polled, busy])
+    setAttempt((current) => {
+      if (!current || (current.state === found.state && current.submitted === found.submitted)) return current
+      setError('')
+      return { ...current, state: found.state, submitted: found.submitted }
+    })
+    return true
+  })
 
   async function run(action: () => Promise<void>, failure: string) {
     if (writing.current) return
     writing.current = true
     setBusy(true)
     setError('')
-    try { await action() }
+    // A write the engine answered means it is reachable again: polling resumes.
+    try { await action(); status.retry() }
     catch (cause) { setError(cause instanceof MainRefusal ? cause.message : failure) }
     finally { writing.current = false; setBusy(false) }
   }
@@ -153,7 +142,7 @@ export function useMcpSignIn(refresh: () => void) {
     setError('')
   }
 
-  return { attempt, error, busy, active: live(attempt?.state), start, callback, cancel, clear }
+  return { attempt, error, busy, active: live(attempt?.state), unavailable: status.unavailable, retry: status.retry, start, callback, cancel, clear }
 }
 
 export type SignIn = ReturnType<typeof useMcpSignIn>
@@ -167,7 +156,7 @@ const ended: Partial<Record<McpSignInState, string>> = {
 // The row's own panel: where the attempt stands, the paste field while it waits, and how it ended. The row's
 // `sign in` is the one retry control; at an end, focus that fell with the panel's controls goes to the status line.
 export function SignInPanel({ signIn }: { signIn: SignIn }) {
-  const { attempt, error, busy, callback, cancel } = signIn
+  const { attempt, error, busy, unavailable, retry, callback, cancel } = signIn
   const paste = useRef<HTMLInputElement>(null)
   const line = useRef<HTMLParagraphElement>(null)
   const [shown, setShown] = useState(false)
@@ -187,8 +176,9 @@ export function SignInPanel({ signIn }: { signIn: SignIn }) {
   const alert = error && <p role="alert" className="m-0 wrap-anywhere text-danger">{error}</p>
   return <div className="grid min-w-0 gap-2 border-l-[3px] border-line-soft bg-toolbar p-[8px] font-mono text-xs">
     {state === 'starting' && <p role="status" className="m-0">opening sign-in…</p>}
-    {state === 'pending' && (submitted
-      ? <p role="status" className="m-0">finishing sign-in…</p>
+    {state === 'pending' && (unavailable
+      ? <PendingStatusError retry={retry}>cannot check this sign-in: the agent engine is unavailable.</PendingStatusError>
+      : submitted ? <p role="status" className="m-0">finishing sign-in…</p>
       : <p role="status" className="m-0 wrap-anywhere">{provider
         ? <>sign in at <strong className="font-normal">{provider}</strong>. expires in about 5 minutes.</>
         : 'sign-in is pending. it expires about 5 minutes after it started.'}</p>)}

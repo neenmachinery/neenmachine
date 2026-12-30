@@ -3,6 +3,7 @@ import { Dialog } from '../Dialog'
 import { Button, Facts, Glyph, Icon, Meter, StatusBadge } from '../ui'
 import { type Account, type Accounts, AgentRefusal, changeAccount, type EngineDetails, holdAccounts, readEngine } from './agentApi'
 import { useAgentLogin, AgentLogin } from './AgentLogin'
+import { PendingStatusError } from './usePendingStatus'
 import type { MainThread } from './useMainThread'
 
 const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
@@ -61,6 +62,9 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
   const { conversationId: id } = thread
   const [accounts, setAccounts] = useState<Accounts>()
   const [accountsError, setAccountsError] = useState(false)
+  // Whether a sign-in callback can be pasted here, as last read: a failed accounts read keeps it for the pending
+  // attempt, so its paste field stays (account writes stay off until the list is read again).
+  const [canPaste, setCanPaste] = useState<boolean>()
   const [details, setDetails] = useState<Partial<EngineDetails>>()
   const [attempt, retry] = useState(0)
   const checkAccounts = () => retry((n) => n + 1)
@@ -74,6 +78,8 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
   const confirmationHeading = useId()
   const accountsHeading = useRef<HTMLHeadingElement>(null)
   const login = useAgentLogin(open, checkAccounts)
+  // Both reads failed: one line and one retry for both.
+  const outage = accountsError && login.unavailable
   // Set before the read below runs: effects run in order.
   const accountsRead = useRef<ReturnType<typeof holdAccounts>>(undefined)
   useEffect(() => {
@@ -88,7 +94,7 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
     if (!open) return
     const ctrl = new AbortController()
     void accountsRead.current!.read(id ?? null, ctrl.signal).then((value) => {
-      if (!ctrl.signal.aborted) { setAccounts(value); setAccountsError(false) }
+      if (!ctrl.signal.aborted) { setAccounts(value); setCanPaste(value.login_callback === true); setAccountsError(false) }
     }, () => { if (!ctrl.signal.aborted) { setAccounts(undefined); setAccountsError(true) } })
     if (open) void readEngine(ctrl.signal).then(({ details }) => { if (!ctrl.signal.aborted) setDetails(details) }, () => {})
     return () => ctrl.abort()
@@ -131,7 +137,9 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
         <section className="border-t border-line-soft py-[12px] [&_p]:my-[6px]">
           <div className="flex items-baseline justify-between gap-[8px]"><h3 className="mx-0 mt-0 mb-[6px] text-(length:--text-xs)" ref={accountsHeading} tabIndex={-1}>accounts</h3>{!!accounts?.accounts.length && <Button disabled={locked || !!confirmation} busy={busy && !confirmation} onClick={() => void change('usage/refresh')}>refresh usage</Button>}</div>
           {/* A failed read is one error and one read-only retry: no sign-in or refresh until the list is known. */}
-          {accountsError ? <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">cannot read accounts{engine === 'ready' ? '' : ': the agent engine is unavailable'}.</p><Button onClick={checkAccounts}>retry</Button></div>
+          {accountsError ? <PendingStatusError retry={() => { checkAccounts(); login.retry() }}>{outage
+            ? `the agent engine is unavailable: cannot read accounts or check the ${login.pending} sign-in.`
+            : `cannot read accounts${engine === 'ready' ? '' : ': the agent engine is unavailable'}.`}</PendingStatusError>
             : !accounts ? <p role="status">loading accounts…</p> : !accounts.accounts.length && <p>no accounts. sign in below.</p>}
           {locked && !!accounts?.accounts.length && <p className="text-2xs/normal text-muted">wait for the main thread to be idle to switch, remove, or refresh accounts.</p>}
           {accounts?.accounts.map((account) => {
@@ -168,7 +176,7 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
           {!confirmation && fault && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
           {notice && <p role="status">{notice}</p>}
         </section>
-        {(accounts || login.attempt) && <AgentLogin login={login} canPaste={accounts && accounts.login_callback === true}
+        {(accounts || login.attempt) && <AgentLogin login={login} canPaste={accounts || login.pending ? canPaste : undefined} outage={outage}
           providers={accounts?.providers.map((item) => item.id) ?? []} enabled={engine === 'ready' && !confirmation} />}
         <EngineFacts details={details} engine={engine} />
       </>}
