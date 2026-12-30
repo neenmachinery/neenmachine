@@ -407,6 +407,11 @@ async function assertSidebarFits(page, label) {
 
 const focused = (target) => target.and(target.page().locator(':focus')).waitFor({ timeout: 5000 })
 const button = (scope, name) => scope.getByRole('button', { name, exact: true })
+// The board editor's secondary actions live in its one "board actions" menu.
+const boardAction = async (page, name) => {
+  await button(page, 'board actions').click()
+  await page.getByRole('menuitem', { name, exact: true }).click()
+}
 const modal = (page, name) => page.getByRole('dialog', { name, exact: true })
 const paletteShortcut = (page) => page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k')
 
@@ -1633,7 +1638,7 @@ async function replayBoardRecovery(browser, browserName) {
       assert.equal(fixture.loads['board-a'].scene, 1)
       assert.equal(fixture.loads['board-a'].presence, 1)
 
-      await button(page, 'move to trash').click()
+      await boardAction(page, 'move to trash')
       await page.waitForURL('**/board')
       const undoToast = page.locator('[data-sonner-toast]').filter({ hasText: /moved board alpha to trash\./ })
       await undoToast.waitFor({ state: 'visible' })
@@ -1661,7 +1666,7 @@ async function replayBoardRecovery(browser, browserName) {
         label: 'board list hold for same-route undo',
       })
       try {
-        await button(page, 'move to trash').click()
+        await boardAction(page, 'move to trash')
         await heldBoards.waitForStart()
         await undoToast.waitFor({ state: 'visible' })
         await page.goBack()
@@ -1702,7 +1707,7 @@ async function replayBoardRecovery(browser, browserName) {
 
       await retryBtn.click()
       await saveAlert.waitFor({ state: 'hidden' })
-      await page.locator('.board-title').getByText('revision 2', { exact: true }).waitFor({ state: 'visible' })
+      await page.locator('.board-title[data-revision="2"]').waitFor({ state: 'visible' })
       assert.equal(fixture.applyBodies.length, 2, 'NM-221 chromium save retry: expected initial failed apply plus one retry')
       assert.deepEqual(fixture.applyBodies[1], fixture.applyBodies[0], 'NM-221 chromium save retry: retry must submit the exact same draft')
       assert.deepEqual(fixture.unexpectedRequests, [], 'NM-221 chromium desktop: unexpected board API requests')
