@@ -461,7 +461,8 @@ const fixtures = [
   { label: 'accounts', path: '/accounts', sentinel: 'main button:text-is("disconnect")', responses: { '/accounts/api/connections': {
     key: 'ok', setup: [{ provider: 'linear', command: 'bin/nm accounts-import linear', revoke: 'Linear settings' }],
     connections: [{ id: 'con_0123456789abcdef', provider: 'linear', account: 'route-width-workspace-with-a-long-name', account_id: 'org-1',
-      identity: { user: 'Sam Example', workspace: 'Route Width', admin: true }, status: 'connected', scopes: [], expires_at: null,
+      identity: { user: 'Sam Example', workspace: 'Route Width', admin: true }, status: 'connected',
+      scopes: Array.from({ length: 43 }, (_, index) => `users.profile:read-scope-${index}`), expires_at: '2099-12-01T10:00:00Z',
       created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:00:00Z', last_used_at: '2026-12-01T10:00:00Z',
       clients: [{ client: 'activity', last_used_at: '2026-12-01T10:00:00Z' }] }],
   } } },
