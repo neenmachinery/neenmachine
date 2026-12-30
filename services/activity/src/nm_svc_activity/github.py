@@ -85,7 +85,11 @@ class _Pulls:
             self._fetches += 1
         except GitHubError as exc:
             # These rejections happen before any request is sent.
-            self._fetches += exc.kind not in ("repository", "not_connected", "credential")
+            self._fetches += exc.kind not in (
+                "repository",
+                "not_connected",
+                "credential",
+            )
         title = pull.get("title") if isinstance(pull, dict) else None
         if not isinstance(title, str):
             self._failed.add(key)

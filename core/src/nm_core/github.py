@@ -317,7 +317,9 @@ class GitHub:
         self._client = client
         self._deadline = deadline
 
-    def user_events(self, cursor: str | None = None) -> tuple[list[dict], str | None, str]:
+    def user_events(
+        self, cursor: str | None = None
+    ) -> tuple[list[dict], str | None, str]:
         """Read the authenticated user's retained activity, without a repository query.
 
         Returns (events newest first, the next cursor, the authenticated login).

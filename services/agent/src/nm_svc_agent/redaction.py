@@ -63,10 +63,7 @@ def _private_values(environ):
     from .imessage import API_KEY_ENV, LINE_ENV, SENDERS_ENV, normalize_handle
     from .webhook import SECRET_ENV
 
-    raw = [
-        environ.get(name, "")
-        for name in (API_KEY_ENV, LINE_ENV, SECRET_ENV)
-    ]
+    raw = [environ.get(name, "") for name in (API_KEY_ENV, LINE_ENV, SECRET_ENV)]
     raw += environ.get(SENDERS_ENV, "").split(",")
     values = set()
     for value in raw:
