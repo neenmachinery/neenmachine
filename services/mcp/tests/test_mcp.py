@@ -654,12 +654,17 @@ def test_long_names_are_short_and_deterministic():
 def test_shipped_server_definitions_are_valid():
     valid, invalid = definitions.load()
     assert not invalid
-    assert {"github", "linear", "exa"} <= valid.keys()
+    assert {"github", "linear", "exa", "slack", "gmail", "calendar", "drive"} <= (
+        valid.keys()
+    )
     manifest = (Path(definitions.__file__).parents[2] / "service.toml").read_text()
     for server in valid.values():
         assert server.url.startswith("https://")
     assert valid["linear"].credential.provider == "linear"
     assert valid["github"].credential.provider == "github"
+    assert valid["slack"].credential.provider == "slack"
+    for name in ("gmail", "calendar", "drive"):
+        assert valid[name].credential.provider == "google"
     assert "LINEAR_API_KEY" not in manifest
 
 
