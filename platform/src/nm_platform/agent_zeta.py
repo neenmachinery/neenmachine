@@ -259,16 +259,6 @@ def mcp_secret(data, name, value):
     mcp_env.write(mcp_env_path(data), name, value)
 
 
-def github_token(data, value):
-    """Check and save the hosted GitHub token (GET-only checks first); it
-    applies at the next bin/nm up agent."""
-    agent = data / "agent"
-    if not agent.exists():
-        raise ValueError("the agent is not provisioned; run bin/nm up agent first")
-    private(agent)
-    hosted_github.save(data, value)
-
-
 def relay_enroll(repo, data, machine, gateway):
     """Enroll the private zeta home in relay at the gateway origin.
 
