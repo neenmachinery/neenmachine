@@ -397,7 +397,7 @@ export async function fetchLibrary(
 }
 
 export type MediaStatus = {
-  root: { readiness: 'ready' | 'blocked' }
+  root: { readiness: 'ready' | 'blocked'; reason: string | null }
   capacity: { state: 'ready' | 'warning' | 'blocked' | 'unknown'; free_bytes: number | null; reserve_bytes: number | null }
   jellyfin: {
     state: 'reachable' | 'unreachable' | 'auth_failed' | 'unconfigured' | 'misconfigured'
@@ -420,8 +420,14 @@ export function mediaProblems({ root, capacity, jellyfin }: MediaStatus): MediaP
   const problems: MediaProblem[] = []
   const free = formatBinaryBytes(capacity.free_bytes)
   const reserve = formatBinaryBytes(capacity.reserve_bytes)
+  const driveBlocked = root.readiness !== 'ready' || capacity.state === 'blocked' || capacity.state === 'unknown'
   if (root.readiness !== 'ready') {
-    problems.push({ tone: 'danger', text: "The media drive isn't available, so imports and uploads are paused. Connect the drive, then retry." })
+    problems.push({
+      tone: 'danger',
+      text: root.reason === 'volume_uuid_mismatch'
+        ? "The connected drive isn't the expected media drive, so imports and uploads are paused. Connect the media drive, then retry."
+        : "The media drive isn't available, so imports and uploads are paused. Connect the drive, then retry.",
+    })
   } else if (capacity.state === 'blocked') {
     problems.push({ tone: 'danger', text: `The media drive has ${free} free, below the ${reserve} it keeps free, so imports and uploads are paused. Free up space, then retry.` })
   } else if (capacity.state === 'unknown') {
@@ -429,14 +435,23 @@ export function mediaProblems({ root, capacity, jellyfin }: MediaStatus): MediaP
   } else if (capacity.state === 'warning') {
     problems.push({ tone: 'warn', text: `The media drive is low on space: ${free} free. Imports pause below ${reserve}.` })
   }
-  const jellyfinText = {
-    reachable: null,
-    unreachable: "Jellyfin isn't reachable. Imports go on; the library refreshes once it is back.",
-    auth_failed: 'Jellyfin rejected its API key, so library refreshes are paused.',
-    unconfigured: 'Jellyfin has no API key set, so library refreshes are paused.',
-    misconfigured: 'The Jellyfin settings are invalid, so library refreshes are paused.',
-  }[jellyfin.state]
-  if (jellyfinText) problems.push({ tone: 'warn', text: jellyfinText })
+  // Matching searches Jellyfin, so while it can't answer new files go to Needs review and
+  // stay there (nothing retries them). While the drive is blocked nothing imports at all.
+  if (jellyfin.state !== 'reachable') {
+    const cause = {
+      unreachable: "Jellyfin isn't reachable",
+      auth_failed: 'Jellyfin rejected its API key',
+      unconfigured: 'Jellyfin has no API key set',
+      misconfigured: 'The Jellyfin settings are invalid',
+    }[jellyfin.state]
+    const until = jellyfin.state === 'unreachable' ? 'it is back' : 'that is fixed'
+    problems.push({
+      tone: 'warn',
+      text: driveBlocked
+        ? `${cause}, so library refreshes wait until ${until}.`
+        : `${cause}, so new files go to Needs review to import by hand, and library refreshes wait until ${until}.`,
+    })
+  }
   if (jellyfin.web_url_state !== 'configured') {
     problems.push({ tone: 'warn', text: `Jellyfin links are off: its web address is ${jellyfin.web_url_state === 'missing' ? 'not set' : 'invalid'}.` })
   }

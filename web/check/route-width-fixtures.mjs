@@ -247,7 +247,7 @@ const mediaLibrary = {
   ], next_after: null },
   jellyfin_home_url: 'https://jellyfin.example.invalid/web/',
 }
-const mediaReady = { root: { readiness: 'ready' }, capacity: { state: 'ready', free_bytes: 1e12, reserve_bytes: 2e11 }, jellyfin: { state: 'reachable', web_url_state: 'configured' } }
+const mediaReady = { root: { readiness: 'ready', reason: null }, capacity: { state: 'ready', free_bytes: 1e12, reserve_bytes: 2e11 }, jellyfin: { state: 'reachable', web_url_state: 'configured' } }
 const mediaResponses = {
   '/media/api/library': mediaLibrary,
   '/media/api/status': mediaReady,
@@ -468,8 +468,8 @@ const fixtures = [
     chips: 'main li ul[aria-label="Files"] span.border',
     absentContent: ['Media details'] },
   { label: 'media-problems', path: '/media', sentinel: 'main [role=alert]',
-    responses: { ...mediaResponses, '/media/api/status': { root: { readiness: 'ready' }, capacity: { state: 'blocked', free_bytes: 100 * 2 ** 30, reserve_bytes: 200 * 2 ** 30 }, jellyfin: { state: 'unreachable', web_url_state: 'missing' } } },
-    content: ['The media drive has 100 GiB free, below the 200 GiB it keeps free, so imports and uploads are paused.', "Jellyfin isn't reachable.", 'Jellyfin links are off: its web address is not set.'] },
+    responses: { ...mediaResponses, '/media/api/status': { root: { readiness: 'ready', reason: null }, capacity: { state: 'blocked', free_bytes: 100 * 2 ** 30, reserve_bytes: 200 * 2 ** 30 }, jellyfin: { state: 'unreachable', web_url_state: 'missing' } } },
+    content: ['The media drive has 100 GiB free, below the 200 GiB it keeps free, so imports and uploads are paused.', "Jellyfin isn't reachable, so library refreshes wait until it is back.", 'Jellyfin links are off: its web address is not set.'] },
   { label: 'media-review-detail', path: `/media?id=${mediaCandidateId}`, responses: mediaResponses, sentinel: 'main form button[type="submit"]' },
   { label: 'media-file-chips', path: `/media?id=${mediaCandidateId}`, responses: { ...mediaResponses, [`/media/api/candidates/${mediaCandidateId}`]: mediaChipDetail }, sentinel: 'main form button[type="submit"]', chips: '.media-detail li span.border',
     viewports: [{ width: 320, height: 700, mobile: true }, { width: 390, height: 844 }, { width: 768, height: 1024 }, { width: 1440, height: 900 }] },

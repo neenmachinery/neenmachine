@@ -56,7 +56,7 @@ def _imported(env: Env, title: str, *, seen: str) -> tuple[str, str]:
         db.execute(
             "INSERT INTO imports (id, candidate_id, target_relpath, title, year,"
             " imported_at) VALUES (?, ?, ?, ?, 2001, ?)",
-            (import_id, cand.id, f"Movies/{title} (2001)", title, seen),
+            (import_id, cand.id, rel, title, seen),
         )
     return cand.id, import_id
 

@@ -349,7 +349,7 @@ def summarize_delivery_state(
 
 
 def proposed_target(detail: CandidateDetailRecord) -> str | None:
-    """The library folder: the imported one, else the one the plan claims."""
+    """The library path of the video: the imported one, else the one the plan claims."""
     if detail.import_record is not None:
         return detail.import_record.target_relpath
     if detail.plan is not None:

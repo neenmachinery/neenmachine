@@ -14,6 +14,7 @@ import asyncio
 import base64
 import json
 import logging
+import posixpath
 import re
 import sqlite3
 import time
@@ -32,6 +33,7 @@ from .links import item_url
 from .model import (
     MAX_DETAIL_FILES,
     CandidateDetailRecord,
+    CandidateRecord,
     candidate_display_name,
     proposed_target,
     safe_display_name,
@@ -207,6 +209,21 @@ def _delivery_problems(detail: CandidateDetailRecord) -> list[dict]:
     ]
 
 
+def _library_folder(detail: CandidateDetailRecord) -> str | None:
+    """`Movies/<folder>`: the directory of the imported or planned video."""
+    target = proposed_target(detail)
+    return None if target is None else posixpath.dirname(target)
+
+
+def _row_files(cand: CandidateRecord) -> list[dict]:
+    """The video first, then subtitles by name, so a row reads the same every poll."""
+    names = sorted(
+        (f.kind != "video", safe_display_name(f.current_relpath), f.kind)
+        for f in cand.files
+    )
+    return [{"kind": kind, "name": name} for _, name, kind in names[:MAX_DETAIL_FILES]]
+
+
 def library_row(
     row: tuple[CandidateDetailRecord, str | None, str | None] | storage.WaitingUpload,
     cfg: MediaConfig,
@@ -255,14 +272,9 @@ def library_row(
         "link_state": link_state,
         "jellyfin_url": url,
         # Review rows open their pane, which shows all of this; other rows show it inline.
-        "folder": None if state == "review" else proposed_target(detail),
+        "folder": None if state == "review" else _library_folder(detail),
         "imported_at": None if imported is None else imported.imported_at,
-        "files": []
-        if state == "review"
-        else [
-            {"kind": f.kind, "name": safe_display_name(f.current_relpath)}
-            for f in cand.files[:MAX_DETAIL_FILES]
-        ],
+        "files": [] if state == "review" else _row_files(cand),
         "files_truncated": state != "review" and len(cand.files) > MAX_DETAIL_FILES,
         "delivery_problems": _delivery_problems(detail),
     }

@@ -492,7 +492,7 @@ export function MediaItemPane({
         rows={[
           ['From the file name', titleYear(detail.parsed_title, detail.parsed_year)],
           ['Proposed', detail.proposed_title || detail.proposed_year !== null ? titleYear(detail.proposed_title, detail.proposed_year) : null],
-          ['Library folder', detail.proposed_target ? <code className="wrap-anywhere">{detail.proposed_target}</code> : null],
+          ['Library file', detail.proposed_target ? <code className="wrap-anywhere">{detail.proposed_target}</code> : null],
           ['First seen', <Time iso={detail.first_seen_at} />],
           ['Updated', <Time iso={detail.updated_at} />],
           ['Imported', detail.import_record ? <Time iso={detail.import_record.imported_at} /> : null],

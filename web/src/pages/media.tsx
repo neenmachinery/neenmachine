@@ -259,6 +259,7 @@ function MediaRow({
                 href={url}
                 target="_blank"
                 rel="noopener noreferrer"
+                aria-label={`Open ${row.title}${row.year !== null ? ` (${row.year})` : ''} in Jellyfin`}
               >
                 Jellyfin <Glyph name="open-page" />
               </a>
@@ -322,7 +323,9 @@ function RemoveDialog({
   const what =
     row.state === 'imported'
       ? 'This deletes the movie files from the media drive and removes the movie from the library.'
-      : 'This deletes these files from the media drive.'
+      : row.file_count === 1
+        ? 'This deletes this file from the media drive.'
+        : 'This deletes these files from the media drive.'
   return (
     <Dialog
       open
