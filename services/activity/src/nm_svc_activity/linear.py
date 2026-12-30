@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPException, HTTPSConnection
 
@@ -19,6 +20,7 @@ from .model import Event, NotConfigured, utc_timestamp
 _LOG = logging.getLogger("nm_core.activity.linear")
 _CLIENT = "activity"
 _PAGE_LIMIT = 5
+# Requests per phase of one poll: issues (with their extra history pages), then comments.
 _REQUEST_LIMIT = 50
 _OVERLAP = timedelta(minutes=5)
 _ISSUE_LABEL = "identifier title team { key }"
@@ -33,7 +35,7 @@ _HISTORY = """
 _ISSUE_FIELDS = f"""
     id createdAt url {_ISSUE_LABEL}
     creator {{ id displayName }} assignee {{ id displayName }}
-    history(first: 1) {{ {_HISTORY} }}
+    history(first: 20) {{ {_HISTORY} }}
 """
 _ISSUES = f"""
 query ActivityIssues($window: DateComparator!, $until: DateTimeOrDuration!,
@@ -99,7 +101,24 @@ def _error_codes(payload):
 
 
 class _PollLimit(Exception):
-    """Stop collecting events without failing the poll."""
+    """Stop collecting events without failing the poll; the next poll resumes."""
+
+
+class _HistoryTruncated(Exception):
+    """One issue's history is longer than the page limit."""
+
+
+@dataclass(frozen=True)
+class _Resume:
+    """Where a cut-off poll stopped. The next poll from the same cursor goes on here
+    with the same window, so a busy workspace is read to the end over several polls
+    and the cursor moves only once nothing in the window is left unread."""
+
+    since: datetime
+    until: datetime
+    phase: str  # "issues" or "comments"
+    after: str | None  # continuation cursor of the page to read next
+    skip: int  # nodes of that page already handled
 
 
 def _query(conn, key, query, **variables):
@@ -239,17 +258,22 @@ def _issue_events(issue, history, since, until):
     assignee = issue["assignee"] or {}
     assignee_id = assignee.get("id")
     has_initial_history = False
-    for change in history:
-        when = _date(change["createdAt"])
-        if when < since:
-            break
-        old, new = change["fromAssigneeId"], change["toAssigneeId"]
-        has_initial_history |= when == created and old is None and new is not None
-        if when < until:
-            yield from _change_events(issue, change)
-        # Rewind even changes after the watermark to recover the assignee at each event.
-        if old != new:
-            assignee_id, assignee = old, change["fromAssignee"]
+    try:
+        for change in history:
+            when = _date(change["createdAt"])
+            if when < since:
+                break
+            old, new = change["fromAssigneeId"], change["toAssigneeId"]
+            has_initial_history |= when == created and old is None and new is not None
+            if when < until:
+                yield from _change_events(issue, change)
+            # Rewind even changes after the watermark to recover the assignee at each
+            # event.
+            if old != new:
+                assignee_id, assignee = old, change["fromAssignee"]
+    except _HistoryTruncated:
+        _LOG.warning("Linear issue history truncated")
+        return
     # Creation needs a complete rewind; a truncated history skips this inference.
     if since <= created < until:
         yield from _creation_events(issue, assignee_id, assignee, has_initial_history)
@@ -267,48 +291,88 @@ def _history(issue, query):
         yield from page["nodes"]
         if after is None:
             return
-    raise _PollLimit("issue history page limit")
+    raise _HistoryTruncated
 
 
-def _nodes(query, name, document, variables):
-    after = None
+def _read(phase, query, document, variables, after, skip, handle):
+    """Hand each node of a phase to `handle`, from page `after` past its first `skip`
+    nodes. Returns None at the end, or (after, skip) where the page or request limit
+    stopped it."""
     for _ in range(_PAGE_LIMIT):
-        page = query(document, after=after, **variables)[name]
-        after = _next(page)
-        yield from page["nodes"]
+        try:
+            page = query(document, after=after, **variables)[phase]
+        except _PollLimit:
+            return after, skip
+        nodes = page["nodes"]
+        for index in range(skip, len(nodes)):
+            try:
+                handle(nodes[index], query)
+            except _PollLimit:
+                return after, index
+        after, skip = _next(page), 0
         if after is None:
-            return
-    raise _PollLimit(f"{name} page limit")
+            return None
+    return after, 0
 
 
-def _poll(cursor, query):
-    """Every issue and comment change in every team the key sees, since the cursor."""
-    until = datetime.now(UTC)
-    since = _date(cursor) - _OVERLAP if cursor else until - timedelta(days=1)
+def _budget(request):
+    """`request` limited to `_REQUEST_LIMIT` calls."""
+    remaining = _REQUEST_LIMIT
+
+    def query(document, **variables):
+        nonlocal remaining
+        if remaining == 0:
+            raise _PollLimit
+        remaining -= 1
+        return request(document, **variables)
+
+    return query
+
+
+def _poll(cursor, request, resume=None):
+    """Every issue and comment change in every team the key sees, since the cursor.
+
+    Returns the events, the next cursor, and where a cut-off poll stopped (None once
+    the window is read to the end). A cut-off poll keeps the cursor."""
+    if resume and cursor and _date(cursor) == resume.since + _OVERLAP:
+        since, until = resume.since, resume.until
+        phase, after, skip = resume.phase, resume.after, resume.skip
+    else:
+        until = datetime.now(UTC)
+        since = _date(cursor) - _OVERLAP if cursor else until - timedelta(days=1)
+        phase, after, skip = "issues", None, 0
     # Never cap mutable updatedAt: an edit during pagination would eject the issue.
     # Bound by creation time, page count, and the watermark on emitted issue history.
     variables = {"window": {"gte": _stamp(since)}, "until": _stamp(until)}
     events = []
-    try:
-        for issue in _nodes(query, "issues", _ISSUES, variables):
-            events.extend(_issue_events(issue, _history(issue, query), since, until))
-        for comment in _nodes(query, "comments", _COMMENTS, variables):
-            if not comment["issue"]:
-                continue  # the filter asks for issue comments; never trust it blindly
-            events.append(
-                _event(
-                    comment["issue"],
-                    "comment",
-                    "commented on",
-                    comment,
-                    comment["user"],
-                    f"comment:{comment['id']}",
-                    {"comment_id": comment["id"]},
-                )
+
+    def issue(node, query):
+        events.extend(_issue_events(node, _history(node, query), since, until))
+
+    def comment(node, _query):
+        if not node["issue"]:
+            return  # the filter asks for issue comments; never trust it blindly
+        events.append(
+            _event(
+                node["issue"],
+                "comment",
+                "commented on",
+                node,
+                node["user"],
+                f"comment:{node['id']}",
+                {"comment_id": node["id"]},
             )
-    except _PollLimit as limit:
-        _LOG.warning("Linear poll truncated: %s", limit)
-    return events, _stamp(until)
+        )
+
+    phases = (("issues", _ISSUES, issue), ("comments", _COMMENTS, comment))
+    for name, document, handle in phases[0 if phase == "issues" else 1 :]:
+        stop = _read(name, _budget(request), document, variables, after, skip, handle)
+        if stop is not None:
+            _LOG.warning("Linear poll cut off at %s; the next poll resumes", name)
+            kept = cursor or _stamp(since + _OVERLAP)
+            return events, kept, _Resume(since, until, name, *stop)
+        after, skip = None, 0
+    return events, _stamp(until), None
 
 
 def key(workspace: str) -> str:
@@ -428,15 +492,22 @@ async def _issue_detail(
         raise DetailTooLarge
 
 
+# Where each workspace's last cut-off poll stopped (lost on restart: the next poll
+# then reads the kept window again from its start).
+_resume: dict[str, _Resume] = {}
+
+
 def poll(cursor: str | None) -> tuple[list[Event], str]:
     """Poll every connected workspace from the same cursor; the next cursor is the
-    earliest end of their windows. A failing workspace does not stop the others:
-    it keeps the cursor where it was (the store drops the repeats), and only its
-    own key is forgotten when Linear rejects it. All failing fails the poll."""
+    earliest end of their windows. A failing or cut-off workspace does not stop the
+    others: it keeps the cursor where it was (the store drops the repeats), and only
+    its own key is forgotten when Linear rejects it. All failing fails the poll."""
     events, stamps, failure, polled = [], [], None, 0
     for workspace in _workspaces():
         try:
-            found, stamp = _poll_workspace(cursor, key(workspace))
+            found, stamp, stopped = _poll_workspace(
+                cursor, key(workspace), _resume.get(workspace)
+            )
         except NotConfigured:
             continue  # disconnected since the listing
         except Unavailable as exc:
@@ -448,6 +519,10 @@ def poll(cursor: str | None) -> tuple[list[Event], str]:
             events += found
             stamps.append(stamp)
             polled += 1
+            if stopped is None:
+                _resume.pop(workspace, None)
+            else:
+                _resume[workspace] = stopped
             continue
         _LOG.warning("Linear poll failed for one workspace")
         if cursor is not None:
@@ -457,19 +532,16 @@ def poll(cursor: str | None) -> tuple[list[Event], str]:
     return events, min(stamps)
 
 
-def _poll_workspace(cursor: str | None, key: str) -> tuple[list[Event], str]:
+def _poll_workspace(
+    cursor: str | None, key: str, resume: _Resume | None
+) -> tuple[list[Event], str, _Resume | None]:
     conn = HTTPSConnection("api.linear.app", timeout=10)
-    remaining = _REQUEST_LIMIT
-
-    def query(document, **variables):
-        nonlocal remaining
-        if remaining == 0:
-            raise _PollLimit("request budget")
-        remaining -= 1
-        return _query(conn, key, document, **variables)
-
     try:
-        return _poll(cursor, query)
+        return _poll(
+            cursor,
+            lambda document, **variables: _query(conn, key, document, **variables),
+            resume,
+        )
     except (
         OSError,
         HTTPException,

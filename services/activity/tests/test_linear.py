@@ -60,6 +60,7 @@ def responses(monkeypatch, linear_broker):
 
     monkeypatch.setattr(linear, "HTTPSConnection", FixtureConnection)
     monkeypatch.setattr(linear, "datetime", FixedClock)
+    monkeypatch.setattr(linear, "_resume", {})
     linear_broker({"example": _FAKE_KEY})
     return data, calls
 
@@ -206,8 +207,23 @@ def test_poll_returns_partial_results_at_page_limit(responses, monkeypatch):
         "endCursor": "opaque-issues",
     }
     events, cursor = linear.poll(None)
-    assert len(events) == 9 and cursor == _NOW
+    # Cut off: the cursor stays at the window start (plus the overlap) to resume.
+    assert len(events) == 9 and cursor == "2026-11-30T11:07:00Z"
     assert [operation for operation, _ in calls] == ["issues"]
+    data["issues"]["data"]["issues"]["pageInfo"] = {
+        "hasNextPage": False,
+        "endCursor": None,
+    }
+    _, cursor = linear.poll(cursor)
+    assert calls[1] == (
+        "issues",
+        {
+            "after": "opaque-issues",
+            "window": {"gte": "2026-11-30T11:02:00Z"},
+            "until": _NOW,
+        },
+    ), "the next poll resumes at the next page of the same window"
+    assert cursor == _NOW
 
 
 def test_state_changes_on_former_assignment_use_history_pages(responses):
@@ -241,9 +257,12 @@ def test_state_changes_on_former_assignment_use_history_pages(responses):
     assert calls[1] == ("history", {"issue": issue["id"], "after": "opaque-history"})
 
 
-def test_run_request_budget_commits_partial_poll(
+def test_busy_workspace_resumes_cut_off_polls_until_everything_is_stored(
     responses, monkeypatch, tmp_path, caplog
 ):
+    """More changed issues than one poll's request budget: a cut-off poll keeps the
+    stored cursor and the next poll goes on where it stopped, so after enough polls
+    every issue change and comment is stored, comments included."""
     data, calls = responses
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     store.initialize()
@@ -252,46 +271,81 @@ def test_run_request_budget_commits_partial_poll(
         db.execute(
             "UPDATE source_state SET cursor = ? WHERE name = 'linear'", (old_cursor,)
         )
-    issue = data["issues"]["data"]["issues"]["nodes"][0]
-    history = issue["history"]
-    issue["history"] = {
+    issues = data["issues"]["data"]["issues"]["nodes"]
+    for issue in issues:
+        issue["createdAt"] = "2026-12-01T10:58:00Z"
+        for change in issue["history"]["nodes"]:
+            change["createdAt"] = "2026-12-01T10:59:00Z"
+    history = issues[0]["history"]
+    issues[0]["history"] = {
         "nodes": history["nodes"][:1],
         "pageInfo": {"hasNextPage": True, "endCursor": "opaque-history"},
     }
     data["history"] = {"data": {"issue": {"history": history}}}
-    monkeypatch.setattr(linear, "_REQUEST_LIMIT", 2)
-    monkeypatch.setattr(
-        runner.detail, "warm", lambda events, root: None
-    )  # poll calls only
-    error = None
-    try:
-        runner.poll_linear()
-    except SafeError as exc:
-        error = exc  # Check the stored cursor even if the old poll raises.
-    with closing(connect("activity")) as db:
-        cursor, status = db.execute(
-            "SELECT cursor, status FROM source_state WHERE name = 'linear'"
-        ).fetchone()
-        ids = {row[0] for row in db.execute("SELECT external_id FROM events")}
-    assert cursor == _NOW, "a truncated poll must advance the stored cursor"
-    assert status == "ok" and error is None
-    assert ids == {
-        f"assignee:{history['nodes'][0]['id']}",
-        f"state:{history['nodes'][1]['id']}",
-        f"state:{history['nodes'][2]['id']}",
-    }
-    assert [operation for operation, _ in calls] == ["issues", "history"]
-    assert (
-        sum("Linear poll truncated" in record.message for record in caplog.records) == 1
-    )
+    comment = data["comments"]["data"]["comments"]["nodes"][0]
+    comments = [comment, {**comment, "id": "second-comment", "url": comment["url"]}]
 
-    calls.clear()
-    monkeypatch.setattr(linear, "_REQUEST_LIMIT", 50)
+    def pages(name, nodes):
+        def page(variables):
+            index = 0 if variables["after"] is None else int(variables["after"])
+            more = index + 1 < len(nodes)
+            return {
+                "data": {
+                    name: {
+                        "nodes": [nodes[index]],
+                        "pageInfo": {
+                            "hasNextPage": more,
+                            "endCursor": str(index + 1) if more else None,
+                        },
+                    }
+                }
+            }
+
+        return page
+
+    data["issues"] = pages("issues", issues)
+    data["comments"] = pages("comments", comments)
+    # One issue per page; two requests per phase: the first poll spends both on the
+    # first issue and its history page, so the issues phase is cut off.
+    monkeypatch.setattr(linear, "_REQUEST_LIMIT", 2)
+    monkeypatch.setattr(runner.detail, "warm", lambda *args: None)
+
+    def stored():
+        with closing(connect("activity")) as db:
+            cursor, status = db.execute(
+                "SELECT cursor, status FROM source_state WHERE name = 'linear'"
+            ).fetchone()
+            ids = {row[0] for row in db.execute("SELECT external_id FROM events")}
+        return cursor, status, ids
+
     runner.poll_linear()
-    assert calls[0] == (
-        "issues",
-        {"after": None, "window": {"gte": "2026-12-01T10:57:00Z"}, "until": _NOW},
-    )
+    cursor, status, ids = stored()
+    assert (cursor, status) == (old_cursor, "ok"), "a cut-off poll keeps the cursor"
+    for _ in range(5):
+        if cursor == _NOW:
+            break
+        runner.poll_linear()
+        cursor, status, ids = stored()
+    expected = {f"comment:{comment['id']}", "comment:second-comment"}
+    expected |= {f"created:{issue['id']}" for issue in issues}
+    for change in history["nodes"] + [
+        change for issue in issues[1:] for change in issue["history"]["nodes"]
+    ]:
+        if change["toStateId"]:
+            expected.add(f"state:{change['id']}")
+    assert expected <= ids, f"never stored: {sorted(expected - ids)}"
+    assert cursor == _NOW, "the cursor moves once the window is read to the end"
+    assert any("Linear poll cut off" in record.message for record in caplog.records)
+    # Resumed polls reuse the first window; the next window starts at its end.
+    windows = {
+        json.dumps(variables["window"])
+        for _, variables in calls
+        if "window" in variables
+    }
+    assert windows == {json.dumps({"gte": "2026-12-01T10:52:00Z"})}
+    calls.clear()
+    runner.poll_linear()
+    assert calls[0][1]["window"] == {"gte": "2026-12-01T10:57:00Z"}
 
 
 def test_poll_takes_each_workspace_key_from_the_broker(responses, linear_broker):
@@ -353,7 +407,7 @@ def test_failed_linear_poll_keeps_cursor_and_stored_events(
 ):
     data, _ = responses
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(runner.detail, "warm", lambda events, root: None)
+    monkeypatch.setattr(runner.detail, "warm", lambda *args: None)
     store.initialize()
     runner.poll_linear()
     runner.poll_linear()
@@ -391,11 +445,11 @@ def test_one_failing_workspace_neither_fails_the_poll_nor_drops_other_keys(
     linear_broker({"alpha": "lin_api_alpha_fixture", "beta": "lin_api_beta_fixture"})
     cursor, later = "2026-12-01T00:00:00.000Z", "2026-12-01T00:05:00.000Z"
 
-    def poll_workspace(since, key):
-        assert since == cursor
+    def poll_workspace(since, key, resume):
+        assert since == cursor and resume is None
         if key == "lin_api_alpha_fixture":
             raise linear.Unavailable("Linear rate limit reached or API key rejected")
-        return ["beta-event"], later
+        return ["beta-event"], later, None
 
     monkeypatch.setattr(linear, "_poll_workspace", poll_workspace)
     try:
@@ -408,7 +462,7 @@ def test_one_failing_workspace_neither_fails_the_poll_nor_drops_other_keys(
         "only the rejected workspace's key is forgotten"
     )
 
-    def every_workspace_fails(since, key):
+    def every_workspace_fails(since, key, resume):
         raise RuntimeError("Linear poll failed")
 
     monkeypatch.setattr(linear, "_poll_workspace", every_workspace_fails)
