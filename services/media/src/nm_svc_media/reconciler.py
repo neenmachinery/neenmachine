@@ -75,15 +75,8 @@ class ReconcileSummary:
     deliveries_retried: int = 0
 
 
-def _record_skipped_state(summary: ReconcileSummary) -> None:
-    """Record a skipped pass's readiness state so recovery logs the next summary."""
-    global _last_reconcile_state
-    with _SUMMARY_LOG_LOCK:
-        _last_reconcile_state = (summary.capacity_state, summary.skipped_reason)
-
-
-def _should_log_summary(summary: ReconcileSummary) -> bool:
-    """Return True when a pass had activity, changed state, or reached the hourly heartbeat."""
+def _maybe_log_summary(summary: ReconcileSummary) -> ReconcileSummary:
+    """Log the reconcile summary when a pass had activity, changed state, or reached the hourly heartbeat."""
     global _last_reconcile_state, _last_summary_logged_at
     state = (summary.capacity_state, summary.skipped_reason)
     has_activity = any(
@@ -109,10 +102,26 @@ def _should_log_summary(summary: ReconcileSummary) -> bool:
             or (now - _last_summary_logged_at) >= _HEARTBEAT_INTERVAL_SECONDS
         )
         _last_reconcile_state = state
-        if has_activity or state_changed or heartbeat_due:
+        should_log = has_activity or state_changed or heartbeat_due
+        if should_log:
             _last_summary_logged_at = now
-            return True
-        return False
+    if should_log:
+        logger.info(
+            "media reconcile: capacity=%s discovered=%d observing=%d planned_imports=%d planned_reviews=%d imported=%d review_placed=%d blocked_space=%d conflicts=%d review_verified=%d deliveries_succeeded=%d deliveries_retried=%d",
+            summary.capacity_state,
+            summary.discovered_groups,
+            summary.observing,
+            summary.planned_imports,
+            summary.planned_reviews,
+            summary.imported,
+            summary.review_placed,
+            summary.blocked_space,
+            summary.conflicts,
+            summary.review_verified,
+            summary.deliveries_succeeded,
+            summary.deliveries_retried,
+        )
+    return summary
 
 
 def _format_utc(dt: datetime) -> str:
@@ -873,11 +882,11 @@ def reconcile_once(
     with active_lock:
         cfg = config_loader()
         if not cfg.capacity_config_valid or cfg.stable_seconds is None:
-            summary = ReconcileSummary(
-                skipped_reason="config_invalid", capacity_state="unknown"
+            return _maybe_log_summary(
+                ReconcileSummary(
+                    skipped_reason="config_invalid", capacity_state="unknown"
+                )
             )
-            _record_skipped_state(summary)
-            return summary
 
         now_dt = clock()
         now_iso = _format_utc(now_dt)
@@ -908,18 +917,18 @@ def reconcile_once(
                 database=database,
                 on_delivery=on_delivery,
             )
-            summary = ReconcileSummary(
-                skipped_reason=c2_pre.mount_reason or "mount_blocked",
-                capacity_state="unknown",
-                imported=c2_pre.imported,
-                review_placed=c2_pre.review_placed,
-                blocked_space=c2_pre.blocked_space,
-                conflicts=c2_pre.conflicts,
-                deliveries_succeeded=c3_blocked.delivered,
-                deliveries_retried=c3_blocked.retried,
+            return _maybe_log_summary(
+                ReconcileSummary(
+                    skipped_reason=c2_pre.mount_reason or "mount_blocked",
+                    capacity_state="unknown",
+                    imported=c2_pre.imported,
+                    review_placed=c2_pre.review_placed,
+                    blocked_space=c2_pre.blocked_space,
+                    conflicts=c2_pre.conflicts,
+                    deliveries_succeeded=c3_blocked.delivered,
+                    deliveries_retried=c3_blocked.retried,
+                )
             )
-            _record_skipped_state(summary)
-            return summary
 
         mount_result, mount = mount_guard_factory(cfg).open_verified()
         if not mount_result.ok or mount is None:
@@ -935,18 +944,18 @@ def reconcile_once(
                 database=database,
                 on_delivery=on_delivery,
             )
-            summary = ReconcileSummary(
-                skipped_reason=mount_result.reason or "mount_blocked",
-                capacity_state="unknown",
-                imported=c2_pre.imported,
-                review_placed=c2_pre.review_placed,
-                blocked_space=c2_pre.blocked_space,
-                conflicts=c2_pre.conflicts,
-                deliveries_succeeded=c3_unmounted.delivered,
-                deliveries_retried=c3_unmounted.retried,
+            return _maybe_log_summary(
+                ReconcileSummary(
+                    skipped_reason=mount_result.reason or "mount_blocked",
+                    capacity_state="unknown",
+                    imported=c2_pre.imported,
+                    review_placed=c2_pre.review_placed,
+                    blocked_space=c2_pre.blocked_space,
+                    conflicts=c2_pre.conflicts,
+                    deliveries_succeeded=c3_unmounted.delivered,
+                    deliveries_retried=c3_unmounted.retried,
+                )
             )
-            _record_skipped_state(summary)
-            return summary
 
         with mount:
             capacity = evaluate_capacity(
@@ -1049,49 +1058,34 @@ def reconcile_once(
             on_delivery=on_delivery,
         )
 
-        summary = ReconcileSummary(
-            skipped_reason=(
-                (c2_post.mount_reason or "mount_blocked")
-                if c2_post.mount_blocked
-                else None
-            ),
-            capacity_state=capacity.state,
-            discovered_groups=len(incoming_scan.groups),
-            observing=stable_observing + new_observing + plan_observing,
-            planned_imports=planned_imports,
-            planned_reviews=planned_reviews,
-            imported=c2_pre.imported + c2_post.imported,
-            review_placed=c2_pre.review_placed + c2_post.review_placed,
-            blocked_space=c2_pre.blocked_space + c2_post.blocked_space,
-            conflicts=(
-                c2_pre.conflicts
-                + review_conflicts
-                + planned_conflicts
-                + observing_conflicts
-                + plan_conflicts
-                + c2_post.conflicts
-            ),
-            review_verified=review_verified,
-            deliveries_succeeded=c3.delivered,
-            deliveries_retried=c3.retried,
-        )
-        if _should_log_summary(summary):
-            logger.info(
-                "media reconcile: capacity=%s discovered=%d observing=%d planned_imports=%d planned_reviews=%d imported=%d review_placed=%d blocked_space=%d conflicts=%d review_verified=%d deliveries_succeeded=%d deliveries_retried=%d",
-                summary.capacity_state,
-                summary.discovered_groups,
-                summary.observing,
-                summary.planned_imports,
-                summary.planned_reviews,
-                summary.imported,
-                summary.review_placed,
-                summary.blocked_space,
-                summary.conflicts,
-                summary.review_verified,
-                summary.deliveries_succeeded,
-                summary.deliveries_retried,
+        return _maybe_log_summary(
+            ReconcileSummary(
+                skipped_reason=(
+                    (c2_post.mount_reason or "mount_blocked")
+                    if c2_post.mount_blocked
+                    else None
+                ),
+                capacity_state=capacity.state,
+                discovered_groups=len(incoming_scan.groups),
+                observing=stable_observing + new_observing + plan_observing,
+                planned_imports=planned_imports,
+                planned_reviews=planned_reviews,
+                imported=c2_pre.imported + c2_post.imported,
+                review_placed=c2_pre.review_placed + c2_post.review_placed,
+                blocked_space=c2_pre.blocked_space + c2_post.blocked_space,
+                conflicts=(
+                    c2_pre.conflicts
+                    + review_conflicts
+                    + planned_conflicts
+                    + observing_conflicts
+                    + plan_conflicts
+                    + c2_post.conflicts
+                ),
+                review_verified=review_verified,
+                deliveries_succeeded=c3.delivered,
+                deliveries_retried=c3.retried,
             )
-        return summary
+        )
 
 
 def reconcile_scheduled() -> None:
