@@ -37,6 +37,7 @@ jobs:
           changed=$(git diff --name-only "$BASE_SHA" HEAD -- \
             'web/' \
             '.github/workflows/' \
+            '.gitignore' \
             'services/board/src/nm_svc_board/assets/fonts/' \
             'services/board/tests/fixtures/visual/')
           if [ -n "$changed" ]; then
