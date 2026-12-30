@@ -138,7 +138,7 @@ export function Component() {
     <ReaderBar title={page.title} onBack={goBack} backRef={backButton} cue={<FrameLoading slow={slow} />}>
       {series && <SeriesNav {...series} reader={reader} navRef={steps} onStep={(step, to) => { stepped.current = { step, to }; recordStep(reader, to) }} />}
       {/* A sandboxed iframe can fire load for a blank or blocked document. Keep a way out even after load. */}
-      {published && <a data-primitive="" data-ui="button" className={`${buttonStyle} button flex-none min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-[700px]:min-h-target-coarse max-[700px]:px-2`} href={page.url} target="_blank" rel="noopener noreferrer">open live page</a>}
+      {published && <a data-primitive="" data-ui="button" className={`${buttonStyle} button flex-none min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-[700px]:min-h-target-coarse max-[700px]:px-2`} href={page.url} target="_blank" rel="noopener noreferrer"><span className="max-[700px]:sr-only">open </span>live page</a>}
       <NotesButton id={page.id} open={notesOpen} beside={beside} buttonRef={notesButton} onToggle={() => setNotesOpen(!notesOpen)} />
       <PageActions page={page} online={online} series={series} more={more} open={open} onReload={reload} />
     </ReaderBar>
