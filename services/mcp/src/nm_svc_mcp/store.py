@@ -57,6 +57,14 @@ class StoreError(Exception):
         self.code = code
 
 
+class KeyRefused(StoreError):
+    """A key of a revoked client (its id) or of no client (None): a 401."""
+
+    def __init__(self, client_id: str | None):
+        super().__init__(401, "unauthorized")
+        self.client_id = client_id
+
+
 def digest(secret: str) -> bytes:
     return sha256(secret.encode("utf-8")).digest()
 
@@ -205,12 +213,14 @@ class Store:
         """The live client for a key and its grants, else 401."""
         with self._db(write=True) as (db, now):
             client = db.execute(
-                "SELECT id, name, loopback, login FROM clients "
-                "WHERE secret = ? AND revoked_at IS NULL",
+                "SELECT id, name, loopback, login, revoked_at FROM clients "
+                "WHERE secret = ?",
                 (digest(key),),
             ).fetchone()
             if client is None:
-                raise StoreError(401, "unauthorized")
+                raise KeyRefused(None)
+            if client["revoked_at"] is not None:
+                raise KeyRefused(client["id"])
             if client["loopback"]:
                 if via_gateway:
                     raise StoreError(401, "unauthorized")
