@@ -3,8 +3,8 @@
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from nm_core.agent import WEBHOOK_HTTPS, WEBHOOK_PORT_ENV, webhook_port
 from nm_core.manifest import Manifest
+from nm_core.webhooks import WEBHOOK_HTTPS, WEBHOOK_PORT_ENV, webhook_port
 
 GATEWAY_HTTPS = 443
 PAGES_HTTPS = 10000
