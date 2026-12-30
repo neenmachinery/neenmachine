@@ -39,6 +39,26 @@ the resident needs a few seconds after `start`; run `status` again if it shows `
 root has a ceiling, or `deferred` is above 0. `launchd=structural` means zeta
 exits at start (65-70): run `stop` and report.
 
+## shared MCP gateway (hub)
+
+Optional, after `setup`: give the resident every tool of the gateway's `/mcp`
+servers (the default full grant) as one zeta server `hub`.
+
+| # | step | check line |
+| --- | --- | --- |
+| 1 | on `/mcp`, create a client for this machine and copy its enrollment code | |
+| 2 | `/usr/bin/python3 $K hub --server <gateway-origin>` and paste the code at the hidden prompt (`--name` defaults to the relay slug) | `hub=ok tools=<n>` |
+| 3 | `/usr/bin/python3 $K status` | `... hub=ok tools=<n>` |
+
+`hub` saves `HUB_KEY=<key>` in `~/.nm-node/hub.env` (0600), runs
+`zeta mcp add hub --scope user --url <origin>/mcp/api/mcp --header 'Authorization=Bearer ${HUB_KEY}'`,
+and renders the LaunchAgent so it runs `node.py run-env ~/.nm-node/hub.env -- zeta resident run ...`:
+the key is never in the plist, an argument, or output. a loaded job restarts
+to get it. `status` adds `hub=ok tools=<n> | unauthorized | unreachable | absent`
+and fails on `unauthorized` (revoked key: get a new code and run `hub` again).
+`hub --remove` removes the server, deletes `hub.env`, and renders the job
+without it; revoke the client on `/mcp` to end it at once.
+
 ## stop and teardown
 
 - at once: revoke the machine in `/relay`. a new token and `enroll` undo it.
