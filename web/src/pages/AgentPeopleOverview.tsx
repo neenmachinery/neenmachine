@@ -2,8 +2,7 @@
 // and generation-safe paginated people and commitments lists (NM-267 S4).
 import { type ReactNode, type RefObject, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { Ago } from '../Time'
-import { Button, focusLanding, Note, SearchField, StateMessage, StatusBadge } from '../ui'
+import { Button, focusLanding, SearchField, StateMessage, StatusBadge } from '../ui'
 import {
   type CommitmentRecord,
   type CommitmentsPage,
@@ -25,6 +24,7 @@ import {
   personalErrorText,
   sourceChannelLabel,
 } from './agentPeopleLogic'
+import { useOwnedRead } from './agentOutage'
 import { type DeleteRecordTarget, peopleActionStyle, PersonForm } from './AgentPeopleForms'
 import {
   CommitmentRow,
@@ -42,11 +42,13 @@ import {
   type RowScope,
   sectionHeaderStyle,
   StaleBanner,
+  pageFailure,
+  moreFailure,
   type StatusFilter,
   StoreSeparationBar,
   useCompleteCommitment,
 } from './AgentPeopleShared'
-import { type PaginatedReadResult, usePaginatedRead } from './usePaginatedRead'
+import { type PaginatedReadResult, useOwnedPages } from './useOwnedPages'
 
 function PersonRow({ person, hostToday, onOpen, registerLink }: {
   person: PersonRecord
@@ -75,9 +77,6 @@ function PersonRow({ person, hostToday, onOpen, registerLink }: {
           </span>}
         </span>
         <span className="flex shrink-0 flex-wrap items-center gap-1.5 font-mono text-2xs text-muted tabular-nums">
-          {person.active_commitments > 0 && <StatusBadge tone="neutral">
-            {person.active_commitments} active {person.active_commitments === 1 ? 'commitment' : 'commitments'}
-          </StatusBadge>}
           {bdaySoon && <StatusBadge tone="warn">{bdaySoon}</StatusBadge>}
           {cadence.urgent && <StatusBadge tone={cadenceTone}>{cadence.label}</StatusBadge>}
         </span>
@@ -90,43 +89,32 @@ function PersonRow({ person, hostToday, onOpen, registerLink }: {
             ? `${formatCalendarDate(person.last_contact_date, hostToday)}${person.last_contact_source ? ` (${sourceChannelLabel(person.last_contact_source)})` : ''}`
             : 'none'}
         </span>
-        <span>cadence: {person.contact_interval_days !== null ? `every ${person.contact_interval_days}d` : 'off (opt-in)'}</span>
-        <span>updated <Ago iso={person.updated_at} /></span>
-        <span className="tabular-nums">v{person.version}</span>
       </span>
     </Link>
   </li>
 }
 
 function useDueSoonRead(refreshTick: number) {
-  const [retryCount, setRetryCount] = useState(0)
   const [state, setState] = useState<{
     data: PeopleDue | null
     loading: boolean
     error: string
   }>({ data: null, loading: true, error: '' })
-  const genRef = useRef(0)
+  // The due list's own read: its failure on the surface (a refresh keeps the shown items), its retry reads it again.
+  const dueRead = useOwnedRead<PeopleDue>(() => state.error && (state.data ? 'cannot refresh due soon items.' : state.error))
+  const { run, abort } = dueRead
 
   useEffect(() => {
-    const gen = ++genRef.current
-    const ctrl = new AbortController()
     setState((cur) => ({ ...cur, loading: true, error: '' }))
-    void readPeopleDue(ctrl.signal).then(
-      (due) => {
-        if (ctrl.signal.aborted || gen !== genRef.current) return
-        setState({ data: due, loading: false, error: '' })
-      },
-      (err) => {
-        if (ctrl.signal.aborted || gen !== genRef.current) return
+    void run(readPeopleDue, {
+      value: (due) => setState({ data: due, loading: false, error: '' }),
+      error: (err) => {
         const info = personalErrorText(err, 'cannot load due soon items right now.')
         setState((cur) => ({ ...cur, loading: false, error: info.text }))
       },
-    )
-    return () => {
-      if (genRef.current === gen) genRef.current = gen + 1
-      ctrl.abort()
-    }
-  }, [refreshTick, retryCount])
+    })
+    return abort
+  }, [refreshTick, run, abort])
 
   const patchCommitment = useCallback((fresh: CommitmentRecord) => {
     setState((cur) => {
@@ -138,8 +126,7 @@ function useDueSoonRead(refreshTick: number) {
     })
   }, [])
 
-  const retry = useCallback(() => setRetryCount((n) => n + 1), [])
-  return { ...state, retry, patchCommitment }
+  return { ...state, patchCommitment }
 }
 
 function DueSoonSection({
@@ -183,9 +170,9 @@ function DueSoonSection({
       </span>
     </div>
     {due.error && !due.data
-      ? <StateMessage role="alert" message={due.error} action={<Button className={peopleActionStyle} onClick={due.retry}>retry</Button>} />
+      ? null
       : <>
-        {due.error && <StaleBanner what="due soon items" detail={due.error} onRetry={due.retry} />}
+        {due.error && <StaleBanner what="due soon items" detail={due.error} />}
         {dueAlerts.length > 0 && <ul className="m-0 list-none p-0">
           {dueAlerts.map((alert) => {
             const badge = formatDuePersonAlert(alert)
@@ -230,7 +217,7 @@ function DueSoonSection({
 
 function PeopleListSection({
   people,
-  refreshTick,
+  headingRef,
   hostToday,
   trimmed,
   committedQuery,
@@ -240,7 +227,8 @@ function PeopleListSection({
   registerPersonLink,
 }: {
   people: PaginatedReadResult<PeoplePage, PersonRecord>
-  refreshTick: number
+  // The list's heading: a retry of the failed first page lands there.
+  headingRef: RefObject<HTMLHeadingElement | null>
   hostToday?: string
   trimmed: string
   committedQuery: string
@@ -250,24 +238,8 @@ function PeopleListSection({
   registerPersonLink: (id: string, el: HTMLAnchorElement | null) => void
 }) {
   const headingId = useId()
-  const headingRef = useRef<HTMLHeadingElement>(null)
-  const retryFocusRef = useRef<number | null>(null)
-
-  useEffect(() => {
-    if (retryFocusRef.current === null) return
-    if (committedQuery || retryFocusRef.current !== refreshTick || people.error) {
-      retryFocusRef.current = null
-      return
-    }
-    if (!people.value) return
-    retryFocusRef.current = null
-    const heading = headingRef.current
-    // Don't take focus from another control the user moved to while waiting.
-    if (heading && heading.ownerDocument.activeElement === heading.ownerDocument.body) focusLanding(heading)
-  }, [committedQuery, refreshTick, people.error, people.value])
 
   const errorText = people.error ? personalErrorText(people.cause, 'cannot load people right now.').text : ''
-  const moreError = people.moreState === 'failed' ? personalErrorText(people.moreCause, 'could not load more people.').text : ''
 
   return <section aria-labelledby={headingId} className="min-w-0">
     <div className={sectionHeaderStyle}>
@@ -280,17 +252,12 @@ function PeopleListSection({
       </span>
     </div>
 
-    {people.error && !people.shown ? <StateMessage role="alert"
-      message={errorText}
-      action={committedQuery
-        ? <Button className={peopleActionStyle} onClick={onClearSearch}>clear search</Button>
-        : <Button className={peopleActionStyle} onClick={() => {
-          retryFocusRef.current = refreshTick
-          people.retry()
-        }}>retry</Button>} />
+    {people.error && !people.shown ? <>
+      {committedQuery && <div className="px-gutter"><Button className={peopleActionStyle} onClick={onClearSearch}>clear search</Button></div>}
+    </>
       : !people.shown ? <StateMessage message="loading people…" />
       : <>
-        {people.staleError && <StaleBanner what="people" detail={errorText} onRetry={people.retry} />}
+        {people.staleError && <StaleBanner what="people" detail={errorText} />}
         {people.items.length === 0 ? <StateMessage
           message={trimmed
             ? `no people match “${trimmed}”.`
@@ -307,7 +274,6 @@ function PeopleListSection({
           loadedCount={people.items.length}
           total={people.shown.total}
           moreState={people.moreState}
-          moreError={moreError}
           onLoadMore={() => void people.loadOlder()} />}
       </>}
   </section>
@@ -352,7 +318,6 @@ function CommitmentsListSection({
 }) {
   const headingId = useId()
   const errorText = commitments.error ? personalErrorText(commitments.cause, 'cannot load commitments right now.').text : ''
-  const moreError = commitments.moreState === 'failed' ? personalErrorText(commitments.moreCause, 'could not load more commitments.').text : ''
   const isDefaultFilter = status === 'active' && direction === 'all'
 
   return <section aria-labelledby={headingId} className="min-w-0">
@@ -379,11 +344,10 @@ function CommitmentsListSection({
     </div>
 
     {commitments.error && !commitments.shown
-      ? <StateMessage role="alert" message={errorText}
-        action={<Button className={peopleActionStyle} onClick={commitments.retry}>retry</Button>} />
+      ? null
       : !commitments.shown ? <StateMessage message="loading commitments…" />
       : <>
-        {commitments.staleError && <StaleBanner what="commitments" detail={errorText} onRetry={commitments.retry} />}
+        {commitments.staleError && <StaleBanner what="commitments" detail={errorText} />}
         {commitments.items.length === 0
           ? <StateMessage message={isDefaultFilter ? 'no active commitments.' : 'no commitments match this filter.'}
             action={!isDefaultFilter
@@ -411,7 +375,6 @@ function CommitmentsListSection({
           loadedCount={commitments.items.length}
           total={commitments.shown.total}
           moreState={commitments.moreState}
-          moreError={moreError}
           onLoadMore={() => void commitments.loadOlder()} />}
       </>}
   </section>
@@ -491,15 +454,19 @@ export function PeopleOverview({
   }, [onSyncQuery])
 
   const due = useDueSoonRead(refreshTick)
-  const people = usePaginatedRead({
+  const peopleHeading = useRef<HTMLHeadingElement>(null)
+  const people = useOwnedPages({
     scope: `people:${committedQuery}`,
     refreshKey: refreshTick,
     read: (offset, signal) => readPeople({ q: committedQuery || undefined, limit: PAGE_LIMIT, offset: offset ?? 0 }, signal),
     itemsOf: (page) => page.people,
     nextOf: (page) => page.next_offset,
     idOf: (row) => row.id,
+    describe: pageFailure('people', 'cannot load people right now.'),
+    describeMore: moreFailure('could not load more people.'),
+    land: () => { if (peopleHeading.current) focusLanding(peopleHeading.current) },
   })
-  const commitments = usePaginatedRead({
+  const commitments = useOwnedPages({
     scope: `commitments:${commitmentStatus}:${commitmentDirection}`,
     refreshKey: refreshTick,
     read: (offset, signal) => readCommitments(
@@ -514,6 +481,8 @@ export function PeopleOverview({
     itemsOf: (page) => page.commitments,
     nextOf: (page) => page.next_offset,
     idOf: (row) => row.id,
+    describe: pageFailure('commitments', 'cannot load commitments right now.'),
+    describeMore: moreFailure('could not load more commitments.'),
   })
 
   const hostToday = due.data?.today ?? people.shown?.today ?? commitments.shown?.today
@@ -665,7 +634,7 @@ export function PeopleOverview({
 
     <PeopleListSection
       people={people}
-      refreshTick={refreshTick}
+      headingRef={peopleHeading}
       hostToday={hostToday}
       trimmed={searchText.trim()}
       committedQuery={committedQuery}
@@ -694,9 +663,7 @@ export function PeopleOverview({
       registerRow={registerCommitmentRow} />
 
     {showCompleteEmptyNote && due.data && (
-      <Note className="mx-gutter! my-3! max-w-none! text-xs!">
-        nothing due soon across {due.data.total_people} {due.data.total_people === 1 ? 'person' : 'people'} and {due.data.total_active_commitments} active {due.data.total_active_commitments === 1 ? 'commitment' : 'commitments'}.
-      </Note>
+      <p className="m-0 px-gutter py-3 text-sm text-muted">nothing due soon.</p>
     )}
   </div>
 }

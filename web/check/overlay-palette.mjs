@@ -107,7 +107,7 @@ const overlays = [
   { kind: 'Popover (upload with curl)', rule: 'palette', path: '/artifacts', opener: button('upload with curl'), overlay: (page) => page.getByRole('dialog', { name: 'upload with curl' }) },
   { kind: 'Popover (? shortcuts)', rule: 'palette', path: '/activity', opener: button('keyboard shortcuts'), overlay: (page) => page.getByRole('dialog', { name: 'keyboard shortcuts' }), desktop: true },
   { kind: 'Dialog (publish page)', rule: 'modal', path: '/pages', opener: button('publish page'), overlay: (page) => page.getByRole('dialog', { name: 'publish page' }) },
-  { kind: 'Dialog (agent accounts)', rule: 'modal', path: '/agent', opener: button('accounts and limits'), overlay: (page) => page.getByRole('dialog', { name: 'accounts and limits' }) },
+  { kind: 'Dialog (agent accounts)', rule: 'modal', path: '/agent', opener: button('agent settings'), overlay: (page) => page.getByRole('dialog', { name: 'accounts and limits' }), check: checkAccounts },
   { kind: 'Dialog (memory delete)', rule: 'modal', path: '/agent?memory', opener: button('delete “overlay fact”'), overlay: (page) => page.getByRole('dialog', { name: 'delete this memory?' }), check: checkMemoryDelete },
   { kind: 'FilterDisclosure sheet', rule: 'modal', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.getByRole('dialog', { name: 'filter tickets' }), phone: true, check: checkFilter },
   { kind: 'sheet (page notes)', rule: 'modal', path: '/pages/overlay', opener: (page) => page.getByRole('button', { name: /^notes/ }), overlay: (page) => page.getByRole('dialog', { name: 'notes' }), phone: true },
@@ -190,6 +190,15 @@ async function check(page, { rule, path, opener, overlay }) {
   await page.goto(base + path)
   const trigger = opener(page)
   await trigger.click()
+  return checkOpenOverlay(page, rule, overlay(page), trigger)
+}
+
+// Accounts and limits open from the agent settings menu; focus returns to the menu's trigger.
+async function checkAccounts(page, { rule, path, opener, overlay }) {
+  await page.goto(base + path)
+  const trigger = opener(page)
+  await trigger.click()
+  await page.getByRole('menuitem', { name: 'accounts and limits…' }).click()
   return checkOpenOverlay(page, rule, overlay(page), trigger)
 }
 

@@ -1,6 +1,6 @@
 import { type KeyboardEvent, type RefObject, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
-import { buttonStyle, Button, composing, focusLanding, Glyph, IconButton, Menu, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
-import { Link, useNavigate } from 'react-router'
+import { Button, composing, focusLanding, Glyph, IconButton, Menu, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
+import { useNavigate } from 'react-router'
 import type { ReactNode } from 'react'
 import { useAgentPageContext } from '../AgentContextRef'
 import { useLazyModule } from '../intentPrefetch'
@@ -8,15 +8,16 @@ import { actsOnOnePress } from '../onePress'
 import { useUrlParams } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { AgentMemoryHeader } from './AgentMemoryHeader'
+import { OutageSurface, SurfaceAlert, useOwnedRead, useShown } from './agentOutage'
 import { hostPanels, loadPanels, type Panel, PanelLanding, panelOf, panels } from './agentPanels'
-import { type BlockKind, readReasoning, readStep, type SearchHit, searchMain } from './agentMainApi'
+import { type BlockKind, type SearchHit, searchMain } from './agentMainApi'
 import { MainQueue } from './MainQueue'
+import { hostLine } from './hostEvent'
 import { AgentTranscript, scrollColumn } from './AgentTranscript'
 import { useResidentThread } from './MainThreadOwner'
 import { type MainThread } from './useMainThread'
 
 // Step details and reasoning, read when a row opens.
-const readers = { step: readStep, reasoning: readReasoning }
 const cause = ({ status }: MainThread) => status.state === 'blocked' ? status.cause : ''
 const causeText: Record<string, string> = {
   stream_interrupted: 'connection lost',
@@ -30,21 +31,19 @@ const causeText: Record<string, string> = {
   session_tools_restricted: 'session tools restricted',
   engine_rejected: 'engine rejected request',
 }
-// The body's loading and load-error lines; the header badge says `loading` or the same error.
+// The body's loading line.
 const loadingText = 'loading main thread…'
-const loadErrorText = 'cannot load the main thread. retrying…'
 const causeLabel = (raw: string, kind: 'transport' | 'configuration') =>
   causeText[raw] ?? (kind === 'transport' ? 'connection lost' : 'configuration error')
 
-function status(thread: MainThread): { text: string; tone: 'neutral' | 'warn' | 'bad' | 'good' } {
+// Only a problem has a status: a ready or loading thread shows none (the body says what is loading or failed).
+function problem(thread: MainThread): { text: string; tone: 'warn' | 'bad' } | undefined {
   const { kind, link } = thread
-  // Before the first snapshot nothing below is known: say what is loading or what failed.
-  if (!thread.conversationId) return thread.loadError ? { text: loadErrorText, tone: 'bad' } : { text: 'loading', tone: 'neutral' }
+  if (!thread.conversationId) return undefined
   if (kind === 'transport') return { text: `reconnecting (${causeLabel(cause(thread), 'transport')})`, tone: 'warn' }
   if (kind === 'configuration') return { text: `engine unavailable (${causeLabel(cause(thread), 'configuration')})`, tone: 'bad' }
   if (link === 'reconnecting') return { text: 'reconnecting (live updates)', tone: 'warn' }
-  if (link === 'connecting') return { text: 'connecting', tone: 'neutral' }
-  return { text: 'ready', tone: 'good' }
+  return undefined
 }
 
 function blockDetail(kind: BlockKind) {
@@ -91,7 +90,10 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
   }, [field])
   // Kept while a query is active, so the field does not move under the typing.
   const showOlderDesc = !compact && thread.hasOlder
-  // The live region holds only this text; the error alert and the stop-retrying control sit beside it.
+  const shown = problem(thread)
+  const errorId = useId()
+  useShown(delivery.problem)
+  // The live region holds only this text; the error and the stop-retrying control sit beside it.
   const line = outgoing?.retrying ? <span className="text-orange">sending, retrying (attempt {outgoing.attempt + 1})</span>
     : outgoing ? 'sending…'
     : loading ? (thread.loadError ? 'sending is off until the thread loads.' : '')
@@ -128,84 +130,99 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
           {stopping ? 'stopping…' : 'stop'}
         </Button>}
         <Button type="submit" className="primary w-target-pointer shrink-0 px-0! pointer-coarse:w-target-coarse disabled:bg-transparent! disabled:text-muted! disabled:opacity-45!"
-          aria-label="send message" title="send message" busy={!!outgoing && !outgoing.retrying}
+          aria-label="send message" title="send message" aria-describedby={!outgoing && delivery.error ? errorId : undefined} busy={!!outgoing && !outgoing.retrying}
           disabled={blocked || !!outgoing || !delivery.text.trim()} failed={!!delivery.error}><Glyph name="up" /></Button>
       </div>
       <div id={hint} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-2 font-mono text-2xs text-muted empty:hidden">
+        {/* The one place the thread's state shows, and only when something is wrong: the composer it affects, page and dock alike. */}
+        {shown && <span className="[&>span]:leading-(--text-2xs--line-height)!" aria-hidden="true"><StatusBadge tone={shown.tone}>{shown.text}</StatusBadge></span>}
+        <span className="agent-thread-state sr-only" role="status" aria-live="polite">{shown?.text}</span>
         {line !== undefined && <span className="min-w-0 wrap-anywhere" aria-live="polite">{line}</span>}
-        {!outgoing && delivery.error && <span className="min-w-0 text-danger wrap-anywhere" role="alert">{delivery.error}</span>}
+        {!outgoing && delivery.error && <span id={errorId} className="min-w-0 text-danger wrap-anywhere">{delivery.error}</span>}
         {outgoing?.retryAt && <Button onClick={() => { delivery.stopRetrying(); field.current?.focus() }}>stop retrying</Button>}
       </div>
     </form>
     {!compact && <div className="grid grid-cols-[minmax(0,1fr)] gap-1 [&_.search-field]:w-full [&_.search-field]:bg-toolbar max-[700px]:[&_.search-field_input]:h-target-coarse [&_.search-clear]:right-0! [&_.search-clear]:[--spacing-target-pointer:40px]! [&_.search-clear]:justify-items-center! [&_.search-clear]:pr-0! max-[700px]:[&_.search-clear]:size-target-coarse! [&_.search-field:has(.search-clear)_input]:pr-10! pointer-coarse:[&_.search-field:has(.search-clear)_input]:pr-11! max-[700px]:[&_.search-field:has(.search-clear)_input]:pr-11!">
       <SearchField label="search the main thread" placeholder="search the main thread" value={query} onChange={(value) => onQueryChange(value.slice(0, 200))}
         onEscape={() => { if (query) return false; field.current?.focus(); return true }} describedBy={showOlderDesc ? searchDesc : undefined} />
-      {showOlderDesc && <p id={searchDesc} className="m-0 px-2 font-mono text-2xs text-muted">showing the newest 200 messages. search to find older ones.</p>}
+      {showOlderDesc && <p id={searchDesc} className={query ? 'm-0 px-2 font-mono text-2xs text-muted' : 'sr-only'}>showing the newest 200 messages. search to find older ones.</p>}
     </div>}
   </div>
 }
 
 // Empty, loading, error, and search states: one placement, in the transcript's centered column.
 const stateColumn = 'mx-auto box-border w-full max-w-[46rem] [&_.page-state]:max-w-none [&_.page-state_p]:leading-(--text-base--line-height)!'
-function ThreadState({ message, alert }: { message: string; alert?: boolean }) {
-  return <div className={stateColumn}><StateMessage role={alert ? 'alert' : undefined} message={message} /></div>
+function ThreadState({ message }: { message: string }) {
+  return <div className={stateColumn}><StateMessage message={message} /></div>
+}
+
+// A host event's hit shows its human line, never its stored JSON: the query's words are marked where the line has them
+// (the server matches the same words, each as a prefix).
+function marked(line: string, query: string) {
+  const words = query.match(/[\p{L}\p{N}]+/gu)
+  if (!words) return [{ text: line, hit: false }]
+  return line.split(new RegExp(`(${words.join('|')})`, 'giu')).map((text, i) => ({ text, hit: i % 2 === 1 })).filter((part) => part.text)
 }
 
 function Search({ query }: { query: string }) {
   const [result, setResult] = useState<{ q: string; hits?: SearchHit[]; error?: true }>()
-  useEffect(() => {
-    const ctrl = new AbortController()
-    const timer = setTimeout(() => void searchMain(query, ctrl.signal).then((hits) => { if (!ctrl.signal.aborted) setResult({ q: query, hits }) },
-      () => { if (!ctrl.signal.aborted) setResult({ q: query, error: true }) }), 250)
-    return () => { clearTimeout(timer); ctrl.abort() }
-  }, [query])
   const current = result?.q === query ? result : undefined
+  // The search read: its retry reads the same query again at once.
+  const search = useOwnedRead<SearchHit[]>(() => current?.error && 'cannot search the main thread.')
+  const { run, abort } = search
+  useEffect(() => {
+    const timer = setTimeout(() => void run((signal) => searchMain(query, signal), { value: (hits) => setResult({ q: query, hits }),
+      error: () => setResult({ q: query, error: true }) }), 250)
+    return () => { clearTimeout(timer); abort() }
+  }, [query, run, abort])
   // The transcript's column and gutter, so results keep the composer's edges.
   return <div className="@container flex min-h-0 flex-1 flex-col"><div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]" role="region" aria-label="search results" tabIndex={0}>
     <div className={`${scrollColumn} [&_.page-state]:max-w-none [&_.page-state]:px-0 [&_.page-state_p]:leading-(--text-base--line-height)!`}>
-      {current?.error ? <StateMessage role="alert" message="cannot search the main thread." />
+      {current?.error ? null
         : !current?.hits ? <StateMessage message="searching…" />
         : !current.hits.length ? <StateMessage message="no matching messages." />
         : <>
-          <p className="m-0 pt-4 pb-2 font-mono text-2xs text-muted tabular-nums" role="status">{current.hits.length === 1 ? '1 message' : `${current.hits.length} messages`}</p>
-          <ol className="my-0 box-border grid w-full list-none gap-0 p-0 pb-3">{current.hits.map((hit) =>
-            <li key={hit.message_id} className="grid gap-1 px-3 py-2 odd:bg-stripe">
-              <span className="font-mono text-2xs text-muted">{hit.role === 'user' ? 'you' : hit.role}</span>
-              <p className="m-0 whitespace-pre-wrap font-mono text-base wrap-anywhere">{hit.snippet.map(({ text, hit: match }, i) =>
+          <p className="sr-only" role="status">{current.hits.length === 1 ? '1 message' : `${current.hits.length} messages`}</p>
+          <ol className="my-0 box-border grid w-full list-none gap-0 p-0 pt-3 pb-3">{current.hits.map((hit) => {
+            const host = hit.role === 'user' ? hostLine(hit.snippet.map((part) => part.text).join('')) : null
+            return <li key={hit.message_id} className="grid gap-1 px-3 py-2 odd:bg-stripe">
+              <span className="font-mono text-2xs text-muted">{host !== null ? 'host event' : hit.role === 'user' ? 'you' : hit.role}</span>
+              <p className="m-0 whitespace-pre-wrap font-mono text-base wrap-anywhere">{(host !== null ? marked(host, query) : hit.snippet).map(({ text, hit: match }, i) =>
                 match ? <mark className="bg-picked text-fg" key={i}>{text}</mark> : text)}</p>
-            </li>)}</ol>
+            </li>
+          })}</ol>
         </>}
     </div>
   </div></div>
 }
 
 // Opened before the panel views arrive, a panel shows its loading line (memory keeps its header) and takes focus there at
-// once, as the panel's heading would; a failed load moves it to retry. Focus moves only while it is still in that slot
+// once, as the panel's heading would; a failed load keeps it on that line (the retry is the surface's alert). Focus moves only while it is still in that slot
 // (or lost with it), and the arriving views take it only then: a reader who moved on keeps focus where it is.
 function PanelView({ panel, onClose }: { panel: Panel; onClose: () => void }) {
   const { module, failed, retry } = useLazyModule(loadPanels)
+  const label = panels.find((row) => row.panel === panel)!.label
+  useShown(!module && failed ? { text: `cannot load ${label}. check the connection, then retry.`, read: true, retry } : undefined)
   const late = useRef(!module)
   const opened = useRef(false)
   const slot = useRef<HTMLDivElement>(null)
   const line = useRef<HTMLDivElement>(null)
-  const retryButton = useRef<HTMLButtonElement>(null)
   const lost = (held: Element | null) => !held || held === document.body || !!slot.current?.contains(held)
   useEffect(() => {
     if (module) { late.current = false; return }
     if (opened.current && !lost(document.activeElement)) return
     opened.current = true
-    const landing = failed ? retryButton.current : panel === 'memory' ? slot.current!.querySelector('h1') : line.current
+    const landing = panel === 'memory' && !failed ? slot.current!.querySelector('h1') : line.current
     if (landing) focusLanding(landing)
   }, [module, failed])
   if (module) return <PanelLanding value={() => !late.current || lost(document.activeElement)}>
     <module.AgentPanel panel={panel} onClose={onClose} />
   </PanelLanding>
-  const label = panels.find((row) => row.panel === panel)!.label
   return <div ref={slot} className="contents">
     {panel === 'memory' && <AgentMemoryHeader />}
     <div ref={line} tabIndex={-1} className={`${stateColumn} outline-none focus-visible:focus-indicator`}>
-      {failed ? <Note role="alert">cannot load {label}. check the connection, then retry.{' '}
-        <Button ref={retryButton} onClick={retry}>retry</Button></Note> : <StateMessage role="status" message={`loading ${label}…`} />}
+      {/* A failed load is the surface's alert, with its retry. */}
+      <StateMessage role="status" message={failed ? `${label} did not load.` : `loading ${label}…`} />
     </div>
   </div>
 }
@@ -217,25 +234,24 @@ function ignoreHeldKeys(event: KeyboardEvent) {
     && event.target.closest('[data-event]')) event.preventDefault()
 }
 
-// A wide header shows each panel as a link; a narrower one folds them into one menu so the title keeps its line.
-// Wide enough for the title and subtitle with its ready badge on one line beside five panel links (requests,
-// watchers, memory, tools, legacy history) and a signed-in account usage pill.
 const useMedia = (media: string) => useSyncExternalStore((change) => {
   const query = window.matchMedia(media)
   query.addEventListener('change', change)
   return () => query.removeEventListener('change', change)
 }, () => window.matchMedia(media).matches)
-const panelLink = `button ${buttonStyle} h-target-pointer min-h-target-pointer pointer-coarse:h-target-coarse pointer-coarse:min-h-target-coarse`
 
+// The page is one surface (its problems are one alert); the dock is another (AgentDock).
 export function Component() {
-  return <AgentMain />
+  return <OutageSurface><AgentMain /></OutageSurface>
 }
 
-export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode; fieldRef?: RefObject<HTMLTextAreaElement | null> }) {
+// `onLeave`: the dock's close, called when a settings entry opens a panel on the agent page.
+export function AgentMain({ dockControls, fieldRef, onLeave }: { dockControls?: ReactNode; fieldRef?: RefObject<HTMLTextAreaElement | null>; onLeave?: () => void }) {
   const thread = useResidentThread()
+  // A failed snapshot read, cold or loaded, whatever the body shows (thread, search, or a panel); its retry reads it now.
+  useShown(thread.snapshotProblem)
   const compact = !!dockControls
   const desktop = useDesktop() && !compact
-  const panelLinks = useMedia('(min-width: 1240px)') && desktop
   // The page from 1100 px keeps the queue column at all times, so the thread column never changes width.
   const queueColumn = useMedia('(min-width: 1100px)') && !compact
   const params = useUrlParams()
@@ -243,21 +259,20 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const panel = compact ? null : panelOf(params)
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState(false)
-  const openers = useRef(new Map<Panel, HTMLAnchorElement>())
+  const [accountsOpen, setAccountsOpen] = useState(false)
   const panelMenu = useRef<HTMLButtonElement>(null)
   const ownField = useRef<HTMLTextAreaElement>(null)
   const field = fieldRef ?? ownField
   const summary = useRef<HTMLElement | null>(null)
   const summaryRef = (el: HTMLElement | null) => { summary.current = el }
-  // Closing a panel (its back button or browser Back) returns focus to what opened it: its link, or the menu.
+  // Closing a panel (its back button or browser Back) returns focus to the settings menu that opened it.
   const shownPanel = useRef(panel)
   useEffect(() => {
-    if (!panel && shownPanel.current) (panelLinks ? openers.current.get(shownPanel.current) : panelMenu.current)?.focus()
+    if (!panel && shownPanel.current) panelMenu.current?.focus()
     shownPanel.current = panel
-  }, [panel, panelLinks])
+  }, [panel])
   const close = () => navigate('/agent', { replace: true })
   const { active, queue } = thread
-  const shown = status(thread)
   const q = query.trim().slice(0, 200)
   const conversation = !!thread.conversationId
   // The panel views load once the thread's first read has settled, so they never compete with it.
@@ -274,42 +289,41 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const collapsed = !desktop && (!expanded || idle)
   const counts = `${active ? 'running 1' : 'idle'} · waiting ${waiting}`
   const Surface = compact ? 'section' : 'main'
-  const badge = <span className="[&>span]:leading-(--text-2xs--line-height)!"><StatusBadge tone={shown.tone} role="status" aria-live="polite">{shown.text}</StatusBadge></span>
+  // One settings entry, page and dock alike: accounts and limits, then every panel. A panel opens on the agent page, so the
+  // dock closes behind it.
+  const settings = <>
+    <Menu label="agent settings" trigger={<IconButton ref={panelMenu} aria-label="agent settings" title="agent settings"><Glyph name="more" /></IconButton>}>
+      <button type="button" aria-haspopup="dialog" onClick={() => { panelMenu.current?.focus(); setAccountsOpen(true) }}>accounts and limits…</button>
+      {panels.map(({ panel, label }) => <button key={panel} type="button" onClick={() => { navigate(`/agent?${panel}`); onLeave?.() }}>{label}</button>)}
+    </Menu>
+    {/* A modal of its own: its outage is announced inside it. */}
+    <OutageSurface><AgentAccounts thread={thread} open={accountsOpen} onOpenChange={setAccountsOpen} returnFocus={() => panelMenu.current} /></OutageSurface>
+  </>
   return <Surface onKeyDownCapture={ignoreHeldKeys} className={`agent-main mx-auto box-border flex min-h-0 h-full w-full max-w-data flex-col ${compact ? '' : 'px-12 pt-6 max-[900px]:px-5 max-[700px]:px-0 max-[700px]:pt-2 max-[700px]:[&_button]:min-h-target-coarse'}`}>
     {compact ? <header className="flex min-w-0 items-center gap-2 bg-toolbar px-gutter">
       <span className="me-auto font-mono text-base font-normal">main agent</span>
-      <span className="[&>span]:leading-(--text-2xs--line-height)!"><StatusBadge tone={shown.tone}>{shown.text}</StatusBadge></span>
+      {settings}
       {dockControls}
     </header> : panel === 'memory' ? null : <><title>main agent · neenmachine</title>
-    <div className="mb-2 shrink-0 max-[700px]:mb-1 max-[700px]:px-gutter [&_header_p]:leading-(--text-sm--line-height)!">
-      {/* The phone gives the badge the full width under the title row, so a long block reason does not wrap narrow. */}
-      <PageHeader title="main agent" description={desktop && <span className="inline-flex flex-wrap items-baseline gap-x-2 text-sm">
-        <span>one thread for web and imessage.</span>{' '}{badge}
-      </span>} action={!panel && <div className="flex flex-wrap items-center gap-1">
-        <div className="inline-flex justify-end min-[701px]:min-w-[8.5rem]"><AgentAccounts thread={thread} /></div>
-        {panelLinks ? panels.map(({ panel, label }) => <Link key={panel} to={`/agent?${panel}`} className={panelLink}
-          ref={(el) => { if (el) openers.current.set(panel, el); else openers.current.delete(panel) }}>{label}</Link>)
-          : <Menu label="agent panels" trigger={<IconButton ref={panelMenu} aria-label="agent panels" title="agent panels"><Glyph name="more" /></IconButton>}>
-            {panels.map(({ panel, label }) => <button key={panel} type="button" onClick={() => navigate(`/agent?${panel}`)}>{label}</button>)}
-          </Menu>}
-      </div>} />
-      {!desktop && <div className="mt-1">{badge}</div>}
+    <div className="mb-2 shrink-0 max-[700px]:mb-1 max-[700px]:px-gutter">
+      <PageHeader title="main agent" action={!panel && settings} />
     </div></>}
+    <SurfaceAlert className={`shrink-0 py-2 ${compact ? 'px-gutter' : 'max-[700px]:px-gutter'}`} />
     {panel ? <PanelView panel={panel} onClose={close} /> : <>
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto_auto] [main_&]:min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(16rem,22rem)] [main_&]:min-[1100px]:grid-rows-[minmax(0,1fr)_auto]">
         <div className="flex min-h-0 min-w-0 flex-col">
-          {q ? <Search query={q} /> : thread.loadError && !conversation
-            ? <ThreadState alert message={loadErrorText} />
+          {q ? <Search query={q} /> : thread.loadError && !conversation ? null
             : !conversation ? <ThreadState message={loadingText} />
             : empty ? <ThreadState message="no messages yet. write below or text the agent." />
             : <AgentTranscript view={{ messages: thread.messages, live: thread.live, partial: thread.partial, running: !!active,
-              loaded: conversation }} sending={!!thread.delivery.outgoing} read={readers} />}
+              loaded: conversation }} sending={!!thread.delivery.outgoing} read />}
         </div>
         <div className="min-w-0 [main_&]:min-[1100px]:col-start-1 [main_&]:min-[1100px]:row-start-2"><Composer thread={thread} field={field} compact={compact} query={query} onQueryChange={setQuery} /></div>
         <aside className={!showQueueAside && !queueColumn ? 'sr-only' : 'grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain pb-3 max-h-[28dvh] [main_&]:min-[1100px]:max-h-none [main_&]:min-[1100px]:col-start-2 [main_&]:min-[1100px]:row-span-2 [main_&]:min-[1100px]:row-start-1 [main_&]:min-[1100px]:border-s [main_&]:min-[1100px]:border-line-soft [main_&]:min-[1100px]:pt-2 max-[700px]:pb-1'} aria-label="queue">
           {summarySlot && <div className="px-gutter">
+            {/* Idle: an empty slot of the summary's height, so the composer does not move when a turn starts. */}
             {idle
-              ? <p ref={summaryRef} tabIndex={-1} className="m-0! box-border flex min-h-target-pointer items-center px-2 font-mono text-xs text-muted tabular-nums outline-none focus-visible:focus-indicator pointer-coarse:min-h-target-coarse max-[700px]:min-h-target-coarse">queue · idle</p>
+              ? <div aria-hidden="true" className="min-h-target-pointer pointer-coarse:min-h-target-coarse max-[700px]:min-h-target-coarse" />
               : <Button ref={summaryRef} className="w-full justify-between! px-2! no-underline! max-[700px]:min-h-target-coarse" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
                 <span className="min-w-0 text-start wrap-anywhere tabular-nums">queue · {counts}</span>
                 <span className={`shrink-0 transition-transform duration-150 motion-reduce:transition-none ${expanded ? 'rotate-90' : ''}`} aria-hidden="true"><Glyph name="chevron" /></span>

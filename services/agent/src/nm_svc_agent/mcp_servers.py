@@ -522,10 +522,17 @@ class McpSignIn:
         return "ended"  # idle: zeta no longer knows this connection's attempt
 
     async def _poll(self):
-        """Read the attempt on its connection; end it when it is terminal."""
+        """Read the attempt on its connection; end it when it is terminal.
+
+        A lost connection ends the attempt too (zeta ends an attempt with its
+        connection) and is raised, so a status read answers 503, not an
+        outcome: the web shows the outage and reads the outcome on retry."""
         try:
             state = _state(await self._client.call("mcp_auth_status", name=self._name))
-        except Unavailable, Rejected:
+        except Unavailable:
+            await self._end("ended")
+            raise
+        except Rejected:
             state = "idle"
         outcome = self._outcome(state)
         if outcome is not None:
@@ -546,7 +553,10 @@ class McpSignIn:
     async def status(self):
         async with self._lock:
             if self._phase == "pending":
-                await self._poll()
+                try:
+                    await self._poll()
+                except Unavailable:
+                    raise _unavailable() from None
             return self._view()
 
     def _owned(self, name):
@@ -582,8 +592,11 @@ class McpSignIn:
                     await self._end("expired")
                     raise Problem(409, "sign_in_expired", ENDED) from None
                 if code == "mcp_auth_not_pending":
-                    if await self._poll() is None:
-                        await self._end("ended")
+                    try:
+                        if await self._poll() is None:
+                            await self._end("ended")
+                    except Unavailable:
+                        pass
                     raise Problem(409, "sign_in_ended", ENDED) from None
                 raise _unavailable() from None
             except Unavailable:
@@ -613,7 +626,10 @@ class McpSignIn:
             async with self._lock:
                 if self._generation != generation or self._phase != "pending":
                     return
-                if await self._poll() is not None:
+                try:
+                    if await self._poll() is not None:
+                        return
+                except Unavailable:
                     return
                 if waited >= SIGN_IN_GRACE:
                     # Still pending: a token exchange that never ended.

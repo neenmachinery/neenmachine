@@ -5,9 +5,10 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useId, useMemo,
 import { useNavigate, useNavigationType } from 'react-router'
 import { Dialog, openDialog } from '../Dialog'
 import { Ago } from '../Time'
-import { Button, focusLanding, Glyph, Meter, Note, SearchField, Segmented, StateMessage } from '../ui'
+import { Button, focusLanding, Glyph, Meter, SearchField, Segmented, StateMessage } from '../ui'
 import { useUrlParams } from '../urlParams'
-import { useRead } from './AgentHistory'
+import { type Failure, OutageSurface, type Problem, SurfaceAlert, useOwnedRead, useOwnedValue, useOwnedWrite, useShown } from './agentOutage'
+import { AgentDetails } from './AgentDetails'
 import { AgentCompactions } from './AgentCompactions'
 import {
   actionButtonStyle, AddEntryForm, code, ConflictGoneRow, type EditingState, endSentence, failure,
@@ -192,13 +193,13 @@ function VersionEntries({ version, entriesById }: { version: MemoryVersion; entr
   </span>
 }
 
-function ReadFailure({ error, what, retry, focus }: { error: unknown; what: string; retry: () => void; focus: () => void }) {
-  const unsupported = code(error) === 'memory_unsupported'
-  const message = unsupported
-    ? 'memory review is not available on this agent engine.'
-    : failure(error, `cannot load ${what} right now. try again in a moment.`)
-  return <StateMessage role="alert" message={message}
-    action={unsupported ? undefined : <Button onClick={() => { focus(); retry() }}>retry</Button>} />
+const unsupportedText = 'memory review is not available on this agent engine.'
+// A memory read's failure on the surface: an engine without memory review cannot be read again.
+const memoryFailure = (what: string) => (error: unknown): Failure => code(error) === 'memory_unsupported'
+  ? { text: unsupportedText, retry: false } : failure(error, `cannot load ${what} right now. try again in a moment.`)
+// Where the failed read's content goes: only an unsupported engine says it there too.
+function ReadFailure({ error }: { error: unknown }) {
+  return code(error) === 'memory_unsupported' ? <StateMessage message={unsupportedText} /> : null
 }
 
 function Sources({ sources, emptyText = 'saved manually (no conversation source).' }: { sources: MemorySource[]; emptyText?: string }) {
@@ -219,9 +220,8 @@ function Sources({ sources, emptyText = 'saved manually (no conversation source)
   </ul>
 }
 
-// The newest log version that deleted this entry: what the inline delete undo reverses.
-async function findDeletionVersion(entryId: string) {
-  const log = await readMemoryLog(new AbortController().signal)
+// The newest version of `log` that deleted this entry: what the inline delete undo reverses.
+function findDeletionVersion(log: MemoryVersion[], entryId: string) {
   const found = log.find((row) => row.operations.some((op) => op.type === 'resolve' && op.entry_ids.includes(entryId)))
   if (!found) {
     throw new MainRefusal(409, 'memory_rejected', false, 'the delete is no longer in recent updates. undo it from the pipeline tab.')
@@ -289,9 +289,11 @@ function ExpandedEntry({
   const truncatedNoteId = useId()
   // Keyed on entry.id + overviewRevision + detailAttempt: clears fresh `value` synchronously on revision change or save,
   // while `latest` keeps the previous detail on screen (dimmed, aria-busy) until the refetch arrives.
-  const { value, latest, error, retry, cause } = useRead<MemoryEntryDetail>(
+  const { value, latest, error, cause } = useOwnedValue<MemoryEntryDetail>(
     (signal) => readMemoryEntry(entry.id, signal),
     `${entry.id}-${overviewRevision}-${detailAttempt}`,
+    memoryFailure('entry details'),
+    { land: () => toggleRef.current?.focus() },
   )
   const isEditing = editing?.entryId === entry.id
   const detailLoading = !value && !error
@@ -312,7 +314,7 @@ function ExpandedEntry({
     <p className="m-0 font-mono text-sm text-muted wrap-anywhere [&_time]:text-sm">
       {stateLabel}{entry.updated_at && <> · updated <Ago iso={entry.updated_at} /></>}
     </p>
-    {error ? <ReadFailure error={cause} what="entry details" retry={retry} focus={() => toggleRef.current?.focus()} />
+    {error ? <ReadFailure error={cause} />
       : !shown ? <p className="m-0 text-sm text-muted">loading details…</p>
       : <div aria-busy={refreshing || undefined} className={`grid gap-3${refreshing ? ' opacity-60' : ''}`}>
         {hasExtraBody && <div className="grid gap-1">
@@ -439,8 +441,10 @@ function InlineDeletedRow({ item, resultRef, onUndo, onDismiss, onReadAgain }: {
   onDismiss: () => void
   onReadAgain: () => void
 }) {
+  // The undo's refused or stale outcome, on the surface's alert; the row keeps the same text.
+  useOwnedWrite(() => false, { outcome: item.error?.text })
   return <li className="min-w-0">
-    <div ref={resultRef} tabIndex={-1} role={item.error ? 'alert' : 'status'}
+    <div ref={resultRef} tabIndex={-1} role={item.error ? undefined : 'status'}
       className="relative z-[1] -mt-px flex min-h-target-pointer scroll-mt-[60px] max-[700px]:scroll-mt-16 flex-wrap items-center justify-between gap-x-3 gap-y-2 border border-line-strong bg-stripe px-gutter py-2 font-mono text-sm outline-none focus:focus-indicator focus:-outline-offset-2 max-[700px]:min-h-target-coarse">
       <span className={`min-w-0 flex-1 wrap-anywhere ${item.error ? (item.error.stale ? 'text-orange' : 'text-danger') : 'text-fg'}`}>
         {item.error ? item.error.text : <>deleted {endSentence(fullQuote(item.summary))}</>}
@@ -474,7 +478,8 @@ function VersionDetail({ version, pending, onRequestUndo, onDiffLoaded, focus }:
   onDiffLoaded: (diff: string, version: MemoryVersion) => void
   focus: () => void
 }) {
-  const { value, error, retry, cause } = useRead<MemoryVersionDetail>((signal) => readMemoryVersion(version.version, signal), version.version)
+  const { value, error, cause } = useOwnedValue<MemoryVersionDetail>((signal) => readMemoryVersion(version.version, signal), version.version,
+    memoryFailure('this update'), { land: focus })
   const [showDiff, setShowDiff] = useState(false)
   const diffId = useId()
 
@@ -482,7 +487,7 @@ function VersionDetail({ version, pending, onRequestUndo, onDiffLoaded, focus }:
     if (value?.diff) onDiffLoaded(value.diff, version)
   }, [value?.diff, version, onDiffLoaded])
 
-  if (error) return <ReadFailure error={cause} what="this update" retry={retry} focus={focus} />
+  if (error) return <ReadFailure error={cause} />
   if (!value) return <p className="m-0 text-sm text-muted">loading update details…</p>
   return <div className="grid gap-3">
     <div className="grid gap-1">
@@ -565,11 +570,8 @@ function PromptBody({ value, showBlock, onToggleBlock, blockId, refresh }: {
 }) {
   const percent = value.bytes === null ? 0 : Math.round(value.bytes / value.cap * 100)
   return <div className="grid gap-2.5 px-gutter py-3">
-    <p className="m-0 text-sm text-muted wrap-anywhere">
-      the memory block included in the agent&apos;s current prompt (up to {kib(value.cap)}, refreshed when the session resumes).
-    </p>
     {value.block === null ? <>
-      <Note className="my-0! max-w-none! text-sm!">no memory block is loaded in the current prompt yet.</Note>
+      <p className="m-0 text-sm text-muted">no memory block in the current prompt yet.</p>
       <div>{refresh}</div>
     </> : <>
       <div className="grid max-w-reading gap-1.5">
@@ -602,7 +604,11 @@ function PromptSection({ initialOpen, focusReady, home }: { initialOpen: boolean
   const headingId = useId()
   const headingRef = useRef<HTMLHeadingElement>(null)
   const focusedRef = useRef(false)
-  const { value, error, cause } = useRead<MemoryPrompt>(readMemoryPrompt, `prompt-${attempt}`)
+  // The prompt's own read: its alert (when the failure is one to announce) retries it from the heading.
+  const { value, error, cause } = useOwnedValue<MemoryPrompt>(readMemoryPrompt, `prompt-${attempt}`, (cause) => {
+    const failed = promptErrorText(cause)
+    return failed.alert && (failed.retryable ? failed.message : { text: failed.message, retry: false })
+  }, { land: home })
   const promptSettled = value !== undefined || !!error
 
   useEffect(() => {
@@ -617,12 +623,14 @@ function PromptSection({ initialOpen, focusReady, home }: { initialOpen: boolean
     focusLanding(headingRef.current)
   }, [initialOpen, focusReady, promptSettled])
 
-  const refresh = <Button className={actionButtonStyle} onClick={() => { home(); setAttempt((n) => n + 1) }}>read again</Button>
+  const readAgain = () => { home(); setAttempt((n) => n + 1) }
+  const refresh = <Button className={actionButtonStyle} onClick={readAgain}>read again</Button>
+  const failed = error ? promptErrorText(cause) : undefined
   let content: ReactNode
-  if (error) {
-    const info = promptErrorText(cause)
+  if (failed) {
+    const info = failed
     content = <div className="grid gap-2.5 px-gutter py-3">
-      <p role={info.alert ? 'alert' : undefined} className="m-0 text-sm text-muted wrap-anywhere">{info.message}</p>
+      <p className="m-0 text-sm text-muted wrap-anywhere">{info.message}</p>
       {info.retryable && <div>{refresh}</div>}
     </div>
   } else if (!value) {
@@ -651,7 +659,10 @@ function UpdatesSection({ attempt, entriesById, pending, onRequestUndo, onSettle
   home: () => void
 }) {
   const headingId = useId()
-  const { latest: versions, error, retry, cause } = useRead<MemoryVersion[]>(readMemoryLog, `log-${attempt}`)
+  const { latest: versions, error, cause } = useOwnedValue<MemoryVersion[]>(readMemoryLog, `log-${attempt}`, memoryFailure('recent updates'), { land: home })
+  // Names of deleted entries, read best-effort from version diffs: a failure keeps the row's fallback text.
+  const names = useOwnedRead<MemoryVersionDetail>(() => false)
+  const { run: readName, abort: stopNames } = names
   const [, setDiffTick] = useState(0)
   const settled = !!error || versions !== undefined
   useEffect(() => { if (settled) onSettled() }, [settled, onSettled])
@@ -672,21 +683,15 @@ function UpdatesSection({ attempt, entriesById, pending, onRequestUndo, onSettle
       version.operations.some((op) => op.entry_ids.some((id) => !entriesById.has(id) && !seenSummaries.has(id))),
     ).slice(0, DIFF_PREFETCH_LIMIT)
     if (!missing.length) return
-    const controller = new AbortController()
+    let stopped = false
     void (async () => {
       for (const version of missing) {
-        if (controller.signal.aborted) return
-        try {
-          const detail = await readMemoryVersion(version.version, controller.signal)
-          if (controller.signal.aborted) return
-          onDiffLoaded(detail.diff, version)
-        } catch {
-          // Best-effort naming; the row still renders its fallback text.
-        }
+        if (stopped) return
+        await readName((signal) => readMemoryVersion(version.version, signal), { value: (detail) => onDiffLoaded(detail.diff, version) })
       }
     })()
-    return () => controller.abort()
-  }, [versions, entriesById, onDiffLoaded])
+    return () => { stopped = true; stopNames() }
+  }, [versions, entriesById, onDiffLoaded, readName, stopNames])
 
   return <section aria-labelledby={headingId} className="pb-4">
     <div className="sticky top-0 z-[2] flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 border-y border-line-strong bg-toolbar px-gutter py-2">
@@ -698,7 +703,7 @@ function UpdatesSection({ attempt, entriesById, pending, onRequestUndo, onSettle
     <p className="m-0 hidden border-b border-line-soft bg-stripe px-gutter py-1.5 text-xs text-muted wrap-anywhere max-[700px]:block">
       newest first. undoing reverses one update and records a new undo entry.
     </p>
-    {error ? <ReadFailure error={cause} what="recent updates" retry={retry} focus={home} />
+    {error ? <ReadFailure error={cause} />
       : !versions ? <StateMessage message="loading recent updates…" />
       : !versions.length ? <StateMessage message="no memory updates yet." />
       : <ol className="m-0 list-none p-0">
@@ -721,7 +726,10 @@ function ConfirmWrite({ open, title, description, label, busyLabel, onClose, onC
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<WriteError>()
+  const errorId = useId()
   const completedRef = useRef(false)
+  // The confirmed write's outcome, shown on the dialog's own surface (`Shown` below), not the page behind it.
+  const confirms = useOwnedWrite(() => false, { outcome: error?.text, shared: true })
   useEffect(() => {
     if (!open) return
     setError(undefined)
@@ -733,17 +741,20 @@ function ConfirmWrite({ open, title, description, label, busyLabel, onClose, onC
     description={description}
     finalFocus={(opener) => completedRef.current ? false : (opener ?? false)}
     onOpenChange={(next) => { if (!next) { setError(undefined); onClose() } }}>
-    {(cancel, complete) => <>
-      {error && <p className="form-error m-0 text-xs text-danger empty:hidden" role="alert">{error.text}</p>}
+    {(cancel, complete) => <OutageSurface>
+      {/* A modal is its own surface: its refusal is announced inside it. */}
+      <SurfaceAlert className="sr-only" />
+      <Shown problem={confirms.problem} />
+      {error && <p id={errorId} className="form-error m-0 text-xs text-danger empty:hidden">{error.text}</p>}
       <div className="actions flex flex-wrap items-center gap-2">
         {cancel}
         {error?.reread ? <Button onClick={() => { completedRef.current = true; complete(onReadAgain) }}>read again</Button>
-          : <Button className="danger" busy={busy} failed={!!error} onClick={async () => {
+          : <Button className="danger" busy={busy} failed={!!error} aria-describedby={error ? errorId : undefined} onClick={async () => {
             if (!open || busy) return
             setBusy(true)
             setError(undefined)
             try {
-              const afterClose = await onConfirm()
+              const afterClose = await confirms.run(onConfirm)
               completedRef.current = true
               complete(afterClose)
             } catch (err) {
@@ -753,7 +764,7 @@ function ConfirmWrite({ open, title, description, label, busyLabel, onClose, onC
             }
           }}>{busy ? busyLabel : label}</Button>}
       </div>
-    </>}
+    </OutageSurface>}
   </Dialog>
 }
 
@@ -773,14 +784,14 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
   useEffect(() => {
     if (view !== 'people') setZetaNeeded(true)
   }, [view])
-  const readOverview = useCallback((signal: AbortSignal) => {
-    if (!zetaNeeded) return new Promise<MemoryOverview>(() => {})
-    return readMemory(signal)
-  }, [zetaNeeded])
-  const { value, latest: overview, error, retry, cause } = useRead<MemoryOverview>(
-    readOverview,
+  // The overview's own read. Its failure is said below, where the view knows whether an editor's reload owns it.
+  const overviewRead = useOwnedValue<MemoryOverview>(
+    // Off (still loading) until a zeta view needs it.
+    zetaNeeded ? readMemory : undefined,
     zetaNeeded ? `memory-${attempt}` : 'memory-idle',
+    () => false,
   )
+  const { value, latest: overview, error, cause } = overviewRead
 
   const [query, setQuery] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -990,7 +1001,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
     setBusyId(entry.id)
     setStatus(undefined)
     try {
-      const { revision: nextRevision } = await changeMemory({ op: 'accept', revision, target: entry.id })
+      const { revision: nextRevision } = await writes.run(() => changeMemory({ op: 'accept', revision, target: entry.id }))
       noteRevision(nextRevision)
       setAnnouncement(`accepted ${endSentence(quote(entry.summary))}`)
       if (toggle) {
@@ -1012,8 +1023,8 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
     const target = inlineDeleted
     setInlineDeleted({ ...target, undoing: true, error: undefined })
     try {
-      const version = await findDeletionVersion(target.entryId)
-      const { revision: nextRevision } = await changeMemory({ op: 'undo', revision, target: version })
+      const { revision: nextRevision } = await writes.run(async () =>
+        changeMemory({ op: 'undo', revision, target: findDeletionVersion(await readMemoryLog(new AbortController().signal), target.entryId) }))
       noteRevision(nextRevision)
       pendingFocusEntryIdRef.current = target.entryId
       setInlineDeleted(undefined)
@@ -1058,14 +1069,19 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
   const showSearch = view === 'saved' && !!overview && (total > 0 || !!trimmed)
   const showOverviewReadBanner = view !== 'people' && error && !!overview && !editor.editing?.reloadError && !editor.adding?.reloadError
   const overviewReadError = showOverviewReadBanner ? overviewErrorText(cause) : undefined
+  // A failed overview read, with no overview yet or above the last loaded one, goes to the surface's alert.
+  const overviewFailure = view !== 'people' && error && !overview ? overviewErrorText(cause) : overviewReadError
+  useShown(overviewFailure && { text: overviewFailure.message, read: true,
+    retry: overviewFailure.retryable ? () => { if (!overview) home(); overviewRead.retry() } : undefined })
+  // Every memory write of the page; a danger status (a refused or unconfirmed write) is its outcome, and the status line
+  // keeps it as plain text.
+  const writes = useOwnedWrite(() => false, { outcome: view !== 'people' && status?.tone === 'danger' && status.text })
 
   let body: ReactNode
   if (view === 'people') {
     body = <AgentPeople onOpenSavedGroup={openSavedGroup} onBusyChange={setPeopleBusy} home={home} />
   } else if (error && !overview) {
-    const info = overviewErrorText(cause)
-    body = <StateMessage role="alert" message={info.message}
-      action={info.retryable ? <Button onClick={() => { home(); retry() }}>retry</Button> : undefined} />
+    body = null
   } else if (!overview) {
     body = <StateMessage message="loading memory…" />
   } else if (view === 'pipeline') {
@@ -1079,18 +1095,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
     </div>
   } else {
     body = <div className="grid gap-0 pb-6">
-      {total > 0 && !trimmed && <p role="status" aria-live="polite"
-        className="m-0 hidden px-gutter py-1.5 font-mono text-xs text-muted tabular-nums max-[700px]:block">
-        {`${total} saved ${total === 1 ? 'entry' : 'entries'}`}
-      </p>}
-      {overview.automatic === false && <Note className="mx-gutter! my-3! max-w-none! text-sm!">
-        automatic memory is off on this host, so the agent saves nothing on its own yet; existing entries stay.
-      </Note>}
-      {overview.automatic !== false && total === 0 && <Note className="mx-gutter! my-3! max-w-none! text-sm!">
-        {overview.automatic === true
-          ? 'nothing is saved yet. as you talk with the agent, it saves facts about you here on this host only.'
-          : 'nothing is saved yet. saved facts stay on this host only.'}
-      </Note>}
+      {total === 0 && <p className="m-0 px-gutter pt-3 pb-1 text-sm text-muted">nothing is saved yet.</p>}
       {trimmed && matched === 0 && !inlineDeleted && !editor.editing && !editor.adding ? <StateMessage message={`no saved entries match “${trimmed}”.`}
         action={<Button onClick={() => setQuery('')}>clear search</Button>} />
         : groups.map((kind) => {
@@ -1136,9 +1141,8 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
             <div className={sectionHeaderStyle}>
               <h2 id={`memory-kind-${kind.key}`} ref={(el) => registerKindHeading(kind.key, el)} tabIndex={-1}
                 className="m-0 shrink-0 font-mono text-sm font-medium text-fg outline-none scroll-mt-[60px] max-[700px]:scroll-mt-16 focus-visible:focus-indicator">
-                {kind.name} <span className="font-normal text-muted tabular-nums">{kind.matchCount}</span>
+                {kind.name}{trimmed && <span className="font-normal text-muted tabular-nums"> {kind.matchCount}</span>}
               </h2>
-              {kind.description && <span className="min-w-0 text-xs text-muted wrap-anywhere max-[700px]:hidden">{kind.description}</span>}
               {kind.addable && <Button ref={(el) => registerAddButton(kind.key, el)}
                 className={headerAddButtonStyle}
                 aria-pressed={!!addingHere}
@@ -1149,9 +1153,6 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
                 add
               </Button>}
             </div>
-            {kind.description && <p className="m-0 hidden border-b border-line-soft bg-stripe px-gutter py-1.5 text-xs text-muted wrap-anywhere max-[700px]:block">
-              {kind.description}
-            </p>}
             {addingHere && <AddEntryForm adding={addingHere}
               onMountChange={editor.setOpenEditorMounted}
               onDraftChange={editor.onDraftChangeAdd}
@@ -1164,6 +1165,11 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
               : !addingHere && <p className="m-0 px-gutter py-2.5 text-sm text-muted wrap-anywhere">nothing saved.</p>}
           </section>
         })}
+      {/* Host config and what each kind holds: rarely needed, so behind the one quiet entry. */}
+      <AgentDetails className="px-gutter pt-3">
+        <span>automatic saving: {overview.automatic === false ? 'off on this host; the agent saves nothing on its own, existing entries stay' : overview.automatic ? 'on' : 'unknown'}. saved facts stay on this host only.</span>
+        {groups.filter((kind) => kind.description).map((kind) => <span key={kind.key}>{kind.name}: {kind.description}</span>)}
+      </AgentDetails>
     </div>
   }
 
@@ -1178,19 +1184,14 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
           <SearchField label="search saved memory" placeholder="search" value={query} onChange={setQuery} />
         </div>
         <span role="status" aria-live="polite" className="font-mono text-xs text-muted tabular-nums whitespace-nowrap max-[700px]:hidden">
-          {trimmed ? `${matched} of ${total} ${total === 1 ? 'entry' : 'entries'}` : `${total} saved ${total === 1 ? 'entry' : 'entries'}`}
+          {trimmed && `${matched} of ${total} ${total === 1 ? 'entry' : 'entries'}`}
         </span>
       </div>}
       {showSearch && trimmed && <span role="status" aria-live="polite" className="hidden basis-full font-mono text-xs text-muted tabular-nums max-[700px]:block">
         {`${matched} of ${total} ${total === 1 ? 'entry' : 'entries'}`}
       </span>}
     </div>
-    {overviewReadError && <p role="alert"
-      className="m-0 flex min-h-target-pointer shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line-soft bg-stripe px-gutter py-1.5 font-mono text-sm text-danger">
-      <span className="min-w-0 wrap-anywhere">{overviewReadError.message}</span>
-      {overviewReadError.retryable && <Button className={actionButtonStyle} onClick={reread}>retry</Button>}
-    </p>}
-    {view !== 'people' && status && <p ref={statusRef} tabIndex={-1} role={status.tone === 'danger' ? 'alert' : 'status'}
+    {view !== 'people' && status && <p ref={statusRef} tabIndex={-1} role={status.tone === 'danger' ? undefined : 'status'}
       className={`m-0 flex min-h-target-pointer shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line-soft bg-stripe px-gutter py-1.5 font-mono text-sm outline-none focus:focus-indicator focus:-outline-offset-2 ${
         status.tone === 'danger' ? 'text-danger' : status.tone === 'warn' ? 'text-orange' : 'text-fg'}`}>
       <span className="min-w-0 wrap-anywhere">{status.text}</span>
@@ -1219,7 +1220,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
         const target = deleting
         const revision = currentRevision()
         if (!target || !revision) return () => {}
-        const { revision: nextRevision } = await changeMemory({ op: 'resolve', revision, target: target.entry.id })
+        const { revision: nextRevision } = await writes.run(() => changeMemory({ op: 'resolve', revision, target: target.entry.id }))
         noteRevision(nextRevision)
         forgetSavedDraft(target.entry.id)
         return () => {
@@ -1249,7 +1250,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
         const target = undoing
         const revision = currentRevision()
         if (!target || !revision) return () => {}
-        const { revision: nextRevision } = await changeMemory({ op: 'undo', revision, target: target.version })
+        const { revision: nextRevision } = await writes.run(() => changeMemory({ op: 'undo', revision, target: target.version }))
         noteRevision(nextRevision)
         return () => {
           reread()
@@ -1257,4 +1258,10 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
         }
       }} />
   </section>
+}
+
+// Shows the dialog's own write (registered `shared`, outside its surface) on the dialog's surface.
+function Shown({ problem }: { problem: Problem | undefined }) {
+  useShown(problem)
+  return null
 }

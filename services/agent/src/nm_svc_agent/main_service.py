@@ -146,11 +146,23 @@ def _search(db, conversation, q):
         return []
     marker = uuid4().hex
     start, end = f"{marker}START", f"{marker}END"
+    # A host event's row is its whole stored text: an excerpt can cut its JSON
+    # anywhere, and the web shows only the event's human line for it.
     rows = db.execute(
-        """SELECT m.id,m.role,snippet(message_text,0,?,?,'…',24) AS excerpt
+        """SELECT m.id,m.role,CASE WHEN e.channel='host'
+          THEN highlight(message_text,0,?,?)
+          ELSE snippet(message_text,0,?,?,'…',24) END AS excerpt
         FROM message_text JOIN messages m ON m.rowid=message_text.rowid
+        LEFT JOIN main_thread_events e ON e.delivery_id=m.delivery_id AND m.role='user'
         WHERE message_text MATCH ? AND m.conversation_id=? ORDER BY rank,m.id LIMIT 50""",
-        (start, end, " ".join(f'"{term}"*' for term in terms), conversation),
+        (
+            start,
+            end,
+            start,
+            end,
+            " ".join(f'"{term}"*' for term in terms),
+            conversation,
+        ),
     )
     return [
         {

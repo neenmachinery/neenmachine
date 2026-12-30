@@ -111,12 +111,12 @@ test('main thread clears the initial load error after a snapshot and retries a f
     }, async ({ thread, tick }) => {
       expect(requests).toEqual([main])
       expect(thread().link).toBe('reconnecting')
-      expect(thread().loadError).not.toBe('')
+      expect(thread().loadError).toBe(true)
 
       await tick(1_000)
       expect(requests).toEqual([main, main, events])
       expect(thread().link).toBe('reconnecting')
-      expect(thread().loadError).toBe('')
+      expect(thread().loadError).toBe(false)
 
       await tick(1_999)
       expect(requests).toHaveLength(3)

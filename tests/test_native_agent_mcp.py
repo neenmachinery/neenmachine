@@ -570,6 +570,22 @@ def test_a_bad_callback_body_never_reaches_the_engine(body):
     run(scenario)
 
 
+def test_a_lost_connection_is_an_outage_then_an_ended_attempt():
+    async def scenario(flow):
+        assert (await flow.start()).status_code == 202
+        flow.set("mcp_auth_status", Unavailable("engine disconnected"))
+        # The read that finds the connection gone is the outage, not an outcome.
+        lost = await flow.status()
+        assert lost.status_code == 503, f"an outage read as an outcome: {lost.json()}"
+        assert lost.json()["code"] == "engine_unavailable"
+        assert flow.zetas[0].closed, "a lost attempt kept its connection"
+        # The next read answers what happened; nothing reconnects or restarts it.
+        assert (await flow.status()).json() == {"name": "docs", "state": "ended"}
+        assert len(flow.zetas) == 1
+
+    run(scenario)
+
+
 def test_cancel_ends_the_attempt_and_closes():
     async def scenario(flow):
         await flow.start()

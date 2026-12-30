@@ -49,7 +49,7 @@ const isStepDetail = (body: any): body is StepDetail => text(body?.args?.text) &
   && (body.result === undefined || (text(body.result?.text) && flag(body.result.truncated) && absentOr(body.result.exit_code, Number.isSafeInteger)
     && absentOr(body.result.stdout, text) && absentOr(body.result.stderr, text) && absentOr(body.result.cwd_after, text) && count(body.result.images)))
 const isReasoningDetail = (body: any): body is ReasoningDetail => text(body?.text) && flag(body.provider_summary)
-const isMessage = (body: any): body is Message => text(body?.id) && text(body.text)
+const isMessage = (body: any): body is Message => text(body?.id) && text(body.text) && absentOr(body.created_at, text)
   && ['user', 'assistant', 'tool', 'reasoning', 'notice'].includes(body.role) && (body.tool === null || isTool(body.tool))
   && absentOr(body.reasoning, (value: any) => flag(value?.provider_summary) && flag(value.clipped))
   && nullableText(body.delivery_id) && [null, 'sent', 'delivery_unknown'].includes(body.state)
