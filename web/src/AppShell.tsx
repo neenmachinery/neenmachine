@@ -270,7 +270,8 @@ export function AppShell({ pages, children }: { pages: NavPage[]; children: Reac
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== shortcuts.everywhere.help.keys[0] || ignoreHotkey(event)) return
       event.preventDefault()
-      void navigate('/shortcuts')
+      // On /shortcuts the key replaces the entry, so Back leaves the page in one press.
+      void navigate('/shortcuts', { replace: location.pathname === '/shortcuts' })
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)

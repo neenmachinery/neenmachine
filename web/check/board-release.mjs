@@ -247,7 +247,19 @@ async function namedControls(page, state) {
 async function imageSurface(page) {
   const image = page.getByRole('region', { name: 'board image', exact: true })
   await namedControls(page, 'board image idle')
+  // A failed render stays retryable at the same revision.
+  let failed = 0
+  await page.route('**/render.png?*', route => failed++ ? route.fallback() : route.fulfill({ status: 500, body: '' }))
   await image.getByRole('button', { name: 'render board image', exact: true }).click()
+  await image.getByRole('alert').waitFor()
+  await namedControls(page, 'board image failed')
+  const retry = image.getByRole('button')
+  const retryName = await retry.textContent()
+  await retry.click()
+  assert.equal(await image.getByRole('img').waitFor({ timeout: 10_000 }).then(() => true, () => false), true,
+    'retry after a failed render must show the board image')
+  assert.match(retryName ?? '', /^retry revision \d+$/)
+  await page.unroute('**/render.png?*')
   await image.getByRole('link', { name: /download/i }).waitFor()
   await image.getByRole('img').waitFor()
   await namedControls(page, 'board image ready')

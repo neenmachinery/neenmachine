@@ -24,7 +24,7 @@ const sourceKinds = [{ value: 'upload', label: 'upload file' }, { value: 'artifa
 function PublishLimits({ replace }: { replace: boolean }) {
   return <p className="publish-limits text-(length:--text-2xs) text-muted">
     {replace && 'the link stays; the current version goes to history (newest 20 kept); a page.json title renames the page. '}
-    an HTML file, or a ZIP or folder with <code>index.html</code> at its root and relative paths. no <code>&lt;base&gt;</code>, workers,
+    an HTML file, or a ZIP or folder with <code>index.html</code> at its root and relative paths. no <code>&lt;base&gt;</code>, direct workers,
     forms, popups, storage or router fallback; outside scripts and styles only from cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com and esm.sh.
   </p>
 }

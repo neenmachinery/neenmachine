@@ -174,6 +174,34 @@ test('PNG requires a revision-paired response before exposing the blob', async (
   } finally { globalThis.fetch = fetchOriginal }
 })
 
+test('a history reload during a read runs once after it and keeps loaded older operations', async () => {
+  const originalFetch = globalThis.fetch
+  const op = (n: number) => ({ operation_id: `op-${n}`, cursor: n, board_revision: n, actor: human, summary: `edit ${n}`, occurred_at: head.updated_at, touched_ids: [], can_undo: true })
+  const page = (from: number, to: number, next_before: number | null) => ({ items: Array.from({ length: from - to + 1 }, (_, i) => op(from - i)), next_before })
+  const replies: ((body: unknown) => void)[] = []
+  const urls: string[] = []
+  globalThis.fetch = Object.assign((url: string) => { urls.push(url); return new Promise<Response>(resolve => replies.push(body => resolve(Response.json(body)))) },
+    { preconnect: originalFetch.preconnect }) as typeof fetch
+  const session = new BoardSession('board', input => [...input ?? []])
+  ;(session as unknown as { life: AbortController }).life = new AbortController()
+  const ids = () => session.getSnapshot().history.map(item => item.operation_id)
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+  try {
+    const first = session.loadHistory(); replies.shift()!(page(6, 5, 5)); await first
+    const older = session.loadHistory(true); replies.shift()!(page(4, 3, 3)); await older
+    expect(ids()).toEqual(['op-6', 'op-5', 'op-4', 'op-3'])
+    // two revisions land while a reload is in flight: one more read follows, and the older pages stay
+    const reload = session.loadHistory()
+    void session.loadHistory(); void session.loadHistory()
+    replies.shift()!(page(7, 6, 6)); await reload; await settle()
+    expect(urls.filter(url => !url.includes('before='))).toHaveLength(3)
+    replies.shift()!(page(8, 7, 7)); await settle()
+    expect(replies).toHaveLength(0)
+    expect(ids()).toEqual(['op-8', 'op-7', 'op-6', 'op-5', 'op-4', 'op-3'])
+    expect(session.getSnapshot().historyNext).toBe(3)
+  } finally { globalThis.fetch = originalFetch }
+})
+
 test('a slow rename reply does not overwrite a newer remote title', async () => {
   const originalFetch = globalThis.fetch
   let reply!: () => void

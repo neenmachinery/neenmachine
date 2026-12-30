@@ -111,7 +111,7 @@ export function PageHistory({ page, onPreview, onRestored }: {
 // change the page's title).
 function Version({ row, title }: { row: PageVersion; title: string }) {
   return <>
-    <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-(length:--text-2xs) text-muted tabular-nums">
+    <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-(length:--text-2xs) text-muted tabular-nums">
       <strong className="text-fg font-medium">version {row.version}</strong>{row.current && <StatusBadge tone="good">current</StatusBadge>}
       <span><Ago iso={row.created_at} />{row.published_by && ` by ${row.published_by}`}</span>
       <span>{row.file_count} {row.file_count === 1 ? 'file' : 'files'} · {size(row.size)}</span>

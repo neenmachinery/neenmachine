@@ -8,7 +8,7 @@ export function Component() {
     <title>keyboard shortcuts · neenmachine</title>
     <PageHeader title="Keyboard shortcuts" />
     {Object.entries(shortcuts).map(([group, rows]) => <section key={group} className="mt-5" aria-labelledby={`shortcuts-${group.replace(/\W+/g, '-')}`}>
-      <h2 id={`shortcuts-${group.replace(/\W+/g, '-')}`} className="m-0 mb-1.5 font-mono text-sm font-semibold">{group}</h2>
+      <h2 id={`shortcuts-${group.replace(/\W+/g, '-')}`} className="m-0 mb-1.5 text-sm font-semibold">{group}</h2>
       <dl className="shortcuts m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 [&_div]:contents [&_dt]:flex [&_dt]:flex-wrap [&_dt]:gap-1">
         {Object.values(rows).map(shortcut => <div key={shortcut.what}><dt><Caps shortcut={shortcut} /></dt><dd className="m-0">{shortcut.what}</dd></div>)}
       </dl>

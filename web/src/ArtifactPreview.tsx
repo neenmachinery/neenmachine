@@ -52,7 +52,7 @@ export function ArtifactBody({ artifact, alone, actions, more }: { artifact: Art
 // encoding; then its sha256, whole and copyable.
 function ArtifactFacts({ artifact, kind, encoding }: { artifact: Artifact; kind: string; encoding?: string }) {
   const type = artifact.mime.toLowerCase().includes(kind) ? artifact.mime : `${kind} · ${artifact.mime}`
-  return <div className="artifact-facts mt-3 grid gap-1 font-mono text-(length:--text-2xs) text-muted">
+  return <div className="artifact-facts mt-3 grid gap-1 text-(length:--text-2xs) text-muted">
     <p className="m-0 flex flex-wrap gap-x-2 gap-y-0.5 tabular-nums [&>span+span]:before:me-2 [&>span+span]:before:content-['·']">
       <span className="wrap-anywhere">{type}</span><span>{size(artifact.size)}</span><span>added <Time iso={artifact.created_at} /></span>
       <span className="min-w-0"><Where artifact={artifact} /></span>{encoding && <span>{encoding}</span>}

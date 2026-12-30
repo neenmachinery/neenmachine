@@ -167,8 +167,7 @@ for (const [engine, browserType] of Object.entries(engines)) {
         assert.equal(await undo.evaluate((node) => document.activeElement === node), false)
         // Copy completion uses the same shell stack as an actionable undo.
         await page.evaluate(() => { Object.defineProperty(navigator.clipboard, 'writeText', { value: async () => {} }) })
-        await page.locator('.artifact-details > summary').click()
-        const copy = page.getByRole('button', { name: 'copy', exact: true })
+        const copy = page.getByRole('button', { name: 'copy sha256', exact: true })
         await copy.click()
         await copy.click()
         await page.waitForFunction(() => document.querySelectorAll('[data-sonner-toast]').length === 3)

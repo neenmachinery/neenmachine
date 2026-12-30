@@ -373,30 +373,31 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
 // The board as a PNG, rendered on request (the server renders it). A rendered image stays until the board changes, then
 // names its revision and offers the current one.
 function BoardImage({ id, revision, live }: { id: string; revision: number; live: boolean }) {
-  const [requested, setRequested] = useState<number>()
+  // Each press is a new request object, so a retry at the same revision starts a new render.
+  const [requested, setRequested] = useState<{ revision: number }>()
   const [image, setImage] = useState<{ revision: number; url: string }>()
   const [failure, setFailure] = useState('')
   useEffect(() => {
-    if (requested === undefined) return
+    if (!requested) return
     const load = new AbortController()
     let url: string | undefined
-    void renderPng(id, requested, load.signal).then(result => {
+    void renderPng(id, requested.revision, load.signal).then(result => {
       if (load.signal.aborted) return
       url = URL.createObjectURL(result.blob)
       setImage({ revision: result.board_revision, url })
     }).catch(error => { if (!load.signal.aborted) setFailure(error instanceof Error ? error.message : 'could not render board image') })
     return () => { load.abort(); if (url) URL.revokeObjectURL(url) }
   }, [id, requested])
-  const render = () => { setImage(undefined); setFailure(''); setRequested(revision) }
+  const render = () => { setImage(undefined); setFailure(''); setRequested({ revision }) }
   const rendering = requested !== undefined && !image && !failure
   const current = image?.revision === revision
   return <section className="board-image mb-[8px] grid justify-items-start gap-[6px]" aria-label="board image">
     {image && <img className="block max-h-[12rem] max-w-full border border-line-soft object-contain" src={image.url} alt={`board at revision ${image.revision}`} />}
     {failure && <p className="m-0" role="alert">{failure}</p>}
-    {rendering && <p className="m-0" role="status">rendering revision {requested}…</p>}
+    {rendering && <p className="m-0" role="status">rendering revision {requested?.revision}…</p>}
     <div className="flex flex-wrap items-center gap-[6px]">
       {image && <a data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} href={image.url} download={`${id}-r${image.revision}.png`}>download PNG of revision {image.revision}</a>}
-      {!current && !rendering && <Button className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" disabled={!live} onClick={render}>{image ? `render revision ${revision}` : 'render board image'}</Button>}
+      {!current && !rendering && <Button className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" disabled={!live} onClick={render}>{failure ? `retry revision ${revision}` : image ? `render revision ${revision}` : 'render board image'}</Button>}
     </div>
   </section>
 }

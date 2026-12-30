@@ -23,6 +23,13 @@ const saveFailure = 'the board could not save your changes. your draft is kept. 
 // A failed history read names no transport detail (a browser's "Failed to fetch").
 const historyFailure = 'could not load the history.'
 const saveMessage = (e: unknown) => e instanceof api.BoardFailure ? e.message : saveFailure
+// Newest first. Keeps the loaded items older than the first page's last item, and the cursor past them.
+function firstPage(loaded: api.HistoryItem[], next: number | null, page: { items: api.HistoryItem[]; next_before: number | null }) {
+  const last = page.items.at(-1)
+  const at = last ? loaded.findIndex(item => item.operation_id === last.operation_id) : -1
+  if (at < 0 || at === loaded.length - 1) return { history: page.items, historyNext: page.next_before }
+  return { history: [...page.items, ...loaded.slice(at + 1)], historyNext: next }
+}
 function snapshot(scene: api.Scene): Baseline {
   const elements: Elements = new Map(scene.elements.map(row => [row.element.id, row.element]))
   validateRelationships(elements)
@@ -184,6 +191,7 @@ export class BoardSession {
   private draft?: Elements
   private editor?: Pick<ExcalidrawImperativeAPI, 'getSceneElementsIncludingDeleted'> & { replace: (elements: readonly ExcalidrawElement[]) => void }
   private queued: api.Delta[] = []
+  private historyPending = false
   private generation = new Map<string, number>()
   private peers = new Map<string, api.Presence>()
   private received = new Map<number, string>()
@@ -552,15 +560,25 @@ export class BoardSession {
     if (action === 'reload') { this.stop(); this.lastError = undefined; this.deferred = false; this.publish({ transport: 'reconnecting' }); this.start(true) }
     else this.retry()
   }
+  // A reload asked for during a read runs once when that read ends. A reload merges the first page into the loaded
+  // older pages; when the first page does not reach them (a gap), it replaces them.
   loadHistory = async (more = false) => {
     const signal = this.life?.signal
-    if (!signal || this.state.historyLoading) return
+    if (!signal) return
+    if (this.state.historyLoading) { if (!more) this.historyPending = true; return }
     this.publish({ historyLoading: true, historyError: undefined })
     try {
       const result = await api.history(this.board, more ? this.state.historyNext : null, signal)
-      if (!signal.aborted) this.publish({ history: more ? [...this.state.history, ...result.items] : result.items, historyNext: result.next_before })
+      if (!signal.aborted) this.publish(more
+        ? { history: [...this.state.history, ...result.items], historyNext: result.next_before }
+        : firstPage(this.state.history, this.state.historyNext, result))
     } catch (e) { if (!signal.aborted && !this.trashed(e)) this.publish({ historyError: { message: historyFailure, older: more } }) }
-    finally { if (!signal.aborted) this.publish({ historyLoading: false }) }
+    finally {
+      if (!signal.aborted) this.publish({ historyLoading: false })
+      const pending = this.historyPending
+      this.historyPending = false
+      if (pending && !signal.aborted) void this.loadHistory()
+    }
   }
   undoOperation = async (id: string) => {
     if (!this.base || !this.life || this.state.dirty || this.state.transport !== 'live' || this.localWrite) return
