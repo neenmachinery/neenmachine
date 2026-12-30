@@ -24,6 +24,10 @@ _MAX_SEARCH_RESPONSE_BYTES = 512 * 1024
 _PROBE_PATH = "/System/Info"
 _MOVIE_REMOTE_SEARCH_PATH = "/Items/RemoteSearch/Movie"
 _LIBRARY_REFRESH_PATH = "/Library/Refresh"
+_ITEMS_PATH = "/Items"
+_MAX_PAGE_RESPONSE_BYTES = 1024 * 1024
+MAX_MOVIE_PAGE = 200
+_MAX_ITEM_PATH_CHARS = 4096
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +63,64 @@ class JellyfinRefreshResult:
 
     ok: bool
     reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class JellyfinMovieItem:
+    """Native library movie: 32-hex item id and the server's absolute file path."""
+
+    item_id: str
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
+class JellyfinMoviePage:
+    """One bounded `/Items` page; `total` is `TotalRecordCount` for consistency checks."""
+
+    ok: bool
+    items: tuple[JellyfinMovieItem, ...] = ()
+    total: int | None = None
+    reason: str | None = None
+
+
+def parse_movie_page(payload: Any, *, limit: int) -> JellyfinMoviePage:
+    """Validate a `QueryResult` shape: `{Items: [{Id, Path}], TotalRecordCount}`.
+
+    Items without a valid 32-hex `Id` or a bounded absolute `Path` are skipped; a
+    malformed envelope or an oversized page fails closed.
+    """
+    if not isinstance(payload, dict):
+        return JellyfinMoviePage(ok=False, reason="jellyfin_bad_response")
+    raw_items = payload.get("Items")
+    total = payload.get("TotalRecordCount")
+    if (
+        not isinstance(raw_items, list)
+        or len(raw_items) > limit
+        or type(total) is not int
+        or total < 0
+    ):
+        return JellyfinMoviePage(ok=False, reason="jellyfin_bad_response")
+    items: list[JellyfinMovieItem] = []
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            continue
+        item_id = entry.get("Id")
+        path = entry.get("Path")
+        if (
+            not isinstance(item_id, str)
+            or len(item_id) != 32
+            or any(ch not in "0123456789abcdef" for ch in item_id)
+        ):
+            continue
+        if (
+            not isinstance(path, str)
+            or not path.startswith("/")
+            or len(path) > _MAX_ITEM_PATH_CHARS
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in path)
+        ):
+            continue
+        items.append(JellyfinMovieItem(item_id=item_id, path=path))
+    return JellyfinMoviePage(ok=True, items=tuple(items), total=total)
 
 
 def _open_connection(
@@ -302,6 +364,49 @@ class JellyfinClient:
         if 300 <= status < 400:
             return JellyfinRefreshResult(ok=False, reason="jellyfin_redirect_rejected")
         return JellyfinRefreshResult(ok=False, reason="jellyfin_http_error")
+
+    def movie_page(
+        self, config: MediaConfig, *, start_index: int, limit: int = MAX_MOVIE_PAGE
+    ) -> JellyfinMoviePage:
+        """One stable page of native movies (`SortName`, then `DateCreated`) with `Path`."""
+        origin, api_key, _err_state, err_reason = _check_config_credentials(config)
+        if origin is None or api_key is None:
+            return JellyfinMoviePage(ok=False, reason=err_reason)
+        limit = max(1, min(limit, MAX_MOVIE_PAGE))
+        query = (
+            f"{_ITEMS_PATH}?Recursive=true&IncludeItemTypes=Movie&Fields=Path"
+            "&SortBy=SortName,DateCreated,ProductionYear&SortOrder=Ascending"
+            f"&StartIndex={int(start_index)}&Limit={limit}"
+            "&EnableTotalRecordCount=true&EnableImages=false&EnableUserData=false"
+        )
+        connection = _open_connection(origin, timeout=self._search_timeout)
+        try:
+            connection.request(
+                "GET",
+                query,
+                headers={
+                    "Authorization": f'MediaBrowser Token="{api_key}"',
+                    "Accept": "application/json",
+                },
+            )
+            response = connection.getresponse()
+            raw_body = response.read(_MAX_PAGE_RESPONSE_BYTES + 1)
+            status = response.status
+        except TimeoutError:
+            return JellyfinMoviePage(ok=False, reason="jellyfin_timeout")
+        except OSError, http.client.HTTPException:
+            return JellyfinMoviePage(ok=False, reason="jellyfin_unreachable")
+        finally:
+            connection.close()
+        if status in (401, 403):
+            return JellyfinMoviePage(ok=False, reason="jellyfin_auth_failed")
+        if status != 200 or len(raw_body) > _MAX_PAGE_RESPONSE_BYTES:
+            return JellyfinMoviePage(ok=False, reason="jellyfin_http_error")
+        try:
+            payload = json.loads(raw_body)
+        except ValueError:
+            return JellyfinMoviePage(ok=False, reason="jellyfin_bad_response")
+        return parse_movie_page(payload, limit=limit)
 
 
 def probe_jellyfin(

@@ -34,6 +34,7 @@ from .discovery import (
 from .fs import MediaFilesystem
 from .importer import C2Summary, TransitionHook, execute_c2_plans
 from .jellyfin import JellyfinClient
+from .links import refresh_links
 from .matching import (
     ParsedFilename,
     build_library_target,
@@ -1128,3 +1129,8 @@ def reconcile_scheduled() -> None:
     summary = reconcile_once()
     if summary.skipped_reason is not None:
         logger.info("media reconcile skipped: reason=%s", summary.skipped_reason)
+    # Native item links: bounded network lookup outside the reconcile lock.
+    try:
+        refresh_links(load_config(), JellyfinClient())
+    except Exception as exc:  # noqa: BLE001 - links never break reconciliation
+        logger.warning("media: link_refresh_failed error_type=%s", type(exc).__name__)

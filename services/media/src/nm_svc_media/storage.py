@@ -2451,3 +2451,57 @@ def list_candidates_page(
         offset=clean_offset,
         states=clean_states,
     )
+
+
+REVIEW_SECTION_STATES: tuple[str, ...] = ("review", "conflict", "failed")
+LIBRARY_SECTION_STATES: tuple[str, ...] = tuple(
+    s for s in CANDIDATE_STATES if s not in REVIEW_SECTION_STATES
+)
+
+
+def list_library_section(
+    states: tuple[str, ...],
+    *,
+    after: tuple[str, str] | None,
+    limit: int,
+    database: Path | None = None,
+) -> tuple[list[tuple[CandidateDetailRecord, str | None]], tuple[str, str] | None]:
+    """Keyset page (newest first by immutable first-seen time, then id) with link item ids.
+
+    Returns `(rows, next_after)`; each row carries the cached native Jellyfin item id
+    (or None). `next_after` is `(first_seen_at, id)` of the last row when more exist.
+    """
+    marks = ", ".join("?" for _ in states)
+    params: list[object] = list(states)
+    where = f"state IN ({marks})"
+    if after is not None:
+        where += " AND (first_seen_at < ? OR (first_seen_at = ? AND id < ?))"
+        params += [after[0], after[0], after[1]]
+    with _tx(database) as db:
+        ids = [
+            r["id"]
+            for r in db.execute(
+                f"SELECT id FROM candidates WHERE {where} "
+                "ORDER BY first_seen_at DESC, id DESC LIMIT ?",
+                (*params, limit + 1),
+            ).fetchall()
+        ]
+        rows: list[tuple[CandidateDetailRecord, str | None]] = []
+        for cid in ids[:limit]:
+            cand = _load_candidate_with_files(db, cid)
+            if cand is None:
+                continue
+            detail = _load_candidate_detail_in_tx(db, cand)
+            item_id = None
+            if detail.import_record is not None:
+                link = db.execute(
+                    "SELECT item_id FROM media_links WHERE import_id = ?",
+                    (detail.import_record.id,),
+                ).fetchone()
+                item_id = None if link is None else link["item_id"]
+            rows.append((detail, item_id))
+    next_after = None
+    if len(ids) > limit and rows:
+        last = rows[-1][0].candidate
+        next_after = (last.first_seen_at, last.id)
+    return rows, next_after
