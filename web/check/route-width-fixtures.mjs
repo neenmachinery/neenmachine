@@ -89,6 +89,7 @@ const documentDetail = {
 const documents = {
   '/documents/api/documents': { items: [documentRow, { ...documentRow, id: `doc_${'e'.repeat(32)}`, state: 'ready', review_state: 'reviewed', needs_review: false, display_name: 'Fixture passport' }], limit: 50, has_more: false, next_cursor: null, candidates_truncated: false },
   [`/documents/api/documents/${documentRow.id}`]: documentDetail,
+  [`/documents/api/documents/${documentRow.id}/text`]: { document_id: documentRow.id, version: 1, page: null, page_count: 1, offset: 0, limit: 20000, total_chars: 120, returned_chars: 120, has_more: false, next_offset: null, truncated: false, text: `Fixture lease text ${digest}` },
   [`/documents/api/documents/${documentRow.id}/raw`]: { contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') },
 }
 const folders = ['Archive', 'Manifests', 'Migration', 'Scheduled builds', `snapshot-${digest}`].map((name, i) => ({ id: `folder-${i}`, name, parent_id: i ? `folder-${i - 1}` : null, created_at: now }))
@@ -428,7 +429,7 @@ const fixtures = [
   { label: 'board-index', path: '/board', responses: boards, sentinel: 'a[href="/board/' + board.id + '"]', content: [board.title] },
   { label: 'board-trash', path: '/board/trash', responses: boards, sentinel: '.board-trash-actions', content: [board.title] },
   { label: 'documents-list', path: '/documents', responses: documents, sentinel: '.list-column .row', content: [documentRow.display_name] },
-  { label: 'documents-detail', path: `/documents?id=${documentRow.id}`, responses: documents, sentinel: '.detail-panel h2', setup: click('button', 'Details'), settled: '.detail-panel form' },
+  { label: 'documents-detail', path: `/documents?id=${documentRow.id}`, responses: documents, sentinel: '.detail-panel h2', settled: '.detail-panel form' },
   { label: 'documents-setup', path: '/documents', responses: { '/documents/api/documents': { status: 503, json: { code: 'setup_required', detail: 'Vault setup is required.' } } }, sentinel: 'main [role=alert]' },
   { label: 'health-retired', path: '/health', responses: health, sentinel: 'main ul.machines li', setup: page => page.locator('main details > summary').press('Enter'), settled: 'main details[open] article h2:text("fixture retired")' },
   { label: 'health-empty', path: '/health', responses: { '/api/machines': { machines: [] } }, sentinel: 'main :text("no reports yet")' },
