@@ -11,11 +11,13 @@ partial is an inert `.nmpart` dot-file, and only a complete file has a real name
 
 One evidence model owns every decision (`Evidence`, read the same way from both DBs):
 every member of an unfinished C2 group (queued, staging, publishing, blocked on
-space) and every member of a removal intent (its manifest, decoded by the live
-removal decoder) is a `Held` record with its recorded identity, tagged with its
-owner. A recorded path that fails full-path and basename validation, an identity
-that is not integers, or a malformed manifest (empty, wrong types, invalid names)
-is an invalid record, never a lookup: it always exits 2, and no flag waives it.
+space) and every member of a removal intent (its typed member rows, read by the live
+removal reader) is a `Held` record with its recorded identity, tagged with its
+owner. Every recorded identity passes the one live validator
+(`removals.recorded_identity`) before any lookup. A file row of any state whose
+path or identity fails validation, or a removal intent with an invalid or missing
+member, is an invalid record, never a lookup: it always exits 2, and no flag waives
+it (not `--drop-missing-library-rows`, not `--quarantine-unresolved`).
 
 - intake (`classify_intake`): the filesystem is read once (inode only, no-follow,
   relative to the verified `incoming` descriptor), then `precedence` decides over the
@@ -68,7 +70,12 @@ from .fs import PosixMediaFilesystem
 from .model import ValidationError, validate_basename, validate_relpath
 from .mount import MountGuard, VerifiedMount
 from .removals import PRIVATE_DIR as REMOVAL_DIR
-from .removals import MalformedIntent, mark_library_dirty, read_intents
+from .removals import (
+    MalformedIntent,
+    mark_library_dirty,
+    read_intents,
+    recorded_identity,
+)
 from .storage import utc_now
 
 HELD_DIR = ".restore-held"
@@ -80,6 +87,8 @@ Identity = tuple[int, int, int, int]
 Entry = tuple[str, Identity]
 # A snapshot group member recorded in intake: its `incoming/` name and identity.
 Recorded = tuple[str, Identity]
+# A validated settled file: `<parent>/<leaf>/<name>` and its recorded inode.
+SettledFile = tuple[str, str, int, int]
 
 
 # --- evidence: one held set from both DBs -------------------------------------------
@@ -98,9 +107,12 @@ class Held:
 @dataclass(slots=True)
 class Evidence:
     """What one DB says: its held members, unfinished groups, removal intents, and
-    records whose paths or manifests fail validation."""
+    records whose paths, identities, or removal members fail validation."""
 
     held: list[Held] = field(default_factory=list)
+    # settled groups (candidate id -> tree area and `(leaf, name, dev, ino)` files),
+    # only those whose every file is valid
+    settled: dict[str, tuple[str, list[SettledFile]]] = field(default_factory=dict)
     unfinished_groups: int = 0
     removal_intents: int = 0
     invalid: int = 0
@@ -124,7 +136,8 @@ _BASE_COLUMNS: dict[str, frozenset[str]] = {
     "imports": frozenset({"id", "candidate_id", "target_relpath"}),
     "delivery_outbox": frozenset({"import_id"}),
 }
-_UNSETTLED = "('queued', 'staging', 'publishing', 'blocked_space')"
+_UNSETTLED_STATES = ("queued", "staging", "publishing", "blocked_space")
+_UNSETTLED = "(" + ", ".join(f"'{s}'" for s in _UNSETTLED_STATES) + ")"
 
 
 def _has_table(db: sqlite3.Connection, name: str) -> bool:
@@ -144,7 +157,7 @@ def is_media_db(db: sqlite3.Connection) -> bool:
 
 
 class _Invalid(Exception):
-    """A DB path or manifest that fails validation."""
+    """A DB path, identity, or removal intent that fails validation."""
 
 
 def _basename(name: object) -> str:
@@ -175,45 +188,108 @@ def _intake_name(relpath: object) -> str | None:
 
 
 def _identity_of(dev: object, ino: object, size: object, mtime: object) -> Identity:
-    ints = type(dev) is int and type(ino) is int and type(size) is int
-    if ints and type(mtime) is int:
-        return (dev, ino, size, mtime)
-    raise _Invalid
+    """The live removal validator (`removals.recorded_identity`), as a restore record
+    check: every identity read from either DB passes it before any lookup."""
+    try:
+        return recorded_identity(dev, ino, size, mtime)
+    except ValidationError:
+        raise _Invalid from None
+
+
+def _settled_parent(state: object, location: object, phase: object) -> str | None:
+    """The tree area a settled file must be in, or None for an unsettled row."""
+    if phase != "captured":
+        return None
+    if (state, location) == ("imported", "movies"):
+        return "Movies"
+    if (state, location) == ("review", "review"):
+        return "review"
+    return None
+
+
+def _settled_place(parent: str, relpath: str) -> tuple[str, str]:
+    """`(leaf, name)` of a settled file, which sits at `<parent>/<leaf>/<name>`."""
+    parts = relpath.split("/")
+    if len(parts) != 3 or parts[0] != parent:
+        raise _Invalid
+    return _basename(parts[1]), _basename(parts[2])
+
+
+def constraint_violations(db: sqlite3.Connection) -> int | None:
+    """None when the file is structurally damaged; else how many rows break a CHECK
+    constraint. A raw write can bypass the schema's checks, so a structurally sound
+    DB with violations is evidence with invalid records (exit 2), not an unreadable
+    or damaged copy."""
+    db.execute("PRAGMA ignore_check_constraints = ON")
+    try:
+        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            return None
+    finally:
+        db.execute("PRAGMA ignore_check_constraints = OFF")
+    rows = db.execute("PRAGMA integrity_check").fetchall()
+    return 0 if rows == [("ok",)] else len(rows)
 
 
 def read_evidence(db: sqlite3.Connection) -> Evidence:
-    """Every held member of one media DB.
+    """Every held member and settled file of one media DB, after checking every
+    recorded file.
 
-    A captured C2 member is renamed into `.staging/`, so its identity is the same
-    inode; its intake name stays in `source_relpath`. An uncaptured one is still at
-    `current_relpath`. Removal members come from the validated intent manifests
-    (`removals.read_intents`)."""
-    ev = Evidence()
-    ev.unfinished_groups = db.execute(
-        f"SELECT count(*) FROM candidates WHERE state IN {_UNSETTLED}"
-    ).fetchone()[0]
-    for dev, ino, size, mtime, current, source in db.execute(
-        "SELECT f.source_dev, f.source_ino, f.size, f.mtime_ns, f.current_relpath,"
-        " f.source_relpath FROM candidate_files f"
-        f" JOIN candidates c ON c.id = f.candidate_id WHERE c.state IN {_UNSETTLED}"
+    Every candidate file row (any state) must have a valid identity and valid paths
+    (a settled one also its `<parent>/<leaf>/<name>` place), or it is an invalid
+    record and is never looked up. A captured C2 member is renamed into `.staging/`,
+    so its identity is the same inode; its intake name stays in `source_relpath`. An
+    uncaptured one is still at `current_relpath`. Removal members come from the
+    typed member rows, decoded by the live reader (`removals.read_intents`)."""
+    ev = Evidence(invalid=constraint_violations(db) or 0)
+    invalid_groups: set[str] = set()
+    for (
+        cid,
+        state,
+        location,
+        phase,
+        dev,
+        ino,
+        size,
+        mtime,
+        current,
+        source,
+    ) in db.execute(
+        "SELECT c.id, c.state, c.location, f.capture_phase, f.source_dev,"
+        " f.source_ino, f.size, f.mtime_ns, f.current_relpath, f.source_relpath"
+        " FROM candidate_files f JOIN candidates c ON c.id = f.candidate_id"
+        " ORDER BY c.id"
     ).fetchall():
         # `source_relpath` is the only path the schema lets be absent.
         paths = (current,) if source is None else (current, source)
+        parent = _settled_parent(state, location, phase)
         try:
             ident = _identity_of(dev, ino, size, mtime)
             names = {n for n in map(_intake_name, paths) if n is not None}
+            place = None if parent is None else _settled_place(parent, current)
         except _Invalid:
             ev.invalid += 1
+            invalid_groups.add(str(cid))
             continue
-        ev.held += [Held("c2", ident, n) for n in sorted(names)] or [Held("c2", ident)]
+        if state in _UNSETTLED_STATES:
+            ev.held += [Held("c2", ident, n) for n in sorted(names)] or [
+                Held("c2", ident)
+            ]
+        if parent is not None and place is not None:
+            files = ev.settled.setdefault(str(cid), (parent, []))[1]
+            files.append((*place, ident[0], ident[1]))
+    for cid in invalid_groups:
+        ev.settled.pop(cid, None)  # a group with an invalid file is never decided
+    ev.unfinished_groups = db.execute(
+        f"SELECT count(*) FROM candidates WHERE state IN {_UNSETTLED}"
+    ).fetchone()[0]
     if not _has_table(db, "media_removals"):
         return ev
     ev.removal_intents = db.execute("SELECT count(*) FROM media_removals").fetchone()[0]
     db.row_factory = sqlite3.Row
     try:
-        intents = read_intents(db)  # the live decoder: strict manifest and leaf
-    except MalformedIntent:
-        ev.invalid += ev.removal_intents  # a malformed manifest holds unknown bytes
+        intents = read_intents(db)  # the live reader: typed members, at least one
+    except MalformedIntent, sqlite3.Error:
+        ev.invalid += ev.removal_intents  # a malformed intent holds unknown bytes
         return ev
     finally:
         db.row_factory = None
@@ -238,7 +314,7 @@ def _read_current(current: Path | None) -> Evidence | None:
                     shutil.copy2(src, Path(tmp) / f"current.db{suffix}")
             db = sqlite3.connect(Path(tmp) / "current.db")
             try:
-                if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                if constraint_violations(db) is None:
                     return None
                 # An empty or unrelated SQLite file is not evidence of "nothing".
                 return read_evidence(db) if is_media_db(db) else None
@@ -400,24 +476,17 @@ def classify_intake(
 @dataclass(slots=True)
 class Settled:
     """Settled files that do not match the tree, and the groups with no member left
-    at any recorded path (the only ones `--drop-missing-library-rows` may drop)."""
+    at any recorded path (the only ones `--drop-missing-library-rows` may drop). A
+    group with an invalid file is not here: it is an invalid record (exit 2)."""
 
     mismatched_files: int = 0
     missing: set[str] = field(default_factory=set)  # candidate ids
     other_mismatches: int = 0  # mismatched files of groups that are not missing
 
 
-def _settled_file(
-    mount: VerifiedMount, parent: str, relpath: object, inode: tuple[int, int]
-) -> str:
-    """`ok`, `absent` (nothing at the validated path), or `mismatch`."""
-    parts = str(relpath).split("/")
-    try:
-        if len(parts) != 3 or parts[0] != parent:
-            raise _Invalid
-        leaf, name = _basename(parts[1]), _basename(parts[2])
-    except _Invalid:
-        return "mismatch"
+def _settled_file(mount: VerifiedMount, parent: str, file: SettledFile) -> str:
+    """`ok`, `absent` (nothing at the validated place), or `mismatch`."""
+    leaf, name, dev, ino = file
     try:
         fd, _st = PosixMediaFilesystem().open_dir_nofollow(
             mount.child_fds[parent], leaf, expected_dev=mount.root_dev
@@ -432,26 +501,17 @@ def _settled_file(
         return "absent"
     finally:
         os.close(fd)
-    ok = stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == inode
+    ok = stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == (dev, ino)
     return "ok" if ok else "mismatch"
 
 
-def check_settled(mount: VerifiedMount, working: sqlite3.Connection) -> Settled:
-    rows = working.execute(
-        "SELECT c.id, c.state, f.current_relpath, f.source_dev, f.source_ino"
-        " FROM candidate_files f JOIN candidates c ON c.id = f.candidate_id"
-        " WHERE f.capture_phase = 'captured'"
-        " AND ((c.state = 'imported' AND c.location = 'movies')"
-        " OR (c.state = 'review' AND c.location = 'review'))"
-        " ORDER BY c.id"
-    ).fetchall()
-    groups: dict[str, list[str]] = {}
-    for cid, state, relpath, dev, ino in rows:
-        parent = "Movies" if state == "imported" else "review"
-        result = _settled_file(mount, parent, relpath, (dev, ino))
-        groups.setdefault(str(cid), []).append(result)
+def check_settled(
+    mount: VerifiedMount, settled: dict[str, tuple[str, list[SettledFile]]]
+) -> Settled:
+    """Compare the validated settled groups (`Evidence.settled`) with the tree."""
     out = Settled()
-    for cid, results in groups.items():
+    for cid, (parent, files) in sorted(settled.items()):
+        results = [_settled_file(mount, parent, f) for f in files]
         bad = sum(r != "ok" for r in results)
         out.mismatched_files += bad
         if all(r == "absent" for r in results):
@@ -500,7 +560,7 @@ def take_inventory(
             held=held,
             snapshot_groups=_snapshot_groups(working) if now is None else None,
         ),
-        settled=check_settled(mount, working),
+        settled=check_settled(mount, backup.settled),
         removal_intents=backup.removal_intents,
         removal_slots=_removal_slots(mount),
         unsettled_imports=backup.unfinished_groups,
@@ -529,7 +589,7 @@ def _report(inv: Inventory, out: TextIO) -> None:
 def _refusal(inv: Inventory, args: argparse.Namespace) -> str | None:
     """Why media must stay stopped with these flags (exit 2), or None."""
     if inv.invalid_records:
-        return "the databases hold invalid paths or manifests"
+        return "the databases hold invalid paths, identities, or removal members"
     if inv.settled.other_mismatches:
         return "settled groups do not match the tree"
     if inv.settled.missing and not args.drop_missing_library_rows:
@@ -626,7 +686,7 @@ def _rewrite(working: sqlite3.Connection, missing: set[str]) -> None:
 
 def _working_problem(working: sqlite3.Connection) -> str | None:
     try:
-        if working.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        if constraint_violations(working) is None:
             return "integrity check failed"
         if not is_media_db(working):
             return "is not a media database"

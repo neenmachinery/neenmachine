@@ -13,14 +13,13 @@ from __future__ import annotations
 
 import asyncio
 import errno
-import json
 import os
 import sqlite3
 import subprocess
 import sys
 import threading
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -281,40 +280,40 @@ def _place_in_review(rig: Rig) -> tuple[str, int, int, int]:
 def _hold(rig: Rig, dev: int, ino: int) -> None:
     """A durable unresolved removal of another group (in conflict, so no pass replays
     it) that owns the identity."""
-    manifest = json.dumps(
-        [
-            {
-                "name": NAME,
-                "dev": dev,
-                "ino": ino,
-                "size": 5,
-                "mtime_ns": 1,
-                "sha256": "0",
-            }
-        ]
-    )
     with storage._tx(rig.env.db, write=True) as db:
         db.execute(
             "INSERT INTO media_removals VALUES (?, ?, 'claimed', 1, 1, 0, ?, 1, 1,"
-            " 'x', 1, ?, 'now', 'now')",
-            (HOLDER, "e" * 32, dev, manifest),
+            " 'x', 1, 'now', 'now')",
+            (HOLDER, "e" * 32, dev),
+        )
+        db.execute(
+            "INSERT INTO media_removal_members VALUES (?, 0, ?, ?, ?, 5, 1, ?)",
+            (HOLDER, NAME, dev, ino, "0" * 64),
         )
 
 
-def _journal_unreadable(rig: Rig) -> None:
-    with storage._tx(rig.env.db, write=True) as db:
-        db.execute("ALTER TABLE media_removals RENAME TO media_removals_gone")
+def _journal(rig: Rig, scope: str, dev: int, ino: int) -> None:
+    """`overlap`/`disjoint`: a hold on this identity or another one. `unreadable`: the
+    journal cannot be read. `malformed`: a disjoint hold whose member inode was
+    written as text with CHECK constraints off; it proves nothing, so it fails closed
+    like an unreadable journal."""
+    if scope == "unreadable":
+        with storage._tx(rig.env.db, write=True) as db:
+            db.execute("ALTER TABLE media_removals RENAME TO media_removals_gone")
+        return
+    _hold(rig, dev, ino if scope == "overlap" else ino + 10_000)
+    if scope == "malformed":
+        with closing(sqlite3.connect(rig.env.db)) as db, db:
+            db.execute("PRAGMA ignore_check_constraints = ON")
+            db.execute("UPDATE media_removal_members SET ino = 'i' || ino")
 
 
-@pytest.mark.parametrize("scope", ["overlap", "disjoint", "unreadable"])
+@pytest.mark.parametrize("scope", ["overlap", "disjoint", "unreadable", "malformed"])
 def test_c1_leaves_a_held_identity_out_of_grouping(rig: Rig, scope: str):
     path = rig.env.incoming / NAME
     path.write_bytes(b"movie")
     st = os.lstat(path)
-    if scope == "unreadable":
-        _journal_unreadable(rig)
-    else:
-        _hold(rig, st.st_dev, st.st_ino if scope == "overlap" else st.st_ino + 10_000)
+    _journal(rig, scope, st.st_dev, st.st_ino)
     _past_stable_window(rig)
     assert path.read_bytes() == b"movie"
     if scope == "disjoint":
@@ -323,14 +322,11 @@ def test_c1_leaves_a_held_identity_out_of_grouping(rig: Rig, scope: str):
         assert _cands(rig.env) == []
 
 
-@pytest.mark.parametrize("scope", ["overlap", "disjoint", "unreadable"])
+@pytest.mark.parametrize("scope", ["overlap", "disjoint", "unreadable", "malformed"])
 def test_c2_plan_respects_the_hold_view(rig: Rig, scope: str):
     cid, dev, ino = _seed_plan(rig)
     before = storage.get_candidate_detail(cid, database=rig.env.db).candidate
-    if scope == "unreadable":
-        _journal_unreadable(rig)
-    else:
-        _hold(rig, dev, ino if scope == "overlap" else ino + 10_000)
+    _journal(rig, scope, dev, ino)
     rig.reconcile(rig.t0 + timedelta(seconds=180), execute=True)
     after = storage.get_candidate_detail(cid, database=rig.env.db).candidate
     if scope == "disjoint":
@@ -341,13 +337,10 @@ def test_c2_plan_respects_the_hold_view(rig: Rig, scope: str):
         assert (rig.env.incoming / "Other (2019).mkv").read_bytes() == b"movie"
 
 
-@pytest.mark.parametrize("scope", ["overlap", "disjoint", "unreadable"])
+@pytest.mark.parametrize("scope", ["overlap", "disjoint", "unreadable", "malformed"])
 def test_manual_queue_respects_the_hold_view(rig: Rig, scope: str):
     cid, dev, ino, version = _place_in_review(rig)
-    if scope == "unreadable":
-        _journal_unreadable(rig)
-    else:
-        _hold(rig, dev, ino if scope == "overlap" else ino + 10_000)
+    _journal(rig, scope, dev, ino)
     r = rig.c.post(
         f"{API}/candidates/{cid}/import",
         json={"expected_version": version, "title": "Other", "year": 2019},

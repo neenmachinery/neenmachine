@@ -26,7 +26,6 @@ All steps run under the reconcile lock in a worker thread. Required syncs are st
 from __future__ import annotations
 
 import errno
-import json
 import logging
 import os
 import sqlite3
@@ -49,6 +48,8 @@ from .model import (
     NotFoundError,
     ValidationError,
     validate_basename,
+    validate_hex32_id,
+    validate_sha256,
 )
 from .mount import MountGuard, VerifiedMount
 from .outbox import RandomFn, compute_next_attempt_at
@@ -168,12 +169,11 @@ def removable(detail: CandidateDetailRecord) -> Source | None:
         try:
             validate_basename(parts[1])
             validate_basename(parts[2])
+            ident = recorded_identity(f.source_dev, f.source_ino, f.size, f.mtime_ns)
         except ValidationError:
             return None
         leaf = parts[1]
-        members.append(
-            Member(parts[2], f.source_dev, f.source_ino, f.size, f.mtime_ns, f.sha256)
-        )
+        members.append(Member(parts[2], *ident, f.sha256))
     assert leaf is not None
     if not published and leaf != cand.id:
         return None
@@ -188,16 +188,28 @@ def _iso(dt: datetime) -> str:
 
 
 class MalformedIntent(ValueError):
-    """A journal row whose manifest or leaf fails validation: which bytes it holds is
+    """A journal row (or its members) that fails validation: which bytes it holds is
     unknown, so every reader fails closed (the row and its hold stay)."""
 
 
-_MEMBER_KEYS = frozenset({"name", "dev", "ino", "size", "mtime_ns", "sha256"})
+def recorded_identity(
+    dev: object, ino: object, size: object, mtime_ns: object
+) -> tuple[int, int, int, int]:
+    """The one check for a file identity read from any media DB (removal members,
+    settled and unfinished candidate files): four non-negative SQLite integers.
+
+    A column's affinity does not make it an integer: a text or real value survives
+    in an `INTEGER` column, and never compares equal to a `stat` result. Raises
+    `ValidationError`; callers treat it as an invalid record and fail closed."""
+    values = (dev, ino, size, mtime_ns)
+    if all(type(v) is int and v >= 0 for v in values):
+        return (dev, ino, size, mtime_ns)  # type: ignore[return-value]
+    raise ValidationError("invalid_identity", "Recorded file identity is invalid.")
 
 
-def _json_int(value: object, *, signed: bool = False) -> int:
-    # A JSON int only: bool is an int subclass, and a string never compares equal.
-    if type(value) is not int or (not signed and value < 0):
+def _count(value: object) -> int:
+    """A non-negative SQLite integer field of an intent (version, device, inode)."""
+    if type(value) is not int or value < 0:
         raise MalformedIntent
     return value
 
@@ -212,73 +224,72 @@ def _name(value: object) -> str:
     return value
 
 
-def _member(m: object) -> Member:
-    if not isinstance(m, dict) or m.keys() != _MEMBER_KEYS:
-        raise MalformedIntent
-    if not isinstance(m["sha256"], str):
-        raise MalformedIntent
-    return Member(
-        _name(m["name"]),
-        _json_int(m["dev"]),
-        _json_int(m["ino"]),
-        _json_int(m["size"]),
-        _json_int(m["mtime_ns"], signed=True),
-        m["sha256"],
+def _member(r: sqlite3.Row) -> Member:
+    try:
+        dev, ino, size, mtime_ns = recorded_identity(
+            r["dev"], r["ino"], r["size"], r["mtime_ns"]
+        )
+        if r["sha256"] is None or validate_sha256(r["sha256"]) is None:
+            raise MalformedIntent
+    except ValidationError:
+        raise MalformedIntent from None
+    return Member(_name(r["name"]), dev, ino, size, mtime_ns, r["sha256"])
+
+
+def _intent(db: sqlite3.Connection, r: sqlite3.Row) -> Intent:
+    """Decode one journal row and its typed members; MalformedIntent if any field is
+    invalid or the removal has no member."""
+    members = tuple(
+        _member(m)
+        for m in db.execute(
+            "SELECT * FROM media_removal_members WHERE candidate_id = ?"
+            " ORDER BY ordinal",
+            (r["candidate_id"],),
+        ).fetchall()
     )
-
-
-def _decode_manifest(raw: object) -> tuple[Member, ...]:
-    """The one strict manifest decoder: a nonempty JSON list of exact members."""
-    if not isinstance(raw, str):
+    if (
+        not members
+        or r["phase"] not in ("claimed", "captured")
+        or r["conflict"] not in (0, 1)
+        or r["published"] not in (0, 1)
+    ):
         raise MalformedIntent
     try:
-        data = json.loads(raw)
-    except ValueError, RecursionError:
+        validate_hex32_id(r["slot"])
+        validate_hex32_id(r["candidate_id"])
+    except ValidationError:
         raise MalformedIntent from None
-    if not isinstance(data, list) or not data:
-        raise MalformedIntent
-    return tuple(_member(m) for m in data)
-
-
-def _intent(r: sqlite3.Row) -> Intent:
-    """Decode one journal row; MalformedIntent if its manifest or leaf is invalid."""
-    members = _decode_manifest(r["manifest"])
     return Intent(
         candidate_id=r["candidate_id"],
         slot=r["slot"],
         phase=r["phase"],
         conflict=bool(r["conflict"]),
-        confirmed_version=r["confirmed_version"],
+        confirmed_version=_count(r["confirmed_version"]),
         published=bool(r["published"]),
-        volume_dev=r["volume_dev"],
-        private_ino=r["private_ino"],
-        parent_ino=r["parent_ino"],
+        volume_dev=_count(r["volume_dev"]),
+        private_ino=_count(r["private_ino"]),
+        parent_ino=_count(r["parent_ino"]),
         source_leaf=_name(r["source_leaf"]),
-        dir_ino=r["dir_ino"],
+        dir_ino=_count(r["dir_ino"]),
         members=members,
     )
 
 
-def _manifest(members: Iterable[Member]) -> str:
-    return json.dumps(
+def _insert_members(db: sqlite3.Connection, intent: Intent) -> None:
+    db.executemany(
+        "INSERT INTO media_removal_members (candidate_id, ordinal, name, dev, ino,"
+        " size, mtime_ns, sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [
-            {
-                "name": m.name,
-                "dev": m.dev,
-                "ino": m.ino,
-                "size": m.size,
-                "mtime_ns": m.mtime_ns,
-                "sha256": m.sha256,
-            }
-            for m in members
+            (intent.candidate_id, i, m.name, m.dev, m.ino, m.size, m.mtime_ns, m.sha256)
+            for i, m in enumerate(intent.members)
         ],
-        sort_keys=True,
     )
 
 
 def read_intents(db: sqlite3.Connection) -> list[Intent]:
+    """Every removal intent; the caller's connection must use `sqlite3.Row`."""
     return [
-        _intent(r)
+        _intent(db, r)
         for r in db.execute(
             "SELECT * FROM media_removals ORDER BY created_at, candidate_id"
         ).fetchall()
@@ -425,7 +436,7 @@ class Removals:
                     "SELECT * FROM media_removals WHERE candidate_id = ?",
                     (candidate_id,),
                 ).fetchone()
-            existing = None if row is None else _intent(row)
+                existing = None if row is None else _intent(db, row)
             if existing is not None:
                 # Only the confirmed version settles its own intent.
                 if existing.confirmed_version != expected_version:
@@ -511,8 +522,8 @@ class Removals:
                 db.execute(
                     "INSERT INTO media_removals (candidate_id, slot, phase,"
                     " confirmed_version, published, volume_dev, private_ino,"
-                    " parent_ino, source_leaf, dir_ino, manifest, created_at,"
-                    " updated_at) VALUES (?, ?, 'claimed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " parent_ino, source_leaf, dir_ino, created_at,"
+                    " updated_at) VALUES (?, ?, 'claimed', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         intent.candidate_id,
                         intent.slot,
@@ -523,11 +534,11 @@ class Removals:
                         intent.parent_ino,
                         intent.source_leaf,
                         intent.dir_ino,
-                        _manifest(intent.members),
                         now,
                         now,
                     ),
                 )
+                _insert_members(db, intent)
         except sqlite3.IntegrityError:
             raise _busy() from None
         except sqlite3.Error:

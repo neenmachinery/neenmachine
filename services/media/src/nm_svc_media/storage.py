@@ -71,6 +71,7 @@ V1_TABLES: frozenset[str] = frozenset(
         "web_uploads",
         "media_links",
         "media_removals",
+        "media_removal_members",
         "library_dirty",
     }
 )
@@ -303,16 +304,41 @@ CREATE TABLE IF NOT EXISTS media_removals (
     CHECK (length(slot) = 32 AND slot NOT GLOB '*[^0-9a-f]*'),
   phase TEXT NOT NULL CHECK (phase IN ('claimed', 'captured')),
   conflict INTEGER NOT NULL DEFAULT 0 CHECK (conflict IN (0, 1)),
-  confirmed_version INTEGER NOT NULL CHECK (confirmed_version > 0),
+  confirmed_version INTEGER NOT NULL
+    CHECK (typeof(confirmed_version) = 'integer' AND confirmed_version > 0),
   published INTEGER NOT NULL CHECK (published IN (0, 1)),
-  volume_dev INTEGER NOT NULL CHECK (volume_dev >= 0),
-  private_ino INTEGER NOT NULL CHECK (private_ino >= 0),
-  parent_ino INTEGER NOT NULL CHECK (parent_ino >= 0),
-  source_leaf TEXT NOT NULL CHECK (length(source_leaf) > 0 AND instr(source_leaf, '/') = 0),
-  dir_ino INTEGER NOT NULL CHECK (dir_ino >= 0),
-  manifest TEXT NOT NULL,
+  volume_dev INTEGER NOT NULL
+    CHECK (typeof(volume_dev) = 'integer' AND volume_dev >= 0),
+  private_ino INTEGER NOT NULL
+    CHECK (typeof(private_ino) = 'integer' AND private_ino >= 0),
+  parent_ino INTEGER NOT NULL
+    CHECK (typeof(parent_ino) = 'integer' AND parent_ino >= 0),
+  source_leaf TEXT NOT NULL
+    CHECK (typeof(source_leaf) = 'text' AND length(source_leaf) > 0
+      AND instr(source_leaf, '/') = 0),
+  dir_ino INTEGER NOT NULL CHECK (typeof(dir_ino) = 'integer' AND dir_ino >= 0),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
+)
+""",
+    # NM-309: the exact members of a removal, one typed row each (never free text).
+    # A removal has at least one member; every reader refuses one without.
+    """
+CREATE TABLE IF NOT EXISTS media_removal_members (
+  candidate_id TEXT NOT NULL
+    REFERENCES media_removals(candidate_id) ON DELETE CASCADE,
+  ordinal INTEGER NOT NULL CHECK (typeof(ordinal) = 'integer' AND ordinal >= 0),
+  name TEXT NOT NULL
+    CHECK (typeof(name) = 'text' AND length(name) > 0 AND instr(name, '/') = 0),
+  dev INTEGER NOT NULL CHECK (typeof(dev) = 'integer' AND dev >= 0),
+  ino INTEGER NOT NULL CHECK (typeof(ino) = 'integer' AND ino >= 0),
+  size INTEGER NOT NULL CHECK (typeof(size) = 'integer' AND size >= 0),
+  mtime_ns INTEGER NOT NULL CHECK (typeof(mtime_ns) = 'integer' AND mtime_ns >= 0),
+  sha256 TEXT NOT NULL
+    CHECK (typeof(sha256) = 'text' AND length(sha256) = 64
+      AND sha256 NOT GLOB '*[^0-9a-f]*'),
+  PRIMARY KEY (candidate_id, ordinal),
+  UNIQUE (candidate_id, name)
 )
 """,
     # NM-309: one durable "library changed" generation for the post-delete refresh.

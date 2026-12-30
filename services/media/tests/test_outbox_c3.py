@@ -1340,6 +1340,7 @@ def test_raw_exceptions_and_secrets_never_enter_db_api_or_logs(
             "web_uploads",
             "media_links",
             "media_removals",
+            "media_removal_members",
             "library_dirty",
         }
     )

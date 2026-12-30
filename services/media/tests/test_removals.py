@@ -7,7 +7,6 @@ via `os._exit` in a child process, and deterministic barriers (no sleeps).
 from __future__ import annotations
 
 import io
-import json
 import os
 import shutil
 import sqlite3
@@ -20,7 +19,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from media_upload_env import TEST_UUID, Env, make_env
+from media_upload_env import HANG_GUARD, TEST_UUID, Env, make_env
 from nm_svc_media import app as media_app
 from nm_svc_media import links, rebind_cli, removals, restore_cli, storage
 from nm_svc_media.app import create_app
@@ -332,6 +331,46 @@ def test_kill_at_each_step_then_restart_finishes_exactly_once(env, lock, patch, 
     assert os.listdir(_private(env)) == [] and _dirty(env) == (1, 1)
 
 
+@pytest.mark.parametrize(
+    "edit",
+    [
+        "UPDATE media_removal_members SET ino = 'i' || ino",
+        "UPDATE media_removal_members SET dev = dev + 0.5",
+        "UPDATE media_removal_members SET size = -1",
+        "UPDATE media_removal_members SET name = 'a/b' WHERE ordinal = 0",
+        "UPDATE media_removal_members SET sha256 = 'x'",
+        "UPDATE media_removals SET dir_ino = 'd'",
+    ],
+)
+def test_corrupt_removal_rows_are_refused_and_fail_closed(env, lock, edit):
+    """The schema refuses a wrong-typed member or intent field. Written anyway (CHECK
+    constraints off), the live reader refuses it: replay deletes nothing, the hold
+    view is unavailable, and the captured bytes stay in the slot."""
+    movie, _clip = _place(env, lock)
+    _killed(env, movie, _version(env, movie), KILL_AFTER_MOVE)
+    with closing(sqlite3.connect(env.db)) as db:
+        with pytest.raises(sqlite3.IntegrityError), db:
+            db.execute(edit)
+        with db:
+            db.execute("PRAGMA ignore_check_constraints = ON")
+            assert db.execute(edit).rowcount > 0
+    (slot,) = list(_private(env).iterdir())
+    before = sorted(p.name for p in slot.iterdir())
+    assert removals.read_holds(database=env.db) is None
+    _reconcile(env, lock, T0 + timedelta(seconds=200))
+    assert sorted(p.name for p in slot.iterdir()) == before and not _gone(env, movie)
+
+
+def test_removal_without_members_fails_closed(env, lock):
+    movie, _clip = _place(env, lock)
+    _killed(env, movie, _version(env, movie), KILL_AFTER_MOVE)
+    with closing(sqlite3.connect(env.db)) as db, db:
+        db.execute("DELETE FROM media_removal_members")
+    assert removals.read_holds(database=env.db) is None
+    _reconcile(env, lock, T0 + timedelta(seconds=200))
+    assert len(list(_private(env).iterdir())) == 1 and not _gone(env, movie)
+
+
 def test_kill_after_commit_before_response_then_same_request_is_204(client, env, lock):
     movie, _clip = _place(env, lock)
     v = _version(env, movie)
@@ -393,7 +432,7 @@ def test_changed_slot_goes_back_and_hold_blocks_every_pass(client, env, lock):
     with storage._tx(env.db, write=True) as db:
         db.execute(
             "INSERT INTO media_removals SELECT ?, ?, phase, 1, ?, 1, volume_dev,"
-            " private_ino, parent_ino, 'x', dir_ino, '[]', created_at, updated_at"
+            " private_ino, parent_ino, 'x', dir_ino, created_at, updated_at"
             " FROM media_removals",
             (movie, "f" * 32, _version(env, movie)),
         )
@@ -455,7 +494,7 @@ def test_second_delete_and_manual_queue_wait_out_a_running_removal(
     class Slow(PosixMediaFilesystem):
         def verify_regular_file(self, *a, **k):
             hashing.set()
-            assert release.wait(10)
+            assert release.wait(HANG_GUARD)
             return super().verify_regular_file(*a, **k)
 
     first = threading.Thread(
@@ -464,7 +503,7 @@ def test_second_delete_and_manual_queue_wait_out_a_running_removal(
     )
     first.start()
     try:
-        assert hashing.wait(10)
+        assert hashing.wait(HANG_GUARD)
         r = _delete(client, movie, _version(env, movie))
         assert (r.status_code, r.json()["code"]) == (409, "item_busy")
         r = client.post(
@@ -476,7 +515,7 @@ def test_second_delete_and_manual_queue_wait_out_a_running_removal(
         assert client.get(f"{API}/library").status_code == 200
     finally:
         release.set()
-        first.join(10)
+        first.join(HANG_GUARD)
     assert _gone(env, movie)
 
 
@@ -619,7 +658,7 @@ def test_rebind_refuses_changed_copies_and_unsettled_work(env, lock, tmp_path):
     with storage._tx(env.db, write=True) as db:  # an unsettled removal intent
         db.execute(
             "INSERT INTO media_removals VALUES (?, ?, 'claimed', 0, 1, 1, 1, 1, 1,"
-            " 'x', 1, '[]', 'now', 'now')",
+            " 'x', 1, 'now', 'now')",
             (movie, "e" * 32),
         )
     assert run("--trust-recorded-hashes")[0] == 2
@@ -869,10 +908,11 @@ def _escaping_settled_path(env: Env, lock, tmp: Path) -> set[str]:
     return set()
 
 
-def _malformed_removal(edit):
+def _malformed_removal(edit: str):
     """The backup predates the movie; a removal of it was killed after the capture
     move and the captured video was moved back into intake. Then the current DB's
-    manifest is edited by `edit`: it no longer proves which inodes it holds."""
+    member rows are corrupted by the SQL `edit`, run with CHECK constraints off (a
+    raw write the schema would refuse): they no longer prove which inodes it holds."""
 
     def setup(env: Env, lock, tmp: Path) -> set[str]:
         _backup(env, tmp)
@@ -882,12 +922,25 @@ def _malformed_removal(edit):
         (video,) = slot.glob("*.mkv")
         video.rename(env.incoming / FRAGMENT)
         with closing(sqlite3.connect(env.db)) as db, db:
-            (raw,) = db.execute("SELECT manifest FROM media_removals").fetchone()
-            manifest = json.dumps(edit(json.loads(raw)))
-            db.execute("UPDATE media_removals SET manifest = ?", (manifest,))
+            db.execute("PRAGMA ignore_check_constraints = ON")
+            assert db.execute(edit).rowcount > 0
         return set()
 
     return setup
+
+
+def _settled_text_inode(env: Env, lock, tmp: Path) -> set[str]:
+    """The backup's settled movie (whose removal completed later) records its video
+    inode as text: an invalid record, never "missing", so no flag drops its rows."""
+    rows = _stale_row_after_removal(env, lock, tmp)
+    with closing(sqlite3.connect(tmp / "working.db")) as db, db:
+        (movie,) = rows
+        db.execute(
+            "UPDATE candidate_files SET source_ino = 'i' || source_ino"
+            " WHERE candidate_id = ? AND current_relpath LIKE '%.mkv'",
+            (movie,),
+        )
+    return rows
 
 
 def _escaping_staging_path(env: Env, _tmp: Path) -> None:
@@ -907,8 +960,10 @@ def _case_insensitive(directory: Path) -> bool:
         probe.unlink()
 
 
-SETTLED_MISMATCH = "settled files not matching the tree: 1"
-INVALID_RECORD = "invalid records: 1"
+INVALID_RECORD = (
+    "keep media stopped: the databases hold invalid paths, identities, or removal"
+    " members"
+)
 
 # (id, setup -> candidate ids whose rows are dropped, flags that resolve the first
 #  exit 2 (a report line instead: nothing resolves it), moved out of intake, left
@@ -941,24 +996,36 @@ _RESTORE_ROWS = [
         set(),
     ),
     ("stale_row_after_removal", _stale_row_after_removal, [DROP_ROWS], set(), set()),
-    ("escaping_settled_path", _escaping_settled_path, SETTLED_MISMATCH, set(), set()),
+    ("escaping_settled_path", _escaping_settled_path, INVALID_RECORD, set(), set()),
+    ("settled_text_inode", _settled_text_inode, INVALID_RECORD, set(), set()),
     (
-        "removal_empty_manifest",
-        _malformed_removal(lambda ms: []),
+        "removal_no_members",
+        _malformed_removal("DELETE FROM media_removal_members"),
         INVALID_RECORD,
         set(),
         set(),
     ),
     (
-        "removal_string_inode",
-        _malformed_removal(lambda ms: [{**m, "ino": str(m["ino"])} for m in ms]),
+        "removal_text_inode",
+        _malformed_removal(
+            "UPDATE media_removal_members SET ino = 'i' || ino WHERE ordinal = 0"
+        ),
         INVALID_RECORD,
         set(),
         set(),
     ),
     (
-        "removal_null_name",
-        _malformed_removal(lambda ms: [{**ms[0], "name": None}, *ms[1:]]),
+        "removal_real_dev",
+        _malformed_removal("UPDATE media_removal_members SET dev = dev + 0.5"),
+        INVALID_RECORD,
+        set(),
+        set(),
+    ),
+    (
+        "removal_dot_dot_name",
+        _malformed_removal(
+            "UPDATE media_removal_members SET name = '..' WHERE ordinal = 0"
+        ),
         INVALID_RECORD,
         set(),
         set(),
