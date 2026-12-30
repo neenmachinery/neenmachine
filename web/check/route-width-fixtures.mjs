@@ -387,7 +387,7 @@ const fixtures = [
   { label: 'agent-history', path: '/agent?history', responses: agent, sentinel: '[data-conversation]', content: [row.title, row.preview], wideShot: true },
   { label: 'agent-transcript', path: '/agent', responses: agent, sentinel: '.markdown table', content: [...cells, line], wideShot: true },
   { label: 'artifacts-root', path: '/artifacts', responses: artifactResponses, sentinel: 'main :text-is("Archive"):visible' },
-  { label: 'artifacts-deep-finder', path: '/artifacts?folder=folder-4', responses: artifactResponses, sentinel: 'main a[href*="id="]', content: [folders.at(-1).name], wideShot: true },
+  { label: 'artifacts-deep-finder', path: '/artifacts?folder=folder-4', responses: artifactResponses, sentinel: `main :text-is("${artifacts[0].name}"):visible`, content: [folders.at(-1).name], wideShot: true },
   { label: 'artifacts-search', path: '/artifacts?q=snapshot&everywhere=1', responses: artifactResponses, sentinel: '.list-column .row', content: [artifacts[0].name] },
   { label: 'artifacts-preview', path: `/artifacts?folder=folder-4&id=${artifacts[0].id}`, responses: artifactResponses, sentinel: '.detail-panel .preview pre:visible', content: [line], wideShot: true },
   ...artifacts.map((artifact, i) => ({ label: `artifact-${artifact.kind}`, path: `/artifacts/${artifact.id}`, responses: artifactResponses,

@@ -120,9 +120,8 @@ function SeriesShelf({ series, read }: { series: SeriesEntry[]; read: (event: Mo
       return <li key={entry.slug}><Link to={pageLink(entry.next.id)} onClick={event => read(event, entry.next.id)} className={cardLayout}
         aria-label={entry.title} aria-describedby={`series-meta-${entry.slug}`}>
         <span className="page-card-title wrap-anywhere font-mono text-md/[1.35] font-normal text-fg" title={entry.title}>{entry.title}</span>
-        <span id={`series-meta-${entry.slug}`} className={cardMeta}>
-          <span>{entry.parts.length} parts</span>
-          <span>{entry.done} done<span className="sr-only">, opens part {entry.parts.indexOf(entry.next) + 1} of the series</span></span></span>
+        {/* The counts live in the reader's page actions; the card only says where it opens. */}
+        <span id={`series-meta-${entry.slug}`} className="sr-only">{entry.parts.length} parts, {entry.done} done, opens part {entry.parts.indexOf(entry.next) + 1} of the series</span>
         <span className="page-stack relative isolate mt-[8px] block empty:hidden before:absolute before:-top-[8px] before:inset-x-[14px] before:h-[3px] before:bg-[color-mix(in_srgb,var(--color-fg)_6%,var(--color-canvas))] before:content-[''] after:absolute after:-top-[4px] after:inset-x-[7px] after:h-[3px] after:bg-[color-mix(in_srgb,var(--color-fg)_9%,var(--color-canvas))] after:content-['']"><Cover key={entry.parts[0].cover_url} page={entry.parts[0]} /></span>
       </Link></li>
     })}</ul>

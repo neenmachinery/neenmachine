@@ -379,10 +379,10 @@ function Browser() {
     {browser.loadingMore && online && <p className="list-note m-0 px-gutter py-3" role="status">loading more files…</p>}
     <div ref={browser.edge} className="artifact-page-edge h-px [@media(max-width:700px)]:[main[data-detail]_&]:hidden" aria-hidden="true" />
   </>
+  const recent = q ? [] : items.slice(0, 3)
+  const actionsLabel = current ? `${current.name} folder actions` : 'artifacts actions'
   const overview = () => <aside className="artifact-overview flex-1 min-w-0 overflow-auto px-7 py-6 border-l border-line-soft [.finder-main>&]:border-l-0 [@media(max-width:700px)]:hidden" aria-label="folder overview">
     <h2 className="m-0 text-lg wrap-anywhere">{current?.name ?? 'artifacts'}</h2>
-    {!q && items.length > 0 && <><h3 className="mt-7 mb-2 font-mono text-2xs text-muted">recent uploads</h3><ul className="m-0 p-0 list-none">{items.slice(0, 3).map((file) => <li key={file.id} className="wrap-anywhere odd:bg-stripe">
-      <Link className="flex box-border min-h-target-pointer items-center px-3 py-1.5 font-mono text-md/[1.35] text-fg no-underline hover:bg-hover pointer-coarse:min-h-target-coarse focus-visible:-outline-offset-2" to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
   </aside>
   if (listing === null) return <ArtifactRouteError message="this folder does not exist. it was deleted, or the link is wrong." />
 
@@ -398,11 +398,16 @@ function Browser() {
         <div className="flex min-w-0 flex-[1_1_14rem] items-center gap-2 max-[700px]:basis-full">
           {current && <Link data-primitive="" data-ui="button" className={`${buttonStyle} button artifact-parent hidden [@media(max-width:700px)]:inline-flex [@media(max-width:700px)]:min-h-[44px] min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={folderUrl(path.at(-2)?.id)} state={{ artifactRow: `folder-${current.id}` }} aria-label={`back to ${path.at(-2)?.name ?? 'artifacts'}`}>← back</Link>}
           <Crumbs path={path} />
-          {current && (
+          {(current || recent.length > 0) && (
             // The key resets the menu when the folder changes: it must not stay open, mid-confirm, on the parent.
-            <Menu key={current.id} label={`${current.name} folder actions`} trigger={<IconButton aria-label={`${current.name} folder actions`} title={`${current.name} folder actions`}><Glyph name="more" /></IconButton>}>
-              <button type="button" disabled={!online} onClick={() => setPublishFolder(current)}>publish folder</button>
-              {folderButtons((mode) => onFolderCommand({ folder: current, mode, source: 'menu' }), !online)}
+            <Menu key={current?.id ?? ''} label={actionsLabel} trigger={<IconButton aria-label={actionsLabel} title={actionsLabel}><Glyph name="more" /></IconButton>}>
+              {current && <>
+                <button type="button" disabled={!online} onClick={() => setPublishFolder(current)}>publish folder</button>
+                {folderButtons((mode) => onFolderCommand({ folder: current, mode, source: 'menu' }), !online)}
+              </>}
+              {recent.length > 0 && <Menu.Submenu label="recent uploads" trigger="recent uploads">
+                {recent.map((file) => <Menu.Item key={file.id} onClick={() => void navigate(selectIn(folder, file.id))}>{file.name}</Menu.Item>)}
+              </Menu.Submenu>}
             </Menu>
           )}
         </div>

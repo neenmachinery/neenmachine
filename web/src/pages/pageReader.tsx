@@ -177,7 +177,7 @@ function PageActions({ page, online, series, more, open, onReload }: {
   return <Menu label="page actions" trigger={<IconButton ref={more}   aria-label="page actions" title="page actions"><Glyph name="more" /></IconButton>}
     note={<span className="grid max-w-[16rem] gap-[2px] [&>strong]:text-fg [&>strong]:font-medium [&_time]:whitespace-nowrap"><strong>{page.title}</strong>
       {/* The series' place shows here, whole: the bar names only the page. */}
-      {series && <span>part {series.at + 1} of {series.parts.length} · {series.title}</span>}
+      {series && <span>part {series.at + 1} of {series.parts.length} · {series.parts.filter(part => part.done_at).length} done · {series.title}</span>}
       <span className="wrap-anywhere select-all" title={page.url}>{page.url}</span>
       <span className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 border-t border-line-soft pt-1 [&>span:nth-child(even)]:text-fg">
         <span>updated</span><span><Time iso={page.updated_at} /></span>
