@@ -54,6 +54,7 @@ STRUCTURAL_EXITS = range(65, 71)
 TIMEOUT = 120
 SERVE_TIMEOUT = 60  # seconds per serve call
 JOIN_TIMEOUT = 300
+IDLE_TIMEOUT = 300  # resume can start an inbox turn on the root first
 
 
 class Fail(Exception):
@@ -526,6 +527,24 @@ def join(conn, sid, deadline_s=None):
             raise Fail(5, "join turn timed out")
 
 
+def wait_idle(conn, sid):
+    """Wait for the root to finish any running turn; never approve anything."""
+    deadline = time.monotonic() + IDLE_TIMEOUT
+    while True:
+        status = conn.call("status", {"session_id": sid})
+        if status.get("pending_approvals"):
+            raise Fail(4, "root turn asked for approval; not approving")
+        if status.get("state") == "idle":
+            return status
+        if time.monotonic() >= deadline:
+            raise Fail(
+                5,
+                f"root did not become idle within {IDLE_TIMEOUT} s;"
+                " a turn is still running; run senders again later",
+            )
+        conn.wait(2)
+
+
 def wait_live(conn, sid, deadline_s=60):
     deadline = time.monotonic() + deadline_s
     while True:
@@ -636,9 +655,7 @@ def cmd_senders(args):
 
     def work(conn):
         conn.call("resume", {"session_id": sid})  # no budget fields on resume
-        status = conn.call("status", {"session_id": sid})
-        if status.get("state") != "idle":
-            raise Fail(2, "root is not idle")
+        status = wait_idle(conn, sid)
         check_no_ceiling(status)
         set_one_sender(conn, sid, args.sender)
         wait_live(conn, sid)

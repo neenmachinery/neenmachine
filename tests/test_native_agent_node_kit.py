@@ -97,9 +97,13 @@ def state(module, **values):
 class FakeServe:
     """A zeta serve stand-in: one client, one JSON object per line."""
 
-    def __init__(self, sock_path, window, pending=False, address=None):
+    def __init__(
+        self, sock_path, window, pending=False, address=None, busy=0, busy_pending=False
+    ):
         self.window = window
         self.pending = pending
+        self.busy = busy  # status answers "running" this many times, then "idle"
+        self.busy_pending = busy_pending
         self.address = address or f"{SLUG}/{PID}/node"
         self.requests = []
         self.senders = []
@@ -131,6 +135,12 @@ class FakeServe:
         if method == "session_settings":
             return {"relay_assignment_senders": self.senders}
         if method == "status":
+            if self.busy:
+                self.busy -= 1
+                return {
+                    "state": "running",
+                    "pending_approvals": [{"id": "y"}] if self.busy_pending else [],
+                }
             return {
                 "state": "idle",
                 "pending_approvals": [{"id": "x"}]
@@ -274,6 +284,48 @@ def test_senders_resumes_without_budget_and_sets_one_sender(node, monkeypatch, c
     assert "new_session" not in requests and "send" not in requests
 
 
+def no_wait(module, monkeypatch):
+    monkeypatch.setattr(module.Conn, "wait", lambda self, seconds: None)
+
+
+def test_senders_waits_for_a_resume_turn_to_end_before_setting_the_sender(
+    node, monkeypatch
+):
+    state(node, project_id=PID, slug=SLUG, session_id=SID)
+    no_wait(node, monkeypatch)
+    holder = serve_with(node, monkeypatch, window=NO_CEILING_WINDOW, busy=3)
+    assert main(node, "senders", "--sender", SENDER) == 0
+    methods = [method for method, _ in holder["serve"].requests]
+    assert methods.count("status") >= 4
+    assert methods.index("set_settings") > 3 + methods.index("resume")
+    assert holder["serve"].senders == [SENDER]
+
+
+def test_senders_times_out_when_the_root_never_becomes_idle(node, monkeypatch, capsys):
+    state(node, project_id=PID, slug=SLUG, session_id=SID)
+    no_wait(node, monkeypatch)
+    monkeypatch.setattr(node, "IDLE_TIMEOUT", 0)
+    holder = serve_with(node, monkeypatch, window=NO_CEILING_WINDOW, busy=10**6)
+    assert main(node, "senders", "--sender", SENDER) == 5
+    assert "did not become idle" in capsys.readouterr().err
+    assert "set_settings" not in dict(holder["serve"].requests)
+
+
+def test_senders_refuses_a_pending_approval_while_waiting_for_idle(
+    node, monkeypatch, capsys
+):
+    state(node, project_id=PID, slug=SLUG, session_id=SID)
+    no_wait(node, monkeypatch)
+    holder = serve_with(
+        node, monkeypatch, window=NO_CEILING_WINDOW, busy=10**6, busy_pending=True
+    )
+    assert main(node, "senders", "--sender", SENDER) == 4
+    assert "not approving" in capsys.readouterr().err
+    methods = dict(holder["serve"].requests)
+    assert "set_settings" not in methods
+    assert not any("approv" in method for method in methods)
+
+
 def test_with_serve_retries_past_a_stale_socket(node, monkeypatch):
     state(node, project_id=PID, slug=SLUG, session_id=SID)
     sock_path = node.path("home", "run", "serve.sock")
@@ -348,6 +400,7 @@ def test_init_writes_exact_settings_rules_and_project(node, monkeypatch, provide
     rules = node.path("work", "AGENTS.md").read_text()
     assert str(root) in rules and "{{ROOTS}}" not in rules
     assert "outcome: completed|refused|failed|outcome_unknown" in rules
+    assert "device paths (such as /dev/disk3s5)" in rules
     assert ["tmutil", "addexclusion", str(node.NODE)] in node.calls
     assert sorted(p.name for p in node.path("work", "disposable").iterdir()) == [
         "canary-1.txt",
