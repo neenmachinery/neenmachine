@@ -163,30 +163,7 @@ const zoomPages = {
 const relay = Object.fromEntries(['messages', 'joins', 'machines', 'enrollment-tokens'].map(name => [`/relay/api/admin/${name}`, { items: [], next_cursor: null }]))
 const health = { '/api/machines': { machines: healthFixture().map(machine => ({ ...machine, name: `${machine.name} archive-${digest}` })) } }
 const mediaCandidateId = uid(18)
-const mediaStatusBase = {
-  status: 'ok',
-  readiness: 'warning',
-  reasons: ['capacity', 'below_warning'],
-  root: { readiness: 'ready', reason: null, layout_verified: true },
-  capacity: {
-    state: 'warning',
-    free_bytes: 268_435_456_000,
-    reserve_bytes: 214_748_364_800,
-    warning_bytes: 107_374_182_400,
-    headroom_bytes: 53_687_091_200,
-    external_copy_notice: 'The importer stops below the reserve. Copies made outside the importer can still fill this disk.',
-  },
-  jellyfin: {
-    state: 'reachable',
-    reason: null,
-    api_key_configured: true,
-    web_url: 'https://jellyfin.example.invalid:8920',
-    web_url_state: 'configured',
-  },
-  candidate_counts: { observing: 0, matching: 0, review: 1, queued: 0, staging: 0, publishing: 0, imported: 0, blocked_space: 0, conflict: 0, failed: 0 },
-  delivery: { pending_count: 0, oldest_pending_at: null },
-}
-const mediaSummary = {
+const mediaDetail = {
   id: mediaCandidateId,
   display_name: `synthetic_harbor_cut_${digest.slice(0, 12)}.mkv`,
   state: 'review',
@@ -200,27 +177,34 @@ const mediaSummary = {
   proposed_target: null,
   can_manual_import: true,
   file_count: 2,
-  subtitle_count: 1,
-  total_bytes: 4_500_000_000,
-  delivery_state: 'none',
-  first_seen_at: now,
-  updated_at: now,
-}
-const mediaDetail = {
-  ...mediaSummary,
   files_truncated: false,
+  total_bytes: 4_500_000_000,
   files: [
-    { kind: 'video', name: mediaSummary.display_name, size: 4_499_900_000, capture_phase: 'captured' },
+    { kind: 'video', name: `synthetic_harbor_cut_${digest.slice(0, 12)}.mkv`, size: 4_499_900_000, capture_phase: 'captured' },
     { kind: 'subtitle', name: `synthetic_harbor_cut_${digest.slice(0, 12)}.en.srt`, size: 100_000, capture_phase: 'captured' },
   ],
   plan: null,
   import_record: null,
   deliveries: [],
+  delivery_state: 'none',
+  first_seen_at: now,
   stable_since: now,
+  updated_at: now,
+}
+const mediaRow = (id, title, year, state, issue, link) => ({
+  id, title, year, state, issue, version: 1, can_manual_import: state === 'review',
+  link_state: state === 'imported' ? (link ? 'ready' : 'pending') : null, jellyfin_url: link,
+})
+const mediaLibrary = {
+  review: { items: [mediaRow(mediaCandidateId, `Synthetic Harbor Cut ${digest.slice(0, 40)}`, null, 'review', 'year_missing', null)], next_after: null },
+  library: { items: [
+    mediaRow(uid(19), 'Night Train', 1998, 'importing', null, null),
+    mediaRow(uid(20), `The Long Archive ${digest.slice(0, 48)}`, 2011, 'imported', null, 'https://jellyfin.example.invalid/web/#/details?id=abc'),
+  ], next_after: null },
+  jellyfin_home_url: 'https://jellyfin.example.invalid/web/',
 }
 const mediaResponses = {
-  '/media/api/status': mediaStatusBase,
-  '/media/api/candidates': { items: [mediaSummary], total: 1, limit: 50, offset: 0, has_more: false, states: ['review', 'queued', 'blocked_space', 'conflict'] },
+  '/media/api/library': mediaLibrary,
   [`/media/api/candidates/${mediaCandidateId}`]: mediaDetail,
 }
 const absent = { status: 404, json: { detail: 'fixture not found' } }
@@ -419,11 +403,10 @@ const fixtures = [
   { label: 'health-empty', path: '/health', responses: { '/api/machines': { machines: [] } }, sentinel: 'main :text("no reports yet")' },
   { label: 'health-error', path: '/health', responses: { '/api/machines': failed }, sentinel: 'main [role=alert]' },
   { label: 'health-machines', path: '/health', responses: health, sentinel: 'main article', wideShot: true },
-  { label: 'media-review', path: '/media', responses: mediaResponses, sentinel: '.list-column .row', wideShot: true },
-  { label: 'media-review-detail', path: `/media?id=${mediaCandidateId}`, responses: mediaResponses, sentinel: '.detail-panel form button[type="submit"]' },
-  { label: 'media-blocked', path: '/media', responses: { ...mediaResponses, '/media/api/status': { ...mediaStatusBase, readiness: 'blocked', reasons: ['capacity', 'below_reserve'], capacity: { ...mediaStatusBase.capacity, state: 'blocked', free_bytes: 161_061_273_600, headroom_bytes: -53_687_091_200 } }, '/media/api/candidates': { items: [], total: 0, limit: 50, offset: 0, has_more: false, states: ['review', 'queued', 'blocked_space', 'conflict'] } }, sentinel: 'main [role=alert]' },
-  { label: 'media-empty', path: '/media', responses: { ...mediaResponses, '/media/api/candidates': { items: [], total: 0, limit: 50, offset: 0, has_more: false, states: ['review', 'queued', 'blocked_space', 'conflict'] } }, sentinel: 'main :text("No items waiting for review")' },
-  { label: 'media-error', path: '/media', responses: { '/media/api/status': failed, '/media/api/candidates': failed }, sentinel: 'main [role=alert]' },
+  { label: 'media-review', path: '/media', responses: mediaResponses, sentinel: 'main li button[aria-expanded]', wideShot: true },
+  { label: 'media-review-detail', path: `/media?id=${mediaCandidateId}`, responses: mediaResponses, sentinel: 'main form button[type="submit"]' },
+  { label: 'media-empty', path: '/media', responses: { '/media/api/library': { review: { items: [], next_after: null }, library: { items: [], next_after: null }, jellyfin_home_url: null } }, sentinel: 'main :text("No media yet")' },
+  { label: 'media-error', path: '/media', responses: { '/media/api/library': failed }, sentinel: 'main [role=alert]' },
   { label: 'pages-library-series-continue', path: '/pages', responses: pages, sentinel: `a[href="/pages/${publication.id}"]`, content: [seriesPart.title] },
   { label: 'pages-search', path: '/pages?q=Snapshot', responses: pages, sentinel: `a[href="/pages/${publication.id}"]`, content: [seriesPart.title] },
   { label: 'pages-filters', path: '/pages', responses: pages, sentinel: 'main button[aria-expanded]:visible', setup: page => page.getByRole('button', { name: 'filters', exact: true }).press('Enter'), settled: 'input[aria-label="search pages"]' },
