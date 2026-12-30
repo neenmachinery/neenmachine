@@ -205,11 +205,10 @@ async def posted(client):
 
 
 @pytest.fixture
-def env(monkeypatch, tmp_path):
+def env(monkeypatch, tmp_path, broker_path):
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("NM_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setenv("NM_ADMIN_LOGIN", "operator")
-    monkeypatch.setenv("MCP_FAKE_TOKEN", TOKEN)
     monkeypatch.delenv("NM_ALLOWED_LOGINS", raising=False)
 
 
@@ -232,22 +231,35 @@ def closed_port():
 
 @asynccontextmanager
 async def gateway(fake, clock=None):
-    credential = Credential("Authorization", "Bearer {token}", env="MCP_FAKE_TOKEN")
+    """`fake` takes its token from a stand-in broker with one GitHub account."""
+    broker = StandInBroker(
+        accounts.socket_path(), [conn("g1", "Gh", provider="github")], {"g1": [TOKEN]}
+    )
     servers = {
-        "fake": Server("fake", fake.url, 5.0, credential),
+        "fake": Server("fake", fake.url, 5.0, Credential("github")),
         "down": Server("down", f"http://127.0.0.1:{closed_port()}/mcp", 5.0, None),
     }
     app = create_app(storage.Store(clock or Clock()), (servers, {"bad": "invalid"}))
-    async with (
-        app.router.lifespan_context(app),
-        httpx2.AsyncClient(
-            transport=httpx2.ASGITransport(app=app), base_url="http://test"
-        ) as client,
-    ):
-        await app.state.gateway.refresh()
-        client.app = app
-        client.seen = []
-        yield client
+    try:
+        async with (
+            app.router.lifespan_context(app),
+            httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app), base_url="http://test"
+            ) as client,
+        ):
+            await app.state.gateway.refresh()
+            client.app = app
+            client.seen = []
+            client.broker = broker
+            yield client
+    finally:
+        broker.close()
+
+
+def revoke_token(client, value=None):
+    """The broker stops answering for `fake` (no value) or answers `value`."""
+    client.broker.tokens["g1"] = [value] if value else []
+    accounts._cache.clear()
 
 
 async def request(client, method, path, status=200, **kwargs):
@@ -428,7 +440,8 @@ async def test_list_and_call_through_the_upstream(env, fake):
         assert health["servers"]["fake"] == {
             "state": "ready",
             "tools": 3,
-            "credential": "env",
+            "credential": "broker",
+            "accounts": 1,
         }
         assert health["servers"]["down"]["state"] == "server_unavailable"
         assert health["servers"]["bad"]["state"] == "invalid"
@@ -468,9 +481,7 @@ async def test_tools_list_survives_an_unreachable_upstream(env, fake):
             await asyncio.to_thread(jobs.refresh_catalog)
 
 
-async def test_audit_and_logs_hold_no_arguments_results_or_credentials(
-    env, fake, monkeypatch
-):
+async def test_audit_and_logs_hold_no_arguments_results_or_credentials(env, fake):
     async with gateway(fake) as client:
         _, headers = await enroll(client)
         call = {"name": "fake__get_thing", "arguments": {"q": ARG}}
@@ -484,7 +495,7 @@ async def test_audit_and_logs_hold_no_arguments_results_or_credentials(
         )
         result = await rpc(client, headers, "tools/call", {"name": "fake__echo_token"})
         assert error(result) == "upstream_error"
-        monkeypatch.delenv("MCP_FAKE_TOKEN")
+        revoke_token(client)
         result = await rpc(client, headers, "tools/call", {"name": "fake__echo_token"})
         assert error(result) == "credential_unavailable"
         calls = await request(client, "GET", f"{API}/admin/calls", headers=ADMIN)
@@ -647,9 +658,8 @@ def test_shipped_server_definitions_are_valid():
     manifest = (Path(definitions.__file__).parents[2] / "service.toml").read_text()
     for server in valid.values():
         assert server.url.startswith("https://")
-        if server.credential and server.credential.env:
-            assert f'"{server.credential.env}"' in manifest
     assert valid["linear"].credential.provider == "linear"
+    assert valid["github"].credential.provider == "github"
     assert "LINEAR_API_KEY" not in manifest
 
 
@@ -666,8 +676,7 @@ def test_sse_crlf_split_across_chunks_is_one_line_end():
 
 # The accounts broker seam (NM-306 S6a).
 
-LIN = Credential("Authorization", "Bearer {token}", provider="linear")
-ENV = Credential("Authorization", "Bearer {token}", env="MCP_FAKE_TOKEN")
+LIN = Credential("linear")
 
 
 def conn(ident, label, provider="linear", status="connected"):
@@ -676,8 +685,8 @@ def conn(ident, label, provider="linear", status="connected"):
 
 def test_broker_definitions_expand_one_server_per_account():
     lin = Server("linear", "https://x.test/mcp", 5.0, LIN)
-    env = Server("github", "https://y.test/mcp", 5.0, None)
-    defs = {"linear": lin, "github": env}
+    plain = Server("github", "https://y.test/mcp", 5.0, None)
+    defs = {"linear": lin, "github": plain}
     # One account keeps the definition name; other providers and states are ignored.
     one = definitions.expand(
         defs,
@@ -780,8 +789,9 @@ def broker_path(monkeypatch):
 @asynccontextmanager
 async def brokered(fake, broker_path, connections, tokens):
     broker = StandInBroker(broker_path, connections, tokens)
+    fake.accepted.add(None)  # `fake` takes no credential here
     servers = {
-        "fake": Server("fake", fake.url, 5.0, ENV),
+        "fake": Server("fake", fake.url, 5.0, None),
         "lin": Server("lin", fake.url, 5.0, LIN),
     }
     app = create_app(storage.Store(Clock()), (servers, {}))
@@ -1032,7 +1042,7 @@ async def test_a_down_or_hanging_activity_never_changes_or_holds_a_call(
     async with gateway(fake) as client:
         _, headers = await enroll(client)
         stranger = {**VIA, "authorization": "Bearer " + "k" * 43}
-        monkeypatch.setenv("MCP_FAKE_TOKEN", "WRONG-TOKEN-1234")
+        revoke_token(client, "WRONG-TOKEN-1234")
         call = {"name": "fake__get_thing"}
         expected = await rpc(client, headers, "tools/call", call)
         assert error(expected) == "credential_unavailable"

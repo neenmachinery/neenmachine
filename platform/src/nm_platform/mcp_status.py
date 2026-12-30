@@ -41,7 +41,7 @@ def _count(state: dict, key: str) -> int:
 
 def checks(servers: dict) -> list[tuple[str, bool, str]]:
     """(server, good, text) per server definition: valid, last catalog state, and
-    the credential source (`broker`, `env`, or `none`) with its account count."""
+    the credential source (`broker` or `none`) with its account count."""
     result = []
     for name, state in sorted(servers.items()):
         code = str(state.get("state"))[:40]
@@ -49,7 +49,7 @@ def checks(servers: dict) -> list[tuple[str, bool, str]]:
             result.append((name, False, "invalid server.toml"))
             continue
         source = state.get("credential")
-        source = source if source in ("broker", "env", "none") else "unknown"
+        source = source if source in ("broker", "none") else "unknown"
         if source == "broker":
             accounts = _count(state, "accounts")
             source += f" ({accounts} account{'' if accounts == 1 else 's'})"

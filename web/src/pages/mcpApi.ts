@@ -7,9 +7,9 @@ export type Grants = Record<string, Access>
 // `definition`: the server definition this server comes from. A definition with several connected accounts (Linear workspaces)
 // gives one server per account (`linear_acme`); grants name the definition, which covers all of them.
 export type Server = { valid: boolean; state: string; tools: number; built_at?: string | null; definition?: string
-  // Where its credential comes from: `broker` is an account connected in /accounts, `env` the deploy .env.
+  // `broker`: its credential is an account connected in /accounts; `none`: it takes no credential.
   // `account`: the label of the connected account a broker-backed server uses.
-  credential?: string; account?: string }
+  credential?: 'broker' | 'none'; account?: string }
 export type Client = {
   id: string; name: string; loopback: boolean; enrolled: boolean; grants: Grants
   created_at: string; enrolled_at: string | null; last_used_at: string | null
