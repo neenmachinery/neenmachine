@@ -299,7 +299,7 @@ install and run Jellyfin as one headless user LaunchAgent with zero `sudo`, zero
 
 ### move to a dedicated drive
 
-all database paths in `media.db` are root-relative, so moving the library to a dedicated drive changes private configuration only (no code or schema changes):
+durable media paths in `media.db` are root-relative, and the disposable Jellyfin link cache records the root it was built for, so a new configured root invalidates it. moving the library to a dedicated drive changes private configuration only (no code, schema, or SQL edit):
 
 1. **stop both services:** from deploy run `bin/nm down media` and stop Jellyfin (`launchctl bootout gui/$(id -u)/org.jellyfin.server`, confirming the menu controller is stopped). record the current deployed SHA and source file counts locally.
 2. **verify target volume:** attach the approved dedicated drive and verify it is mounted, external (non-boot), writable, and has enough free space for the copied tree plus the configured reserve and warning margin; obtain its `VolumeUUID` with `diskutil info`. formatting or partitioning is a separate host operation requiring its own approval.

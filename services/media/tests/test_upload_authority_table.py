@@ -255,20 +255,35 @@ def test_sweep_never_expires_an_upload_while_its_body_is_received(rig: Rig):
     first.write(b"abc")
     first.commit()
     first.close(committed=True)
-    now[0] = t0 + uploads.IDLE_EXPIRY - timedelta(seconds=1)  # resumed just in time
+    admitted_at = (
+        t0 + uploads.IDLE_EXPIRY - timedelta(seconds=1)
+    )  # resumed just in time
+    now[0] = admitted_at
     active = a.chunk(view.id, offset=3, length=3)
     try:
+        # Admission restarts the idle deadline.
+        assert [r["expires_at"] for r in _rows(rig.env)] == [
+            uploads._iso(admitted_at + uploads.IDLE_EXPIRY)
+        ]
         active.write(b"def")
-        now[0] += timedelta(seconds=2)  # past the old deadline while the body streams
+        # Past even the refreshed deadline while the body still streams: only the held
+        # body slot keeps the sweep away.
+        now[0] = admitted_at + uploads.IDLE_EXPIRY + timedelta(seconds=1)
         a.sweep()
         try:
-            done: object = active.commit().offset
+            receipt: object = active.commit()
             active.close(committed=True)
         except uploads.UploadError as exc:
-            done = exc.code
+            receipt = exc.code
     finally:
         active.close(committed=False)
-    assert done == 6, "the sweep discarded an admitted upload"
+    assert isinstance(receipt, uploads.UploadView), (
+        f"the sweep discarded an admitted upload: {receipt}"
+    )
+    assert (receipt.id, receipt.offset) == (view.id, 6)
+    assert [(rig.env.private / p).read_bytes() for p in _partials(rig.env)] == [
+        b"abcdef"
+    ]
     again, created = a.create(cid, name=NAME, size=6)
     assert (created, again.id, again.offset) == (False, view.id, 6)
     # Idle control: a day with no PATCH still expires it.

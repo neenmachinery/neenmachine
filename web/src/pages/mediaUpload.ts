@@ -93,17 +93,29 @@ export function createUploadQueue(
   let entries: Entry[] = []
   let snapshot: UploadItem[] = []
   let pumping = false
-  // Set once by stop (the page left): nothing new is admitted, sent, or finished. A
-  // finish already sent settles on the server; the tab has no File to go on with.
-  let stopped = false
+  // The queue's one lifetime, ended by stop (the page left). Every request, wait, and
+  // state change goes through it: after stop no request starts, every wait ends at once,
+  // and a late reply changes nothing. A request already sent settles on the server.
+  const lifetime = new AbortController()
+  const alive = lifetime.signal
   const listeners = new Set<() => void>()
 
+  const request = <T>(start: () => Promise<T>): Promise<T> => {
+    if (alive.aborted) return Promise.reject(new DOMException('aborted', 'AbortError'))
+    return new Promise<T>((resolve, reject) => {
+      const onStop = () => reject(new DOMException('aborted', 'AbortError'))
+      alive.addEventListener('abort', onStop, { once: true })
+      new Promise<T>((run) => run(start())).then(resolve, reject).finally(() => alive.removeEventListener('abort', onStop))
+    })
+  }
+
   const publish = () => {
+    if (alive.aborted) return
     snapshot = entries.map(({ key, name, size, committed, inflight, phase, error, running, canceled }) => ({ key, name, size, committed, inflight, phase, error, settling: running, canceled }))
     for (const listener of listeners) listener()
   }
-  const update = (entry: Entry, patch: Partial<Entry>) => { Object.assign(entry, patch); publish() }
-  const drop = (entry: Entry) => { entries = entries.filter((e) => e !== entry); publish() }
+  const update = (entry: Entry, patch: Partial<Entry>) => { if (!alive.aborted) { Object.assign(entry, patch); publish() } }
+  const drop = (entry: Entry) => { if (!alive.aborted) { entries = entries.filter((e) => e !== entry); publish() } }
 
   // Admit: the same UUID is the only retry, inside the create window, before any chunk.
   // Returns the create's session (null when already admitted); a UUID the server already
@@ -112,11 +124,11 @@ export function createUploadQueue(
     while (!entry.sessionId) {
       entry.sent = true
       try {
-        const session = await api.createUpload(entry.clientId, entry.file)
+        const session = await request(() => api.createUpload(entry.clientId, entry.file))
         update(entry, { sessionId: session.id, committed: session.offset ?? 0 })
         return session
       } catch (err) {
-        if (!inDoubt(err) || (err as UploadHttpError).code === 'space_reserve') throw err
+        if (signal.aborted || !inDoubt(err) || (err as UploadHttpError).code === 'space_reserve') throw err
         if (now() > entry.createDeadline) throw new UploadHttpError(0, 'upload_not_found', '', null, null)
         await sleep(((err as UploadHttpError).retryAfter ?? 2) * 1000, signal)
       }
@@ -130,10 +142,10 @@ export function createUploadQueue(
       if (signal.aborted) throw new DOMException('aborted', 'AbortError')
       const end = Math.min(entry.size, entry.committed + chunk)
       try {
-        const session = await api.sendChunk(id, entry.file.slice(entry.committed, end), entry.committed, {
+        const session = await request(() => api.sendChunk(id, entry.file.slice(entry.committed, end), entry.committed, {
           signal,
           onProgress: (sent) => update(entry, { inflight: sent }),
-        })
+        }))
         update(entry, { committed: session.offset ?? entry.committed, inflight: 0 })
       } catch (err) {
         update(entry, { inflight: 0 })
@@ -151,9 +163,10 @@ export function createUploadQueue(
         if ((err as Error).message === 'timeout') chunk = Math.max(MIN_CHUNK, chunk / 2)
         await sleep(2000, signal)
         try {
-          const session = await api.readUpload(id)
+          const session = await request(() => api.readUpload(id))
           update(entry, { committed: session.offset ?? entry.committed })
         } catch (readErr) {
+          if (signal.aborted) throw readErr
           if (readErr instanceof UploadHttpError && !inDoubt(readErr)) throw readErr
         }
       }
@@ -164,26 +177,33 @@ export function createUploadQueue(
     update(entry, { phase: 'finishing' })
     for (;;) {
       try {
-        return await api.completeUpload(id)
+        return await request(() => api.completeUpload(id))
       } catch (err) {
-        if (!inDoubt(err)) throw err
+        if (signal.aborted || !inDoubt(err)) throw err
         await sleep(2000, signal)
       }
     }
   }
 
   const transfer = async (entry: Entry) => {
+    // Aborted by a cancel of this entry or by the end of the queue's lifetime.
     const controller = new AbortController()
+    const end = () => controller.abort()
+    alive.addEventListener('abort', end, { once: true })
     entry.controller = controller
     const { signal } = controller
-    update(entry, { phase: 'uploading', error: null })
-    const admitted = await admit(entry, signal)
-    if (signal.aborted) throw new DOMException('aborted', 'AbortError')
-    if (admitted && admitted.state !== 'receiving') return admitted
-    const id = entry.sessionId as string
-    await send(entry, id, signal)
-    if (signal.aborted) throw new DOMException('aborted', 'AbortError')
-    return finish(entry, id, signal)
+    try {
+      update(entry, { phase: 'uploading', error: null })
+      const admitted = await admit(entry, signal)
+      if (signal.aborted) throw new DOMException('aborted', 'AbortError')
+      if (admitted && admitted.state !== 'receiving') return admitted
+      const id = entry.sessionId as string
+      await send(entry, id, signal)
+      if (signal.aborted) throw new DOMException('aborted', 'AbortError')
+      return await finish(entry, id, signal)
+    } finally {
+      alive.removeEventListener('abort', end)
+    }
   }
 
   // Cancel settles server state before the row goes: only 204, or 410 for a UUID already
@@ -200,9 +220,10 @@ export function createUploadQueue(
     try {
       for (;;) {
         try {
-          await api.abortUploadByClient(entry.clientId)
+          await request(() => api.abortUploadByClient(entry.clientId))
           break
         } catch (err) {
+          if (alive.aborted) return
           if (err instanceof UploadHttpError && err.status === 410) break
           if (err instanceof UploadHttpError && err.status === 409 && err.code === 'already_complete') {
             end = { phase: 'added', error: null }
@@ -216,9 +237,12 @@ export function createUploadQueue(
             update(entry, { phase: 'failed', error: CANCEL_UNCONFIRMED })
             return
           }
-          await sleep(CANCEL_RETRY_MS)
+          await sleep(CANCEL_RETRY_MS, alive)
         }
       }
+    } catch (err) {
+      if (alive.aborted) return
+      throw err
     } finally {
       entry.running = false
       publish()
@@ -229,10 +253,10 @@ export function createUploadQueue(
   }
 
   const pump = async () => {
-    if (pumping || stopped) return
+    if (pumping || alive.aborted) return
     pumping = true
     try {
-      while (!stopped) {
+      while (!alive.aborted) {
         const next = entries.find((e) => !e.canceled && e.phase === 'waiting' && !e.controller)
         if (!next) break
         next.running = true
@@ -247,6 +271,7 @@ export function createUploadQueue(
             update(next, { phase: 'unknown', error: OUTCOME_UNKNOWN })
           }
         } catch (err) {
+          if (alive.aborted) return
           if (next.canceled) {
             next.running = false
             await settleCancel(next)
@@ -311,8 +336,7 @@ export function createUploadQueue(
       if (entry && (entry.phase === 'added' || entry.phase === 'unknown')) drop(entry)
     },
     stop() {
-      stopped = true
-      for (const entry of entries) entry.controller?.abort()
+      lifetime.abort()
     },
   }
 }
