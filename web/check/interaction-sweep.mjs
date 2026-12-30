@@ -53,7 +53,7 @@ const fixtures = [
     },
   },
   {
-    label: 'home', path: '/', sentinel: (page) => page.getByText('ux-shell-service', { exact: true }),
+    label: 'home', path: '/', sentinel: (page) => page.locator('main.home .rows').getByText('ux-shell-service', { exact: true }),
     responses: {
       '/api/services': {
         checked_at: now, error: null, revision: 'ux-shell-revision',
@@ -87,7 +87,7 @@ const fixtures = [
     responses: {},
   },
   {
-    label: 'health', path: '/health', sentinel: (page) => page.getByRole('article', { name: 'fixture desktop' }),
+    label: 'health', path: '/health', sentinel: (page) => page.getByRole('list', { name: 'machines' }).getByText('fixture desktop', { exact: true }),
     responses: { '/api/machines': { machines: healthFixture() } },
   },
   {
