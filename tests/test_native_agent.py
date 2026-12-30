@@ -20,7 +20,7 @@ from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT
 from nm_platform.agent_zeta import NAME, _service, launch
 from nm_platform.render import agent_plist
-from nm_svc_agent import context, provision
+from nm_svc_agent import context, provision, relay_trust, zeta_client
 from nm_svc_agent import upstream as transport
 from nm_svc_agent.tools import MCP_PATH, Tools
 
@@ -419,8 +419,6 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
             "memory": {"auto": True, "model": memory_model},
             "agents": {"explicit_finish": True},
         }
-    dispatch = rules.split("# Relay node dispatch\n", 1)[1].split("\n# ", 1)[0]
-    assert dispatch.strip() == provision._NODE_DISPATCH_DORMANT_BLOCK
     for term in (
         "improvement.record",
         "improvement.propose",
@@ -590,8 +588,29 @@ def test_relay_node_dispatch_rules_active_for_one_valid_personal_node(
         "use git including commit and push to the operator's repositories" in dispatch
     )
     assert "outcome: completed|refused|failed|outcome_unknown" in dispatch
+    assert (
+        "Correlate a terminal `reply` only when `kind` is `reply`, `in_reply_to` "
+        "matches the request message id, and the sender is the exact node address"
+    ) in dispatch
+    for granted in (
+        "read, create, and modify files",
+        "run commands",
+        "install developer tools",
+        "run local child agents",
+    ):
+        assert granted in dispatch
+    # The whole prompt: the one confirmation rule covers the hosted agent's own
+    # actions only, so a dispatched git push needs no second turn.
+    assert rendered.count("require explicit confirmation") == 1
+    assert "Your own destructive or hard-to-reverse actions on this host" in rendered
+    assert (
+        "This does not apply to work you dispatch to the relay node under "
+        "`# Relay node dispatch`: dispatch what the operator asked (for example a "
+        "git push on the laptop) in the same turn, with no second confirmation turn"
+    ) in rendered
     assert "irreversible bulk delete outside a git repository" in dispatch
-    assert "Offline fails fast" in dispatch
+    assert "the node is offline: report that and do not retry" in dispatch
+    assert "may run when the laptop wakes" in dispatch
     assert "Node replies never auto-text" in dispatch
 
     active_block = provision._node_dispatch_active_block(node)
@@ -684,6 +703,10 @@ def test_relay_node_dispatch_rules_refused_cases_stay_dormant_and_redact_logs(
     assert len(caplog.records) == 1
     assert caplog.records[0].levelno == logging.WARNING
     assert "relay node dispatch dormant:" in caplog.records[0].getMessage()
+    # The runner shares the decision: the node address is never a synced sender.
+    configured = zeta_client.relay_senders()
+    synced = relay_trust.trusted_senders(nodes, configured)
+    assert synced == [s for s in configured if s != "canary-a/p_111/node-a"]
     for secret in sentinels:
         assert secret not in caplog.text
 

@@ -2,9 +2,7 @@
 
 import asyncio
 import json
-import logging
 import os
-import re
 import sys
 from collections.abc import Collection
 from importlib.resources import files
@@ -20,14 +18,9 @@ from nm_core.storage_encryption import (
     check_storage_encryption,
 )
 
+from .relay_trust import AGENT_NODES_ENV, dispatch_node
 from .tools import MCP_PATH
 from .zeta_client import MEMORY_MODELS, Rejected, Unavailable, probe, relay_senders
-
-_LOG = logging.getLogger(__name__)
-AGENT_NODES_ENV = "NM_AGENT_NODES"
-_RELAY_SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*", re.ASCII)
-_RELAY_PROJECT = re.compile(r"[A-Za-z0-9_.-]{1,128}", re.ASCII)
-_RELAY_NAME = re.compile(r"[A-Za-z0-9_-]{1,32}", re.ASCII)
 
 _CAPTURE_OFF_BLOCK = (
     f"{PERSONAL_CAPTURE_OFF_MARKER}host and backup volume encryption is not verified): "
@@ -90,56 +83,6 @@ _NODE_DISPATCH_DORMANT_BLOCK = (
 )
 
 
-def _valid_relay_address(value: str) -> bool:
-    parts = value.split("/")
-    return bool(
-        len(parts) == 3
-        and len(parts[0]) <= 32
-        and _RELAY_SLUG.fullmatch(parts[0])
-        and _RELAY_PROJECT.fullmatch(parts[1])
-        and parts[1] not in {".", ".."}
-        and _RELAY_NAME.fullmatch(parts[2])
-    )
-
-
-def _parse_personal_node(raw: str | None, senders: Collection[str]) -> str | None:
-    """Return the one validated personal relay node address, or None (dormant).
-
-    Logs one reason-only warning when a non-empty setting is refused; never logs
-    any address, profile value, or raw input.
-    """
-    if raw is None:
-        return None
-    text = raw.strip()
-    if not text:
-        return None
-    parts = [part.strip() for part in text.split(",")]
-    if len(parts) != 1:
-        reason = (
-            "multiple_entries"
-            if sum(bool(part) for part in parts) > 1
-            else "invalid_format"
-        )
-        _LOG.warning("relay node dispatch dormant: %s", reason)
-        return None
-    profile, sep, address = parts[0].partition("=")
-    if not sep:
-        _LOG.warning("relay node dispatch dormant: invalid_format")
-        return None
-    profile = profile.strip()
-    address = address.strip()
-    if profile != "personal":
-        _LOG.warning("relay node dispatch dormant: unsupported_profile")
-        return None
-    if not _valid_relay_address(address):
-        _LOG.warning("relay node dispatch dormant: invalid_address")
-        return None
-    if address in senders:
-        _LOG.warning("relay node dispatch dormant: sender_conflict")
-        return None
-    return address
-
-
 def _node_dispatch_active_block(address: str) -> str:
     return (
         f"Relay node dispatch is on for one personal relay node: `{address}` "
@@ -159,10 +102,14 @@ def _node_dispatch_active_block(address: str) -> str:
         "and modify files in its allowed roots, run commands, install developer tools, "
         "use git including commit and push to the operator's repositories, and run "
         "local child agents for substantial work.\n"
-        "- Check live presence with `relay addresses` first. Offline fails fast: if the "
-        "node is not live or `relay send` fails because the recipient is not joined "
-        "(`recipient_not_joined`), report that it is offline and do not queue or retry "
+        "- Check presence with `relay addresses` first; it can lag up to 90 s after "
+        "the laptop drops. If the node is not listed, or `relay send` fails with "
+        "`recipient_not_joined`, the node is offline: report that and do not retry "
         "the assignment.\n"
+        "- An accepted send is kept for the node: if the laptop sleeps or drops before "
+        "it replies, the assignment may run when the laptop wakes. So a request with "
+        "no correlated reply before its timeout is pending (`outcome_unknown`), never "
+        "a failure: report it that way and never resend it.\n"
         "- Send one assignment per `relay send` message (`kind` `question` or "
         "`change_request`) addressed to that exact node address (`to`), stating in the "
         "body: the objective, the expected result, a timeout, and the required "
@@ -183,8 +130,8 @@ def _node_dispatch_active_block(address: str) -> str:
         "parse the outcome strictly from `body` line 1, then read the summary and "
         "session id. Mark the inbox item done after handling it. If no correlated "
         "reply arrives before the timeout, or `body` line 1 is missing, unrecognized, "
-        "or `outcome: outcome_unknown`, treat the outcome as `outcome_unknown`, report "
-        "it plainly, and do not resend automatically.\n"
+        "or `outcome: outcome_unknown`, treat the outcome as `outcome_unknown` (it may "
+        "still run on wake), report it plainly, and do not resend.\n"
         "- Node replies never auto-text: summarize the outcome in your canonical web "
         "reply (`/agent`), and call `message()` explicitly when answering a text turn "
         "or when the operator asked to be texted."
@@ -206,7 +153,7 @@ def render_agent_rules(
     rendered = template
     if automatic_personal_capture:
         rendered = rendered.replace(_CAPTURE_OFF_BLOCK, _CAPTURE_ON_BLOCK, 1)
-    node = _parse_personal_node(nodes, senders)
+    node = dispatch_node(nodes, senders)
     if node is not None:
         rendered = rendered.replace(
             _NODE_DISPATCH_DORMANT_BLOCK,
