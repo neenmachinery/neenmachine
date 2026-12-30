@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from asyncio import to_thread
 from collections.abc import Callable
@@ -11,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, cast
 
-from fastapi import APIRouter, FastAPI, Query, Request
+from fastapi import APIRouter, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from nm_core.manifest import load_manifest
@@ -69,10 +70,14 @@ from .model import (
     validate_list_bounds,
 )
 from .mount import MountCheckResult, MountGuard
-from .upload_api import build_upload_router
+from .reconciler import _RECONCILE_LOCK
+from .removals import Removals, read_holds
+from .upload_api import _bad, _read_bounded, _single, build_upload_router
 from .uploads import UPLOAD_BODY, UPLOAD_OWNER, UploadAuthority, UploadError
 
 logger = logging.getLogger("nm_core.media")
+_STRONG_VERSION = re.compile(r'"([1-9][0-9]{0,17})"')
+_HEX32 = re.compile(r"[0-9a-f]{32}")
 manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 
 _NO_STORE_HEADERS = {"Cache-Control": "no-store"}
@@ -88,6 +93,8 @@ ConfigLoader = Callable[[], MediaConfig]
 MountChecker = Callable[[MediaConfig], MountCheckResult]
 JellyfinProber = Callable[[MediaConfig], JellyfinProbeResult]
 MountGuardFactory = Callable[[MediaConfig], MountGuard]
+
+_GATE_WAIT_SECONDS = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,6 +338,8 @@ def _build_api_router(
     mount_checker: MountChecker,
     jellyfin_prober: JellyfinProber,
     database: Path | None,
+    reconcile_lock: threading.Lock,
+    removals: Removals,
 ) -> APIRouter:
     api = APIRouter(prefix=f"{manifest.route}/api")
 
@@ -417,14 +426,41 @@ def _build_api_router(
         candidate_id: str,
         payload: ManualImportRequest,
     ) -> ManualImportResponse:
-        cand, plan = await to_thread(
-            storage.queue_review_import,
-            candidate_id,
-            expected_version=payload.expected_version,
-            title=payload.title,
-            year=payload.year,
-            database=database,
-        )
+        def _queue_under_gate():
+            # Manual queue shares the reconcile mutation gate; contention fails promptly.
+            if not reconcile_lock.acquire(timeout=_GATE_WAIT_SECONDS):
+                raise UploadError(
+                    409,
+                    "item_busy",
+                    "This item is being processed. Try again.",
+                    retry_after=5,
+                )
+            try:
+                # The removal hold view is read inside the gate; held scope is left alone.
+                holds = read_holds(database=database)
+                if holds is None:
+                    raise UploadError(
+                        503, "media_unavailable", "Media storage is not available."
+                    )
+                detail = storage.get_candidate_detail(candidate_id, database=database)
+                if holds.covers(detail.candidate.files):
+                    raise UploadError(
+                        409,
+                        "item_busy",
+                        "This item is being processed. Try again.",
+                        retry_after=5,
+                    )
+                return storage.queue_review_import(
+                    candidate_id,
+                    expected_version=payload.expected_version,
+                    title=payload.title,
+                    year=payload.year,
+                    database=database,
+                )
+            finally:
+                reconcile_lock.release()
+
+        cand, plan = await to_thread(_queue_under_gate)
         logger.info("media: manual_import_queued version=%d", cand.version)
         return ManualImportResponse(
             status="queued",
@@ -442,6 +478,22 @@ def _build_api_router(
             updated_at=cand.updated_at,
         )
 
+    @api.delete("/candidates/{candidate_id}", status_code=204)
+    async def remove_candidate(candidate_id: str, request: Request) -> Response:
+        """Confirmed permanent removal: 204 only once the bytes and the record are gone."""
+        if not _HEX32.fullmatch(candidate_id):
+            raise _bad("invalid_id")
+        if_match = _single(request, "if-match")
+        if if_match is None:
+            raise UploadError(428, "version_required", "A version is required.")
+        version = _STRONG_VERSION.fullmatch(if_match.strip())
+        if version is None:
+            raise _bad("invalid_version")
+        if await _read_bounded(request, 0):
+            raise _bad()
+        await to_thread(removals.remove, candidate_id, int(version.group(1)))
+        return Response(status_code=204)
+
     return api
 
 
@@ -453,6 +505,7 @@ def create_app(
     database: Path | None = None,
     enable_scheduler: bool = True,
     mount_guard_factory: MountGuardFactory = MountGuard,
+    reconcile_lock: threading.Lock = _RECONCILE_LOCK,
     upload_owner: threading.Lock = UPLOAD_OWNER,
     upload_body: threading.Lock = UPLOAD_BODY,
 ) -> FastAPI:
@@ -566,6 +619,13 @@ def create_app(
             mount_checker=mount_checker,
             jellyfin_prober=jellyfin_prober,
             database=database,
+            reconcile_lock=reconcile_lock,
+            removals=Removals(
+                config_loader=config_loader,
+                mount_guard_factory=mount_guard_factory,
+                database=database,
+                reconcile=reconcile_lock,
+            ),
         )
     )
     application.include_router(

@@ -154,11 +154,16 @@ class _Due:
     attempts: int
 
 
+# Imports whose candidate has an unfinished removal: their links are left alone.
+_HELD = "SELECT i.id FROM imports i JOIN media_removals r ON r.candidate_id = i.candidate_id"
+
+
 def _due(database: Path | None, now_iso: str) -> list[_Due]:
     with storage._tx(database) as db:
         rows = db.execute(
             "SELECT l.import_id, l.video_relpath, l.attempts, i.title FROM media_links l"
             " JOIN imports i ON i.id = l.import_id WHERE l.next_check_at <= ?"
+            f" AND l.import_id NOT IN ({_HELD})"
             " ORDER BY l.next_check_at ASC, l.import_id ASC LIMIT ?",
             (now_iso, LOOKUPS_PER_TICK),
         ).fetchall()
@@ -213,6 +218,8 @@ def _commit(
             )
         ):
             return False  # moved during the lookup: the next seed resets the row
+        if db.execute(f"{_HELD} AND i.id = ?", (due.import_id,)).fetchone():
+            return False  # a removal started during the lookup
         if item is not None:
             db.execute(
                 "UPDATE media_links SET item_id = ?, attempts = 0, checked_at = ?,"

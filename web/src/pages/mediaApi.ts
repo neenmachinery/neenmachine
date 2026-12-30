@@ -347,6 +347,8 @@ export type LibraryRow = {
   year: number | null
   state: LibraryRowState
   issue: string | null
+  version: number
+  can_remove: boolean
   link_state: LinkState | null
   jellyfin_url: string | null
 }
@@ -433,11 +435,31 @@ const ISSUE_LABELS: Record<string, string> = {
   move_failed: 'Move failed',
   conflict: 'Files changed while importing',
   failed: 'Import failed',
+  removal_pending: "Removal didn't finish",
+  media_changed: 'Files changed on disk and were kept',
 }
 
 export function issueLabel(issue: string | null): string | null {
   if (!issue) return null
   return ISSUE_LABELS[issue] ?? issue.replaceAll('_', ' ')
+}
+
+/** Permanent removal. Resolves only once the server confirms the bytes and record are gone. */
+export async function removeCandidate(id: string, version: number): Promise<void> {
+  const response = await fetch(`/media/api/candidates/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    cache: 'no-store',
+    headers: { 'If-Match': `"${version}"` },
+  }).catch((cause) => {
+    throw new UnknownWrite(cause)
+  })
+  if (response.status === 204) return
+  const { code, detail } = await parseErrorBody(response)
+  // A refusal, or a known retryable state: nothing was confirmed either way.
+  if (isWriteRefusal(response.status) || code === 'removal_pending' || code === 'media_unavailable') {
+    throw new MediaApiError(response.status, code, detail)
+  }
+  throw new UnknownWrite(new Error(detail))
 }
 
 // --- browser upload ------------------------------------------------------------------

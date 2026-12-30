@@ -1,14 +1,20 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type DragEvent, useCallback, useId, useRef, useState } from 'react'
+import { UnknownWrite } from '../api'
 import { Dialog, openDialog } from '../Dialog'
-import { Button, Glyph, Note, PageHeader } from '../ui'
+import { Button, Glyph, IconButton, Menu, Note, PageHeader } from '../ui'
 import { setUrlParams, useUrlParams } from '../urlParams'
 import {
+  fetchCandidateDetail,
   LIBRARY_PAGE,
   libraryWindowQuery,
   isSafeExternalHttpUrl,
   issueLabel,
   type LibraryRow,
+  type LibraryWindow,
+  MediaApiError,
+  mediaErrorMessage,
+  removeCandidate,
 } from './mediaApi'
 import { type CandidateDraft, MediaItemPane } from './mediaItem'
 import { type UploadItem, useUploadQueue } from './mediaUpload'
@@ -70,7 +76,58 @@ function UploadRow({ item, onCancel, onRetry, onDismiss }: { item: UploadItem; o
   )
 }
 
+/** A removal that did not finish; `version` is the confirmed version a retry re-sends, or null for no retry. */
+type RemoveFailure = { message: string; version: number | null }
+
+/** Send the confirmed removal; on a lost reply read the exact item before saying anything. */
+async function settleRemove(id: string, version: number): Promise<RemoveFailure | null> {
+  try {
+    await removeCandidate(id, version)
+    return null
+  } catch (error) {
+    if (error instanceof UnknownWrite) {
+      try {
+        await fetchCandidateDetail(id)
+      } catch (read) {
+        if (read instanceof MediaApiError && read.status === 404) return null
+      }
+      return { message: "Couldn't confirm the removal.", version }
+    }
+    if (error instanceof MediaApiError) {
+      switch (error.code) {
+        case 'media_changed':
+          return {
+            message: 'Files changed on disk and were kept.',
+            version: null,
+          }
+        case 'version_conflict':
+          return {
+            message: 'This item changed. Check it and try again.',
+            version: null,
+          }
+        case 'removal_pending':
+        case 'item_busy':
+        case 'media_unavailable':
+          return { message: "Removal didn't finish.", version }
+        default:
+          return { message: mediaErrorMessage(error), version: null }
+      }
+    }
+    return { message: "Couldn't remove.", version }
+  }
+}
+
+const rowMain = (id: string) => document.querySelector<HTMLElement>(`[data-row-main="${CSS.escape(id)}"]`)
+
+/** After a removal: the next row, else the previous one, else the page heading. */
+function focusAfter(id: string): HTMLElement | null {
+  const rows = [...document.querySelectorAll<HTMLElement>('[data-row-main]')]
+  const at = rows.findIndex((el) => el.dataset.rowMain === id)
+  return rows[at + 1] ?? rows[at - 1] ?? document.querySelector<HTMLElement>('main.media h1')
+}
+
 function rowState(row: LibraryRow): string {
+  if (row.issue === 'removal_pending' || row.issue === 'media_changed') return issueLabel(row.issue) ?? ''
   if (row.state === 'imported') return 'Imported'
   if (row.state === 'importing') return issueLabel(row.issue) ?? 'Importing'
   return issueLabel(row.issue) ?? 'Needs review'
@@ -92,16 +149,25 @@ function MediaRow({
   onToggle,
   draftStore,
   onMutated,
+  failure,
+  retrying,
+  onRemove,
+  onRetryRemove,
 }: {
   row: LibraryRow
   open: boolean
   onToggle: () => void
   draftStore: React.RefObject<Map<string, CandidateDraft>>
   onMutated: () => void
+  failure: RemoveFailure | undefined
+  retrying: boolean
+  onRemove: () => void
+  onRetryRemove: (version: number) => void
 }) {
   const paneId = useId()
   const url = row.jellyfin_url && isSafeExternalHttpUrl(row.jellyfin_url) ? row.jellyfin_url : null
-  const blocked = row.issue === 'space_reserve'
+  const blocked = row.issue === 'space_reserve' || row.issue === 'removal_pending' || row.issue === 'media_changed'
+  const retryVersion = failure ? failure.version : row.issue === 'removal_pending' ? row.version : null
   return (
     <li className="border-b border-line-soft">
       <div className="flex min-w-0 items-center justify-between gap-3 px-3 py-1.5 font-mono">
@@ -110,6 +176,7 @@ function MediaRow({
           className="m-0 flex min-h-target-pointer min-w-0 flex-1 cursor-pointer appearance-none flex-col items-start gap-0.5 rounded-control border-0 bg-transparent p-0 py-1 text-left font-mono text-fg outline-none focus-visible:focus-indicator max-[700px]:min-h-target-coarse"
           aria-expanded={open}
           aria-controls={paneId}
+          data-row-main={row.id}
           onClick={onToggle}
         >
           <span className="min-w-0 text-sm text-fg wrap-anywhere">
@@ -137,14 +204,94 @@ function MediaRow({
             ) : row.link_state === 'pending' ? (
               <span className="text-muted">Link pending</span>
             ) : null)}
+          {retryVersion !== null && (
+            <Button
+              className="max-[700px]:min-h-target-coarse"
+              busy={retrying}
+              onClick={() => onRetryRemove(retryVersion)}
+            >
+              Retry
+            </Button>
+          )}
+          {row.can_remove && retryVersion === null && (
+            <Menu
+              label={`${row.title} actions`}
+              trigger={
+                <IconButton
+                  className="max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse"
+                  aria-label={`${row.title} actions`}
+                  title="Actions"
+                >
+                  <Glyph name="more" />
+                </IconButton>
+              }
+            >
+              <button type="button" onClick={onRemove}>
+                Remove…
+              </button>
+            </Menu>
+          )}
         </span>
       </div>
+      {failure && failure.message.replace(/\.$/, '') !== rowState(row) && (
+        <p className="m-0 px-3 pb-2 font-mono text-xs text-danger" role="alert">
+          {failure.message}
+        </p>
+      )}
       {open && (
         <div id={paneId} className="px-3 pb-4">
           <MediaItemPane candidateId={row.id} draftStore={draftStore} onMutated={onMutated} />
         </div>
       )}
     </li>
+  )
+}
+
+function RemoveDialog({
+  row,
+  onClose,
+  onDone,
+}: {
+  row: LibraryRow
+  onClose: () => void
+  onDone: (failure: RemoveFailure | null) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const next = useRef<HTMLElement | null>(null)
+  const what =
+    row.state === 'imported'
+      ? 'This deletes the movie files from the media drive and removes the movie from the library.'
+      : 'This deletes these files from the media drive.'
+  return (
+    <Dialog
+      open
+      title={`Remove “${row.title}”?`}
+      description={`${what} It can't be undone.`}
+      intent="danger"
+      busy={busy}
+      closeLabel="Cancel"
+      onOpenChange={onClose}
+      finalFocus={() => next.current ?? rowMain(row.id) ?? false}
+    >
+      {(cancel, complete) => (
+        <div className="actions dialog-actions mt-2.5 flex flex-wrap items-center gap-1.5">
+          {cancel}
+          <Button
+            className="danger"
+            busy={busy}
+            onClick={async () => {
+              setBusy(true)
+              const failure = await settleRemove(row.id, row.version)
+              setBusy(false)
+              if (!failure) next.current = focusAfter(row.id)
+              complete(() => onDone(failure))
+            }}
+          >
+            {busy ? 'Removing…' : 'Remove'}
+          </Button>
+        </div>
+      )}
+    </Dialog>
   )
 }
 
@@ -220,9 +367,33 @@ export function Component() {
   const draftStore = useRef<Map<string, CandidateDraft>>(new Map())
   const fileInput = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
+  const [confirming, setConfirming] = useState<LibraryRow | null>(null)
+  const [failures, setFailures] = useState<Record<string, RemoveFailure>>({})
+  const [retrying, setRetrying] = useState<string | null>(null)
+
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['media', 'library'] })
   }, [queryClient])
+
+  const removed = (id: string, failure: RemoveFailure | null) => {
+    setFailures(({ [id]: _old, ...rest }) => (failure ? { ...rest, [id]: failure } : rest))
+    if (!failure) {
+      queryClient.setQueriesData<LibraryWindow>(
+        { queryKey: ['media', 'library'] },
+        (page) => page && { ...page, items: page.items.filter((row) => row.id !== id) },
+      )
+      if (selected === id) void setUrlParams({ id: null }, { push: false })
+    }
+    refresh()
+  }
+
+  const retryRemove = async (id: string, version: number) => {
+    setRetrying(id)
+    const failure = await settleRemove(id, version)
+    setRetrying(null)
+    if (!failure) focusAfter(id)?.focus()
+    removed(id, failure)
+  }
 
   const uploads = useUploadQueue(refresh)
   const anyUploads = uploads.items.length > 0
@@ -288,6 +459,10 @@ export function Component() {
                 onToggle={() => toggle(row.id)}
                 draftStore={draftStore}
                 onMutated={refresh}
+                failure={failures[row.id]}
+                retrying={retrying === row.id}
+                onRemove={() => setConfirming(row)}
+                onRetryRemove={(version) => void retryRemove(row.id, version)}
               />
               ),
             )}
@@ -369,6 +544,14 @@ export function Component() {
 
       {renderSection('review', 'Needs review', review)}
       {renderSection('library', 'Library', library)}
+      {confirming && (
+        <RemoveDialog
+          key={confirming.id}
+          row={confirming}
+          onClose={() => setConfirming(null)}
+          onDone={(failure) => removed(confirming.id, failure)}
+        />
+      )}
     </main>
   )
 }

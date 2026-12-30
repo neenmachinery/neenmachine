@@ -6,8 +6,10 @@ import hashlib
 import logging
 import os
 import shutil
+import sqlite3
 import stat
 import threading
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -15,7 +17,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from nm_svc_media import storage
+from nm_svc_media import restore_cli, storage
 from nm_svc_media.app import create_app
 from nm_svc_media.config import (
     ENV_JELLYFIN_API_KEY,
@@ -772,7 +774,6 @@ def test_http_manual_import_route_202_no_fs_work_guards_and_privacy(
         # Forbidden / unimplemented routes must not exist.
         for method, path in (
             ("POST", "/media/api/reconcile"),
-            ("DELETE", f"/media/api/candidates/{cand.id}"),
             ("GET", "/media/api/search"),
         ):
             r = client.request(method, path)
@@ -1152,6 +1153,13 @@ def test_manual_queue_end_to_end_c2_publish_same_basename_capacity_and_disk_coll
     assert rev_file.read_bytes() == col_bytes
 
 
+def _restorable(db_path: Path) -> None:
+    """Every record the media code writes, at any crash or failure boundary, passes
+    the restore record checks (paths in the area their durable state names)."""
+    with closing(sqlite3.connect(db_path)) as db:
+        assert restore_cli.read_evidence(db).invalid == 0
+
+
 @pytest.mark.parametrize(
     "crash_stage",
     [
@@ -1221,6 +1229,7 @@ def test_manual_queue_c2_crash_recovery_matrix_converges_cleanly(
             on_transition=_crash_once,
         )
     assert triggered
+    _restorable(db_path)
 
     # All original file inodes and bytes still exist somewhere under the verified root right after crash.
     mid_files = _all_regular_files_under(media_root)
@@ -1239,6 +1248,7 @@ def test_manual_queue_c2_crash_recovery_matrix_converges_cleanly(
     assert summary.imported == 1
     assert summary.conflicts == 0
     assert not (media_root / "review" / cand.id).exists()
+    _restorable(db_path)
     assert list((media_root / ".staging").iterdir()) == []
 
     final_files = _all_regular_files_under(media_root)

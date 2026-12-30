@@ -24,7 +24,7 @@ import pytest
 from fastapi.testclient import TestClient
 from media_upload_env import Env, make_app, make_env
 from nm_svc_media import links, storage, uploads
-from nm_svc_media.discovery import classify_filename, scan_incoming
+from nm_svc_media.discovery import Holds, classify_filename, scan_incoming
 from nm_svc_media.fs import PosixMediaFilesystem
 from nm_svc_media.jellyfin import (
     JellyfinClient,
@@ -182,7 +182,8 @@ def test_partial_moved_into_incoming_is_never_a_candidate(rig: Rig, change: str)
 
 
 def test_old_release_discovery_ignores_partials(rig: Rig):
-    """`scan_incoming` and `classify_filename` are origin/main's unchanged functions."""
+    """`classify_filename` and the `scan_incoming` listing are origin/main's rules (the
+    removal hold view is empty here)."""
     _uid, partial = _half_uploaded(rig)
     assert classify_filename(partial.name) is None
     shutil.copy(partial, rig.env.incoming / partial.name)
@@ -190,7 +191,7 @@ def test_old_release_discovery_ignores_partials(rig: Rig):
     result, mount = rig.env.guard().open_verified()
     assert result.ok and mount is not None
     with mount:
-        scan = scan_incoming(mount)
+        scan = scan_incoming(mount, holds=Holds())
     assert scan.groups == () and scan.ignored_count == 2
 
 

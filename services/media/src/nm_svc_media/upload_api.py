@@ -33,6 +33,7 @@ from .model import (
     CandidateDetailRecord,
     candidate_display_name,
 )
+from .removals import removable
 from .uploads import (
     MAX_CHUNK_BYTES,
     WRITE_SLICE_BYTES,
@@ -151,7 +152,9 @@ def _decode_cursor(raw: str | None) -> tuple[str, str] | None:
     return seen, cid
 
 
-def _issue(detail: CandidateDetailRecord) -> str | None:
+def _issue(detail: CandidateDetailRecord, removal: str | None) -> str | None:
+    if removal is not None:
+        return "media_changed" if removal == "conflict" else "removal_pending"
     cand = detail.candidate
     if cand.state == "blocked_space":
         return "space_reserve"
@@ -168,18 +171,20 @@ def waiting_row(row: storage.WaitingUpload) -> dict:
         "year": None,
         "state": "waiting",
         "issue": None,
+        "version": 0,
+        "can_remove": False,
         "link_state": None,
         "jellyfin_url": None,
     }
 
 
 def library_row(
-    row: tuple[CandidateDetailRecord, str | None] | storage.WaitingUpload,
+    row: tuple[CandidateDetailRecord, str | None, str | None] | storage.WaitingUpload,
     cfg: MediaConfig,
 ) -> dict:
     if isinstance(row, storage.WaitingUpload):
         return waiting_row(row)
-    detail, item_id = row
+    detail, item_id, removal = row
     cand = detail.candidate
     imported = detail.import_record
     if cand.state == "imported":
@@ -202,7 +207,7 @@ def library_row(
     )
     link_state = None
     url = None
-    if state == "imported":
+    if state == "imported" and removal is None:
         if cfg.jellyfin_web_url_state != "configured":
             link_state = "unavailable"
         else:
@@ -213,7 +218,9 @@ def library_row(
         "title": title,
         "year": year,
         "state": state,
-        "issue": _issue(detail),
+        "issue": _issue(detail, removal),
+        "version": cand.version,
+        "can_remove": removal != "conflict" and removable(detail) is not None,
         "link_state": link_state,
         "jellyfin_url": url,
     }

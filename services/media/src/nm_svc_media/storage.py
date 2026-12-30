@@ -70,6 +70,9 @@ V1_TABLES: frozenset[str] = frozenset(
         "delivery_outbox",
         "web_uploads",
         "media_links",
+        "media_removals",
+        "media_removal_members",
+        "library_dirty",
     }
 )
 
@@ -290,6 +293,70 @@ CREATE TABLE IF NOT EXISTS media_links (
 """,
     """
 CREATE INDEX IF NOT EXISTS candidates_first_seen_idx ON candidates(first_seen_at DESC, id DESC)
+""",
+    # NM-309: confirmed removal intents. A row is the hold on its candidate and member
+    # identities from claim until the final commit (or offline resolution). No foreign
+    # key: the final transaction deletes the candidate and this row together.
+    """
+CREATE TABLE IF NOT EXISTS media_removals (
+  candidate_id TEXT PRIMARY KEY
+    CHECK (length(candidate_id) = 32 AND candidate_id NOT GLOB '*[^0-9a-f]*'),
+  slot TEXT NOT NULL UNIQUE
+    CHECK (length(slot) = 32 AND slot NOT GLOB '*[^0-9a-f]*'),
+  phase TEXT NOT NULL CHECK (phase IN ('claimed', 'captured')),
+  conflict INTEGER NOT NULL DEFAULT 0 CHECK (conflict IN (0, 1)),
+  confirmed_version INTEGER NOT NULL
+    CHECK (typeof(confirmed_version) = 'integer' AND confirmed_version > 0),
+  published INTEGER NOT NULL CHECK (published IN (0, 1)),
+  volume_dev INTEGER NOT NULL
+    CHECK (typeof(volume_dev) = 'integer' AND volume_dev >= 0),
+  private_ino INTEGER NOT NULL
+    CHECK (typeof(private_ino) = 'integer' AND private_ino >= 0),
+  parent_ino INTEGER NOT NULL
+    CHECK (typeof(parent_ino) = 'integer' AND parent_ino >= 0),
+  source_leaf TEXT NOT NULL
+    CHECK (typeof(source_leaf) = 'text' AND length(source_leaf) > 0
+      AND instr(source_leaf, '/') = 0),
+  dir_ino INTEGER NOT NULL CHECK (typeof(dir_ino) = 'integer' AND dir_ino >= 0),
+  member_count INTEGER NOT NULL
+    CHECK (typeof(member_count) = 'integer' AND member_count > 0),
+  roster_sha256 TEXT NOT NULL
+    CHECK (typeof(roster_sha256) = 'text' AND length(roster_sha256) = 64
+      AND roster_sha256 NOT GLOB '*[^0-9a-f]*'),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+)
+""",
+    # NM-309: the exact members of a removal, one typed row each (never free text).
+    # The intent froze their count and roster digest; every reader recomputes both.
+    """
+CREATE TABLE IF NOT EXISTS media_removal_members (
+  candidate_id TEXT NOT NULL
+    REFERENCES media_removals(candidate_id) ON DELETE CASCADE,
+  ordinal INTEGER NOT NULL CHECK (typeof(ordinal) = 'integer' AND ordinal >= 0),
+  name TEXT NOT NULL
+    CHECK (typeof(name) = 'text' AND length(name) > 0 AND instr(name, '/') = 0),
+  dev INTEGER NOT NULL CHECK (typeof(dev) = 'integer' AND dev >= 0),
+  ino INTEGER NOT NULL CHECK (typeof(ino) = 'integer' AND ino >= 0),
+  size INTEGER NOT NULL CHECK (typeof(size) = 'integer' AND size >= 0),
+  mtime_ns INTEGER NOT NULL CHECK (typeof(mtime_ns) = 'integer' AND mtime_ns >= 0),
+  sha256 TEXT NOT NULL
+    CHECK (typeof(sha256) = 'text' AND length(sha256) = 64
+      AND sha256 NOT GLOB '*[^0-9a-f]*'),
+  PRIMARY KEY (candidate_id, ordinal),
+  UNIQUE (candidate_id, name)
+)
+""",
+    # NM-309: one durable "library changed" generation for the post-delete refresh.
+    """
+CREATE TABLE IF NOT EXISTS library_dirty (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  generation INTEGER NOT NULL CHECK (generation > 0),
+  pending INTEGER NOT NULL CHECK (pending IN (0, 1)),
+  due_at TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  last_error TEXT
+)
 """,
 )
 
@@ -2159,6 +2226,7 @@ def list_pending_outbox_items(
             WHERE o.state = 'pending'
               AND c.state = 'imported'
               AND c.location = 'movies'
+              AND c.id NOT IN (SELECT candidate_id FROM media_removals)
             ORDER BY o.next_attempt_at ASC, o.import_id ASC, o.kind ASC
             """
         ).fetchall()
@@ -2457,16 +2525,17 @@ def list_library_section(
     uploads_at: str | None = None,
     database: Path | None = None,
 ) -> tuple[
-    list[tuple[CandidateDetailRecord, str | None] | WaitingUpload],
+    list[tuple[CandidateDetailRecord, str | None, str | None] | WaitingUpload],
     tuple[str, str] | None,
 ]:
     """Keyset page (newest first by immutable first-seen time, then id) with link item ids.
 
     Returns `(rows, next_after)`; each candidate row carries the cached native Jellyfin
     item id found under the media root `link_root` (None for a link cached under
-    another root, or none at all). `uploads_at` (an ISO time) merges completed uploads still waiting
-    for C1 at that time into the same keyset (by their completion time). `next_after` is `(time, id)` of the last
-    row when more exist.
+    another root, or none at all) and its removal hold (`pending`, `conflict`, or
+    None). `uploads_at` (an ISO time) merges completed uploads still waiting for C1
+    at that time into the same keyset (by their completion time). `next_after` is
+    `(time, id)` of the last row when more exist.
     """
     marks = ", ".join("?" for _ in states)
     params: list[object] = list(states)
@@ -2478,7 +2547,9 @@ def list_library_section(
     if after is not None:
         where = " WHERE k < ? OR (k = ? AND id < ?)"
         params += [after[0], after[0], after[1]]
-    rows: list[tuple[CandidateDetailRecord, str | None] | WaitingUpload] = []
+    rows: list[
+        tuple[CandidateDetailRecord, str | None, str | None] | WaitingUpload
+    ] = []
     with _tx(database) as db:
         page = db.execute(
             f"SELECT k, id, kind FROM ({keys}){where} ORDER BY k DESC, id DESC LIMIT ?",
@@ -2506,7 +2577,12 @@ def list_library_section(
                     (detail.import_record.id, link_root),
                 ).fetchone()
                 item_id = None if link is None else link["item_id"]
-            rows.append((detail, item_id))
+            hold = db.execute(
+                "SELECT conflict FROM media_removals WHERE candidate_id = ?",
+                (key["id"],),
+            ).fetchone()
+            removal = None if hold is None else ("conflict" if hold[0] else "pending")
+            rows.append((detail, item_id, removal))
             last = (key["k"], key["id"])
     next_after = last if len(page) > limit and last is not None else None
     return rows, next_after

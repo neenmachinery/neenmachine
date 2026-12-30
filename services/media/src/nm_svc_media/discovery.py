@@ -12,9 +12,9 @@ import hashlib
 import os
 import stat
 import unicodedata
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Protocol
 
 from .model import ValidationError, validate_basename, validate_hex32_id
 from .mount import VerifiedMount
@@ -259,17 +259,48 @@ def group_incoming_files(files: Sequence[ObservedFile]) -> tuple[DiscoveredGroup
     return tuple(groups)
 
 
-def scan_incoming(mount: VerifiedMount) -> IncomingScanResult:
-    """Read-only direct scan and grouping of `incoming/` via verified `dir_fd`."""
+class _HasIdentity(Protocol):
+    @property
+    def source_dev(self) -> int: ...
+    @property
+    def source_ino(self) -> int: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Holds:
+    """The removal hold view, read fresh inside the reconcile gate.
+
+    `identities` are the `(st_dev, st_ino)` of every member of an unresolved removal.
+    Every mutation entry (C1 scans and review verification, both C2 passes, the manual
+    queue) reads one view under the reconcile lock and leaves held scope alone; an
+    unreadable journal yields no view at all, and the caller then mutates nothing.
+    """
+
+    identities: frozenset[tuple[int, int]] = frozenset()
+
+    def held(self, f: _HasIdentity) -> bool:
+        return (f.source_dev, f.source_ino) in self.identities
+
+    def covers(self, files: Iterable[_HasIdentity]) -> bool:
+        return any(self.held(f) for f in files)
+
+
+def scan_incoming(mount: VerifiedMount, *, holds: Holds) -> IncomingScanResult:
+    """Read-only direct scan and grouping of `incoming/` via verified `dir_fd`.
+
+    Held files are dropped *before* grouping, wherever they sit in `incoming/`, so they
+    can never join, split, or block an unrelated group by name.
+    """
     incoming_fd = mount.child_fds["incoming"]
     files, ignored = _scan_direct_regular_files(
         incoming_fd,
         relpath_prefix="incoming",
         expected_dev=mount.root_dev,
     )
+    visible = [f for f in files if not holds.held(f)]
     return IncomingScanResult(
-        groups=group_incoming_files(files),
-        ignored_count=ignored,
+        groups=group_incoming_files(visible),
+        ignored_count=ignored + (len(files) - len(visible)),
     )
 
 
