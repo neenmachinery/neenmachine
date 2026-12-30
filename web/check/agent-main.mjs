@@ -271,8 +271,8 @@ async function tabUntil(page, name, limit = 12) {
 }
 
 // A turn's details row: by its operator message, or by one of its steps (its disclosure id names both).
-const turnOf = (page, id) => page.locator('.agent-tool-group').filter({ has: page.locator(`summary[data-disclosure^="group:"][data-disclosure$="turn:${id}"]`) })
-const turnWith = (page, stepId) => page.locator('.agent-tool-group').filter({ has: page.locator(`summary[data-disclosure^="group:"][data-disclosure*="${stepId}"]`) })
+const turnOf = (page, id) => page.locator(`.agent-tool-group[data-group^="group:"][data-group$="turn:${id}"]`)
+const turnWith = (page, stepId) => page.locator(`.agent-tool-group[data-group^="group:"][data-group*="${stepId}"]`)
 // The work summary is the first thing an opened turn says after its facts.
 const workOf = (group) => group.locator('.agent-group-summary').innerText()
 const stepGroup = (page) => turnOf(page, 'u-steps')
@@ -429,12 +429,12 @@ async function scenarios(browser, origin, viewport) {
     const summary = group.locator('summary').first()
     await summary.focus()
     await page.keyboard.press('Enter')
-    // Closed, the turn names only what is wrong; open, its steps, then its facts and work summary.
-    assert.equal(await summary.innerText(), '2 failed')
+    // The turn's work summary is the disclosure's label and its facts show under it, open or closed; open, its steps.
+    assert.equal(await summary.innerText(), 'worked 4.3s · 6 tools · 2 failed · 1 canceled')
     const steps = group.locator('.agent-step')
     await steps.nth(5).waitFor()
     assert.equal(await workOf(group), 'worked 4.3s · 6 tools · 2 failed · 1 canceled')
-    assert.match(await group.locator('.agent-turn-facts').innerText(), /^recorded .+\n+replies shown here only, not texted\n/)
+    assert.match(await group.locator('.agent-turn-facts').innerText(), /^recorded .+ · replies shown here only, not texted$/)
     assert.ok(await phantom(page) <= 1, `opening a group adds no blank scroll space (${await phantom(page)} px)`)
     assert.ok(await ringShown(page), 'the group summary shows the focus ring')
     assert.equal(await steps.locator('details[open]').count(), 0, 'every step starts closed')
@@ -514,9 +514,9 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await turnOf(page, 'u-silent').count(), 1, 'the silent text turn keeps its details row')
     const group = turnOf(page, 'u-remind')
     assert.equal(await group.count(), 1, 'the reminder is a turn of its own')
-    await group.locator('summary').first().click()
-    assert.match(await group.locator('.agent-turn-facts').innerText(), /^host event\n+recorded .+\n+replies shown here only, not texted/)
-    await group.locator('summary').first().click()
+    // A turn without steps has no disclosure: its facts are the row.
+    assert.equal(await group.locator('details').count(), 0, 'no disclosure on a turn without steps')
+    assert.match(await group.locator('.agent-turn-facts').innerText(), /^host event · recorded .+ · replies shown here only, not texted/)
   })
 
   await step('reasoning: closed, label and preview, plain full text directly when opened, fetched once', async (page) => {
@@ -916,10 +916,9 @@ async function scenarios(browser, origin, viewport) {
     for (const call of ['live-1', 'live-2']) fx.messages = [...fx.messages, message(`m-${call}`, 'tool', '', { tool: { call_id: call, name: 'tickets.list', status: 'done' } })]
     await page.reload()
     await page.getByText('final answer').first().waitFor()
-    // Closed, a finished turn reads "details"; its counts are inside.
-    assert.match(await group.innerText(), /^details$/)
-    await group.locator('summary').first().click()
+    // Closed, a finished turn reads its work summary.
     assert.equal(await workOf(group), '2 tools')
+    assert.equal(await group.locator('details').first().getAttribute('open'), null, 'the turn stays closed')
   })
 
   await step('committed assistant message clears a partial from a different key', async (page) => {

@@ -321,8 +321,9 @@ function factLines({ at, host, replies }: TurnFacts) {
   return lines.filter(Boolean)
 }
 
-// One quiet disclosure per turn, in the thread and the dock: every step, then its facts and work summary. Closed, it says
-// only `details`, or what is wrong (`N failed`, `stopped`), or, while the turn runs, what runs now and for how long.
+// One row per turn, in the thread and the dock: its facts (when it was recorded, whether a reply was texted) always show;
+// its steps fold behind one disclosure whose label is the work summary (`worked 4.3s · 6 tools · 2 failed`), or, while the
+// turn runs, what runs now and for how long. A turn with no steps has no disclosure.
 // `streaming`: the id of the reasoning block that streams now, if any.
 export function TurnDetails({ members, steps, facts, live, streaming, read, cache, disclosures }: {
   members: string[]; steps: StepRow[]; facts: TurnFacts; live: boolean; streaming?: string; read?: boolean; cache: DetailCache
@@ -333,30 +334,29 @@ export function TurnDetails({ members, steps, facts, live, streaming, read, cach
   const status = groupStatus(steps, thinking)
   const { head, tail } = groupLabel(steps, thinking, status)
   const running = live && status === 'running'
-  // A closed running turn still shows how long its oldest running step has run.
+  // A running turn still shows how long its oldest running step has run.
   const since = steps.find((step): step is Extract<StepRow, { kind: 'tool' }> => step.kind === 'tool' && step.tool.status === 'running'
     && !!step.tool.started_at && Number.isFinite(Date.parse(step.tool.started_at)))?.tool.started_at
-  const failed = steps.filter((step) => step.kind === 'tool' && step.tool.status === 'error').length
   const summary = [head, ...tail].join(' · ')
   const lines = factLines(facts)
-  return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-xs text-muted"><details open={open} onToggle={(event) => disclosures.setGroupOpen(members, event.currentTarget.open)}>
-    <summary className={summaryStyle} data-disclosure={disclosureId.group(members)}>
-      {(running || status === 'error') && <Mark status={status} />}
-      <span className={`min-w-0 wrap-anywhere tabular-nums ${status === 'error' ? 'text-danger' : ''}`}>{running
-        ? <>{head}{since && <span aria-hidden="true"> · <Elapsed since={since} /></span>}</>
-        : status === 'error' ? `${failed} failed` : status === 'canceled' ? 'stopped' : 'details'}</span>
-      <Glyph name="chevron" />
-    </summary>
-    {/* A closed turn renders no steps: a 256-step turn costs nothing until it is opened. */}
-    {open && steps.length > 0 && <ol className="m-0 list-none border-s border-line-soft ps-2 [&>li+li]:border-t [&>li+li]:border-line-soft" role="list">
-      {steps.map((step) => step.kind === 'tool'
-        ? <Step key={step.id} tool={step.tool} read={read} cache={cache} disclosures={disclosures} />
-        : <ReasoningStep key={step.id} reasoning={step.reasoning} streaming={step.id === streaming} read={read} cache={cache} disclosures={disclosures} />)}
-    </ol>}
-    {/* After the steps: facts that arrive when the turn's message commits never move a step. */}
-    {open && (lines.length > 0 || summary) && <div className="agent-turn-facts grid gap-0.5 px-[4px] py-[6px] tabular-nums wrap-anywhere">
-      {lines.map((line) => <p className="m-0" key={line}>{line}</p>)}
-      {summary && <p className="agent-group-summary m-0">{summary}</p>}
-    </div>}
-  </details></li>
+  if (!steps.length && !lines.length) return null
+  return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-xs text-muted" data-group={disclosureId.group(members)}>
+    {steps.length > 0 && <details open={open} onToggle={(event) => disclosures.setGroupOpen(members, event.currentTarget.open)}>
+      <summary className={summaryStyle} data-disclosure={disclosureId.group(members)}>
+        {(running || status === 'error') && <Mark status={status} />}
+        <span className={`min-w-0 wrap-anywhere tabular-nums ${status === 'error' ? 'text-danger' : ''}`}>{running
+          ? <>{head}{since && <span aria-hidden="true"> · <Elapsed since={since} /></span>}</>
+          : <span className="agent-group-summary">{summary || 'steps'}</span>}</span>
+        <Glyph name="chevron" />
+      </summary>
+      {/* A closed turn renders no steps: a 256-step turn costs nothing until it is opened. */}
+      {open && <ol className="m-0 list-none border-s border-line-soft ps-2 [&>li+li]:border-t [&>li+li]:border-line-soft" role="list">
+        {steps.map((step) => step.kind === 'tool'
+          ? <Step key={step.id} tool={step.tool} read={read} cache={cache} disclosures={disclosures} />
+          : <ReasoningStep key={step.id} reasoning={step.reasoning} streaming={step.id === streaming} read={read} cache={cache} disclosures={disclosures} />)}
+      </ol>}
+    </details>}
+    {/* Under the steps: facts that arrive when the turn's message commits never move a step. */}
+    {lines.length > 0 && <p className={`agent-turn-facts m-0 px-[4px] tabular-nums wrap-anywhere ${steps.length ? 'pb-[6px]' : 'py-[11px]'}`}>{lines.join(' · ')}</p>}
+  </li>
 }

@@ -133,55 +133,59 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
     <Dialog open={open} onOpenChange={(next) => {
       onOpenChange(next)
       if (!next) { confirm(undefined); changing.clear(); setNotice('') }
-    }} title="accounts and limits" className="agent-settings [box-shadow:none] [&>.dialog-title]:pe-[48px] [&>.dialog-title]:text-(length:--text-lg) [&>.dialog-title]:capitalize" initialFocus="title"
+    }} title="accounts and limits" className="agent-settings flex flex-col overflow-hidden [box-shadow:none] [&>.dialog-title]:pe-[48px] [&>.dialog-title]:text-(length:--text-lg) [&>.dialog-title]:capitalize" initialFocus="title"
       finalFocus={() => { const target = returnFocus(); return target?.getClientRects().length ? target : false }}
       closeLabel="Close" closeIcon={<Icon name="close" />} busy={busy || login.busy}>
       {(close) => <>
         <div className="absolute end-[max(4px,env(safe-area-inset-right))] top-[4px]">{close}</div>
-        <SurfaceAlert className="pb-[12px]" />
-        <section className="border-t border-line-soft py-[12px] [&_p]:my-[6px]">
-          <div className="flex items-baseline justify-between gap-[8px]"><h3 className="mx-0 mt-0 mb-[6px] text-(length:--text-xs)" ref={accountsHeading} tabIndex={-1}>accounts</h3>{!!accounts?.accounts.length && <Button disabled={locked || !!confirmation} busy={busy && !confirmation} aria-describedby={fault ? faultId : undefined} onClick={() => void change('usage/refresh')}>refresh usage</Button>}</div>
-          {/* A failed read is the dialog's alert with one read-only retry: no sign-in or refresh until the list is known. */}
-          {accountsRead.failed ? null
-            : !accounts ? <p role="status">loading accounts…</p> : !accounts.accounts.length && <p>no accounts. sign in below.</p>}
-          {locked && !!accounts?.accounts.length && <p className="text-2xs/normal text-muted">wait for the main thread to be idle to switch, remove, or refresh accounts.</p>}
-          {accounts?.accounts.map((account) => {
-            const provider = accountProvider[account.id.split(':', 1)[0]] ?? ''
-            const providerId = accounts.providers.find((item) => item.id === provider)?.id
-            const isCurrent = account.id === current?.id
-            const rowActions = { disabled: locked || busy || !!confirmation }
-            return <div key={account.id} className="py-[10px] data-featured:rounded-panel data-featured:bg-canvas data-featured:px-[12px] [&+&]:border-t [&+&]:border-line-soft" data-featured={account.id === summary?.id || undefined}>
-              <strong>{account.label}</strong>
-              <div className="text-2xs/normal text-muted">{provider}{isCurrent && ' · active'}{account.default && ' · default'} · {account.available ? 'available' : 'unavailable'}</div>
-              <Usage usage={account.usage} />
-              <div className="flex flex-wrap items-baseline gap-[6px]">
-                {account.available && !isCurrent && <Button {...rowActions} aria-label={`switch to ${account.label}`} onClick={() => {
-                  confirm({ action: 'switch', account })
-                }}>switch</Button>}
-                {providerId && <Button disabled={engine !== 'ready' || login.busy || !!login.pending || !!confirmation} aria-label={`sign in again to ${account.label}`}
-                  onClick={() => login.start(providerId, account.id)}>sign in again</Button>}
-                <Button {...rowActions} className="ghost agent-account-remove ms-auto" aria-label={`remove ${account.label} locally`} onClick={() => {
-                  confirm({ action: 'logout', account })
-                }}>remove locally</Button>
+        {/* The content scrolls under the title, so the dialog's own box never gets a scrollbar that would push the close
+            control in from its corner. */}
+        <div className="-mx-1 min-h-0 flex-1 overflow-y-auto overscroll-contain px-1">
+          <SurfaceAlert className="pb-[12px]" />
+          <section className="border-t border-line-soft py-[12px] [&_p]:my-[6px]">
+            <div className="flex items-baseline justify-between gap-[8px]"><h3 className="mx-0 mt-0 mb-[6px] text-(length:--text-xs)" ref={accountsHeading} tabIndex={-1}>accounts</h3>{!!accounts?.accounts.length && <Button disabled={locked || !!confirmation} busy={busy && !confirmation} aria-describedby={fault ? faultId : undefined} onClick={() => void change('usage/refresh')}>refresh usage</Button>}</div>
+            {/* A failed read is the dialog's alert with one read-only retry: no sign-in or refresh until the list is known. */}
+            {accountsRead.failed ? null
+              : !accounts ? <p role="status">loading accounts…</p> : !accounts.accounts.length && <p>no accounts. sign in below.</p>}
+            {locked && !!accounts?.accounts.length && <p className="text-2xs/normal text-muted">wait for the main thread to be idle to switch, remove, or refresh accounts.</p>}
+            {accounts?.accounts.map((account) => {
+              const provider = accountProvider[account.id.split(':', 1)[0]] ?? ''
+              const providerId = accounts.providers.find((item) => item.id === provider)?.id
+              const isCurrent = account.id === current?.id
+              const rowActions = { disabled: locked || busy || !!confirmation }
+              return <div key={account.id} className="py-[10px] data-featured:rounded-panel data-featured:bg-canvas data-featured:px-[12px] [&+&]:border-t [&+&]:border-line-soft" data-featured={account.id === summary?.id || undefined}>
+                <strong>{account.label}</strong>
+                <div className="text-2xs/normal text-muted">{provider}{isCurrent && ' · active'}{account.default && ' · default'} · {account.available ? 'available' : 'unavailable'}</div>
+                <Usage usage={account.usage} />
+                <div className="flex flex-wrap items-baseline gap-[6px]">
+                  {account.available && !isCurrent && <Button {...rowActions} aria-label={`switch to ${account.label}`} onClick={() => {
+                    confirm({ action: 'switch', account })
+                  }}>switch</Button>}
+                  {providerId && <Button disabled={engine !== 'ready' || login.busy || !!login.pending || !!confirmation} aria-label={`sign in again to ${account.label}`}
+                    onClick={() => login.start(providerId, account.id)}>sign in again</Button>}
+                  <Button {...rowActions} className="ghost agent-account-remove ms-auto" aria-label={`remove ${account.label} locally`} onClick={() => {
+                    confirm({ action: 'logout', account })
+                  }}>remove locally</Button>
+                </div>
+                {confirmation?.account.id === account.id && <form className="mt-[8px] rounded-panel border border-line-soft p-[8px]" aria-labelledby={confirmationHeading} onSubmit={(event) => {
+                  event.preventDefault(); void change(confirmation.action)
+                }}>
+                  <p id={confirmationHeading}>{confirmation.action === 'switch' ? <>switch <strong>main agent</strong> to <strong>{account.label}</strong>? no message will be resent.</>
+                    : <>remove <strong>{account.label}</strong> from this zeta installation using <strong>main agent</strong>? this does not revoke access at the provider.</>}</p>
+                  <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><Button ref={safe} onClick={back} disabled={busy}>back</Button>
+                    <Button type="submit" className={confirmation.action === 'logout' ? 'danger' : 'primary'} disabled={locked} busy={busy} failed={!!fault} aria-describedby={fault ? faultId : undefined}>
+                      {confirmation.action === 'switch' ? 'confirm switch' : 'confirm removal'}</Button></div>
+                  {fault && <p id={faultId} className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
+                </form>}
               </div>
-              {confirmation?.account.id === account.id && <form className="mt-[8px] rounded-panel border border-line-soft p-[8px]" aria-labelledby={confirmationHeading} onSubmit={(event) => {
-                event.preventDefault(); void change(confirmation.action)
-              }}>
-                <p id={confirmationHeading}>{confirmation.action === 'switch' ? <>switch <strong>main agent</strong> to <strong>{account.label}</strong>? no message will be resent.</>
-                  : <>remove <strong>{account.label}</strong> from this zeta installation using <strong>main agent</strong>? this does not revoke access at the provider.</>}</p>
-                <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><Button ref={safe} onClick={back} disabled={busy}>back</Button>
-                  <Button type="submit" className={confirmation.action === 'logout' ? 'danger' : 'primary'} disabled={locked} busy={busy} failed={!!fault} aria-describedby={fault ? faultId : undefined}>
-                    {confirmation.action === 'switch' ? 'confirm switch' : 'confirm removal'}</Button></div>
-                {fault && <p id={faultId} className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
-              </form>}
-            </div>
-          })}
-          {!confirmation && fault && <p id={faultId} className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
-          {notice && <p role="status">{notice}</p>}
-        </section>
-        {(accounts || login.attempt) && <AgentLogin login={login} canPaste={accounts || login.pending ? canPaste : undefined}
-          providers={accounts?.providers.map((item) => item.id) ?? []} enabled={engine === 'ready' && !confirmation} />}
-        <EngineFacts details={details} engine={engine} />
+            })}
+            {!confirmation && fault && <p id={faultId} className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
+            {notice && <p role="status">{notice}</p>}
+          </section>
+          {(accounts || login.attempt) && <AgentLogin login={login} canPaste={accounts || login.pending ? canPaste : undefined}
+            providers={accounts?.providers.map((item) => item.id) ?? []} enabled={engine === 'ready' && !confirmation} />}
+          <EngineFacts details={details} engine={engine} />
+        </div>
       </>}
     </Dialog>
   </>

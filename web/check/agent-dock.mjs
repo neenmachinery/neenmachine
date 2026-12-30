@@ -126,10 +126,9 @@ try {
           // Steps in the dock: closed by default; opened, a long argument and its full output wrap.
           const group = dock.locator('.agent-tool-group')
           assert.equal(await group.locator('details[open]').count(), 0)
-          // Closed, a finished turn names only what failed; its time and counts are the first line inside.
-          assert.equal((await group.locator('summary').first().innerText()).trim(), '1 failed')
+          // Closed, a finished turn's label is its work summary, failures included.
+          assert.equal((await group.locator('summary').first().innerText()).trim(), 'worked 1.3s · 3 tools · 1 reasoning · 1 failed')
           await group.locator('summary').first().click()
-          assert.equal(await group.locator('.agent-group-summary').innerText(), 'worked 1.3s · 3 tools · 1 reasoning · 1 failed')
           await group.locator('.agent-step').nth(3).waitFor()
           // Reasoning: closed; opened, shows full text directly whose long unbroken text wraps.
           const thinking = group.locator('.agent-step').first()
