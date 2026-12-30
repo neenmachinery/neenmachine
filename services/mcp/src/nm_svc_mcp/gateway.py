@@ -50,10 +50,10 @@ def tool_class(tool: dict) -> str:
 
 
 def allowed(grants: dict[str, str], server: Server, kind: str) -> bool:
-    """The most exact grant wins: the server, then its definition, then `*`. A
-    definition grant covers every account it expands into."""
-    names = (server.name, server.definition, ALL)
-    granted = next((grants[n] for n in names if n in grants), None)
+    """A grant names a definition or `*`; the definition wins. It covers every
+    account the definition expands into, so a connect or disconnect never changes
+    what a client may call."""
+    granted = grants.get(server.definition, grants.get(ALL))
     return granted == "write" or granted == kind == "read"
 
 
@@ -143,7 +143,10 @@ class Gateway:
         try:
             while not self.broker_read:
                 await asyncio.sleep(delay)
-                await self.refresh()
+                try:
+                    await self.refresh()
+                except Exception as exc:  # noqa: BLE001 - keep retrying; log the type only
+                    _LOG.warning("mcp catalog retry failed: %s", type(exc).__name__)
                 delay = min(delay * 2, RETRY_MAX)
         finally:
             self.retrying = None
@@ -180,6 +183,7 @@ class Gateway:
             row = catalog.get(name)
             states[name] = {
                 "valid": True,
+                "definition": server.definition,
                 "state": "pending" if row is None else row["error"] or "ready",
                 "tools": len(row["tools"]) if row else 0,
                 "built_at": row and row["built_at"],

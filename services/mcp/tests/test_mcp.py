@@ -337,7 +337,7 @@ async def test_default_grant_is_everything_and_narrowing_limits(env, fake):
         result = await rpc(client, headers, "tools/call", {"name": "fake__get_thing"})
         assert result["content"][0]["text"] == RESULT
 
-        elsewhere = {"grants": {"other": "write"}}
+        elsewhere = {"grants": {}}
         await request(client, "PUT", grants, headers=ADMIN, json=elsewhere)
         assert names(await rpc(client, headers, "tools/list")) == []
 
@@ -789,31 +789,72 @@ async def test_upstream_401_forgets_the_broker_token_and_retries_once(
         assert len(client.broker.requests) == before + 1
 
 
-async def test_a_definition_grant_holds_for_every_expanded_account(
+async def test_a_definition_grant_holds_whatever_accounts_come_and_go(
     env, fake, broker_path
 ):
-    two = [conn("c1", "Alpha"), conn("c2", "Beta")]
-    tokens = {"c1": ["LIN-ONE"], "c2": ["LIN-TWO"]}
-    fake.accepted |= {"Bearer LIN-ONE", "Bearer LIN-TWO"}
-    async with brokered(fake, broker_path, two, tokens) as client:
-        await client.app.state.gateway.refresh()
+    alpha, beta = conn("c1", "Alpha"), conn("c2", "Beta")
+    steps = [  # 1 -> 2 -> 1 (another) -> 3 sharing one label
+        [alpha],
+        [alpha, beta],
+        [beta],
+        [alpha, conn("c2", "Alpha"), conn("c3", "Alpha")],
+    ]
+    tokens = {c: [f"LIN-{c}"] for c in ("c1", "c2", "c3")}
+    fake.accepted |= {f"Bearer LIN-{c}" for c in tokens}
+    async with brokered(fake, broker_path, steps[0], tokens) as client:
+        gateway = client.app.state.gateway
+        await gateway.refresh()
         created, headers = await enroll(client)
         grants = f"{API}/admin/clients/{created['id']}/grants"
         narrow = {"grants": {"*": "write", "lin": "read"}}
         await request(client, "PUT", grants, headers=ADMIN, json=narrow)
-        for server in ("lin_alpha", "lin_beta"):
-            call = {"name": f"{server}__make_thing"}
-            result = await rpc(client, headers, "tools/call", call)
-            assert error(result) == "not_granted", server
-            call = {"name": f"{server}__get_thing"}
+        for step, connections in enumerate(steps):
+            client.broker.connections = connections
+            await gateway.refresh()
+            lins = [n for n, s in gateway.servers.items() if s.definition == "lin"]
+            assert len(lins) == len(connections), step
+            for server in lins:
+                call = {"name": f"{server}__make_thing"}
+                result = await rpc(client, headers, "tools/call", call)
+                assert error(result) == "not_granted", (step, server)
+                call = {"name": f"{server}__get_thing"}
+                result = await rpc(client, headers, "tools/call", call)
+                assert RESULT in json.dumps(result), (step, server)
+            call = {"name": "fake__make_thing"}
             assert RESULT in json.dumps(await rpc(client, headers, "tools/call", call))
-        # A definition grant alone covers its accounts; an exact one wins over it.
-        only = {"grants": {"lin": "write", "lin_beta": "read"}}
-        await request(client, "PUT", grants, headers=ADMIN, json=only)
-        listed = names(await rpc(client, headers, "tools/list"))
-        assert "lin_alpha__make_thing" in listed
-        assert "lin_beta__make_thing" not in listed and "lin_beta__get_thing" in listed
-        assert not any(n.startswith("fake__") for n in listed)
+        # Only `*` and definition names: an expanded or unknown name is refused.
+        for key in ("lin_alpha", "lin_a1b2", "nope"):
+            body = {"grants": {"*": "write", key: "read"}}
+            await request(client, "PUT", grants, 422, headers=ADMIN, json=body)
+        listed = await request(client, "GET", f"{API}/admin/clients", headers=ADMIN)
+        assert listed["clients"][0]["grants"] == {"*": "write", "lin": "read"}
+
+
+def test_stored_account_grants_fold_into_definitions_without_widening(env):
+    store = storage.Store(Clock())
+    store.initialize()
+    cases = [
+        # (stored grants, grants after the fold)
+        ({"*": "write", "lin_acme": "read"}, {"*": "write", "lin": "read"}),
+        ({"*": "read", "lin_acme": "write"}, {"*": "read"}),
+        ({"lin_acme": "read"}, {}),
+        (
+            {"*": "write", "lin_a": "write", "lin_b": "read"},
+            {"*": "write", "lin": "read"},
+        ),
+        ({"lin": "write", "lin_a": "read"}, {"lin": "read"}),
+        ({"*": "read", "lin": "read", "lin_a": "write"}, {"*": "read", "lin": "read"}),
+        ({"*": "write", "fake": "read"}, {"*": "write", "fake": "read"}),
+    ]
+    ids = []
+    for n, (stored, _) in enumerate(cases):
+        client = store.create_client(f"c{n}", False)
+        store.set_grants(client["id"], stored)
+        ids.append(client["id"])
+    for _ in range(2):  # every start folds; the second finds nothing to do
+        store.initialize()
+        for client_id, (stored, folded) in zip(ids, cases, strict=True):
+            assert store.client(client_id)["grants"] == folded, stored
 
 
 async def test_a_broker_that_starts_late_is_picked_up_without_a_refresh(
