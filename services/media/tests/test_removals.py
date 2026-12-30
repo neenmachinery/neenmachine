@@ -394,6 +394,12 @@ ROSTER_EDITS = {
         "DELETE FROM candidate_files WHERE current_relpath LIKE '%.srt'"
     ),
     "refrozen_without_video": _refrozen_without_video,
+    # The candidate no longer records the settled roster the intent froze.
+    "member_not_captured": (
+        "UPDATE candidate_files SET capture_phase = 'source'"
+        " WHERE current_relpath LIKE '%.mkv'"
+    ),
+    "candidate_not_settled": "UPDATE candidates SET state = 'staging'",
 }
 
 
@@ -1013,12 +1019,34 @@ def _settled_text_inode(env: Env, lock, tmp: Path) -> set[str]:
     return rows
 
 
-def _escaping_staging_path(env: Env, _tmp: Path) -> None:
-    with closing(sqlite3.connect(env.db)) as db, db:
-        db.execute(
-            "UPDATE candidate_files SET current_relpath = '.staging/../wrong'"
-            " WHERE capture_phase = 'captured'"
-        )
+def _current_edit(sql: str):
+    """Rewrite recorded paths of the interrupted C2 group in the current DB."""
+
+    def change(env: Env, _tmp: Path) -> None:
+        with closing(sqlite3.connect(env.db)) as db, db:
+            assert db.execute(sql).rowcount > 0
+
+    return change
+
+
+def _bad_current_path(sql: str):
+    """A settled movie is in the backup and the current DB; then `sql` rewrites one
+    recorded path in the current DB."""
+
+    def setup(env: Env, lock, tmp: Path) -> set[str]:
+        _place(env, lock)
+        _backup(env, tmp)
+        with closing(sqlite3.connect(env.db)) as db, db:
+            assert db.execute(sql).rowcount > 0
+        return set()
+
+    return setup
+
+
+# A recorded path whose bytes are not UTF-8: SQLite keeps them in a TEXT column.
+_UNDECODABLE_TARGET = (
+    "UPDATE imports SET target_relpath = CAST(x'4D6F766965732F612F62FF' AS TEXT)"
+)
 
 
 def _case_insensitive(directory: Path) -> bool:
@@ -1128,9 +1156,39 @@ _RESTORE_ROWS = [
         set(),
         set(),
     ),
+    *(
+        (f"c2_{name}", _c2(_current_edit(sql)), INVALID_RECORD, set(), set())
+        for name, sql in {
+            "escaping_staging_path": (
+                "UPDATE candidate_files SET current_relpath = '.staging/../wrong'"
+                " WHERE capture_phase = 'captured'"
+            ),
+            # Each path is valid on its own but outside the area its durable state
+            # (capture phase, candidate location, source path) puts it in.
+            "captured_member_in_review": (
+                "UPDATE candidate_files SET current_relpath = 'review/else/s.srt'"
+                " WHERE capture_phase = 'captured'"
+            ),
+            "source_member_in_movies": (
+                "UPDATE candidate_files SET current_relpath = 'Movies/else/v.mkv'"
+                " WHERE capture_phase = 'source'"
+            ),
+            "source_member_relabeled_review": (
+                "UPDATE candidate_files SET current_relpath = 'review/else/v.mkv',"
+                " source_relpath = 'review/else/v.mkv' WHERE capture_phase = 'source'"
+            ),
+        }.items()
+    ),
     (
-        "c2_escaping_staging_path",
-        _c2(_escaping_staging_path),
+        "working_undecodable_target",
+        _bad_working_path(_UNDECODABLE_TARGET),
+        INVALID_RECORD,
+        set(),
+        set(),
+    ),
+    (
+        "current_undecodable_target",
+        _bad_current_path(_UNDECODABLE_TARGET),
         INVALID_RECORD,
         set(),
         set(),
@@ -1176,6 +1234,7 @@ def test_restore_table(
                     " AND name != 'library_dirty' ORDER BY name"
                 )
             ]
+            db.text_factory = bytes  # a row may hold text that is not UTF-8
             return {
                 t: sorted(db.execute(f"SELECT * FROM {t}").fetchall()) for t in tables
             }

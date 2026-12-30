@@ -15,15 +15,17 @@ import hashlib
 import logging
 import os
 import shutil
+import sqlite3
 import stat
 from collections.abc import Callable
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
-from nm_svc_media import storage
+from nm_svc_media import restore_cli, storage
 from nm_svc_media.config import (
     ENV_JELLYFIN_API_KEY,
     ENV_JELLYFIN_API_ORIGIN,
@@ -219,6 +221,13 @@ class _FaultInjectingFs(PosixMediaFilesystem):
             expected_mtime_ns=expected_mtime_ns,
             expected_sha256=expected_sha256,
         )
+
+
+def _restorable(db_path: Path) -> None:
+    """Every record the media code writes, at any crash or failure boundary, passes
+    the restore record checks (paths in the area their durable state names)."""
+    with closing(sqlite3.connect(db_path)) as db:
+        assert restore_cli.read_evidence(db).invalid == 0
 
 
 def _setup_c2_env(
@@ -607,6 +616,7 @@ def test_crash_and_cancellation_recovery_matrix_converges_cleanly(
             on_transition=crash_hook,
         )
     assert hits == occurrence
+    _restorable(db_path)
 
     # Zero data loss immediately after crash: every original inode & byte payload still exists!
     present_after_crash = _all_regular_files_under(media_root)
@@ -625,6 +635,7 @@ def test_crash_and_cancellation_recovery_matrix_converges_cleanly(
     )
     assert s_recover.conflicts == 0
     assert s_recover.blocked_space == 0
+    _restorable(db_path)
     assert list((media_root / "incoming").iterdir()) == []
     assert list((media_root / ".staging").iterdir()) == []
 
@@ -789,6 +800,7 @@ def test_failure_at_each_publish_step_fails_closed_without_copy_or_unlink(
     assert cand.review_reason == expected_reason
     assert cand.location == expected_location
     assert storage.get_import_by_candidate(cid, database=db_path) is None
+    _restorable(db_path)
 
     # Every single original file inode and byte payload is preserved intact (zero data loss!).
     present = _all_regular_files_under(media_root)
@@ -1120,6 +1132,7 @@ def test_source_replacement_partial_capture_and_staging_mismatch_matrix(
     assert cand.review_reason == "source_changed"
     assert list((media_root / "Movies").iterdir()) == []
     assert list((media_root / "review").iterdir()) == []
+    _restorable(db_path)
 
     if scenario in (
         "replaced_before_capture",
