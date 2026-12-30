@@ -518,8 +518,10 @@ uv sync --locked
 uv run ruff check .
 uv run ruff format --check .
 (cd web && bun install --frozen-lockfile)
-uv run pytest
+uv run pytest <files>
 ```
+
+agents run focused tests locally (`uv run pytest <files>`) and leave the full suite and the browser sweep to ci. cap xdist at `-n 4`; never run `-n auto` on this host, because it starts 10 workers. run at most one full suite per lane. on this host, wrap local test commands in the shared slot script when it exists (`~/.zeta/scratch/neenmachine/local-ci/test-slot.sh <command>`), which caps the host at 3 concurrent runs.
 
 a new web overlay kind must add a row to the overlay table in `web/check/overlay-palette.mjs` and name its rule: `palette` for a popup (Menu, Select, CheckMenu, Combobox, Popover): ⌘K closes it and opens the palette, the typed text goes to the palette, and one Escape closes only the palette with focus on the popup's opener; or `modal` for a Dialog or sheet: ⌘K opens no palette, the modal stays open with focus and typed text inside it, and one Escape closes it with focus on its opener.
 
