@@ -180,6 +180,8 @@ def validate_upload_name(raw: object) -> str:
     name = raw
     if (
         not name
+        or "/" in name
+        or "\\" in name
         or name != name.strip()
         or name.startswith(".")
         or name != unicodedata.normalize("NFC", name)
