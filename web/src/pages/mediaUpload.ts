@@ -22,14 +22,16 @@ export type UploadItem = {
   inflight: number
   phase: UploadPhase
   error: string | null
+  settling: boolean
 }
 
-type Entry = UploadItem & {
+type Entry = Omit<UploadItem, 'settling'> & {
   file: File
   clientId: string
   sessionId: string | null
   controller: AbortController | null
   canceled: boolean
+  running: boolean
   createdAt: number
 }
 
@@ -65,7 +67,7 @@ export function useUploadQueue(onComplete: (candidateId: string | null) => void)
   complete.current = onComplete
 
   const publish = useCallback(() => {
-    setItems(entries.current.map(({ key, name, size, committed, inflight, phase, error }) => ({ key, name, size, committed, inflight, phase, error })))
+    setItems(entries.current.map(({ key, name, size, committed, inflight, phase, error, running }) => ({ key, name, size, committed, inflight, phase, error, settling: running })))
   }, [])
 
   const update = useCallback((entry: Entry, patch: Partial<Entry>) => {
@@ -158,6 +160,7 @@ export function useUploadQueue(onComplete: (candidateId: string | null) => void)
       for (;;) {
         const next = entries.current.find((e) => !e.canceled && e.phase === 'waiting' && !e.controller)
         if (!next) break
+        next.running = true
         try {
           const candidateId = await transfer(next)
           drop(next)
@@ -166,19 +169,22 @@ export function useUploadQueue(onComplete: (candidateId: string | null) => void)
           if (next.canceled) continue
           const code = err instanceof UploadHttpError ? err.code : 'request_error'
           update(next, { phase: code === 'space_reserve' ? 'blocked' : 'failed', error: message(code) })
+        } finally {
+          next.running = false
+          publish()
         }
       }
     } finally {
       running.current = false
     }
-  }, [drop, transfer, update])
+  }, [drop, publish, transfer, update])
 
   const add = useCallback((files: Iterable<File>) => {
     for (const file of files) {
       entries.current.push({
         key: crypto.randomUUID(), name: file.name, size: file.size, committed: 0, inflight: 0,
         phase: 'waiting', error: null, file, clientId: crypto.randomUUID(), sessionId: null,
-        controller: null, canceled: false, createdAt: Date.now(),
+        controller: null, canceled: false, running: false, createdAt: Date.now(),
       })
     }
     publish()
@@ -187,7 +193,8 @@ export function useUploadQueue(onComplete: (candidateId: string | null) => void)
 
   const retry = useCallback((key: string) => {
     const entry = entries.current.find((e) => e.key === key)
-    if (!entry) return
+    // A transfer still settling its finalize keeps retrying by itself.
+    if (!entry || entry.running) return
     if (entry.error === ERRORS.upload_not_found) {
       Object.assign(entry, { sessionId: null, committed: 0, clientId: crypto.randomUUID(), createdAt: Date.now() })
     }

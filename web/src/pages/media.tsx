@@ -37,7 +37,7 @@ function UploadRow({ item, onCancel, onRetry }: { item: UploadItem; onCancel: ()
           <span className={`text-xs tabular-nums ${item.error ? 'text-danger' : 'text-muted'}`} role={item.error ? 'alert' : undefined}>
             {status}
           </span>
-          {item.phase === 'failed' && <Button className="max-[700px]:min-h-target-coarse" onClick={onRetry}>Retry</Button>}
+          {(item.phase === 'failed' || item.phase === 'blocked') && !item.settling && <Button className="max-[700px]:min-h-target-coarse" onClick={onRetry}>Retry</Button>}
           <Button className="ghost max-[700px]:min-h-target-coarse" onClick={onCancel}>Cancel</Button>
         </span>
       </div>
@@ -83,7 +83,7 @@ function MediaRow({
       <div className="flex min-w-0 items-center justify-between gap-3 px-3 py-1.5 font-mono">
         <button
           type="button"
-          className="flex min-h-target-pointer min-w-0 flex-1 flex-col items-start gap-0.5 py-1 text-left outline-none focus-visible:focus-indicator max-[700px]:min-h-target-coarse"
+          className="m-0 flex min-h-target-pointer min-w-0 flex-1 cursor-pointer appearance-none flex-col items-start gap-0.5 rounded-control border-0 bg-transparent p-0 py-1 text-left font-mono text-fg outline-none focus-visible:focus-indicator max-[700px]:min-h-target-coarse"
           aria-expanded={open}
           aria-controls={paneId}
           onClick={onToggle}
@@ -108,7 +108,7 @@ function MediaRow({
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                Jellyfin <Glyph name="external" />
+                Jellyfin <Glyph name="open-page" />
               </a>
             ) : row.link_state === 'pending' ? (
               <span className="text-muted">Link pending</span>
@@ -158,7 +158,7 @@ function DetailsDialog({ homeUrl }: { homeUrl: string | null }) {
             )}
             {homeUrl && isSafeExternalHttpUrl(homeUrl) && (
               <a className="text-fg" href={homeUrl} target="_blank" rel="noopener noreferrer">
-                Open Jellyfin <Glyph name="external" />
+                Open Jellyfin <Glyph name="open-page" />
               </a>
             )}
             <p className="m-0 text-muted">
@@ -291,7 +291,7 @@ export function Component() {
 
   return (
     <main
-      className={`page media-page min-w-0 rounded-control ${dragging ? 'outline outline-1 outline-fg outline-offset-4' : ''}`}
+      className={`media mx-auto box-border flex min-h-full w-full max-w-data flex-col px-12 pt-6 pb-12 max-[900px]:px-5 max-[700px]:pt-3 ${dragging ? 'outline outline-1 -outline-offset-8 outline-fg' : ''}`}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes('Files')) return
         event.preventDefault()
@@ -302,6 +302,7 @@ export function Component() {
       }}
       onDrop={onDrop}
     >
+      <title>media · neenmachine</title>
       <PageHeader title="Media" description="Your movie library." action={headerActions} />
 
       {anyUploads && (
@@ -343,7 +344,7 @@ export function Component() {
         </Note>
       )}
 
-      {empty && <p className="mt-8 px-3 font-mono text-sm text-muted">No media yet</p>}
+      {empty && <p className="mt-8 px-3 font-mono text-sm text-muted">No media yet. Add a video, or drop one here.</p>}
 
       {renderSection('review', 'Needs review', sections.review)}
       {renderSection('library', 'Library', sections.library)}
