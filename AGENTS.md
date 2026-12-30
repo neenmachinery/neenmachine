@@ -332,6 +332,7 @@ replace the host and id placeholders with your tailnet host and the artifact's `
 curl -F file=@path 'https://<machine>.<tailnet>.ts.net/artifacts/api/files'
 curl 'https://<machine>.<tailnet>.ts.net/artifacts/api/files'
 curl -G --data-urlencode 'q=report' 'https://<machine>.<tailnet>.ts.net/artifacts/api/files'
+curl 'https://<machine>.<tailnet>.ts.net/artifacts/api/files/feed?exclude=<folder-id>&limit=200&offset=0'  # activity's upload poll: the listing's items with exclude and no total, without scanning the excluded tree
 curl -o artifact 'https://<machine>.<tailnet>.ts.net/artifacts/api/files/<id>/raw?download=1'
 curl -X DELETE 'https://<machine>.<tailnet>.ts.net/artifacts/api/files/<id>'
 curl -X DELETE 'https://<machine>.<tailnet>.ts.net/artifacts/api/trash/<entry-id>'
