@@ -73,8 +73,9 @@ def context_label(snapshot):
     return None
 
 
-_MESSAGES = """SELECT m.*, mc.snapshot, i.channel, i.sender,
+_MESSAGES = """SELECT m.*, t.turn, mc.snapshot, i.channel, i.sender,
     a.artifact_id, a.name, a.mime, a.size FROM messages m
+    LEFT JOIN message_turns t ON t.message_id=m.id
     LEFT JOIN message_context mc ON mc.message_id=m.id
     LEFT JOIN message_attachment a ON a.message_id=m.id
     LEFT JOIN channel_inbound i ON i.delivery_id=m.delivery_id AND i.conversation_id=m.conversation_id"""
@@ -149,6 +150,14 @@ class _Database:
                     for row in db.execute("PRAGMA table_info(conversations)")
                 ):
                     db.execute("ALTER TABLE conversations ADD COLUMN archived_at TEXT")
+                # The engine turn a main-thread row belongs to (main_thread._project_turn);
+                # older rows and host notes have none. Its own table, so older readers'
+                # `m.*` rows keep their shape.
+                db.execute(
+                    """CREATE TABLE IF NOT EXISTS message_turns (
+                    message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+                    turn TEXT NOT NULL)"""
+                )
                 db.execute(
                     "CREATE VIRTUAL TABLE IF NOT EXISTS message_text USING fts5(text)"
                 )

@@ -33,12 +33,16 @@ export type ReasoningFields = { provider_summary: boolean; clipped: boolean }
 export type ReasoningDetail = { text: string; provider_summary: boolean }
 export type Message = {
   id: string; role: 'user' | 'assistant' | 'tool' | 'reasoning' | 'notice'; text: string
+  // When the row was stored (absent on a streaming reply).
+  created_at?: string
   context?: ContextLabel | null
   // state 'sent' on a main-thread assistant row: texted to the operator with message().
   delivery_id: string | null; state: 'sent' | 'delivery_unknown' | null; tool: Tool | null
   reasoning?: ReasoningFields | null
   // A message() attachment row: the artifact the agent texted.
   attachment?: Attachment
+  // A main-thread row's engine turn (its event, or a wake's turn); absent on older rows and host notes.
+  turn?: string | null
 }
 export type Attachment = { artifact_id: string; name: string; mime: string; size: number }
 // One step of a turn's activity: a tool call, or a reasoning block. Its id is its row id, the same live and committed.

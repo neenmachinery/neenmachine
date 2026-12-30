@@ -4,6 +4,7 @@ import {
   useCallback, useEffect, useId, useLayoutEffect, useRef, useState,
 } from 'react'
 import { Button, composing, focusLanding } from '../ui'
+import { useOwnedRead, useOwnedWrite } from './agentOutage'
 import { changeMemory, MainRefusal, type MemoryEntry, type MemoryOverview } from './agentMainApi'
 
 const MAX_CONTENT_BYTES = 4 * 1024
@@ -298,6 +299,12 @@ export function InlineEditForm({
   const saveAgain = stale && !!editing.conflict?.fromSave
   const busy = !!editing.busy
   const saveBlocked = reloading || detailLoading || !canEdit
+  const truncatedId = useId()
+  // The form's problems go to the surface's alert; the lines below keep them as plain text.
+  // The editor's refused or stale save, on the surface's alert; the editor keeps the same text.
+  useOwnedWrite(() => false, { outcome: [editing.notice, stale && 'memory changed since you opened it.', editing.error].filter(Boolean).join(' ') })
+  // The editor's reload (the memory read again) that failed; its retry reloads it.
+  useOwnedRead(() => editing.reloadError?.message, { again: onRetryReload })
 
   useEffect(() => {
     onMountChange(true)
@@ -352,7 +359,7 @@ export function InlineEditForm({
         use saved text
       </Button>
     </div>}
-    {editing.notice && <p role="alert" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
+    {editing.notice && <p className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
       {editing.notice}
     </p>}
     {editing.info && <p role="status" className="m-0 px-2 py-1 font-mono text-sm text-muted wrap-anywhere">
@@ -363,26 +370,25 @@ export function InlineEditForm({
         ? 'reloading current memory…'
         : 'memory changed since you opened it. reloading current memory…'}
     </p>}
-    {stale && <p ref={alertRef} tabIndex={-1} role="alert"
+    {stale && <p ref={alertRef} tabIndex={-1}
       className="m-0 scroll-mt-[60px] max-[700px]:scroll-mt-[68px] pointer-coarse:scroll-mt-[68px] px-2 py-1 font-mono text-sm text-orange outline-none wrap-anywhere focus:focus-indicator">
       {currentText.trim()
         ? `memory changed since you opened it. now: ${conflictQuote(currentText)}`
         : 'memory changed since you opened it.'}
     </p>}
-    {editing.reloadError && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 font-mono text-sm text-danger wrap-anywhere">
+    {editing.reloadError && <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 font-mono text-sm text-danger wrap-anywhere">
       <span>{editing.reloadError.message}</span>
-      <Button className={actionButtonStyle} disabled={busy} onClick={onRetryReload}>retry</Button>
     </div>}
     <textarea ref={textareaRef} id={fieldId} rows={3} className={editorTextareaStyle}
-      value={editing.draft} disabled={busy}
+      value={editing.draft} disabled={busy} aria-describedby={detailTruncated ? truncatedId : undefined}
       onChange={(event) => onDraftChange(event.target.value)} />
-    {detailTruncated && <p role="alert" className="m-0 font-mono text-sm text-muted wrap-anywhere">
+    {detailTruncated && <p id={truncatedId} className="m-0 font-mono text-sm text-muted wrap-anywhere">
       this entry is too long to edit here.
     </p>}
     {pending && <p className="m-0 text-sm text-muted wrap-anywhere">
       this entry was saved automatically. editing keeps it pending, so a later automatic update can still replace it. use “save and accept” to keep your edit.
     </p>}
-    {editing.error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 font-mono text-sm text-danger wrap-anywhere">
+    {editing.error && <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-sm text-danger wrap-anywhere">
       <span>{editing.error}</span>
       {editing.errorReread && <Button className={actionButtonStyle} disabled={busy || reloading} onClick={() => {
         onReadAgain()
@@ -430,6 +436,10 @@ export function ConflictGoneRow({ editing, addableKinds, onMountChange, onDraftC
   const canPickKind = !addableKinds.some((k) => k.key === editing.kindKey) && addableKinds.length > 1
   const busy = !!editing.busy
   const reloading = editing.conflict?.phase === 'reloading'
+  // The editor's refused or stale save, on the surface's alert; the editor keeps the same text.
+  useOwnedWrite(() => false, { outcome: [editing.notice, !reloading && 'memory changed since you opened it: this entry was changed or removed.', editing.error].filter(Boolean).join(' ') })
+  // The editor's reload (the memory read again) that failed; its retry reloads it.
+  useOwnedRead(() => editing.reloadError?.message, { again: onRetryReload })
 
   useEffect(() => {
     onMountChange(true)
@@ -463,23 +473,22 @@ export function ConflictGoneRow({ editing, addableKinds, onMountChange, onDraftC
   return <li className="min-w-0">
     <div ref={panelRef} tabIndex={-1} onKeyDown={onKeyDown}
       className="relative z-[1] -mt-px grid scroll-mt-[60px] max-[700px]:scroll-mt-20 gap-2.5 border border-line-strong bg-stripe px-gutter py-3 outline-none focus:focus-indicator focus:-outline-offset-2">
-      {editing.notice && <p role="alert" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
+      {editing.notice && <p className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
         {editing.notice}
       </p>}
       {editing.info && <p role="status" className="m-0 px-2 py-1 font-mono text-sm text-muted wrap-anywhere">
         {editing.info}
       </p>}
-      <p role="alert" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
+      <p role={reloading ? 'status' : undefined} className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
         {reloading
           ? (editing.conflict?.rereadOnly
             ? 'reloading current memory…'
             : 'memory changed since you opened it. reloading current memory…')
           : 'memory changed since you opened it — this entry was changed or removed in the meantime. your text is kept below.'}
       </p>
-      {editing.reloadError && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 font-mono text-sm text-danger wrap-anywhere">
+      {editing.reloadError && <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 font-mono text-sm text-danger wrap-anywhere">
         <span>{editing.reloadError.message}</span>
-        <Button className={actionButtonStyle} disabled={busy} onClick={onRetryReload}>retry</Button>
-      </div>}
+        </div>}
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <label htmlFor={fieldId} className="font-mono text-xs font-medium text-muted">your edited text</label>
         <ByteHint text={editing.draft} />
@@ -495,7 +504,7 @@ export function ConflictGoneRow({ editing, addableKinds, onMountChange, onDraftC
           {addableKinds.map((kind) => <option key={kind.key} value={kind.key}>{kind.name}</option>)}
         </select>
       </div>}
-      {editing.error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 font-mono text-sm text-danger wrap-anywhere">
+      {editing.error && <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-sm text-danger wrap-anywhere">
         <span>{editing.error}</span>
         {editing.errorReread && <Button className={actionButtonStyle} disabled={busy || reloading} onClick={() => {
           onReadAgain()
@@ -527,6 +536,10 @@ export function AddEntryForm({ adding, onMountChange, onDraftChange, onSubmit, o
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const reloading = adding.stale === 'reloading'
   const stale = adding.stale === 'ready'
+  // The editor's refused or stale save, on the surface's alert; the editor keeps the same text.
+  useOwnedWrite(() => false, { outcome: [adding.notice, stale && 'memory changed since you opened it.', adding.error].filter(Boolean).join(' ') })
+  // The editor's reload (the memory read again) that failed; its retry reloads it.
+  useOwnedRead(() => adding.reloadError, { again: onRetryReload })
 
   useEffect(() => {
     onMountChange(true)
@@ -562,7 +575,7 @@ export function AddEntryForm({ adding, onMountChange, onDraftChange, onSubmit, o
       <label htmlFor={fieldId} className="font-mono text-xs font-medium text-fg">add to {adding.kindName}</label>
       <ByteHint text={adding.draft} />
     </div>
-    {adding.notice && <p role="alert" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
+    {adding.notice && <p className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
       {adding.notice}
     </p>}
     {adding.info && <p role="status" className="m-0 px-2 py-1 font-mono text-sm text-muted wrap-anywhere">
@@ -573,19 +586,18 @@ export function AddEntryForm({ adding, onMountChange, onDraftChange, onSubmit, o
         ? 'reloading current memory…'
         : 'memory changed since you opened it. reloading current memory…'}
     </p>}
-    {stale && <p role="alert" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
+    {stale && <p className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
       memory changed since you opened it. your text is kept below — try adding again.
     </p>}
-    {adding.reloadError && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 font-mono text-sm text-danger wrap-anywhere">
+    {adding.reloadError && <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 font-mono text-sm text-danger wrap-anywhere">
       <span>{adding.reloadError}</span>
-      <Button className={actionButtonStyle} disabled={adding.busy} onClick={onRetryReload}>retry</Button>
     </div>}
     <textarea ref={textareaRef} id={fieldId} rows={3} className={editorTextareaStyle}
       placeholder="write a fact to remember"
       value={adding.draft} disabled={adding.busy}
       onChange={(event) => onDraftChange(event.target.value)} />
     <p className="m-0 text-sm text-muted">saved manually as accepted.</p>
-    {adding.error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 font-mono text-sm text-danger wrap-anywhere">
+    {adding.error && <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-sm text-danger wrap-anywhere">
       <span>{adding.error}</span>
       {adding.errorReread && <Button className={actionButtonStyle} disabled={adding.busy || reloading} onClick={() => {
         onReadAgain()
@@ -636,6 +648,8 @@ export function useMemoryEditor({
 }) {
   const [editing, setEditing] = useState<EditingState>()
   const [adding, setAdding] = useState<AddingState>()
+  // Every memory write of the editors: its outcome is the editor's own text, registered by the editor above.
+  const writes = useOwnedWrite(() => false)
   const pendingEditReloadRef = useRef<PendingEditReload | null>(null)
   const pendingAddReloadRef = useRef<PendingAddReload | null>(null)
   const openEditorMountedRef = useRef(false)
@@ -978,13 +992,13 @@ export function useMemoryEditor({
     setEditing({ ...target, busy: acceptAfter ? 'save-accept' : 'save', error: undefined, errorReread: undefined, notice: undefined, info: undefined, reloadError: undefined })
     setStatus(undefined)
     try {
-      const updated = await changeMemory({ op: 'update', revision, target: target.entryId, content: checked.text })
+      const updated = await writes.run(() => changeMemory({ op: 'update', revision, target: target.entryId, content: checked.text }))
       noteRevision(updated.revision)
       const nextEntryId = updated.entry_id ?? target.entryId
       forgetSavedDraft(target.entryId)
       if (acceptAfter) {
         try {
-          const accepted = await changeMemory({ op: 'accept', revision: updated.revision, target: nextEntryId })
+          const accepted = await writes.run(() => changeMemory({ op: 'accept', revision: updated.revision, target: nextEntryId }))
           noteRevision(accepted.revision)
         } catch (err) {
           rememberSummary(nextEntryId, checked.text)
@@ -1053,7 +1067,7 @@ export function useMemoryEditor({
     const target = editing
     setEditing({ ...target, busy: 'add-new', error: undefined, errorReread: undefined, notice: undefined, info: undefined, reloadError: undefined })
     try {
-      const added = await changeMemory({ op: 'add', revision, kind: targetKindKey, content: checked.text })
+      const added = await writes.run(() => changeMemory({ op: 'add', revision, kind: targetKindKey, content: checked.text }))
       noteRevision(added.revision)
       forgetSavedDraft(target.entryId)
       if (added.entry_id) {
@@ -1153,7 +1167,7 @@ export function useMemoryEditor({
     const target = adding
     setAdding({ ...target, busy: true, error: undefined, errorReread: undefined, notice: undefined, info: undefined, reloadError: undefined })
     try {
-      const added = await changeMemory({ op: 'add', revision, kind: target.kindKey, content: checked.text })
+      const added = await writes.run(() => changeMemory({ op: 'add', revision, kind: target.kindKey, content: checked.text }))
       noteRevision(added.revision)
       if (added.entry_id) {
         rememberSummary(added.entry_id, checked.text)

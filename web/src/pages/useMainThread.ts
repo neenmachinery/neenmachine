@@ -1,6 +1,7 @@
 // Snapshot, live events and writes of the one main thread (NM-248).
 import { useEffect, useReducer, useRef, useState } from 'react'
 import type { ContextRef, Message, Step } from './agentApi'
+import { useOwnedRead, useOwnedWrite } from './agentOutage'
 import {
   blockKind, cancelQueued, type Ended, MainRefusal, type MainEvent, type MainSnapshot, type QueueItem,
   type QueueState, readMain, type RunnerStatus, sendMain, stopRunning, StreamGone, watchMain,
@@ -105,6 +106,9 @@ function useDelivery() {
   const [outgoing, setOutgoing] = useState<Outgoing>()
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  // The thread lives above the surfaces: each surface that shows the composer shows this (`useShown`). A send that
+  // fails is retried with the same delivery id, or given back with `error`, which is the send's outcome.
+  const sending = useOwnedWrite(() => false, { shared: true, outcome: !outgoing && error })
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   // The delivery this page still owns. An attempt whose id no longer matches (stopped, given back, or done) does nothing.
   const current = useRef<string>(undefined)
@@ -120,7 +124,7 @@ function useDelivery() {
   async function attempt(body: Outgoing) {
     setOutgoing({ ...body, retryAt: undefined })
     try {
-      const receipt = await sendMain({ text: body.text, delivery_id: body.delivery_id, context: body.context })
+      const receipt = await sending.run(() => sendMain({ text: body.text, delivery_id: body.delivery_id, context: body.context }))
       if (current.current !== body.delivery_id) return
       current.current = undefined
       setOutgoing(undefined)
@@ -141,7 +145,7 @@ function useDelivery() {
   }
 
   return {
-    text, outgoing, error, notice,
+    text, outgoing, error, notice, problem: sending.problem,
     edit(value: string) { if (!outgoing) { setText(value); setError(''); setNotice('') } },
     send(context?: ContextRef) {
       const value = text.trim()
@@ -167,47 +171,65 @@ const commitGrace = 30_000
 export function useMainThread(enabled: boolean) {
   const [state, dispatch] = useReducer(reduce, initial)
   const [link, setLink] = useState<Link>('connecting')
-  const [loadError, setLoadError] = useState('')
   const delivery = useDelivery()
   const [queueBusy, setQueueBusy] = useState<ReadonlySet<string>>(new Set())
   const [queueError, setQueueError] = useState('')
+  // The queue writes' outcome, shown by the surface that shows the queue (`useShown`).
+  const queueWrite = useOwnedWrite(() => false, { shared: true, outcome: queueError })
   // One polite line that confirms a queue write; the row it names is gone by then.
   const [announcement, setAnnouncement] = useState('')
 
+  // Reads the snapshot again at once while a failed read waits for its next attempt; otherwise nothing.
+  const reread = useRef<() => void>(undefined)
+  // The snapshot read and the live stream, owned reads shown by each surface (`useShown`). A failed snapshot read says
+  // what is on screen; its retry is the reconnect loop's next attempt, now. The stream's loss is the `link` state.
+  const loaded = useRef(false)
+  const snapshotRead = useOwnedRead<MainSnapshot>(() => loaded.current ? 'cannot reload the main thread. showing what was loaded; retrying…'
+    : 'cannot load the main thread. retrying…', { shared: true, again: () => reread.current?.() })
+  const streamRead = useOwnedRead<void>(() => false, { shared: true })
+  const { run: runSnapshot, abort: stopSnapshot } = snapshotRead
+  const { run: runStream, abort: stopStream } = streamRead
   useEffect(() => {
     if (!enabled) return
     const stop = new AbortController()
     let cursor: number | undefined
     let fresh = true
     let delay = 1_000
-    let retry: ReturnType<typeof setTimeout>
+    let retry: ReturnType<typeof setTimeout> | undefined
     async function connect() {
+      retry = undefined
       try {
         if (fresh || cursor === undefined) {
-          const snapshot = await readMain(stop.signal)
-          if (stop.signal.aborted) return
+          let snapshot: MainSnapshot | undefined
+          let failed: { cause: unknown } | undefined
+          await runSnapshot(readMain, { value: (value) => { snapshot = value }, error: (cause) => { failed = { cause } } })
+          if (failed) throw failed.cause
+          if (stop.signal.aborted || !snapshot) return
           dispatch({ snapshot })
-          setLoadError('')
+          loaded.current = true
           cursor = snapshot.last_event_id
           fresh = false
         }
         // Resume from the last applied id: the stream sends only later events, so nothing is applied twice.
-        await watchMain(cursor, stop.signal, () => { delay = 1_000; setLink('live') }, (id, event) => {
+        const from = cursor
+        let lost: { cause: unknown } | undefined
+        await runStream((signal) => watchMain(from, signal, () => { delay = 1_000; setLink('live') }, (id, event) => {
           cursor = id
           if (event) dispatch({ event })
-        })
+        }), { error: (cause) => { lost = { cause } } })
+        if (lost) throw lost.cause
       } catch (cause) {
         if (stop.signal.aborted) return
         if (cause instanceof StreamGone) fresh = true
-        if (cursor === undefined) setLoadError('cannot load the main thread.')
         setLink('reconnecting')
         retry = setTimeout(() => void connect(), delay)
         delay = Math.min(delay * 2, 15_000)
       }
     }
+    reread.current = () => { if (retry === undefined || stop.signal.aborted) return; clearTimeout(retry); void connect() }
     void connect()
-    return () => { stop.abort(); clearTimeout(retry) }
-  }, [enabled])
+    return () => { stop.abort(); stopSnapshot(); stopStream(); clearTimeout(retry); reread.current = undefined }
+  }, [enabled, runSnapshot, stopSnapshot, runStream, stopStream])
 
   // Live reasoning that no row replaces (the step cap left it out, or the turn stopped before its part was written) goes
   // once the queue is idle and the turn's rows have come.
@@ -232,7 +254,7 @@ export function useMainThread(enabled: boolean) {
     setQueueBusy((rows) => new Set(rows).add(item.event_id))
     setQueueError('')
     try {
-      await (action === 'cancel' ? cancelQueued : stopRunning)(item.event_id)
+      await queueWrite.run(() => action === 'cancel' ? cancelQueued(item.event_id) : stopRunning(item.event_id))
       if (action === 'cancel') dispatch({ cancelled: item.event_id })
       setAnnouncement(`${action === 'cancel' ? 'cancelled' : 'stopping'}: ${item.preview.slice(0, 80)}`)
       return true
@@ -252,8 +274,8 @@ export function useMainThread(enabled: boolean) {
   }
 
   return {
-    ...state, kind: blockKind(state.status), link, loadError, delivery, announcement,
-    queueBusy, queueError, cancel: (item: QueueItem) => queueAction(item, 'cancel'), stop: (item: QueueItem) => queueAction(item, 'stop'),
+    ...state, kind: blockKind(state.status), link, loadError: snapshotRead.failed, snapshotProblem: snapshotRead.problem,
+    reread: () => reread.current?.(), delivery, announcement, queueBusy, queueError, queueProblem: queueWrite.problem, cancel: (item: QueueItem) => queueAction(item, 'cancel'), stop: (item: QueueItem) => queueAction(item, 'stop'),
     dismissStopNotice: () => dispatch({ dismissStop: true }),
   }
 }

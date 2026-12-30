@@ -7,9 +7,9 @@ import { Ago } from '../Time'
 import { Button, Glyph, Note, StateMessage, StatusBadge, buttonStyle, focusLanding } from '../ui'
 import { useUrlParams } from '../urlParams'
 import { useCopy } from '../useCopy'
-import { useRead } from './AgentHistory'
+import { useOwnedValue, useOwnedWrite } from './agentOutage'
 import { useResidentThread } from './MainThreadOwner'
-import { usePaginatedRead } from './usePaginatedRead'
+import { useOwnedPages } from './useOwnedPages'
 import {
   type ImprovementBatchDelivery,
   type ImprovementCodeChild,
@@ -33,6 +33,7 @@ import {
   rollbackImprovement,
   sendMain,
 } from './agentMainApi'
+import { AgentDetails } from './AgentDetails'
 import { usePanelLanding } from './agentPanels'
 
 type Tab = 'proposals' | 'batches' | 'corrections'
@@ -147,12 +148,13 @@ function sendRefusalText(cause: unknown): string {
   return `not sent (${cause.code || cause.status}).`
 }
 
-function StaleBanner({ what, onRetry }: { what: string; onRetry: () => void }) {
-  return <div role="alert" className="mx-gutter my-2 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border border-orange bg-stripe px-3 py-2 font-mono text-xs text-orange">
-    <span className="min-w-0 flex-1 wrap-anywhere">showing last loaded {what} — refresh failed.</span>
-    <Button onClick={onRetry}>retry</Button>
-  </div>
+// The rows stay while a refresh failed; the failed read is on the surface's alert, with its retry.
+function StaleBanner({ what }: { what: string }) {
+  return <p className="mx-gutter my-2 border border-orange bg-stripe px-3 py-2 font-mono text-xs text-orange wrap-anywhere">showing last loaded {what} — refresh failed.</p>
 }
+// A list's failed first page (or its refresh, while the last rows stay) and failed older page, on the surface's alert.
+const pageText = (what: string, label: string) => (cause: unknown, stale: boolean) => stale ? `cannot refresh ${what}.` : failure(cause, `cannot load ${label}.`)
+const moreText = (what: string) => () => `cannot load older ${what}.`
 
 // Each line hangs: a wrapped continuation indents past the +/- column, so long diff lines never overflow horizontally.
 function WrappedDiff({ text }: { text: string }) {
@@ -195,6 +197,8 @@ function ApprovalCommandBox({ command, onOpenThread }: { command: string; onOpen
   const [sending, setSending] = useState(false)
   const [sentNotice, setSentNotice] = useState('')
   const [sendError, setSendError] = useState('')
+  const sendErrorId = useId()
+  const sends = useOwnedWrite(() => false, { outcome: sendError })
   const inFlight = useRef(false)
 
   const loading = !thread.conversationId
@@ -210,7 +214,7 @@ function ApprovalCommandBox({ command, onOpenThread }: { command: string; onOpen
     setSentNotice('')
     setSendError('')
     try {
-      const receipt = await sendMain({ text: command, delivery_id: crypto.randomUUID() })
+      const receipt = await sends.run(() => sendMain({ text: command, delivery_id: crypto.randomUUID() }))
       setSentNotice(receipt.position != null
         ? `queued in main thread, position ${receipt.position + 1}.`
         : 'sent to main thread.')
@@ -231,7 +235,7 @@ function ApprovalCommandBox({ command, onOpenThread }: { command: string; onOpen
       {command}
     </pre>
     <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <Button className="primary" busy={sending} disabled={blocked} failed={!!sendError} onClick={() => void submitCommand()}>
+      <Button className="primary" busy={sending} disabled={blocked} failed={!!sendError} aria-describedby={sendError ? sendErrorId : undefined} onClick={() => void submitCommand()}>
         {sending ? 'sending…' : 'send approval text'}
       </Button>
       <Button onClick={() => void copy()}>copy command</Button>
@@ -242,7 +246,7 @@ function ApprovalCommandBox({ command, onOpenThread }: { command: string; onOpen
     </p>
     {copyStatus && <p className="m-0 font-mono text-2xs text-muted wrap-anywhere" role="status" aria-live="polite">{copyStatus}</p>}
     {sentNotice && <p className="m-0 font-mono text-2xs text-positive wrap-anywhere" role="status" aria-live="polite">{sentNotice}</p>}
-    {sendError && <p className="m-0 font-mono text-2xs text-danger wrap-anywhere" role="alert">{sendError}</p>}
+    {sendError && <p id={sendErrorId} className="m-0 font-mono text-2xs text-danger wrap-anywhere">{sendError}</p>}
   </section>
 }
 
@@ -255,6 +259,8 @@ function RollbackBox({ id, revision, target, onDone }: {
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const errorId = useId()
+  const rollbacks = useOwnedWrite(() => false, { outcome: error })
   const inFlight = useRef(false)
   const confirm = useRef<HTMLButtonElement>(null)
   const start = useRef<HTMLButtonElement>(null)
@@ -275,7 +281,7 @@ function RollbackBox({ id, revision, target, onDone }: {
     setBusy(true)
     setError('')
     try {
-      const receipt = await rollbackImprovement(id, revision)
+      const receipt = await rollbacks.run(() => rollbackImprovement(id, revision))
       setConfirming(false)
       onDone(receipt.already_rolled_back === true)
     } catch (cause) {
@@ -308,14 +314,14 @@ function RollbackBox({ id, revision, target, onDone }: {
       else setError('')
     }}>
       {confirming ? <>
-        <Button ref={confirm} className="danger" busy={busy} failed={!!error} aria-label={`confirm roll back of ${id} r${revision}`}
+        <Button ref={confirm} className="danger" busy={busy} failed={!!error} aria-describedby={error ? errorId : undefined} aria-label={`confirm roll back of ${id} r${revision}`}
           onClick={() => void run()}>{busy ? 'rolling back…' : 'confirm roll back'}</Button>
         <Button className="ghost" disabled={busy} aria-label={`keep ${id} r${revision}`} onClick={keep}>keep it</Button>
       </> : <Button ref={start} className="danger" aria-label={`roll back ${id} r${revision}`}
         onClick={() => { setError(''); setConfirming(true) }}>roll back r{revision}</Button>}
     </div>
     {busy && <p className="m-0 font-mono text-2xs text-muted wrap-anywhere">waiting for the engine; a sent rollback cannot be canceled.</p>}
-    {error && <p className="m-0 font-mono text-2xs text-danger wrap-anywhere" role="alert">{error}</p>}
+    {error && <p id={errorId} className="m-0 font-mono text-2xs text-danger wrap-anywhere">{error}</p>}
   </section>
 }
 
@@ -325,23 +331,16 @@ function CorrectionRow({ item, detailUrl, onOpenProposal }: {
   onOpenProposal?: (id: string) => void
 }) {
   return <li data-seq={item.seq} className="grid min-w-0 gap-1.5 px-gutter py-2.5 odd:bg-stripe">
+    <p className="m-0 font-mono text-sm/[20px] text-fg wrap-anywhere">{item.summary}</p>
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
-      <span className="font-medium text-fg">{item.id}</span>
-      <StatusBadge tone={item.confirmed ? 'good' : 'warn'}>{item.confirmed ? 'confirmed' : 'unconfirmed'}</StatusBadge>
-      <StatusBadge tone="neutral">{label(item.source)}</StatusBadge>
-      <StatusBadge tone={severityTone[item.severity] ?? 'neutral'}>{item.severity}</StatusBadge>
-      <StatusBadge tone="neutral">{item.area}</StatusBadge>
       <StatusBadge tone={item.state === 'resolved' ? 'good' : item.state === 'pending' ? 'warn' : 'neutral'}>{item.state}</StatusBadge>
-      <span className="min-w-0 wrap-anywhere">{item.channel}</span>
+      {(item.severity === 'high' || item.severity === 'critical') && <StatusBadge tone={severityTone[item.severity]}>{item.severity}</StatusBadge>}
       <Ago iso={item.event_at} />
     </div>
-    <p className="m-0 font-mono text-sm/[20px] text-fg wrap-anywhere">{item.summary}</p>
     <p className="m-0 font-mono text-xs/[18px] text-muted wrap-anywhere">
       <span className="text-fg">expected:</span> {item.expected}
     </p>
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 font-mono text-2xs text-muted">
-      <span className="min-w-0 wrap-anywhere">class {item.class_key}</span>
-      <span className="min-w-0 wrap-anywhere">event {item.event_id}</span>
       {item.linked_proposals.length > 0 && <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
         <span>proposals:</span>
         {item.linked_proposals.map((proposalId) => <Link key={proposalId} to={detailUrl(proposalId)}
@@ -351,6 +350,10 @@ function CorrectionRow({ item, detailUrl, onOpenProposal }: {
         </Link>)}
       </span>}
     </div>
+    <AgentDetails>
+      <span>{item.id} · {item.confirmed ? 'confirmed' : 'unconfirmed'} · {label(item.source)} · severity {item.severity} · {item.area} · {item.channel}</span>
+      <span>class {item.class_key} · event {item.event_id}</span>
+    </AgentDetails>
   </li>
 }
 
@@ -406,12 +409,16 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
 }) {
   const [attempt, setAttempt] = useState(0)
   const reread = () => setAttempt((n) => n + 1)
-  const { value, latest, error, retry, cause } = useRead<ImprovementProposalDetail>(
-    (signal) => readImprovementProposal(id, signal),
-    `${id}-${attempt}`,
-  )
   const heading = useRef<HTMLHeadingElement>(null)
   const home = () => heading.current?.focus({ preventScroll: true })
+  const shownRef = useRef(false)
+  const { value, latest, error, cause } = useOwnedValue<ImprovementProposalDetail>(
+    (signal) => readImprovementProposal(id, signal),
+    `${id}-${attempt}`,
+    (cause) => code(cause) === 'not_found' ? { text: `proposal ${id} was not found.`, retry: false }
+      : shownRef.current ? `cannot refresh proposal ${id}.` : failure(cause, 'cannot load this proposal.'),
+    { land: home },
+  )
   useEffect(home, [id])
   // The rollback box goes away once the proposal reads as rolled back, so its success report lives here.
   const [notice, setNotice] = useState('')
@@ -425,6 +432,7 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
   }, [notice])
 
   const shown = value ?? (latest?.id === id ? latest : undefined)
+  shownRef.current = !!shown
   const refreshing = !value && !error && !!shown
   const staleError = error && !!shown
   const notFound = error && code(cause) === 'not_found'
@@ -443,11 +451,7 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
   if (error && !shown) {
     return <>
       {bar}
-      <StateMessage role="alert"
-        message={notFound ? `proposal ${id} was not found.` : failure(cause, 'cannot load this proposal.')}
-        action={notFound
-          ? <Button onClick={onBack}>back to improvements</Button>
-          : <Button onClick={() => { home(); retry() }}>retry</Button>} />
+      {notFound && <StateMessage message={`proposal ${id} was not found.`} action={<Button onClick={onBack}>back to improvements</Button>} />}
     </>
   }
 
@@ -472,20 +476,19 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
   return <>
     {bar}
     <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-busy={refreshing} aria-label={`proposal ${shown.id}`} tabIndex={0}>
-      {staleError && <StaleBanner what={`proposal ${shown.id}`} onRetry={() => { home(); retry() }} />}
+      {staleError && <StaleBanner what={`proposal ${shown.id}`} />}
       <p ref={noticeLine} tabIndex={-1} role="status"
         className="m-0 flex min-h-target-pointer items-center px-gutter font-mono text-xs text-positive outline-none wrap-anywhere focus-visible:focus-indicator empty:hidden">
         {notice}</p>
       <div className={`grid min-w-0 gap-4 pb-6 ${refreshing ? 'opacity-60' : ''}`}>
         <div className="grid min-w-0 gap-3 px-gutter pt-3">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
+            {/* What a reviewer approves: the state, the target, the risk, the privacy check, and the exact revision. */}
             <StatusBadge tone={proposalStateTone[shown.state]}>{label(shown.state)}</StatusBadge>
             <StatusBadge tone="neutral">{`${shown.target_kind}: ${shown.target_name}`}</StatusBadge>
             <StatusBadge tone={riskTone[shown.risk]}>{`risk: ${shown.risk}`}</StatusBadge>
             <StatusBadge tone={privacyTone[shown.privacy_check] ?? 'neutral'}>{`privacy: ${shown.privacy_check}`}</StatusBadge>
             <span>revision r{shown.revision}</span>
-            <span>created <Ago iso={shown.created_at} /></span>
-            <span>updated <Ago iso={shown.updated_at} /></span>
           </div>
 
           {shown.state === 'needs_revision' && <Note tone="warn" className="my-0! max-w-none! text-xs!">
@@ -518,14 +521,6 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
               <dt>rollback plan</dt>
               <dd className="m-0 whitespace-pre-wrap text-fg wrap-anywhere">{shown.rollback_plan}</dd>
             </>}
-            {shown.base_revision && <>
-              <dt>base revision</dt>
-              <dd className="m-0 text-fg wrap-anywhere">{shown.base_revision}</dd>
-            </>}
-            {shown.content_hash && <>
-              <dt>content hash</dt>
-              <dd className="m-0 text-fg wrap-anywhere">{shown.content_hash}</dd>
-            </>}
             {shown.checks.length > 0 && <>
               <dt>checks</dt>
               <dd className="m-0">
@@ -548,10 +543,6 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
               <dd className="m-0 text-fg wrap-anywhere">
                 {shown.target_name}
               </dd>
-              {shown.library.installed_revision && <>
-                <dt>installed revision</dt>
-                <dd className="m-0 text-fg wrap-anywhere">{shown.library.installed_revision}</dd>
-              </>}
               {shown.state === 'applied' && shown.library.activation_scope && <>
                 <dt>activates</dt>
                 <dd className="m-0 text-fg wrap-anywhere">{label(shown.library.activation_scope)}</dd>
@@ -565,18 +556,21 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
                 }[shown.library.activation]}</dd>
               </>}
             </>}
-            {shown.batch && <>
-              <dt className="min-[701px]:leading-target-pointer pointer-coarse:min-[701px]:leading-target-coarse">review batch</dt>
-              <dd className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-fg wrap-anywhere">
-                <span>{shown.batch.id} ({shown.batch.slot})</span>
-                <StatusBadge tone={deliveryTone[shown.batch.delivery_state]}>{shown.batch.delivery_state}</StatusBadge>
-                <span className="text-muted">at r{shown.batch.proposal_revision} · <Ago iso={shown.batch.created_at} /></span>
-                <Link to={batchesUrl} className={inlineLink}>
-                  all batches
-                </Link>
-              </dd>
-            </>}
           </dl>
+
+          {/* The proposal's provenance and integrity facts: kept, not shown by default. */}
+          <AgentDetails>
+            <span>{shown.id} · created <Ago iso={shown.created_at} /> · updated <Ago iso={shown.updated_at} /></span>
+            {shown.base_revision && <span>base revision {shown.base_revision}</span>}
+            {shown.content_hash && <span>content hash {shown.content_hash}</span>}
+            {shown.library?.installed_revision && <span>installed revision {shown.library.installed_revision}</span>}
+            {shown.batch && <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span>review batch {shown.batch.id} ({shown.batch.slot})</span>
+              <StatusBadge tone={deliveryTone[shown.batch.delivery_state]}>{shown.batch.delivery_state}</StatusBadge>
+              <span>at r{shown.batch.proposal_revision} · <Ago iso={shown.batch.created_at} /></span>
+              <Link to={batchesUrl} className={inlineLink}>all batches</Link>
+            </span>}
+          </AgentDetails>
 
           {blockedReason && <Note tone="warn" className="my-0! max-w-none! text-xs!">
             <p className="m-0">blocked: {blockedReason}{gateClosed ? '' : ' send the approval again to retry once.'}</p>
@@ -693,13 +687,16 @@ function ProposalsTab({ filter, attempt, onFilterChange, onOpenProposal, detailU
   const [lastCounts, setLastCounts] = useState<ImprovementProposalCounts>()
   const stateParam = filter === 'all' ? undefined : filter
 
-  const list = usePaginatedRead({
+  const list = useOwnedPages({
     scope: `proposals:${filter}`,
     refreshKey: attempt,
     read: (before, signal) => readImprovementProposals({ state: stateParam, limit: PAGE_LIMIT, before }, signal),
     itemsOf: (page) => page.proposals,
     nextOf: (page) => page.next_before,
     seqOf: (row) => row.seq,
+    describe: pageText('proposals', 'improvement proposals'),
+    describeMore: moreText('proposals'),
+    land: home,
   })
 
   useEffect(() => {
@@ -730,15 +727,14 @@ function ProposalsTab({ filter, attempt, onFilterChange, onOpenProposal, detailU
         aria-pressed={filter === choice.value}
         onClick={() => onFilterChange(choice.value)}>
         <span>{choice.label}</span>
-        {choice.count !== undefined && <span className="text-muted tabular-nums">{choice.count}</span>}
+        {choice.value !== 'all' && !!choice.count && <span className="text-muted tabular-nums">{choice.count}</span>}
       </Button>)}
     </div>
 
-    {list.staleError && <StaleBanner what="proposals" onRetry={() => { home(); list.retry() }} />}
+    {list.staleError && <StaleBanner what="proposals" />}
 
     {list.error && !list.shown
-      ? <StateMessage role="alert" message={failure(list.cause, 'cannot load improvement proposals.')}
-        action={<Button onClick={() => { home(); list.retry() }}>retry</Button>} />
+      ? null
       : !list.shown ? <StateMessage message="loading improvement proposals…" />
       : !list.items.length ? <StateMessage
         message={filter === 'all'
@@ -749,18 +745,15 @@ function ProposalsTab({ filter, attempt, onFilterChange, onOpenProposal, detailU
         <ol ref={listRef} className="m-0 list-none p-0">
           {list.items.map((row) => <li key={row.id} data-seq={row.seq} className="odd:bg-stripe">
             <Link to={detailUrl(row.id)} data-proposal={row.id} className={rowLink} onClick={() => onOpenProposal(row.id)}>
+              {/* Title and state; a high risk or an unpassed privacy check is a reason to look first. Ids, revision,
+                  target, batch, evidence, and any other risk are on the proposal itself, where it is approved. */}
+              <span className="min-w-0 font-mono text-sm/[20px] text-fg wrap-anywhere">{row.title}</span>
               <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
-                <span className="font-medium text-fg">{row.id}</span>
-                <span>r{row.revision}</span>
                 <StatusBadge tone={proposalStateTone[row.state]}>{label(row.state)}</StatusBadge>
-                <StatusBadge tone="neutral">{`${row.target_kind}: ${row.target_name}`}</StatusBadge>
-                <StatusBadge tone={riskTone[row.risk]}>{`risk: ${row.risk}`}</StatusBadge>
+                {row.risk === 'high' && <StatusBadge tone={riskTone[row.risk]}>{`risk: ${row.risk}`}</StatusBadge>}
                 {row.privacy_check !== 'passed' && <StatusBadge tone={privacyTone[row.privacy_check] ?? 'neutral'}>{`privacy: ${row.privacy_check}`}</StatusBadge>}
-                {row.batch_id && <span>batch {row.batch_id}</span>}
-                <span className="tabular-nums">{row.evidence_count} {row.evidence_count === 1 ? 'correction' : 'corrections'}</span>
                 <Ago iso={row.updated_at} />
               </span>
-              <span className="min-w-0 font-mono text-sm/[20px] text-fg wrap-anywhere">{row.title}</span>
               <span className="min-w-0 font-mono text-xs/[18px] text-muted wrap-anywhere">{row.rationale}</span>
             </Link>
           </li>)}
@@ -782,13 +775,16 @@ function BatchesTab({ attempt, onOpenProposal, detailUrl, returnTo, home }: {
   home: () => void
 }) {
   const listRef = useRef<HTMLOListElement>(null)
-  const list = usePaginatedRead({
+  const list = useOwnedPages({
     scope: 'batches',
     refreshKey: attempt,
     read: (before, signal) => readImprovementBatches({ limit: PAGE_LIMIT, before }, signal),
     itemsOf: (page) => page.batches,
     nextOf: (page) => page.next_before,
     seqOf: (batch) => batch.seq,
+    describe: pageText('batches', 'improvement batches'),
+    describeMore: moreText('batches'),
+    land: home,
   })
 
   useEffect(() => {
@@ -803,27 +799,20 @@ function BatchesTab({ attempt, onOpenProposal, detailUrl, returnTo, home }: {
   }, [list.landingSeq, list.clearLanding])
 
   return <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-busy={list.busy} aria-label="improvement batches" tabIndex={0}>
-    {list.staleError && <StaleBanner what="batches" onRetry={() => { home(); list.retry() }} />}
+    {list.staleError && <StaleBanner what="batches" />}
     {list.error && !list.shown
-      ? <StateMessage role="alert" message={failure(list.cause, 'cannot load improvement batches.')}
-        action={<Button onClick={() => { home(); list.retry() }}>retry</Button>} />
+      ? null
       : !list.shown ? <StateMessage message="loading improvement batches…" />
       : !list.items.length ? <StateMessage message="no improvement review batches yet." />
       : <div className={list.refreshing ? 'opacity-60' : undefined}>
         <ol ref={listRef} className="m-0 list-none p-0">
           {list.items.map((batch) => <li key={batch.id} data-seq={batch.seq} tabIndex={-1}
             className="grid min-w-0 gap-2 border-b border-line-soft px-gutter py-3 outline-none focus-visible:focus-indicator focus-visible:-outline-offset-2 odd:bg-stripe">
+            {/* When it was prepared, and a delivery that went wrong; its ids, trigger, and links are behind its details. */}
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
-              <span className="font-medium text-fg">{batch.id}</span>
-              <span>slot {batch.slot}</span>
-              <StatusBadge tone="neutral">{label(batch.trigger_kind)}</StatusBadge>
-              <StatusBadge tone={deliveryTone[batch.delivery_state]}>{`delivery: ${batch.delivery_state}`}</StatusBadge>
               <Ago iso={batch.created_at} />
-              {batch.activity_event_id != null && <Link to={`/activity?id=${batch.activity_event_id}`}
-                className={inlineLink}>
-                activity #{batch.activity_event_id}
-              </Link>}
-              {batch.main_event_id && <span className="min-w-0 wrap-anywhere">event {batch.main_event_id}</span>}
+              {(batch.delivery_state === 'failed' || batch.delivery_state === 'skipped')
+                && <StatusBadge tone={deliveryTone[batch.delivery_state]}>{`delivery: ${batch.delivery_state}`}</StatusBadge>}
             </div>
             {batch.summary && <p className="m-0 font-mono text-xs/[18px] text-fg wrap-anywhere">{batch.summary}</p>}
             {batch.items.length > 0
@@ -833,17 +822,23 @@ function BatchesTab({ attempt, onOpenProposal, detailUrl, returnTo, home }: {
                     onClick={() => onOpenProposal(item.proposal_id)}
                     className="grid min-h-target-pointer min-w-0 content-center gap-0.5 py-1 text-fg no-underline outline-none hover:bg-hover focus-visible:focus-indicator pointer-coarse:min-h-target-coarse max-[700px]:min-h-target-coarse">
                     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-2xs text-muted">
-                      <span className="tabular-nums">#{item.position}</span>
-                      <span className="font-medium text-fg">{item.proposal_id} r{item.proposal_revision}</span>
                       <StatusBadge tone={proposalStateTone[item.state]}>{label(item.state)}</StatusBadge>
                       <StatusBadge tone="neutral">{`${item.target_kind}: ${item.target_name}`}</StatusBadge>
-                      <StatusBadge tone={riskTone[item.risk]}>{`risk: ${item.risk}`}</StatusBadge>
+                      {item.risk === 'high' && <StatusBadge tone={riskTone[item.risk]}>{`risk: ${item.risk}`}</StatusBadge>}
                     </span>
                     <span className="font-mono text-xs/[18px] text-fg wrap-anywhere">{item.title}</span>
                   </Link>
                 </li>)}
               </ol>
               : <p className="m-0 font-mono text-2xs text-muted">no proposals in this batch.</p>}
+            <AgentDetails>
+              <span>{batch.id} · slot {batch.slot} · {label(batch.trigger_kind)} · delivery {batch.delivery_state}</span>
+              {batch.items.map((item) => <span key={`${item.position}-${item.proposal_id}`} className="tabular-nums">
+                #{item.position} {item.proposal_id} r{item.proposal_revision} · risk {item.risk}</span>)}
+              {batch.main_event_id && <span>event {batch.main_event_id}</span>}
+              {batch.activity_event_id != null && <Link to={`/activity?id=${batch.activity_event_id}`} className={`${inlineLink} w-fit`}>
+                activity #{batch.activity_event_id}</Link>}
+            </AgentDetails>
           </li>)}
         </ol>
         {list.nextBefore && <div className="px-gutter py-3">
@@ -867,13 +862,16 @@ function CorrectionsTab({ filter, attempt, onFilterChange, onOpenProposal, detai
   const listRef = useRef<HTMLOListElement>(null)
   const stateParam = filter === 'all' ? undefined : filter
 
-  const list = usePaginatedRead({
+  const list = useOwnedPages({
     scope: `corrections:${filter}`,
     refreshKey: attempt,
     read: (before, signal) => readImprovementCorrections({ state: stateParam, limit: PAGE_LIMIT, before }, signal),
     itemsOf: (page) => page.corrections,
     nextOf: (page) => page.next_before,
     seqOf: (item) => item.seq,
+    describe: pageText('corrections', 'recorded corrections'),
+    describeMore: moreText('corrections'),
+    land: home,
   })
 
   useEffect(() => {
@@ -904,11 +902,10 @@ function CorrectionsTab({ filter, attempt, onFilterChange, onOpenProposal, detai
       </Button>)}
     </div>
 
-    {list.staleError && <StaleBanner what="corrections" onRetry={() => { home(); list.retry() }} />}
+    {list.staleError && <StaleBanner what="corrections" />}
 
     {list.error && !list.shown
-      ? <StateMessage role="alert" message={failure(list.cause, 'cannot load recorded corrections.')}
-        action={<Button onClick={() => { home(); list.retry() }}>retry</Button>} />
+      ? null
       : !list.shown ? <StateMessage message="loading recorded corrections…" />
       : !list.items.length ? <StateMessage
         message={filter === 'all' ? 'no recorded corrections yet.' : `no ${filter} corrections.`}
@@ -976,7 +973,7 @@ export function AgentImprovements({ onClose }: { onClose: () => void }) {
     <div className={`flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-gutter py-2 ${openProposal ? 'hidden' : ''}`}>
       <h2 id="agent-improvements-title" ref={heading} tabIndex={-1}
         className="m-0 font-mono text-base/[21px] font-normal outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
-        improvements <span className="text-(length:--text-2xs) text-muted">read-only review</span>
+        improvements
       </h2>
       <div className="flex flex-wrap items-center gap-1">
         <Button onClick={() => setAttempt((n) => n + 1)}>refresh</Button>

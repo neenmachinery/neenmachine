@@ -23,33 +23,28 @@ const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-d
 const ChatTime = ({ iso }: { iso: string }) => <time dateTime={iso} title={new Date(iso).toLocaleString()}>{clock.format(new Date(iso))}</time>
 
 
-function JoinPanel({ join }: { join?: Join }) {
+function JoinPanel({ join, machines }: { join?: Join; machines: readonly Machine[] }) {
   if (!join) return <div className="wrap-anywhere">
     <h2 tabIndex={-1}>join unavailable</h2>
     <p className="text-muted">this join is not in the loaded list. an absent join is not reachable now and does not queue work for later.</p>
   </div>
   const active = join.state === 'active'
+  const machine = machines.find(({ id }) => id === join.machine_id)
   return <article className="event-detail wrap-anywhere">
     <h2 tabIndex={-1}><code>{join.address}</code></h2>
     {!active && <p role="status" className="text-danger">offline: this node is not reachable. relay does not queue work for it.</p>}
-    <AuditDetails summary="lease &amp; session">
-      <Facts className="mt-[6px]! mb-0!" rows={[
-        ['state', join.state],
-        ['lease', <>{active ? 'ends ' : 'ended '}<Time iso={join.lease_expires_at} /></>],
-        ['session', <code>{join.session_id}</code>], ['machine id', <code>{join.machine_id}</code>],
-      ]} />
-      <p className="mt-2 mb-0 font-mono text-2xs text-muted">full execution transcripts stay on the node under this session id; relay keeps presence and 24-hour delivery state only.</p>
-    </AuditDetails>
+    <Facts className="mt-[6px]! mb-0!" rows={[
+      ['state', active ? 'active' : <span className="text-danger">{join.state}</span>],
+      ['lease', <>{active ? 'ends ' : 'ended '}<Time iso={join.lease_expires_at} /></>],
+      // The node keeps the full transcript under this session id.
+      ['session (transcript on the node)', <code>{join.session_id}</code>],
+      ['machine', machine ? machine.slug : <code>{join.machine_id}</code>],
+    ]} />
   </article>
 }
 
-// The one quiet entry for transport and audit facts on a message, join, or machine.
-function AuditDetails({ summary, children }: { summary: string; children: ReactNode }) {
-  return <details className="group mt-1">
-    <summary className="w-fit list-none content-center cursor-pointer font-mono text-2xs text-muted [&::-webkit-details-marker]:hidden before:me-[6px] before:inline-block before:content-['›'] group-open:before:rotate-90">{summary}</summary>
-    {children}
-  </details>
-}
+// A trace reference shows its first 8 characters; the full value is in its title and in copy refs.
+const Ref = ({ id }: { id: string }) => <code title={id}>{id.slice(0, 8)}</code>
 
 const MessageBubble = memo(function MessageBubble({ bubble }: { bubble: Bubble }) {
   const { message: m, sender, side } = bubble
@@ -59,18 +54,16 @@ const MessageBubble = memo(function MessageBubble({ bubble }: { bubble: Bubble }
           {m.body && <p className={`mt-1.5 mb-0 whitespace-pre-wrap ${readingStyle}`}>{m.body}</p>}
           <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
             <span>{m.kind.replaceAll('_', ' ')}</span>
-            {m.in_reply_to && <span>reply</span>}
+            {m.in_reply_to && <span>reply to <Ref id={m.in_reply_to} /></span>}
+            {m.delivery_state === 'acknowledged'
+              ? <span>acknowledged{m.acknowledged_at && <> <ChatTime iso={m.acknowledged_at} /></>}</span>
+              : <strong className="font-medium text-orange">{m.delivery_state}</strong>}
+            <span className="ms-auto">id <Ref id={m.id} /></span>
+            <CopyButton name="copy message references" label="copy refs" text={[
+              `message ${m.id}`, ...(m.in_reply_to ? [`in reply to ${m.in_reply_to}`] : []),
+              `from ${m.from} session ${m.from_session_id}`, `to ${m.to} session ${m.to_session_id}`,
+            ].join('\n')} />
           </div>
-          <AuditDetails summary="transport &amp; audit">
-            <Facts className="mt-[6px]! mb-0!" rows={[
-              ['delivery', m.delivery_state], ['acknowledged', m.acknowledged_at && <Time iso={m.acknowledged_at} />],
-              ['kind', <code>{m.kind}</code>], ['message id', <code>{m.id}</code>], ['in reply to', m.in_reply_to && <code>{m.in_reply_to}</code>],
-              ['sent', <Time iso={m.created_at} />], ['retained until', <Time iso={m.expires_at} />],
-              ['from', <code>{m.from}</code>], ['to', <code>{m.to}</code>],
-              ['sender session', <code>{m.from_session_id}</code>], ['recipient session', <code>{m.to_session_id}</code>],
-            ]} />
-            <p className="mt-2 mb-0 font-mono text-2xs text-muted">transport record only (retained 24h). inspect the sender or recipient session transcript on its machine for full execution details and command output.</p>
-          </AuditDetails>
   </li>
 })
 
@@ -179,7 +172,7 @@ function Joins({ relay }: { relay: Relay }) {
   return <ListDetail items={joins.items} group={() => "Joins"} renderGroupHeader={groupHeading('Joins')} href={listHref} backLabel="back to joins"
     title={j => <span className="min-w-0 wrap-anywhere font-mono text-md">{j.address}</span>}
     meta={j => j.state === 'active' ? null : <span className="shrink-0 font-mono text-2xs text-danger">offline</span>}
-    panel={(_, join) => <><DetailStatus relay={relay} /><JoinPanel join={join} /></>}>
+    panel={(_, join) => <><DetailStatus relay={relay} /><JoinPanel join={join} machines={relay.data!.machines.items} /></>}>
     {!joins.items.length && <div className="empty-state max-w-[36rem] px-gutter py-8">
       <p className="m-0 text-fg">no joins yet. a node appears here after it runs <code>zeta relay join</code>.</p>
     </div>}
@@ -219,8 +212,7 @@ function Machines({ relay, onRevoke }: { relay: Relay; onRevoke: (credential: Cr
     panel={(_, row) => {
       if (!row) return <><h2 tabIndex={-1}>access record unavailable</h2><p>the record is not loaded, or the token was used, revoked, or expired.</p></>
       if ('token' in row) return <article className="event-detail wrap-anywhere">
-        <h2 tabIndex={-1}>pending enrollment</h2><DetailStatus relay={relay} /><p>expires <Time iso={row.token.expires_at} />.</p>
-        <AuditDetails summary="access details"><Facts className="mt-[6px]! mb-0!" rows={[['id', <code>{row.token.id}</code>]]} /></AuditDetails>
+        <h2 tabIndex={-1}>pending enrollment</h2><DetailStatus relay={relay} /><p>created <Time iso={row.token.created_at} />, expires <Time iso={row.token.expires_at} />.</p>
         {revoke({ name: 'enrollment-tokens', id: row.token.id, label: 'enrollment token' })}
       </article>
       const { machine } = row
@@ -232,9 +224,7 @@ function Machines({ relay, onRevoke }: { relay: Relay; onRevoke: (credential: Cr
         <h2 tabIndex={-1}>{machine.slug}</h2><DetailStatus relay={relay} />
         {machine.revoked_at ? <p>this machine is revoked. its joins are stale and cannot receive work; enroll it again to issue a new credential.</p>
           : revoke({ name: 'machines', id: machine.id, label: machine.slug })}
-        <AuditDetails summary="access details">
-          <Facts className="mt-[6px]! mb-0!" rows={[[ 'enrolled', <Time iso={machine.created_at} />], ['revoked', machine.revoked_at && <Time iso={machine.revoked_at} />], ['live joins', liveSummary], ['id', <code>{machine.id}</code>]]} />
-        </AuditDetails>
+        <Facts className="mt-[6px]! mb-0!" rows={[[ 'enrolled', <Time iso={machine.created_at} />], ['revoked', machine.revoked_at && <Time iso={machine.revoked_at} />], ['live joins', liveSummary], ['id', <code>{machine.id}</code>]]} />
       </article>
     }}>
     {!items.length && <div className="empty-state max-w-[36rem] px-gutter py-8">

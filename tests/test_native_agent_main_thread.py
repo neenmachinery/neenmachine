@@ -323,6 +323,52 @@ def test_fifo_and_atomic_projection_rollback():
     asyncio.run(check())
 
 
+def test_each_projected_row_is_marked_with_its_engine_turn():
+    """The web groups a turn's rows by this mark: rows alone cannot tell two
+    reply-only wakes from one wake with two replies."""
+
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+        text = await main.enqueue(inbound("question", stamp=1))
+        await main.claim_next()
+        await main.transition(text.id, "running")
+        await main.project(
+            "root",
+            None,
+            [
+                ReplayTurn("t-text", "completed", text.delivery_id, (("r", "answer"),)),
+                ReplayTurn("w1", "completed", None, (("w1-r", "wake one"),)),
+                ReplayTurn("w2", "completed", None, (("w2-r", "wake two"),)),
+                ReplayTurn(
+                    "w3", "completed", None, (("w3-a", "three a"), ("w3-b", "three b"))
+                ),
+            ],
+            "end",
+        )
+        # The live view carries the mark, so a committed row groups at once.
+        published, _ = await main.publication_batch(0)
+        assert [value.get("turn") for value in published][2:4] == ["w1", "w2"]
+
+        # Each stored row keeps its turn.
+        assert [
+            (row["text"], row["turn"])
+            for row in rows(
+                "SELECT m.text,t.turn FROM messages m"
+                " LEFT JOIN message_turns t ON t.message_id=m.id ORDER BY m.rowid"
+            )
+        ] == [
+            ("input question", text.id),
+            ("answer", text.id),
+            ("wake one", "w1"),
+            ("wake two", "w2"),
+            ("three a", "w3"),
+            ("three b", "w3"),
+        ]
+
+    asyncio.run(check())
+
+
 def test_status_identity_migration_preserves_existing_block():
     async def check():
         main = await MainThread.open()
