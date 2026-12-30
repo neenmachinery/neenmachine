@@ -93,7 +93,7 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
   const [slot, setSlot] = useState(auto)
   const source = useRef<HTMLPreElement>(null)
   useLayoutEffect(() => {
-    // A hidden body (the closed "show the current ticket" in a conflict) leaves the slots to the visible ones.
+    // A hidden body (for example inside a closed <details>) leaves the slots to the visible ones.
     const claimed = auto && autoSlots > 0 && (source.current?.checkVisibility?.() ?? true)
     setSlot(claimed)
     if (!claimed) return

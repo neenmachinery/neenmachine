@@ -343,21 +343,21 @@ export async function runTasksPickers(base) {
         await viewPage.keyboard.press('Escape')
         await viewMenu.waitFor({ state: 'hidden' })
 
-        // 3. Error retry item stays open (closeOnClick=false) and reloads saved views.
+        // 3. A saved-views load failure shows beside the view switcher, with its retry, without opening the menu.
         savedViewsMode = 'error'
         await viewPage.goto(`${base}/tasks`)
-        await viewTrigger.click()
-        await viewMenu.waitFor()
-        const retry = viewMenu.getByRole('menuitem', { name: 'retry loading saved views', exact: true })
-        await retry.waitFor({ timeout: GATE_TIMEOUT_MS })
+        const viewsNav = viewPage.getByRole('navigation', { name: 'views', exact: true })
+        await viewsNav.getByRole('alert').getByText('saved views did not load.').waitFor({ timeout: GATE_TIMEOUT_MS })
+        const retry = viewsNav.getByRole('button', { name: 'retry loading saved views', exact: true })
         const readsBeforeRetry = viewReads
         savedViewsMode = 'empty'
         await retry.click()
+        await viewsNav.getByRole('alert').waitFor({ state: 'detached' })
+        assert.equal(viewReads, readsBeforeRetry + 1, `${engine}: retry must refetch saved views`)
+        await viewTrigger.click()
         await viewMenu.locator('[role="status"]', { hasText: 'no saved views' }).waitFor({ state: 'visible' })
-        assert.equal(await viewMenu.isVisible(), true, `${engine}: retry item must keep menu open`)
-        assert.equal(viewReads, readsBeforeRetry + 1, `${engine}: retry item must refetch saved views`)
 
-        console.log(`${engine}: NM-287 task view menu empty status aria-describedby, overflow Home scrollTop, and keep-open retry passed`)
+        console.log(`${engine}: NM-287 task view menu empty status aria-describedby, overflow Home scrollTop, and inline saved-view retry passed`)
       } finally {
         await viewPage.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
         if (!viewPage.isClosed()) await viewPage.close().catch(() => {})
