@@ -33,6 +33,8 @@ export type ReasoningFields = { provider_summary: boolean; clipped: boolean }
 export type ReasoningDetail = { text: string; provider_summary: boolean }
 export type Message = {
   id: string; role: 'user' | 'assistant' | 'tool' | 'reasoning' | 'notice'; text: string
+  // When the row was stored (absent on a streaming reply).
+  created_at?: string
   context?: ContextLabel | null
   // state 'sent' on a main-thread assistant row: texted to the operator with message().
   delivery_id: string | null; state: 'sent' | 'delivery_unknown' | null; tool: Tool | null

@@ -8,11 +8,13 @@ export function useAgentLogin(open: boolean, refresh: () => void) {
   const [attempt, setAttempt] = useState<{ provider: Provider; state: LoginState; submitted?: boolean }>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  // A status read failed (the engine is unavailable): polling stops, the attempt stays pending, and only `check` reads again.
+  const [stalled, setStalled] = useState(false)
   const writing = useRef(false)
   const pending = attempt?.state === 'pending' ? attempt.provider : undefined
 
   useEffect(() => {
-    if (!open || !pending || busy) return
+    if (!open || !pending || busy || stalled) return
     const ctrl = new AbortController()
     let timer: ReturnType<typeof setTimeout>
     async function poll(provider: Provider) {
@@ -30,21 +32,22 @@ export function useAgentLogin(open: boolean, refresh: () => void) {
           return
         }
       } catch {
-        if (ctrl.signal.aborted) return
-        setError('cannot check sign-in. still trying…')
+        if (!ctrl.signal.aborted) setStalled(true)
+        return
       }
       timer = setTimeout(() => void poll(provider), 1_000)
     }
     void poll(pending)
     return () => { ctrl.abort(); clearTimeout(timer) }
-  }, [open, pending, busy])
+  }, [open, pending, busy, stalled])
 
   async function run(action: () => Promise<void>, failure: string) {
     if (writing.current) return
     writing.current = true
     setBusy(true)
     setError('')
-    try { await action() }
+    // A write the engine answered means it is reachable again: polling resumes.
+    try { await action(); setStalled(false) }
     catch { setError(failure) }
     finally { writing.current = false; setBusy(false) }
   }
@@ -104,7 +107,7 @@ export function useAgentLogin(open: boolean, refresh: () => void) {
     }, 'could not confirm submission. check the sign-in status or try again.')
   }
 
-  return { attempt, pending, error, busy, start, callback, cancel: () => {
+  return { attempt, pending, stalled, error, busy, start, callback, check: () => setStalled(false), cancel: () => {
     if (!pending) return
     void run(async () => {
       const { state } = await cancelLogin(pending)
@@ -115,15 +118,18 @@ export function useAgentLogin(open: boolean, refresh: () => void) {
 }
 
 export function AgentLogin({ login, canPaste, providers, enabled }: {
-  login: ReturnType<typeof useAgentLogin>; canPaste: boolean; providers: Provider[]; enabled: boolean
+  login: ReturnType<typeof useAgentLogin>; canPaste?: boolean; providers: Provider[]; enabled: boolean
 }) {
-  const { attempt, pending, error, busy, start, callback, cancel } = login
+  const { attempt, pending, stalled, error, busy, start, callback, check, cancel } = login
   return <section className="border-t border-line-soft py-[12px] [&_p]:my-[6px]">
     <h3 className="mx-0 mt-0 mb-[6px] text-(length:--text-xs)">sign in</h3>
-    {!canPaste && <p className="text-2xs/normal text-muted">open sign-in in a browser on the agent host, or run <code>bin/nm agent-login &lt;provider&gt;</code> there.</p>}
-    {canPaste && !pending && <p className="text-2xs/normal text-muted">open sign-in, then paste the URL your browser shows.</p>}
+    {canPaste === false && <p className="text-2xs/normal text-muted">open sign-in in a browser on the agent host, or run <code>bin/nm agent-login &lt;provider&gt;</code> there.</p>}
+    {canPaste === true && !pending && <p className="text-2xs/normal text-muted">open sign-in, then paste the URL your browser shows.</p>}
     {pending ? <>
-      <p role="status">{attempt?.submitted ? `finishing ${pending} sign-in…` : `waiting for ${pending} sign-in…`}</p>
+      {stalled ? <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]">
+        <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">cannot check the {pending} sign-in: the agent engine is unavailable.</p>
+        <Button onClick={check}>check again</Button>
+      </div> : <p role="status">{attempt?.submitted ? `finishing ${pending} sign-in…` : `waiting for ${pending} sign-in…`}</p>}
       {canPaste && !attempt?.submitted && <form className="my-[8px] grid justify-items-start gap-[6px]" autoComplete="off" onSubmit={callback}>
         <label className="w-full">after sign-in, paste the full URL from your browser’s address bar, even if the page did not load.
           <Input className="mt-[4px] w-full" aria-label="sign-in callback URL" type="password" inputMode="url" autoComplete="off" spellCheck={false} maxLength={4096} required readOnly={busy} />

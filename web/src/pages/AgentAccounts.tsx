@@ -89,7 +89,7 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
     const ctrl = new AbortController()
     void accountsRead.current!.read(id ?? null, ctrl.signal).then((value) => {
       if (!ctrl.signal.aborted) { setAccounts(value); setAccountsError(false) }
-    }, () => { if (!ctrl.signal.aborted) setAccountsError(true) })
+    }, () => { if (!ctrl.signal.aborted) { setAccounts(undefined); setAccountsError(true) } })
     if (open) void readEngine(ctrl.signal).then(({ details }) => { if (!ctrl.signal.aborted) setDetails(details) }, () => {})
     return () => ctrl.abort()
   }, [open, id, attempt])
@@ -129,8 +129,9 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
       {(close) => <>
         <div className="absolute end-[max(4px,env(safe-area-inset-right))] top-[4px]">{close}</div>
         <section className="border-t border-line-soft py-[12px] [&_p]:my-[6px]">
-          <div className="flex items-baseline justify-between gap-[8px]"><h3 className="mx-0 mt-0 mb-[6px] text-(length:--text-xs)" ref={accountsHeading} tabIndex={-1}>accounts</h3><Button disabled={locked || !accounts?.accounts.length || !!confirmation} busy={busy && !confirmation} onClick={() => void change('usage/refresh')}>refresh usage</Button></div>
-          {accountsError ? <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">could not read accounts.</p><Button onClick={checkAccounts}>retry list</Button></div>
+          <div className="flex items-baseline justify-between gap-[8px]"><h3 className="mx-0 mt-0 mb-[6px] text-(length:--text-xs)" ref={accountsHeading} tabIndex={-1}>accounts</h3>{!!accounts?.accounts.length && <Button disabled={locked || !!confirmation} busy={busy && !confirmation} onClick={() => void change('usage/refresh')}>refresh usage</Button>}</div>
+          {/* A failed read is one error and one read-only retry: no sign-in or refresh until the list is known. */}
+          {accountsError ? <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">cannot read accounts{engine === 'ready' ? '' : ': the agent engine is unavailable'}.</p><Button onClick={checkAccounts}>retry</Button></div>
             : !accounts ? <p role="status">loading accounts…</p> : !accounts.accounts.length && <p>no accounts. sign in below.</p>}
           {locked && !!accounts?.accounts.length && <p className="text-2xs/normal text-muted">wait for the main thread to be idle to switch, remove, or refresh accounts.</p>}
           {accounts?.accounts.map((account) => {
@@ -167,7 +168,8 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
           {!confirmation && fault && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
           {notice && <p role="status">{notice}</p>}
         </section>
-        <AgentLogin login={login} canPaste={accounts?.login_callback === true} providers={accounts?.providers.map((item) => item.id) ?? []} enabled={engine === 'ready' && !confirmation} />
+        {(accounts || login.attempt) && <AgentLogin login={login} canPaste={accounts && accounts.login_callback === true}
+          providers={accounts?.providers.map((item) => item.id) ?? []} enabled={engine === 'ready' && !confirmation} />}
         <EngineFacts details={details} engine={engine} />
       </>}
     </Dialog>

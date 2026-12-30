@@ -2,6 +2,7 @@
 import { useRef } from 'react'
 import { Button, focusLanding, Icon, Note, StatusBadge } from '../ui'
 import type { QueueItem } from './agentMainApi'
+import { hostLine } from './hostEvent'
 import type { MainThread } from './useMainThread'
 
 const channelLabel = { web: 'web', imessage: 'imessage', host: 'host' } as const
@@ -23,8 +24,10 @@ function Row({ item, thread, act }: { item: QueueItem; thread: MainThread; act: 
   const state = started && item.abort_requested ? 'stopping…'
     : `${stateLabel[item.state]}${item.state === 'queued' && item.position ? ` · ${item.position}` : ''}`
   const who = channelLabel[item.channel]
+  // A host event's preview is its stored text cut at 120 characters: only its safe line shows.
+  const preview = item.channel === 'host' ? hostLine(item.preview) ?? 'host event' : item.preview
   // The row itself takes focus after a write on the row before it: Enter there does nothing, so a second key press cannot act.
-  return <li tabIndex={-1} aria-label={`${state} ${who} message: ${item.preview.slice(0, 80)}`}
+  return <li tabIndex={-1} aria-label={`${state} ${who} message: ${preview.slice(0, 80)}`}
     className="flex min-w-0 items-start gap-x-3 px-3 py-2 outline-none odd:bg-stripe focus-visible:focus-indicator focus-visible:-outline-offset-2 max-[700px]:flex-wrap" data-event={item.event_id}>
     <div className="grid min-w-0 flex-1 gap-1">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted [&>span:first-child]:leading-(--text-2xs--line-height)!">
@@ -33,7 +36,7 @@ function Row({ item, thread, act }: { item: QueueItem; thread: MainThread; act: 
           {item.channel === 'imessage' && <Icon name="agent" />}{who}
         </span>
       </div>
-      <p className="m-0 whitespace-pre-wrap font-mono text-xs wrap-anywhere">{item.preview}</p>
+      <p className="m-0 whitespace-pre-wrap font-mono text-xs wrap-anywhere">{preview}</p>
     </div>
     {!started && <Button className="shrink-0" busy={busy} aria-label={`cancel queued ${who} message${item.position ? ` ${item.position}` : ''}`}
       onClick={() => act(item)}>cancel</Button>}

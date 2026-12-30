@@ -31,7 +31,7 @@ function tabbable(root: HTMLElement) {
   })
 }
 
-function DockMain({ fieldRef, dockControls, opener }: { fieldRef: RefObject<HTMLTextAreaElement | null>; dockControls: ReactNode; opener: () => HTMLElement | null }) {
+function DockMain({ fieldRef, dockControls, opener, onLeave }: { fieldRef: RefObject<HTMLTextAreaElement | null>; dockControls: ReactNode; opener: () => HTMLElement | null; onLeave: () => void }) {
   const { module: pages, failed, retry } = useLazyModule(agentMain.load)
   // A late load moves focus to the composer, as the open would have, unless the reader has moved on.
   const late = useRef(!pages)
@@ -42,7 +42,7 @@ function DockMain({ fieldRef, dockControls, opener }: { fieldRef: RefObject<HTML
     const host = fieldRef.current?.closest('#agent-dock, [role="dialog"]')
     if (!held || held === document.body || held === opener() || host?.contains(held)) fieldRef.current?.focus()
   }, [pages, fieldRef, opener])
-  if (pages) return <pages.AgentMain fieldRef={fieldRef} dockControls={dockControls} />
+  if (pages) return <pages.AgentMain fieldRef={fieldRef} dockControls={dockControls} onLeave={onLeave} />
   return <section className="agent-main mx-auto box-border flex min-h-0 h-full w-full max-w-data flex-col">
     <header className="flex min-w-0 items-center gap-2 bg-toolbar px-gutter">
       <span className="me-auto font-mono text-base font-normal">main agent</span>
@@ -57,7 +57,7 @@ function DockMain({ fieldRef, dockControls, opener }: { fieldRef: RefObject<HTML
 export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close: () => void; returnFocus: () => HTMLElement | null }) {
   const panelRef = useRef<HTMLElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
-  const body = (closeControl: ReactNode) => <DockMain fieldRef={composer} opener={returnFocus} dockControls={<>
+  const body = (closeControl: ReactNode) => <DockMain fieldRef={composer} opener={returnFocus} onLeave={close} dockControls={<>
     <Link data-primitive="" className={`${iconButtonStyle} icon-button button inline-flex min-h-target-pointer min-w-target-pointer items-center justify-center pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} data-ui="icon-button" aria-label="open agent page" title="open agent page" to="/agent" onClick={close}><Glyph name="open-page" /></Link>
     {closeControl}
   </>} />

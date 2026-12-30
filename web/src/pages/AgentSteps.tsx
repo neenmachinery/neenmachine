@@ -1,10 +1,11 @@
-// NM-254: the steps of a turn (tool calls and reasoning), as one activity group of step rows. Which disclosures are open,
+// NM-254, NM-309: the steps of a turn (tool calls and reasoning) in the turn's one details row. Which disclosures are open,
 // and where focus goes when a row's node is replaced, belong to the transcript (`useTranscriptDisclosures`): each summary
 // names its id.
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { CodeBlock } from '../Markdown'
 import { Button, Glyph, Icon } from '../ui'
-import type { Reasoning, ReasoningDetail, Step as StepRow, StepDetail, Tool, ToolStatus } from './agentApi'
+import { date } from '../Time'
+import type { Message, Reasoning, ReasoningDetail, Step as StepRow, StepDetail, Tool, ToolStatus } from './agentApi'
 import { disclosureId, type Disclosures } from './useTranscriptDisclosures'
 
 type Read<T> = (id: string, signal: AbortSignal) => Promise<T>
@@ -312,33 +313,52 @@ function groupLabel(steps: StepRow[], streaming: boolean, status: ToolStatus): {
   return { head, tail }
 }
 
+// What a turn's details say beyond its steps, from the turn's own rows only (never a current reading such as the
+// account): when its message arrived, whether it was a host event, and which replies went to the phone.
+export type TurnFacts = { at?: string; host: boolean; replies: Message[] }
+
+const clip = (text: string) => text.length > 60 ? `${text.slice(0, 60).trimEnd()}…` : text
+function factLines({ at, host, replies }: TurnFacts) {
+  const time = at && Number.isFinite(Date.parse(at)) ? date.format(new Date(at)) : ''
+  const lines = [host ? `host event${time && ` · ${time}`}` : time && `sent ${time}`]
+  const texted = replies.filter((reply) => reply.state === 'sent')
+  if (texted.length) lines.push(...texted.map((reply) => `texted to your phone: ${reply.attachment ? reply.attachment.name : `“${clip(reply.text)}”`}`))
+  else if (replies.length) lines.push('replies shown here only, not texted')
+  return lines.filter(Boolean)
+}
+
+// One quiet disclosure per turn, in the thread and the dock: its facts, the work summary, and every step. Closed, it says
+// only `details`, or what is wrong (`N failed`, `stopped`), or, while the turn runs, what runs now and for how long.
 // `streaming`: the id of the reasoning block that streams now, if any.
-export function ActivityGroup({ steps, streaming, read, cache, disclosures }: {
-  steps: StepRow[]; streaming?: string; read?: Readers; cache: DetailCache; disclosures: Disclosures
+export function TurnDetails({ members, steps, facts, live, streaming, read, cache, disclosures }: {
+  members: string[]; steps: StepRow[]; facts: TurnFacts; live: boolean; streaming?: string; read?: Readers; cache: DetailCache
+  disclosures: Disclosures
 }) {
-  const members = steps.map((step) => step.id)
   const open = disclosures.groupOpen(members)
-  const thinking = !!streaming && members.includes(streaming)
+  const thinking = !!streaming && steps.some((step) => step.id === streaming)
   const status = groupStatus(steps, thinking)
   const { head, tail } = groupLabel(steps, thinking, status)
-  // A closed running group still shows how long its oldest running step has run.
+  const running = live && status === 'running'
+  // A closed running turn still shows how long its oldest running step has run.
   const since = steps.find((step): step is Extract<StepRow, { kind: 'tool' }> => step.kind === 'tool' && step.tool.status === 'running'
     && !!step.tool.started_at && Number.isFinite(Date.parse(step.tool.started_at)))?.tool.started_at
-  // A finished turn's work is quiet: `details`, or what failed or stopped. Its time and counts are the first line inside.
   const failed = steps.filter((step) => step.kind === 'tool' && step.tool.status === 'error').length
-  const live = status === 'running'
-  const quiet = live ? null : status === 'error' ? `${failed} failed` : status === 'canceled' ? 'stopped' : 'details'
   const summary = [head, ...tail].join(' · ')
-  return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-xs text-muted" data-summary={summary}><details open={open} onToggle={(event) => disclosures.setGroupOpen(members, event.currentTarget.open)}>
-    <summary className={summaryStyle} data-disclosure={disclosureId.group(members)} aria-label={quiet && quiet !== summary ? `${quiet}: ${summary}` : undefined}>
-      {(live || status === 'error') && <Mark status={status} />}
-      <span className={`min-w-0 wrap-anywhere tabular-nums ${quiet ? '' : 'flex-1'} ${status === 'error' ? 'text-danger' : ''}`}>{quiet ?? <>{head}{since && <span aria-hidden="true"> · <Elapsed since={since} /></span>}{tail.length > 0 && ` · ${tail.join(' · ')}`}</>}</span>
+  const lines = factLines(facts)
+  return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-xs text-muted"><details open={open} onToggle={(event) => disclosures.setGroupOpen(members, event.currentTarget.open)}>
+    <summary className={summaryStyle} data-disclosure={disclosureId.group(members)}>
+      {(running || status === 'error') && <Mark status={status} />}
+      <span className={`min-w-0 wrap-anywhere tabular-nums ${status === 'error' ? 'text-danger' : ''}`}>{running
+        ? <>{head}{since && <span aria-hidden="true"> · <Elapsed since={since} /></span>}</>
+        : status === 'error' ? `${failed} failed` : status === 'canceled' ? 'stopped' : 'details'}</span>
       <Glyph name="chevron" />
     </summary>
-    {/* Also while live, so the steps below do not move when the turn ends and the summary row turns quiet. */}
-    {open && <p className="agent-group-summary m-0 px-[4px] pb-[6px] tabular-nums">{summary}</p>}
-    {/* A closed group renders no steps: a 256-step turn costs nothing until it is opened. */}
-    {open && <ol className="m-0 list-none border-s border-line-soft ps-2 [&>li+li]:border-t [&>li+li]:border-line-soft" role="list">
+    {open && (lines.length > 0 || summary) && <div className="agent-turn-facts grid gap-0.5 px-[4px] pb-[6px] tabular-nums wrap-anywhere">
+      {lines.map((line) => <p className="m-0" key={line}>{line}</p>)}
+      {summary && <p className="agent-group-summary m-0">{summary}</p>}
+    </div>}
+    {/* A closed turn renders no steps: a 256-step turn costs nothing until it is opened. */}
+    {open && steps.length > 0 && <ol className="m-0 list-none border-s border-line-soft ps-2 [&>li+li]:border-t [&>li+li]:border-line-soft" role="list">
       {steps.map((step) => step.kind === 'tool'
         ? <Step key={step.id} tool={step.tool} read={read} cache={cache} disclosures={disclosures} />
         : <ReasoningStep key={step.id} reasoning={step.reasoning} streaming={step.id === streaming} read={read} cache={cache} disclosures={disclosures} />)}

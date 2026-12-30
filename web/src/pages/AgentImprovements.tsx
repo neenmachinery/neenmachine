@@ -737,12 +737,12 @@ function ProposalsTab({ filter, attempt, onFilterChange, onOpenProposal, detailU
         <ol ref={listRef} className="m-0 list-none p-0">
           {list.items.map((row) => <li key={row.id} data-seq={row.seq} className="odd:bg-stripe">
             <Link to={detailUrl(row.id)} data-proposal={row.id} className={rowLink} onClick={() => onOpenProposal(row.id)}>
-              {/* Title and state; a raised risk or an unpassed privacy check is a reason to look first. Ids, revision,
-                  target, batch, and evidence are on the proposal itself. */}
+              {/* Title and state; a high risk or an unpassed privacy check is a reason to look first. Ids, revision,
+                  target, batch, evidence, and any other risk are on the proposal itself, where it is approved. */}
               <span className="min-w-0 font-mono text-sm/[20px] text-fg wrap-anywhere">{row.title}</span>
               <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
                 <StatusBadge tone={proposalStateTone[row.state]}>{label(row.state)}</StatusBadge>
-                {row.risk !== 'low' && <StatusBadge tone={riskTone[row.risk]}>{`risk: ${row.risk}`}</StatusBadge>}
+                {row.risk === 'high' && <StatusBadge tone={riskTone[row.risk]}>{`risk: ${row.risk}`}</StatusBadge>}
                 {row.privacy_check !== 'passed' && <StatusBadge tone={privacyTone[row.privacy_check] ?? 'neutral'}>{`privacy: ${row.privacy_check}`}</StatusBadge>}
                 <Ago iso={row.updated_at} />
               </span>
@@ -798,17 +798,11 @@ function BatchesTab({ attempt, onOpenProposal, detailUrl, returnTo, home }: {
         <ol ref={listRef} className="m-0 list-none p-0">
           {list.items.map((batch) => <li key={batch.id} data-seq={batch.seq} tabIndex={-1}
             className="grid min-w-0 gap-2 border-b border-line-soft px-gutter py-3 outline-none focus-visible:focus-indicator focus-visible:-outline-offset-2 odd:bg-stripe">
+            {/* When it was prepared, and a delivery that went wrong; its ids, trigger, and links are behind its details. */}
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
-              <span className="font-medium text-fg">{batch.id}</span>
-              <span>slot {batch.slot}</span>
-              <StatusBadge tone="neutral">{label(batch.trigger_kind)}</StatusBadge>
-              <StatusBadge tone={deliveryTone[batch.delivery_state]}>{`delivery: ${batch.delivery_state}`}</StatusBadge>
               <Ago iso={batch.created_at} />
-              {batch.activity_event_id != null && <Link to={`/activity?id=${batch.activity_event_id}`}
-                className={inlineLink}>
-                activity #{batch.activity_event_id}
-              </Link>}
-              {batch.main_event_id && <span className="min-w-0 wrap-anywhere">event {batch.main_event_id}</span>}
+              {(batch.delivery_state === 'failed' || batch.delivery_state === 'skipped')
+                && <StatusBadge tone={deliveryTone[batch.delivery_state]}>{`delivery: ${batch.delivery_state}`}</StatusBadge>}
             </div>
             {batch.summary && <p className="m-0 font-mono text-xs/[18px] text-fg wrap-anywhere">{batch.summary}</p>}
             {batch.items.length > 0
@@ -818,17 +812,23 @@ function BatchesTab({ attempt, onOpenProposal, detailUrl, returnTo, home }: {
                     onClick={() => onOpenProposal(item.proposal_id)}
                     className="grid min-h-target-pointer min-w-0 content-center gap-0.5 py-1 text-fg no-underline outline-none hover:bg-hover focus-visible:focus-indicator pointer-coarse:min-h-target-coarse max-[700px]:min-h-target-coarse">
                     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-2xs text-muted">
-                      <span className="tabular-nums">#{item.position}</span>
-                      <span className="font-medium text-fg">{item.proposal_id} r{item.proposal_revision}</span>
                       <StatusBadge tone={proposalStateTone[item.state]}>{label(item.state)}</StatusBadge>
                       <StatusBadge tone="neutral">{`${item.target_kind}: ${item.target_name}`}</StatusBadge>
-                      <StatusBadge tone={riskTone[item.risk]}>{`risk: ${item.risk}`}</StatusBadge>
+                      {item.risk === 'high' && <StatusBadge tone={riskTone[item.risk]}>{`risk: ${item.risk}`}</StatusBadge>}
                     </span>
                     <span className="font-mono text-xs/[18px] text-fg wrap-anywhere">{item.title}</span>
                   </Link>
                 </li>)}
               </ol>
               : <p className="m-0 font-mono text-2xs text-muted">no proposals in this batch.</p>}
+            <AgentDetails>
+              <span>{batch.id} · slot {batch.slot} · {label(batch.trigger_kind)} · delivery {batch.delivery_state}</span>
+              {batch.items.map((item) => <span key={`${item.position}-${item.proposal_id}`} className="tabular-nums">
+                #{item.position} {item.proposal_id} r{item.proposal_revision} · risk {item.risk}</span>)}
+              {batch.main_event_id && <span>event {batch.main_event_id}</span>}
+              {batch.activity_event_id != null && <Link to={`/activity?id=${batch.activity_event_id}`} className={`${inlineLink} w-fit`}>
+                activity #{batch.activity_event_id}</Link>}
+            </AgentDetails>
           </li>)}
         </ol>
         {list.nextBefore && <div className="px-gutter py-3">

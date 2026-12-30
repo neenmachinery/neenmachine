@@ -44,6 +44,10 @@ async function verify(browser, name, width, colorScheme) {
   let selected = false
   let refreshed = false
   let callbacks = 0
+  // Engine outage fixtures: a 503 on the login status read and on the accounts read; `reads` counts status reads.
+  let loginDown = false
+  let accountsDown = false
+  let reads = 0
   const callback = 'http://localhost:1455/auth/callback?code=fixture&state=fixture'
   const status = { engine: 'ready', zeta_revision: '0123456789abcdef', protocol_version: '1.2',
     capabilities: ['account_list_idle_v1', 'send_host_context'], last_reconnect_at: now, degraded_cause: null,
@@ -68,7 +72,9 @@ async function verify(browser, name, width, colorScheme) {
     switch (path) {
       case '/agent/api/status': return reply({ ...status, login_callback: capable })
       case '/agent/api/main': return reply({ conversation_id: row.id, messages: [], warnings: [], queue: [], active: null, has_older: false, status: { state: 'ready' }, last_event_id: 0 })
-      case '/agent/api/accounts': return reply({ revision: 1, accounts: accounts(), resident_conversation_id: row.id, login_callback: capable, providers: [{ id: 'codex', credentials_present: true }, { id: 'claude', credentials_present: true }] })
+      case '/agent/api/accounts':
+        if (accountsDown) return reply({ code: 'engine_unavailable', detail: 'down' }, 503)
+        return reply({ revision: 1, accounts: accounts(), resident_conversation_id: row.id, login_callback: capable, providers: [{ id: 'codex', credentials_present: true }, { id: 'claude', credentials_present: true }] })
       case '/agent/api/accounts/switch':
         assert.deepEqual(req.postDataJSON(), { account: 'codex:backup', confirm: true })
         selected = true; return reply({ account: 'codex:backup', replay: false, accounts: accounts() })
@@ -81,6 +87,8 @@ async function verify(browser, name, width, colorScheme) {
       case '/agent/api/accounts/login/codex':
         if (method === 'POST') { login = 'pending'; return reply({ state: login, authorization_url: 'https://login.example.invalid/start' }, 202) }
         if (method === 'DELETE') login = 'cancelled'
+        if (method === 'GET') reads++
+        if (method === 'GET' && loginDown) return reply({ code: 'engine_unavailable', detail: 'down' }, 503)
         return reply({ state: login })
       case '/agent/api/accounts/login/codex/callback':
         assert.equal(req.postDataJSON().callback_url === callback, true)
@@ -235,6 +243,31 @@ async function verify(browser, name, width, colorScheme) {
     assert.equal(await field.count(), 0)
     await press(button(dialog, 'cancel sign-in'))
     await dialog.getByText('sign-in cancelled.').waitFor()
+    // An engine outage during a pending sign-in: one inline failure, no more automatic reads, and a read-only check.
+    loginDown = true
+    await openLogin()
+    await dialog.getByText('cannot check the codex sign-in: the agent engine is unavailable.').waitFor()
+    const stalledReads = reads
+    await page.waitForTimeout(2_500)
+    assert.equal(reads, stalledReads, 'polling stops while the engine is unavailable')
+    assert.equal(await dialog.getByText(/waiting for codex/).count(), 0)
+    loginDown = false
+    await press(button(dialog, 'check again'))
+    await dialog.getByText(/waiting for codex/).waitFor()
+    assert.ok(reads > stalledReads)
+    await press(button(dialog, 'cancel sign-in'))
+    await dialog.getByText('sign-in cancelled.').waitFor()
+    // A failed accounts read: one error with a read-only retry, and no sign-in or refresh controls.
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    accountsDown = true
+    await openAccounts()
+    await dialog.getByText(/^cannot read accounts/).waitFor()
+    for (const name of ['refresh usage', 'sign in to codex']) assert.equal(await button(dialog, name).count(), 0, name)
+    assert.equal(await dialog.getByText(/open sign-in in a browser on the agent host/).count(), 0)
+    accountsDown = false
+    await press(button(dialog, 'retry'))
+    await button(dialog, 'sign in to codex').waitFor()
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'hidden' })
     assert.equal(await opener.evaluate((node) => node === document.activeElement), true)

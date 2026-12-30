@@ -11,6 +11,7 @@ import { AgentMemoryHeader } from './AgentMemoryHeader'
 import { hostPanels, loadPanels, type Panel, PanelLanding, panelOf, panels } from './agentPanels'
 import { type BlockKind, readReasoning, readStep, type SearchHit, searchMain } from './agentMainApi'
 import { MainQueue } from './MainQueue'
+import { hostLine } from './hostEvent'
 import { AgentTranscript, scrollColumn } from './AgentTranscript'
 import { useResidentThread } from './MainThreadOwner'
 import { type MainThread } from './useMainThread'
@@ -154,6 +155,14 @@ function ThreadState({ message, alert }: { message: string; alert?: boolean }) {
   return <div className={stateColumn}><StateMessage role={alert ? 'alert' : undefined} message={message} /></div>
 }
 
+// A host event's hit shows its human line, never its stored JSON: the query's words are marked where the line has them
+// (the server matches the same words, each as a prefix).
+function marked(line: string, query: string) {
+  const words = query.match(/[\p{L}\p{N}]+/gu)
+  if (!words) return [{ text: line, hit: false }]
+  return line.split(new RegExp(`(${words.join('|')})`, 'giu')).map((text, i) => ({ text, hit: i % 2 === 1 })).filter((part) => part.text)
+}
+
 function Search({ query }: { query: string }) {
   const [result, setResult] = useState<{ q: string; hits?: SearchHit[]; error?: true }>()
   useEffect(() => {
@@ -171,12 +180,14 @@ function Search({ query }: { query: string }) {
         : !current.hits.length ? <StateMessage message="no matching messages." />
         : <>
           <p className="sr-only" role="status">{current.hits.length === 1 ? '1 message' : `${current.hits.length} messages`}</p>
-          <ol className="my-0 box-border grid w-full list-none gap-0 p-0 pt-3 pb-3">{current.hits.map((hit) =>
-            <li key={hit.message_id} className="grid gap-1 px-3 py-2 odd:bg-stripe">
-              <span className="font-mono text-2xs text-muted">{hit.role === 'user' ? 'you' : hit.role}</span>
-              <p className="m-0 whitespace-pre-wrap font-mono text-base wrap-anywhere">{hit.snippet.map(({ text, hit: match }, i) =>
+          <ol className="my-0 box-border grid w-full list-none gap-0 p-0 pt-3 pb-3">{current.hits.map((hit) => {
+            const host = hit.role === 'user' ? hostLine(hit.snippet.map((part) => part.text).join('')) : null
+            return <li key={hit.message_id} className="grid gap-1 px-3 py-2 odd:bg-stripe">
+              <span className="font-mono text-2xs text-muted">{host !== null ? 'host event' : hit.role === 'user' ? 'you' : hit.role}</span>
+              <p className="m-0 whitespace-pre-wrap font-mono text-base wrap-anywhere">{(host !== null ? marked(host, query) : hit.snippet).map(({ text, hit: match }, i) =>
                 match ? <mark className="bg-picked text-fg" key={i}>{text}</mark> : text)}</p>
-            </li>)}</ol>
+            </li>
+          })}</ol>
         </>}
     </div>
   </div></div>
@@ -230,7 +241,8 @@ export function Component() {
   return <AgentMain />
 }
 
-export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode; fieldRef?: RefObject<HTMLTextAreaElement | null> }) {
+// `onLeave`: the dock's close, called when a settings entry opens a panel on the agent page.
+export function AgentMain({ dockControls, fieldRef, onLeave }: { dockControls?: ReactNode; fieldRef?: RefObject<HTMLTextAreaElement | null>; onLeave?: () => void }) {
   const thread = useResidentThread()
   const compact = !!dockControls
   const desktop = useDesktop() && !compact
@@ -271,20 +283,23 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const collapsed = !desktop && (!expanded || idle)
   const counts = `${active ? 'running 1' : 'idle'} · waiting ${waiting}`
   const Surface = compact ? 'section' : 'main'
+  // One settings entry, page and dock alike: accounts and limits, then every panel. A panel opens on the agent page, so the
+  // dock closes behind it.
+  const settings = <>
+    <Menu label="agent settings" trigger={<IconButton ref={panelMenu} aria-label="agent settings" title="agent settings"><Glyph name="more" /></IconButton>}>
+      <button type="button" aria-haspopup="dialog" onClick={() => { panelMenu.current?.focus(); setAccountsOpen(true) }}>accounts and limits…</button>
+      {panels.map(({ panel, label }) => <button key={panel} type="button" onClick={() => { navigate(`/agent?${panel}`); onLeave?.() }}>{label}</button>)}
+    </Menu>
+    <AgentAccounts thread={thread} open={accountsOpen} onOpenChange={setAccountsOpen} returnFocus={() => panelMenu.current} />
+  </>
   return <Surface onKeyDownCapture={ignoreHeldKeys} className={`agent-main mx-auto box-border flex min-h-0 h-full w-full max-w-data flex-col ${compact ? '' : 'px-12 pt-6 max-[900px]:px-5 max-[700px]:px-0 max-[700px]:pt-2 max-[700px]:[&_button]:min-h-target-coarse'}`}>
     {compact ? <header className="flex min-w-0 items-center gap-2 bg-toolbar px-gutter">
       <span className="me-auto font-mono text-base font-normal">main agent</span>
+      {settings}
       {dockControls}
     </header> : panel === 'memory' ? null : <><title>main agent · neenmachine</title>
     <div className="mb-2 shrink-0 max-[700px]:mb-1 max-[700px]:px-gutter">
-      {/* One settings entry: accounts and limits, then every panel. */}
-      <PageHeader title="main agent" action={!panel && <>
-        <Menu label="agent settings" trigger={<IconButton ref={panelMenu} aria-label="agent settings" title="agent settings"><Glyph name="more" /></IconButton>}>
-          <button type="button" aria-haspopup="dialog" onClick={() => { panelMenu.current?.focus(); setAccountsOpen(true) }}>accounts and limits…</button>
-          {panels.map(({ panel, label }) => <button key={panel} type="button" onClick={() => navigate(`/agent?${panel}`)}>{label}</button>)}
-        </Menu>
-        <AgentAccounts thread={thread} open={accountsOpen} onOpenChange={setAccountsOpen} returnFocus={() => panelMenu.current} />
-      </>} />
+      <PageHeader title="main agent" action={!panel && settings} />
     </div></>}
     {panel ? <PanelView panel={panel} onClose={close} /> : <>
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto_auto] [main_&]:min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(16rem,22rem)] [main_&]:min-[1100px]:grid-rows-[minmax(0,1fr)_auto]">

@@ -7,20 +7,23 @@ import { useRead } from './AgentHistory'
 import { MainRefusal, type MemoryCompaction, type MemoryCompactions, readMemoryCompactions } from './agentMainApi'
 
 const failure = (error: unknown, fallback: string) => error instanceof MainRefusal && error.code ? error.message : fallback
-const shortSession = (id: string) => id.length > 8 ? id.slice(0, 8) : id
 // An idle run that ends any other way than `committed` wrote nothing.
 const outcomes = { floor_above_target: 'nothing written: floor above target', cancelled: 'nothing written: cancelled', stale: 'nothing written: stale' }
 const formatTokens = (tokens: number | null) => tokens === null ? 'tokens unknown' : `${tokens.toLocaleString()} tokens`
 
 function CompactionRow({ row }: { row: MemoryCompaction }) {
+  const how = row.cause ? (row.cause === 'idle' ? 'while idle' : 'requested') : row.turn !== null ? `turn ${row.turn}` : ''
   return <li className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 border-b border-line-soft px-gutter py-2 font-mono text-sm odd:bg-stripe">
     <span className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5 tabular-nums">
       <span className="text-fg [&_time]:text-sm"><Ago iso={row.ended_at} /></span>
       <span className="text-muted">{formatTokens(row.token_count)}</span>
       {row.outcome && row.outcome !== 'committed' && <span className="text-xs text-muted">{outcomes[row.outcome]}</span>}
     </span>
-    <span className="shrink-0 text-xs text-muted">{row.cause ? (row.cause === 'idle' ? 'while idle' : 'requested') : row.turn !== null && `turn ${row.turn}`}
-      {' · '}<code title={row.session_id} className="font-mono text-xs">{shortSession(row.session_id)}</code></span>
+    {/* Why it ran and in which session: diagnostics, behind the row's details. */}
+    <AgentDetails className="max-w-full">
+      {how && <span>{how}</span>}
+      <span>session <code className="font-mono text-2xs">{row.session_id}</code></span>
+    </AgentDetails>
   </li>
 }
 

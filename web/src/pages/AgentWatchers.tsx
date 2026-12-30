@@ -381,7 +381,7 @@ function Detail({ id, onBack }: { id: number; onBack: (notice?: string) => void 
           </> : <Button ref={deleter} className="danger" aria-label={`delete ${watcher.name}`} onClick={() => setConfirming(true)}>delete</Button>}
         </div>
       </div>}
-      <AgentDetails className="px-gutter" label="details">
+      <AgentDetails className="px-gutter">
         <span>by {watcher.created_by} · version {watcher.version} · updated <Ago iso={watcher.updated_at} /></span>
       </AgentDetails>
       <Hits id={watcher.id} name={watcher.name} version={watcher.version} attempt={attempt} />

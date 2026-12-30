@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { hostEvent } from '../src/pages/hostEvent'
+import { hostEvent, hostLine } from '../src/pages/hostEvent'
 
 const stored = (kind: string, payload: unknown) => `host event ${kind}: ${JSON.stringify({ kind, payload })}`
 
@@ -29,4 +29,12 @@ test('hostile titles are cut short and never multi-line', () => {
   const event = hostEvent(stored('watch_hit', { event: { title: `a\n\nb ${'x'.repeat(500)}` }, watcher: { name: 7 } }))
   expect(event?.line.startsWith('watcher: a b x')).toBe(true)
   expect(event!.line.length).toBeLessThanOrEqual('watcher: '.length + 120)
+})
+
+test('a cut-short or whole host event has one safe line; other text has none', () => {
+  const whole = stored('watch_hit', { event: { title: 'doctor fails' }, watcher: { name: 'failure-alerts' } })
+  expect(hostLine(whole)).toBe('watcher failure-alerts: doctor fails')
+  expect(hostLine(whole.slice(0, 40))).toBe('watcher')
+  expect(hostLine(stored('host_notice', {}).slice(0, 30))).toBe('reminder: the last text turn sent no message')
+  expect(hostLine('hello host event watch_hit: {')).toBeNull()
 })
