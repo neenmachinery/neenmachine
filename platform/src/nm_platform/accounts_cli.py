@@ -19,12 +19,14 @@ from nm_core import accounts
 # `bin/nm accounts-import <kind>` -> the broker's (provider, credential kind).
 KINDS = {
     "github": ("github", "classic"),
+    "google-client": ("google", "client"),
     "linear": ("linear", "api_key"),
     "slack-config": ("slack", "config_refresh"),
 }
 
 _PROMPTS = {
     "github": "GitHub personal access token (hidden): ",
+    "google-client": "Google OAuth client secret (hidden): ",
     "linear": "Linear API key (hidden): ",
     "slack-config": "Slack configuration refresh token, xoxe-... (hidden): ",
 }
@@ -41,9 +43,12 @@ _REFUSALS = {
         "(Keychain locked); run bin/nm up accounts and try again"
     ),
 }
-_NAMES = {"github": "GitHub", "linear": "Linear", "slack": "Slack"}
+_NAMES = {"github": "GitHub", "google": "Google", "linear": "Linear", "slack": "Slack"}
 _LABELS = {
     "github": "GitHub personal access token (ghp_..., gho_..., or github_pat_...)",
+    "google-client": (
+        "Google OAuth web client (<client id> <client secret> on one line)"
+    ),
     "linear": "Linear API key (lin_api_...)",
     "slack-config": "Slack configuration refresh token (xoxe-...)",
 }
@@ -52,6 +57,10 @@ _LABELS = {
 def read_value(kind: str, stdin: TextIO | None = None) -> str:
     stdin = sys.stdin if stdin is None else stdin
     if stdin.isatty():
+        if kind == "google-client":
+            # The client id is not a secret: echoed. The secret is hidden.
+            client_id = input("Google OAuth client id: ").strip()
+            return f"{client_id} {getpass.getpass(_PROMPTS[kind])}"
         return getpass.getpass(_PROMPTS[kind])
     return stdin.readline().removesuffix("\n").removesuffix("\r")
 
@@ -86,6 +95,12 @@ def run_import(
         print(
             f"accounts: slack app for workspace {result.get('account')} is "
             f"{str(result.get('status')).replace('_', ' ')}; open /accounts and press connect",
+            file=out,
+        )
+        return 0
+    if result.get("status") == "client_ready":
+        print(
+            "accounts: google client stored; open /accounts and press connect google",
             file=out,
         )
         return 0

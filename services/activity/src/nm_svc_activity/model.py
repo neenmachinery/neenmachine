@@ -61,6 +61,9 @@ KINDS = {
         *PAGE_KINDS,
         *BOARD_KINDS,
     ),
+    # Google (NM-305 S13): Gmail by a 15 s history poll, Calendar by push channels.
+    "email": ("email_received", "label_changed"),
+    "calendar": ("event_changed", "event_starting"),
 }
 
 _PR = ("repo", "number", "head_sha", "base")
@@ -137,6 +140,34 @@ EXTRA_KEYS = {
         "board_trashed": _BOARD,
         "board_restored": _BOARD,
     },
+    # `account` is the Google account's email; `labels`, `added`, `removed` are
+    # comma-joined Gmail label ids; times are RFC 3339 or a date for all-day events.
+    "email": {
+        "email_received": (
+            "account",
+            "message_id",
+            "thread_id",
+            "from",
+            "to",
+            "subject",
+            "snippet",
+            "labels",
+            "sent",
+        ),
+        "label_changed": ("account", "message_id", "thread_id", "added", "removed"),
+    },
+    "calendar": {
+        "event_changed": (
+            "account",
+            "calendar",
+            "event_id",
+            "status",
+            "summary",
+            "start",
+            "end",
+        ),
+        "event_starting": ("account", "calendar", "event_id", "summary", "start"),
+    },
 }
 
 
@@ -154,7 +185,6 @@ INGEST_KINDS = {
     ),
     "relay": ("message_received",),
     "webhook": ("webhook_received",),
-    "email": ("email_received",),
     "documents": ("document_failed", "expiry_due", "tax_packet_due"),
     "mcp": ("key_refused", "credential_failed"),
 }

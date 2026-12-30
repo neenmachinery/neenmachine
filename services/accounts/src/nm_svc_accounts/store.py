@@ -10,6 +10,7 @@ which the broker calls for a granted token.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -21,7 +22,7 @@ from pathlib import Path
 
 from nm_core.config import data_dir
 from nm_core.db import connect, transaction
-from nm_core.sealed import Sealed, open_sealed, seal
+from nm_core.sealed import Sealed, SealedOpenError, open_sealed, seal
 
 SERVICE = "accounts"
 KEY_VERSION = 1
@@ -64,6 +65,15 @@ CREATE TABLE IF NOT EXISTS grants (
     executable TEXT,
     fingerprint TEXT
 );
+CREATE TABLE IF NOT EXISTS oauth_states (
+    state_hash TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    cookie_hash TEXT NOT NULL,
+    nonce BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    key_version INTEGER NOT NULL,
+    expires_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS grants_at ON grants (at);
 CREATE INDEX IF NOT EXISTS grants_connection ON grants (connection_id, client, at);
 """
@@ -103,6 +113,9 @@ class Connection:
     id: str
     provider: str
     account: str
+    account_id: str
+    identity: dict
+    status: str
     scopes: tuple[str, ...]
     expires_at: str | None
 
@@ -257,22 +270,21 @@ def update_connection(
         )
 
 
-def find_connection(connection_id: str) -> dict | None:
-    """One connection's metadata, or None."""
+def get_connection(connection_id: str) -> Connection | None:
     with closing(connect(SERVICE)) as db:
         row = db.execute(
             "SELECT * FROM connections WHERE id = ?", (connection_id,)
         ).fetchone()
-    return None if row is None else _metadata(row)
+    return None if row is None else _connection(row)
 
 
-def provider_connections(provider: str) -> list[dict]:
-    """Metadata of every connection of a provider, whatever its status."""
+def connections_of(provider: str) -> list[Connection]:
+    """Every connection of a provider, whatever its status."""
     with closing(connect(SERVICE)) as db:
         rows = db.execute(
             "SELECT * FROM connections WHERE provider = ? ORDER BY id", (provider,)
         ).fetchall()
-    return [_metadata(row) for row in rows]
+    return [_connection(row) for row in rows]
 
 
 def read_secrets(key: bytes, connection_id: str) -> dict[str, tuple[str, str]]:
@@ -302,6 +314,99 @@ def read_secrets(key: bytes, connection_id: str) -> dict[str, tuple[str, str]]:
         )
         for item in rows
     }
+
+
+def _connection(row: sqlite3.Row) -> Connection:
+    return Connection(
+        row["id"],
+        row["provider"],
+        row["account"],
+        row["account_id"],
+        json.loads(row["identity"]),
+        row["status"],
+        tuple(json.loads(row["scopes"])),
+        row["expires_at"],
+    )
+
+
+class OAuthStateRefused(Exception):
+    """A callback state that is unknown, used, foreign, or bound to another
+    cookie (`code` "state"), or expired (`code` "expired")."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _hash(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _stamp(value: datetime) -> str:
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _state_context(provider: str, state_hash: str) -> str:
+    return json.dumps(
+        [provider, "oauth_state", state_hash, KEY_VERSION], separators=(",", ":")
+    )
+
+
+def put_oauth_state(
+    key: bytes, provider: str, value: str, ttl: timedelta
+) -> tuple[str, str]:
+    """A new one-use OAuth state that carries `value` sealed, and the cookie value
+    that binds it to the browser that started it: (state, cookie)."""
+    state, cookie = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    state_hash = _hash(state)
+    sealed = seal(key, value.encode(), _state_context(provider, state_hash))
+    moment = datetime.now(UTC)
+    with closing(connect(SERVICE)) as db, transaction(db, write=True):
+        db.execute("DELETE FROM oauth_states WHERE expires_at < ?", (_stamp(moment),))
+        db.execute(
+            """
+            INSERT INTO oauth_states (state_hash, provider, cookie_hash, nonce,
+                ciphertext, key_version, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                state_hash,
+                provider,
+                _hash(cookie),
+                sealed.nonce,
+                sealed.ciphertext,
+                KEY_VERSION,
+                _stamp(moment + ttl),
+            ),
+        )
+    return state, cookie
+
+
+def take_oauth_state(
+    key: bytes, provider: str, state: str | None, cookie: str | None
+) -> str:
+    """The value of a state; the state is used up by this call, matched or not."""
+    if not state or not cookie or len(state) > 256 or len(cookie) > 256:
+        raise OAuthStateRefused("state")
+    state_hash = _hash(state)
+    with closing(connect(SERVICE)) as db, transaction(db, write=True):
+        row = db.execute(
+            "SELECT * FROM oauth_states WHERE state_hash = ? AND provider = ?",
+            (state_hash, provider),
+        ).fetchone()
+        db.execute("DELETE FROM oauth_states WHERE state_hash = ?", (state_hash,))
+    if row is None or not hmac.compare_digest(row["cookie_hash"], _hash(cookie)):
+        raise OAuthStateRefused("state")
+    if datetime.fromisoformat(row["expires_at"]) <= datetime.now(UTC):
+        raise OAuthStateRefused("expired")
+    try:
+        return open_sealed(
+            key,
+            Sealed(row["nonce"], row["ciphertext"]),
+            _state_context(provider, state_hash),
+        ).decode()
+    except SealedOpenError:
+        raise OAuthStateRefused("state") from None
 
 
 def list_connections() -> list[dict]:
@@ -345,14 +450,7 @@ def select_connection(provider: str, account: str | None) -> Connection:
         raise NotConnected
     if len(rows) > 1:
         raise Ambiguous
-    row = rows[0]
-    return Connection(
-        row["id"],
-        row["provider"],
-        row["account"],
-        tuple(json.loads(row["scopes"])),
-        row["expires_at"],
-    )
+    return _connection(rows[0])
 
 
 def open_secret(key: bytes, connection: Connection, kind: str) -> str:

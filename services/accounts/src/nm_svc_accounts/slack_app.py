@@ -29,13 +29,11 @@ import re
 import secrets
 import threading
 import time
-from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from urllib.parse import urlencode, urlsplit
 
-from nm_core.db import connect, transaction
-from nm_core.sealed import Sealed, SealedOpenError, open_sealed, seal
+from nm_core.sealed import SealedOpenError
 from nm_core.webhooks import ACTIVITY_LISTENER
 
 from . import slack_manifest, store
@@ -66,18 +64,6 @@ _ID = re.compile(r"[A-Z0-9]{2,32}")
 _SCOPE_POINTER = re.compile(r"/oauth_config/scopes/user/([0-9]{1,3})")
 _LOG = logging.getLogger("nm_core.accounts.slack")
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS oauth_states (
-    state_hash TEXT PRIMARY KEY,
-    provider TEXT NOT NULL,
-    cookie_hash TEXT NOT NULL,
-    nonce BLOB NOT NULL,
-    ciphertext BLOB NOT NULL,
-    key_version INTEGER NOT NULL,
-    expires_at TEXT NOT NULL
-);
-"""
-
 
 class SlackError(Exception):
     """A Slack call that failed; `code` is Slack's error code (safe to show)."""
@@ -100,17 +86,8 @@ class TokenUnavailable(Exception):
     """The user token cannot be refreshed now (the broker answers unavailable)."""
 
 
-def initialize() -> None:
-    with closing(connect(store.SERVICE)) as db:
-        db.executescript(_SCHEMA)
-
-
 def _stamp(value: datetime) -> str:
     return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-def _hash(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()
 
 
 def _needs_admin(code: str) -> bool:
@@ -178,19 +155,19 @@ def _lock(name: str) -> threading.Lock:
         return _locks.setdefault(name, threading.Lock())
 
 
-def _connection(connection_id: str) -> dict:
-    found = store.find_connection(connection_id)
-    if found is None or found["provider"] != PROVIDER:
+def _connection(connection_id: str) -> store.Connection:
+    found = store.get_connection(connection_id)
+    if found is None or found.provider != PROVIDER:
         raise store.NotConnected
     return found
 
 
 def _fail(connection_id: str, code: str, *, events: bool = False) -> None:
     """Record a failure: the events state when the app exists, else the status."""
-    found = store.find_connection(connection_id)
+    found = store.get_connection(connection_id)
     if found is None:
         return
-    if events or found["status"] == "connected":
+    if events or found.status == "connected":
         store.update_connection(
             None, connection_id, identity={"events": "failing", "error": code}
         )
@@ -208,7 +185,7 @@ def _config_token(key: bytes, connection_id: str) -> str:
     with _lock(f"config:{connection_id}"):
         found = _connection(connection_id)
         held = store.read_secrets(key, connection_id)
-        expires = found["identity"].get("config_expires_at")
+        expires = found.identity.get("config_expires_at")
         if (
             CONFIG_ACCESS in held
             and expires
@@ -257,11 +234,7 @@ def import_config(key: bytes, value: str) -> dict:
     config = {CONFIG_REFRESH: refresh, CONFIG_ACCESS: token}
     expires = _expiry(got.get("exp"))
     existing = next(
-        (
-            row
-            for row in store.provider_connections(PROVIDER)
-            if row["account_id"] == team
-        ),
+        (row for row in store.connections_of(PROVIDER) if row.account_id == team),
         None,
     )
     if existing is None:
@@ -283,7 +256,7 @@ def import_config(key: bytes, value: str) -> dict:
     else:
         saved = store.update_connection(
             key,
-            existing["id"],
+            existing.id,
             identity={"config_expires_at": expires, "error": None},
             secrets_by_kind=config,
         )
@@ -293,16 +266,16 @@ def import_config(key: bytes, value: str) -> dict:
             _create(key, connection_id)
         except SlackError as failed:
             _fail(connection_id, failed.code)
-    if _connection(connection_id)["identity"].get("app_id"):
+    if _connection(connection_id).identity.get("app_id"):
         start_reconcile(
             key, connection_id
         )  # adds the events; else the next reconcile retries
     found = _connection(connection_id)
     return {
         "connection": connection_id,
-        "account": found["account"],
-        "scopes": found["scopes"],
-        "status": found["status"],
+        "account": found.account,
+        "scopes": found.scopes,
+        "status": found.status,
     }
 
 
@@ -398,7 +371,7 @@ def _enable_events(key: bytes, connection_id: str, token: str, dropped) -> None:
             break
         if attempt + 1 < PROBE_TRIES:
             time.sleep(PROBE_SECONDS)
-    app_id = _connection(connection_id)["identity"]["app_id"]
+    app_id = _connection(connection_id).identity["app_id"]
     wanted = json.dumps(slack_manifest.manifest(events=True, dropped=dropped))
     for attempt in range(UPDATE_TRIES):
         try:
@@ -439,15 +412,15 @@ def reconcile(key: bytes, connection_id: str) -> None:
 
 def _reconcile(key: bytes, connection_id: str) -> None:
     found = _connection(connection_id)
-    if not found["identity"].get("app_id"):
+    if not found.identity.get("app_id"):
         _create(key, connection_id)
         found = _connection(connection_id)
     token = _config_token(key, connection_id)
-    dropped = found["identity"].get("dropped_scopes") or []
+    dropped = found.identity.get("dropped_scopes") or []
     try:
         exported = call(
             "apps.manifest.export",
-            {"app_id": found["identity"]["app_id"]},
+            {"app_id": found.identity["app_id"]},
             token=token,
         ).get("manifest")
     except SlackError as failed:
@@ -462,7 +435,7 @@ def _reconcile(key: bytes, connection_id: str) -> None:
     wanted = slack_manifest.manifest(events=True, dropped=dropped)
     if not isinstance(exported, dict) or slack_manifest.drifted(exported, wanted):
         _enable_events(key, connection_id, token, dropped)
-    elif found["identity"].get("events") != "on":
+    elif found.identity.get("events") != "on":
         store.update_connection(
             None, connection_id, identity={"events": "on", "error": None}
         )
@@ -484,58 +457,31 @@ def reconcile_all() -> None:
 
     if vault.key is None:
         return
-    for found in store.provider_connections(PROVIDER):
-        reconcile(vault.key, found["id"])
+    for found in store.connections_of(PROVIDER):
+        reconcile(vault.key, found.id)
 
 
 # --- OAuth v2: the user token ----------------------------------------------------
-
-
-def _state_context(state_hash: str) -> str:
-    return json.dumps(
-        [PROVIDER, "oauth_state", state_hash, store.KEY_VERSION], separators=(",", ":")
-    )
 
 
 def start(key: bytes, connection_id: str) -> tuple[str, str]:
     """The authorize URL for one workspace and the cookie value that binds its
     one-use state (10 min)."""
     found = _connection(connection_id)
-    client_id = found["identity"].get("client_id")
-    if not client_id or found["status"] == "app_pending":
+    client_id = found.identity.get("client_id")
+    if not client_id or found.status == "app_pending":
         raise OAuthFailed("no_app")
     redirect = slack_manifest.redirect_url()
-    state, cookie = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-    state_hash = _hash(state)
-    sealed = seal(key, connection_id.encode(), _state_context(state_hash))
-    now = datetime.now(UTC)
-    with closing(connect(store.SERVICE)) as db, transaction(db, write=True):
-        db.execute("DELETE FROM oauth_states WHERE expires_at < ?", (_stamp(now),))
-        db.execute(
-            """
-            INSERT INTO oauth_states (state_hash, provider, cookie_hash, nonce,
-                ciphertext, key_version, expires_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                state_hash,
-                PROVIDER,
-                _hash(cookie),
-                sealed.nonce,
-                sealed.ciphertext,
-                store.KEY_VERSION,
-                _stamp(now + STATE_TTL),
-            ),
-        )
+    state, cookie = store.put_oauth_state(key, PROVIDER, connection_id, STATE_TTL)
     query = urlencode(
         {
             "client_id": client_id,
             "user_scope": ",".join(
-                slack_manifest.scopes(found["identity"].get("dropped_scopes") or ())
+                slack_manifest.scopes(found.identity.get("dropped_scopes") or ())
             ),
             "redirect_uri": redirect,
             "state": state,
-            "team": found["account_id"],
+            "team": found.account_id,
         }
     )
     return f"{AUTHORIZE_URL}?{query}", cookie
@@ -543,25 +489,10 @@ def start(key: bytes, connection_id: str) -> tuple[str, str]:
 
 def _take_state(key: bytes, state: str | None, cookie: str | None) -> str:
     """The state's connection id; the state is used up by this call, matched or not."""
-    if not state or not cookie or len(state) > 256 or len(cookie) > 256:
-        raise OAuthFailed("state")
-    state_hash = _hash(state)
-    with closing(connect(store.SERVICE)) as db, transaction(db, write=True):
-        row = db.execute(
-            "SELECT * FROM oauth_states WHERE state_hash = ? AND provider = ?",
-            (state_hash, PROVIDER),
-        ).fetchone()
-        db.execute("DELETE FROM oauth_states WHERE state_hash = ?", (state_hash,))
-    if row is None or not hmac.compare_digest(row["cookie_hash"], _hash(cookie)):
-        raise OAuthFailed("state")
-    if datetime.fromisoformat(row["expires_at"]) <= datetime.now(UTC):
-        raise OAuthFailed("expired")
     try:
-        return open_sealed(
-            key, Sealed(row["nonce"], row["ciphertext"]), _state_context(state_hash)
-        ).decode()
-    except SealedOpenError:
-        raise OAuthFailed("state") from None
+        return store.take_oauth_state(key, PROVIDER, state, cookie)
+    except store.OAuthStateRefused as refused:
+        raise OAuthFailed(refused.code) from None
 
 
 def _user_grant(payload: dict) -> tuple[str, str | None, str | None, list[str]]:
@@ -608,7 +539,7 @@ def finish(
         payload = call(
             "oauth.v2.access",
             {
-                "client_id": found["identity"]["client_id"],
+                "client_id": found.identity["client_id"],
                 "client_secret": held[CLIENT_SECRET][0],
                 "code": code,
                 "redirect_uri": slack_manifest.redirect_url(),
@@ -616,7 +547,7 @@ def finish(
         )
         access, refresh, expires_at, scopes = _user_grant(payload)
         team = payload.get("team")
-        if not isinstance(team, dict) or team.get("id") != found["account_id"]:
+        if not isinstance(team, dict) or team.get("id") != found.account_id:
             try:
                 call("auth.revoke", {}, token=access)
             except SlackError:
@@ -625,7 +556,7 @@ def finish(
         test = call("auth.test", {}, token=access)
         user_id = _text(test.get("user_id"), _ID)
         domain = urlsplit(_text(test.get("url"))).hostname or ""
-        domain = domain.removesuffix(".slack.com") or found["account_id"]
+        domain = domain.removesuffix(".slack.com") or found.account_id
     except SlackError as failed:
         if _needs_admin(failed.code):
             store.update_connection(
@@ -671,7 +602,7 @@ def access_token(key: bytes, connection: store.Connection) -> tuple[str, str | N
         held = store.read_secrets(key, connection.id)
         if ACCESS not in held:
             raise store.NotConnected
-        expires = found["expires_at"]
+        expires = found.expires_at
         if expires is None or (
             datetime.fromisoformat(expires) - REFRESH_BEFORE > datetime.now(UTC)
         ):
@@ -684,7 +615,7 @@ def access_token(key: bytes, connection: store.Connection) -> tuple[str, str | N
                 {
                     "grant_type": "refresh_token",
                     "refresh_token": held[REFRESH][0],
-                    "client_id": found["identity"]["client_id"],
+                    "client_id": found.identity["client_id"],
                     "client_secret": held[CLIENT_SECRET][0],
                 },
             )
@@ -725,7 +656,7 @@ def disconnect(key: bytes | None, connection_id: str) -> None:
             call("auth.revoke", {}, token=held[ACCESS][0])
         except SlackError as failed:
             _LOG.warning("accounts slack revoke failed: %s", failed.code)
-    app_id = found["identity"].get("app_id")
+    app_id = found.identity.get("app_id")
     if app_id:
         try:
             token = _config_token(key, connection_id)
@@ -742,16 +673,16 @@ def webhook_secrets(key: bytes) -> list[dict]:
     previous one for 24 h after the app was replaced. Activity only."""
     cutoff = _stamp(datetime.now(UTC) - PREVIOUS_KEEP)
     rows = []
-    for found in store.provider_connections(PROVIDER):
-        app_id = found["identity"].get("app_id")
+    for found in store.connections_of(PROVIDER):
+        app_id = found.identity.get("app_id")
         if not app_id:
             continue
-        held = store.read_secrets(key, found["id"])
+        held = store.read_secrets(key, found.id)
         if SIGNING_SECRET not in held:
             continue
         row = {
-            "connection": found["id"],
-            "account": found["account_id"],
+            "connection": found.id,
+            "account": found.account_id,
             "app_id": app_id,
             "current": held[SIGNING_SECRET][0],
         }
