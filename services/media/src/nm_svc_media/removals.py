@@ -26,12 +26,13 @@ All steps run under the reconcile lock in a worker thread. Required syncs are st
 from __future__ import annotations
 
 import errno
+import hashlib
 import logging
 import os
 import sqlite3
 import stat
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -49,6 +50,7 @@ from .model import (
     ValidationError,
     validate_basename,
     validate_hex32_id,
+    validate_relpath,
     validate_sha256,
 )
 from .mount import MountGuard, VerifiedMount
@@ -157,20 +159,17 @@ def removable(detail: CandidateDetailRecord) -> Source | None:
     leaf: str | None = None
     members: list[Member] = []
     for f in cand.files:
-        parts = f.current_relpath.split("/")
+        try:
+            parts = recorded_relpath(f.current_relpath, (parent,))
+            ident = recorded_identity(f.source_dev, f.source_ino, f.size, f.mtime_ns)
+        except ValidationError:
+            return None
         if (
             len(parts) != 3
-            or parts[0] != parent
             or f.sha256 is None
             or f.capture_phase != "captured"
             or (leaf is not None and parts[1] != leaf)
         ):
-            return None
-        try:
-            validate_basename(parts[1])
-            validate_basename(parts[2])
-            ident = recorded_identity(f.source_dev, f.source_ino, f.size, f.mtime_ns)
-        except ValidationError:
             return None
         leaf = parts[1]
         members.append(Member(parts[2], *ident, f.sha256))
@@ -207,6 +206,33 @@ def recorded_identity(
     raise ValidationError("invalid_identity", "Recorded file identity is invalid.")
 
 
+TREE_AREAS = frozenset({"incoming", "review", "Movies", ".staging"})
+
+
+def recorded_relpath(value: object, areas: Collection[str]) -> list[str]:
+    """The one check for a path read from any media DB: a normalized root-relative
+    path (no `..`, `.`, empty segment, control character, or backslash) inside one
+    of the tree `areas` (subsets of `TREE_AREAS`) its column allows, below the area
+    itself. Returns its segments; raises `ValidationError` (an invalid record)."""
+    if not isinstance(value, str):
+        raise ValidationError("invalid_relpath", "Recorded path is invalid.")
+    parts = validate_relpath(value).split("/")
+    if len(parts) < 2 or parts[0] not in areas:
+        raise ValidationError("invalid_relpath", "Recorded path is outside its area.")
+    return parts
+
+
+def roster_digest(parent: str, leaf: str, members: Iterable[Member]) -> str:
+    """SHA-256 over the sorted `<parent>/<leaf>/<name>`, identity, and content hash
+    of every member: frozen on the intent at claim, recomputed by every reader."""
+    lines = sorted(
+        f"{parent}/{leaf}/{m.name}\0{m.dev}\0{m.ino}\0{m.size}\0{m.mtime_ns}"
+        f"\0{m.sha256}"
+        for m in members
+    )
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
 def _count(value: object) -> int:
     """A non-negative SQLite integer field of an intent (version, device, inode)."""
     if type(value) is not int or value < 0:
@@ -238,7 +264,7 @@ def _member(r: sqlite3.Row) -> Member:
 
 def _intent(db: sqlite3.Connection, r: sqlite3.Row) -> Intent:
     """Decode one journal row and its typed members; MalformedIntent if any field is
-    invalid or the removal has no member."""
+    invalid, or the members are not the one roster (`_roster`)."""
     members = tuple(
         _member(m)
         for m in db.execute(
@@ -259,7 +285,7 @@ def _intent(db: sqlite3.Connection, r: sqlite3.Row) -> Intent:
         validate_hex32_id(r["candidate_id"])
     except ValidationError:
         raise MalformedIntent from None
-    return Intent(
+    intent = Intent(
         candidate_id=r["candidate_id"],
         slot=r["slot"],
         phase=r["phase"],
@@ -273,6 +299,63 @@ def _intent(db: sqlite3.Connection, r: sqlite3.Row) -> Intent:
         dir_ino=_count(r["dir_ino"]),
         members=members,
     )
+    _roster(db, intent, _count(r["member_count"]), r["roster_sha256"])
+    return intent
+
+
+def _roster(db: sqlite3.Connection, intent: Intent, count: int, digest: object) -> None:
+    """One roster per removal. The member rows must be exactly the set the intent
+    froze at claim (its count and digest), and, while the candidate still exists, its
+    settled files (validated path, identity, and hash), row for row. A lost, added,
+    or changed row on either side is MalformedIntent: the reader fails closed."""
+    try:
+        recorded = {
+            (
+                "/".join(
+                    recorded_relpath(
+                        f"{intent.parent}/{intent.source_leaf}/{m.name}",
+                        (intent.parent,),
+                    )
+                ),
+                m.dev,
+                m.ino,
+                m.size,
+                m.mtime_ns,
+                m.sha256,
+            )
+            for m in intent.members
+        }
+    except ValidationError:
+        raise MalformedIntent from None
+    if count != len(intent.members) or digest != roster_digest(
+        intent.parent, intent.source_leaf, intent.members
+    ):
+        raise MalformedIntent
+    if (
+        db.execute(
+            "SELECT 1 FROM candidates WHERE id = ?", (intent.candidate_id,)
+        ).fetchone()
+        is None
+    ):
+        return
+    files = db.execute(
+        "SELECT current_relpath, source_dev, source_ino, size, mtime_ns, sha256"
+        " FROM candidate_files WHERE candidate_id = ?",
+        (intent.candidate_id,),
+    ).fetchall()
+    try:
+        settled = [
+            (
+                "/".join(recorded_relpath(f[0], (intent.parent,))),
+                *recorded_identity(f[1], f[2], f[3], f[4]),
+                f[5],
+            )
+            for f in files
+        ]
+    except ValidationError:
+        raise MalformedIntent from None
+    if len(settled) != len(recorded) or set(settled) != recorded:
+        raise MalformedIntent
 
 
 def _insert_members(db: sqlite3.Connection, intent: Intent) -> None:
@@ -522,8 +605,9 @@ class Removals:
                 db.execute(
                     "INSERT INTO media_removals (candidate_id, slot, phase,"
                     " confirmed_version, published, volume_dev, private_ino,"
-                    " parent_ino, source_leaf, dir_ino, created_at,"
-                    " updated_at) VALUES (?, ?, 'claimed', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " parent_ino, source_leaf, dir_ino, member_count, roster_sha256,"
+                    " created_at, updated_at)"
+                    " VALUES (?, ?, 'claimed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         intent.candidate_id,
                         intent.slot,
@@ -534,6 +618,10 @@ class Removals:
                         intent.parent_ino,
                         intent.source_leaf,
                         intent.dir_ino,
+                        len(intent.members),
+                        roster_digest(
+                            intent.parent, intent.source_leaf, intent.members
+                        ),
                         now,
                         now,
                     ),

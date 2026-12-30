@@ -361,14 +361,67 @@ def test_corrupt_removal_rows_are_refused_and_fail_closed(env, lock, edit):
     assert sorted(p.name for p in slot.iterdir()) == before and not _gone(env, movie)
 
 
-def test_removal_without_members_fails_closed(env, lock):
+def _refrozen_without_video(db: sqlite3.Connection) -> None:
+    """Lose the video member row, then refreeze the intent's count and digest over
+    what is left: only the candidate's settled files still show the full roster."""
+    db.execute("DELETE FROM media_removal_members WHERE name LIKE '%.mkv'")
+    ((published, leaf),) = db.execute(
+        "SELECT published, source_leaf FROM media_removals"
+    ).fetchall()
+    members = [
+        removals.Member(*r)
+        for r in db.execute(
+            "SELECT name, dev, ino, size, mtime_ns, sha256 FROM media_removal_members"
+        )
+    ]
+    parent = "Movies" if published else "review"
+    db.execute(
+        "UPDATE media_removals SET member_count = ?, roster_sha256 = ?",
+        (len(members), removals.roster_digest(parent, leaf, members)),
+    )
+
+
+# SQLite-valid edits (no CHECK is broken) that leave two rosters disagreeing.
+ROSTER_EDITS = {
+    "no_members": "DELETE FROM media_removal_members",
+    "lost_video_member": "DELETE FROM media_removal_members WHERE name LIKE '%.mkv'",
+    "lost_subtitle_member": (
+        "DELETE FROM media_removal_members WHERE name LIKE '%.srt'"
+    ),
+    "count_tamper": "UPDATE media_removals SET member_count = member_count + 1",
+    "digest_tamper": f"UPDATE media_removals SET roster_sha256 = '{'0' * 64}'",
+    "lost_candidate_file": (
+        "DELETE FROM candidate_files WHERE current_relpath LIKE '%.srt'"
+    ),
+    "refrozen_without_video": _refrozen_without_video,
+}
+
+
+def _edit(db: sqlite3.Connection, edit) -> None:
+    if callable(edit):
+        edit(db)
+    else:
+        assert db.execute(edit).rowcount > 0
+
+
+@pytest.mark.parametrize("edit", ROSTER_EDITS.values(), ids=ROSTER_EDITS.keys())
+def test_a_removal_roster_that_disagrees_fails_closed(env, lock, edit):
+    """One roster: the member rows must match the count and digest the intent froze
+    at claim and the candidate's settled files. A lost or changed row on either side
+    makes the hold view unavailable: replay deletes nothing, bytes stay in the slot."""
     movie, _clip = _place(env, lock)
     _killed(env, movie, _version(env, movie), KILL_AFTER_MOVE)
+    assert removals.read_holds(database=env.db) is not None
     with closing(sqlite3.connect(env.db)) as db, db:
-        db.execute("DELETE FROM media_removal_members")
+        _edit(db, edit)
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    (slot,) = list(_private(env).iterdir())
+    before = sorted(p.name for p in slot.iterdir())
     assert removals.read_holds(database=env.db) is None
     _reconcile(env, lock, T0 + timedelta(seconds=200))
-    assert len(list(_private(env).iterdir())) == 1 and not _gone(env, movie)
+    assert sorted(p.name for p in slot.iterdir()) == before
+    assert _rows(env, "media_removals") != []
 
 
 def test_kill_after_commit_before_response_then_same_request_is_204(client, env, lock):
@@ -432,7 +485,8 @@ def test_changed_slot_goes_back_and_hold_blocks_every_pass(client, env, lock):
     with storage._tx(env.db, write=True) as db:
         db.execute(
             "INSERT INTO media_removals SELECT ?, ?, phase, 1, ?, 1, volume_dev,"
-            " private_ino, parent_ino, 'x', dir_ino, created_at, updated_at"
+            " private_ino, parent_ino, 'x', dir_ino, member_count, roster_sha256,"
+            " created_at, updated_at"
             " FROM media_removals",
             (movie, "f" * 32, _version(env, movie)),
         )
@@ -658,8 +712,8 @@ def test_rebind_refuses_changed_copies_and_unsettled_work(env, lock, tmp_path):
     with storage._tx(env.db, write=True) as db:  # an unsettled removal intent
         db.execute(
             "INSERT INTO media_removals VALUES (?, ?, 'claimed', 0, 1, 1, 1, 1, 1,"
-            " 'x', 1, 'now', 'now')",
-            (movie, "e" * 32),
+            " 'x', 1, 1, ?, 'now', 'now')",
+            (movie, "e" * 32, "0" * 64),
         )
     assert run("--trust-recorded-hashes")[0] == 2
 
@@ -908,11 +962,12 @@ def _escaping_settled_path(env: Env, lock, tmp: Path) -> set[str]:
     return set()
 
 
-def _malformed_removal(edit: str):
+def _malformed_removal(edit):
     """The backup predates the movie; a removal of it was killed after the capture
     move and the captured video was moved back into intake. Then the current DB's
-    member rows are corrupted by the SQL `edit`, run with CHECK constraints off (a
-    raw write the schema would refuse): they no longer prove which inodes it holds."""
+    removal rows are corrupted by `edit` (SQL or a callable), run with CHECK
+    constraints off (a raw write the schema would refuse, or a SQLite-valid edit that
+    leaves two rosters disagreeing): they no longer prove which inodes it holds."""
 
     def setup(env: Env, lock, tmp: Path) -> set[str]:
         _backup(env, tmp)
@@ -923,7 +978,22 @@ def _malformed_removal(edit: str):
         video.rename(env.incoming / FRAGMENT)
         with closing(sqlite3.connect(env.db)) as db, db:
             db.execute("PRAGMA ignore_check_constraints = ON")
-            assert db.execute(edit).rowcount > 0
+            _edit(db, edit)
+        return set()
+
+    return setup
+
+
+def _bad_working_path(sql: str):
+    """A settled movie is in the backup; then one recorded path of its import, plan,
+    or files is rewritten by `sql` in the working copy. Every member path still
+    matches the tree."""
+
+    def setup(env: Env, lock, tmp: Path) -> set[str]:
+        _place(env, lock)
+        _backup(env, tmp)
+        with closing(sqlite3.connect(tmp / "working.db")) as db, db:
+            assert db.execute(sql).rowcount > 0
         return set()
 
     return setup
@@ -998,9 +1068,37 @@ _RESTORE_ROWS = [
     ("stale_row_after_removal", _stale_row_after_removal, [DROP_ROWS], set(), set()),
     ("escaping_settled_path", _escaping_settled_path, INVALID_RECORD, set(), set()),
     ("settled_text_inode", _settled_text_inode, INVALID_RECORD, set(), set()),
+    *(
+        (f"removal_{name}", _malformed_removal(edit), INVALID_RECORD, set(), set())
+        for name, edit in ROSTER_EDITS.items()
+    ),
     (
-        "removal_no_members",
-        _malformed_removal("DELETE FROM media_removal_members"),
+        "import_target_dot_dot",
+        _bad_working_path("UPDATE imports SET target_relpath = 'Movies/../wrong'"),
+        INVALID_RECORD,
+        set(),
+        set(),
+    ),
+    (
+        "plan_target_outside_movies",
+        _bad_working_path("UPDATE import_plans SET target_relpath = 'review/a/b.mkv'"),
+        INVALID_RECORD,
+        set(),
+        set(),
+    ),
+    (
+        "plan_staging_dot_dot",
+        _bad_working_path("UPDATE import_plans SET staging_relpath = '.staging/../x'"),
+        INVALID_RECORD,
+        set(),
+        set(),
+    ),
+    (
+        "source_path_outside_its_area",
+        _bad_working_path(
+            "UPDATE candidate_files SET source_relpath = '.staging/x'"
+            " WHERE current_relpath LIKE '%.mkv'"
+        ),
         INVALID_RECORD,
         set(),
         set(),

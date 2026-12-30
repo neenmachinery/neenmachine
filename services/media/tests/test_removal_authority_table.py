@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from media_upload_env import HANG_GUARD, Env, drain, join_or_fail, make_env
-from nm_svc_media import storage, upload_api
+from nm_svc_media import removals, storage, upload_api
 from nm_svc_media.app import create_app
 from nm_svc_media.fs import PosixMediaFilesystem
 from nm_svc_media.jellyfin import (
@@ -281,10 +281,11 @@ def _hold(rig: Rig, dev: int, ino: int) -> None:
     """A durable unresolved removal of another group (in conflict, so no pass replays
     it) that owns the identity."""
     with storage._tx(rig.env.db, write=True) as db:
+        member = removals.Member(NAME, dev, ino, 5, 1, "0" * 64)
         db.execute(
             "INSERT INTO media_removals VALUES (?, ?, 'claimed', 1, 1, 0, ?, 1, 1,"
-            " 'x', 1, 'now', 'now')",
-            (HOLDER, "e" * 32, dev),
+            " 'x', 1, 1, ?, 'now', 'now')",
+            (HOLDER, "e" * 32, dev, removals.roster_digest("review", "x", [member])),
         )
         db.execute(
             "INSERT INTO media_removal_members VALUES (?, 0, ?, ?, ?, 5, 1, ?)",

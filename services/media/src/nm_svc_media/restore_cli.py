@@ -13,11 +13,14 @@ One evidence model owns every decision (`Evidence`, read the same way from both 
 every member of an unfinished C2 group (queued, staging, publishing, blocked on
 space) and every member of a removal intent (its typed member rows, read by the live
 removal reader) is a `Held` record with its recorded identity, tagged with its
-owner. Every recorded identity passes the one live validator
-(`removals.recorded_identity`) before any lookup. A file row of any state whose
-path or identity fails validation, or a removal intent with an invalid or missing
-member, is an invalid record, never a lookup: it always exits 2, and no flag waives
-it (not `--drop-missing-library-rows`, not `--quarantine-unresolved`).
+owner. Every recorded identity and path passes the one live validator
+(`removals.recorded_identity`, `removals.recorded_relpath` with the tree areas its
+column allows) before any lookup: candidate files (current and source paths), import
+and plan targets and plan staging paths, and removal members. A row that fails, or a
+removal whose member rows are not its one roster (the count and digest frozen at
+claim, and the candidate's files while it exists), is an invalid record, never a
+lookup: it always exits 2 before any change, and no flag waives it (not
+`--drop-missing-library-rows`, not `--quarantine-unresolved`).
 
 - intake (`classify_intake`): the filesystem is read once (inode only, no-follow,
   relative to the verified `incoming` descriptor), then `precedence` decides over the
@@ -67,14 +70,16 @@ from typing import Literal, TextIO
 
 from .config import MediaConfig, load_config
 from .fs import PosixMediaFilesystem
-from .model import ValidationError, validate_basename, validate_relpath
+from .model import ValidationError
 from .mount import MountGuard, VerifiedMount
 from .removals import PRIVATE_DIR as REMOVAL_DIR
 from .removals import (
+    TREE_AREAS,
     MalformedIntent,
     mark_library_dirty,
     read_intents,
     recorded_identity,
+    recorded_relpath,
 )
 from .storage import utc_now
 
@@ -160,31 +165,34 @@ class _Invalid(Exception):
     """A DB path, identity, or removal intent that fails validation."""
 
 
-def _basename(name: object) -> str:
-    if not isinstance(name, str):
-        raise _Invalid
+# The tree areas a source path may name (current paths: any of `TREE_AREAS`).
+_SOURCE_AREAS = frozenset({"incoming", "review"})
+
+
+def _path(relpath: object, areas: frozenset[str]) -> list[str]:
+    """The one path gate (`removals.recorded_relpath`) as a restore record check:
+    every path read from either DB passes it before any lookup or change."""
     try:
-        validate_basename(name)
+        return recorded_relpath(relpath, areas)
     except ValidationError:
         raise _Invalid from None
-    return name
 
 
-def _intake_name(relpath: object) -> str | None:
+def _intake_name(relpath: object, areas: frozenset[str]) -> str | None:
     """The `incoming/` name of a recorded path, validated whole first; None for a
     valid path in any other area (never looked up in intake)."""
-    if not isinstance(relpath, str):
-        raise _Invalid
-    try:
-        validate_relpath(relpath)
-    except ValidationError:
-        raise _Invalid from None
-    parts = relpath.split("/")
+    parts = _path(relpath, areas)
     if parts[0] != "incoming":
         return None
     if len(parts) != 2:
         raise _Invalid
-    return _basename(parts[1])
+    return parts[1]
+
+
+def _library_target(relpath: object) -> None:
+    """An import's or plan's target: exactly `Movies/<folder>/<filename>`."""
+    if len(_path(relpath, frozenset({"Movies"}))) != 3:
+        raise _Invalid
 
 
 def _identity_of(dev: object, ino: object, size: object, mtime: object) -> Identity:
@@ -207,12 +215,12 @@ def _settled_parent(state: object, location: object, phase: object) -> str | Non
     return None
 
 
-def _settled_place(parent: str, relpath: str) -> tuple[str, str]:
+def _settled_place(parent: str, relpath: object) -> tuple[str, str]:
     """`(leaf, name)` of a settled file, which sits at `<parent>/<leaf>/<name>`."""
-    parts = relpath.split("/")
-    if len(parts) != 3 or parts[0] != parent:
+    parts = _path(relpath, frozenset({parent}))
+    if len(parts) != 3:
         raise _Invalid
-    return _basename(parts[1]), _basename(parts[2])
+    return parts[1], parts[2]
 
 
 def constraint_violations(db: sqlite3.Connection) -> int | None:
@@ -260,11 +268,13 @@ def read_evidence(db: sqlite3.Connection) -> Evidence:
         " ORDER BY c.id"
     ).fetchall():
         # `source_relpath` is the only path the schema lets be absent.
-        paths = (current,) if source is None else (current, source)
+        paths = [(current, TREE_AREAS)]
+        if source is not None:
+            paths.append((source, _SOURCE_AREAS))
         parent = _settled_parent(state, location, phase)
         try:
             ident = _identity_of(dev, ino, size, mtime)
-            names = {n for n in map(_intake_name, paths) if n is not None}
+            names = {n for n in (_intake_name(*p) for p in paths) if n is not None}
             place = None if parent is None else _settled_place(parent, current)
         except _Invalid:
             ev.invalid += 1
@@ -279,6 +289,7 @@ def read_evidence(db: sqlite3.Connection) -> Evidence:
             files.append((*place, ident[0], ident[1]))
     for cid in invalid_groups:
         ev.settled.pop(cid, None)  # a group with an invalid file is never decided
+    ev.invalid += _invalid_import_paths(db)
     ev.unfinished_groups = db.execute(
         f"SELECT count(*) FROM candidates WHERE state IN {_UNSETTLED}"
     ).fetchone()[0]
@@ -299,6 +310,25 @@ def read_evidence(db: sqlite3.Connection) -> Evidence:
         for m in intent.members
     ]
     return ev
+
+
+def _invalid_import_paths(db: sqlite3.Connection) -> int:
+    """Imports and import plans whose recorded paths fail the path gate: a target
+    outside `Movies/<folder>/<filename>` or a plan staging path outside `.staging/`."""
+    bad = 0
+    for kind, value in db.execute(
+        "SELECT 'target', target_relpath FROM imports"
+        " UNION ALL SELECT 'target', target_relpath FROM import_plans"
+        " UNION ALL SELECT 'staging', staging_relpath FROM import_plans"
+    ):
+        try:
+            if kind == "target":
+                _library_target(value)
+            else:
+                _path(value, frozenset({".staging"}))
+        except _Invalid:
+            bad += 1
+    return bad
 
 
 def _read_current(current: Path | None) -> Evidence | None:
@@ -334,7 +364,7 @@ def _snapshot_groups(db: sqlite3.Connection) -> list[list[Recorded]]:
         " FROM candidate_files"
     ):
         try:
-            name = _intake_name(rel)
+            name = _intake_name(rel, TREE_AREAS)
             ident = _identity_of(dev, ino, size, mtime)
         except _Invalid:
             invalid.add(str(cid))

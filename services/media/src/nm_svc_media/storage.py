@@ -317,12 +317,17 @@ CREATE TABLE IF NOT EXISTS media_removals (
     CHECK (typeof(source_leaf) = 'text' AND length(source_leaf) > 0
       AND instr(source_leaf, '/') = 0),
   dir_ino INTEGER NOT NULL CHECK (typeof(dir_ino) = 'integer' AND dir_ino >= 0),
+  member_count INTEGER NOT NULL
+    CHECK (typeof(member_count) = 'integer' AND member_count > 0),
+  roster_sha256 TEXT NOT NULL
+    CHECK (typeof(roster_sha256) = 'text' AND length(roster_sha256) = 64
+      AND roster_sha256 NOT GLOB '*[^0-9a-f]*'),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 )
 """,
     # NM-309: the exact members of a removal, one typed row each (never free text).
-    # A removal has at least one member; every reader refuses one without.
+    # The intent froze their count and roster digest; every reader recomputes both.
     """
 CREATE TABLE IF NOT EXISTS media_removal_members (
   candidate_id TEXT NOT NULL
