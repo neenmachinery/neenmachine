@@ -28,7 +28,7 @@ from typing import Literal
 
 from . import storage
 from .config import MediaConfig, evaluate_capacity
-from .discovery import Holds, stat_regular_file
+from .discovery import stat_regular_file
 from .fs import MediaFilesystem, PosixMediaFilesystem
 from .model import (
     MAX_FILENAME_BYTES,
@@ -2439,19 +2439,10 @@ def execute_c2_plans(
     database: Path | None = None,
     on_transition: TransitionHook | None = None,
     only_candidate_ids: Collection[str] | None = None,
-    holds: Holds,
 ) -> C2Summary:
-    """Execute and recover durable C2 import plans and review placement plans.
-
-    `holds` is the hold view the caller read inside the reconcile gate: a plan with a
-    held member is left untouched this pass.
-    """
+    """Execute and recover durable C2 import plans and review placement plans."""
     active_fs: MediaFilesystem = PosixMediaFilesystem() if fs is None else fs
-    pending = tuple(
-        (c, p)
-        for c, p in storage.list_c2_candidates(database=database)
-        if not holds.covers(c.files)
-    )
+    pending = storage.list_c2_candidates(database=database)
     if only_candidate_ids is not None:
         allowed = frozenset(only_candidate_ids)
         pending = tuple((c, p) for c, p in pending if c.id in allowed)

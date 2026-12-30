@@ -25,7 +25,6 @@ from .config import CapacityState, MediaConfig, evaluate_capacity, load_config
 from .discovery import (
     DiscoveredGroup,
     HashChunkHook,
-    Holds,
     ObservedFile,
     hash_observed_file,
     scan_incoming,
@@ -45,7 +44,7 @@ from .model import CandidateFileInput, CandidateRecord, ConflictError
 from .mount import MountGuard, VerifiedMount
 from .outbox import C3Summary, DeliveryHook, RandomFn, deliver_pending_outboxes
 from .timeline_client import TimelineClient
-from .uploads import UPLOAD_OWNER, UploadAuthority
+from .uploads import UploadAuthority
 
 logger = logging.getLogger("nm_core.media")
 _RECONCILE_LOCK = threading.Lock()
@@ -230,7 +229,6 @@ def _files_match_observed(
 def _reconcile_review_dirs(
     mount,
     *,
-    holds: Holds,
     now_iso: str,
     database: Path | None,
 ) -> tuple[int, int]:
@@ -238,7 +236,7 @@ def _reconcile_review_dirs(
     active_review = [
         c
         for c in storage.list_active_candidates(location="review", database=database)
-        if c.state == "review" and not holds.covers(c.files)
+        if c.state == "review"
     ]
     if not active_review:
         return 0, 0
@@ -278,11 +276,9 @@ class GroupValidationResult:
 def _validate_current_incoming_group(
     mount: VerifiedMount,
     expected: DiscoveredGroup,
-    *,
-    holds: Holds,
 ) -> GroupValidationResult:
     """Rescan `incoming/`, resolve `expected` by primary path, and compare exact group state."""
-    current_scan = scan_incoming(mount, holds=holds)
+    current_scan = scan_incoming(mount)
     current_group = next(
         (
             group
@@ -414,7 +410,6 @@ def _hash_and_validate_group(
     mount: VerifiedMount,
     group: DiscoveredGroup,
     *,
-    holds: Holds,
     on_hash_chunk: HashChunkHook | None,
 ) -> tuple[list[tuple[ObservedFile, str]] | None, GroupValidationResult]:
     """Stream SHA-256 for every member, then validate against a fresh `incoming/` rescan."""
@@ -428,9 +423,9 @@ def _hash_and_validate_group(
             on_chunk=on_hash_chunk,
         )
         if not hres.ok or hres.sha256 is None:
-            return None, _validate_current_incoming_group(mount, group, holds=holds)
+            return None, _validate_current_incoming_group(mount, group)
         hashed.append((member, hres.sha256))
-    validation = _validate_current_incoming_group(mount, group, holds=holds)
+    validation = _validate_current_incoming_group(mount, group)
     if validation.status != "unchanged":
         return None, validation
     return hashed, validation
@@ -443,7 +438,6 @@ def _plan_stable_candidate(
     cand: CandidateRecord,
     group: DiscoveredGroup,
     *,
-    holds: Holds,
     now_dt: datetime,
     now_iso: str,
     database: Path | None,
@@ -456,7 +450,6 @@ def _plan_stable_candidate(
     hashed, hash_validation = _hash_and_validate_group(
         mount,
         group,
-        holds=holds,
         on_hash_chunk=on_hash_chunk,
     )
     if hashed is None:
@@ -478,7 +471,7 @@ def _plan_stable_candidate(
         proposed_title: str | None = None,
         proposed_year: int | None = None,
     ) -> tuple[int, int, int, int]:
-        validation = _validate_current_incoming_group(mount, group, holds=holds)
+        validation = _validate_current_incoming_group(mount, group)
         if validation.status != "unchanged":
             return _restart_or_conflict_on_group_change(
                 cand,
@@ -574,7 +567,7 @@ def _plan_stable_candidate(
 
     dest_by_source = {t.source_basename: t.dest_basename for t in target_plan.members}
     import_files = _to_import_plan_inputs(hashed, dest_by_source)
-    validation = _validate_current_incoming_group(mount, group, holds=holds)
+    validation = _validate_current_incoming_group(mount, group)
     if validation.status != "unchanged":
         return _restart_or_conflict_on_group_change(
             cand,
@@ -806,7 +799,6 @@ def _plan_ready_candidates(
     jf: JellyfinClient,
     ready_to_plan: list[tuple[CandidateRecord, DiscoveredGroup]],
     *,
-    holds: Holds,
     now_dt: datetime,
     now_iso: str,
     database: Path | None,
@@ -825,7 +817,6 @@ def _plan_ready_candidates(
             jf,
             cand,
             group,
-            holds=holds,
             now_dt=now_dt,
             now_iso=now_iso,
             database=database,
@@ -884,7 +875,6 @@ def reconcile_once(
     execute_plans: bool = True,
     deliver_outboxes: bool = True,
     lock: threading.Lock | None = None,
-    upload_owner: threading.Lock = UPLOAD_OWNER,
 ) -> ReconcileSummary:
     """Run one serialized media reconciler pass (C2 recovery/moves + C1 discovery/planning + C3 delivery)."""
     active_lock = _RECONCILE_LOCK if lock is None else lock
@@ -903,20 +893,7 @@ def reconcile_once(
         now_dt = clock()
         now_iso = _format_utc(now_dt)
 
-        # Phase 0a: settle durable browser-upload handoffs and read the hold view.
-        authority = UploadAuthority(
-            config_loader=lambda: cfg,
-            mount_guard_factory=mount_guard_factory,
-            database=database,
-            owner=upload_owner,
-            reconcile=active_lock,
-            now_fn=lambda: now_dt,
-        )
-        holds = authority.reconcile_pass()
-
-        # Phase 0: recover and execute any already-durable C2 plans before scanning
-        # incoming/review. Without a hold view no plan runs (fail closed); a plan whose
-        # members are held is left alone.
+        # Phase 0: recover and execute any already-durable C2 plans before scanning incoming/review.
         c2_pre = (
             execute_c2_plans(
                 cfg,
@@ -925,9 +902,8 @@ def reconcile_once(
                 now_iso=now_iso,
                 database=database,
                 on_transition=on_transition,
-                holds=holds,
             )
-            if execute_plans and holds is not None
+            if execute_plans
             else C2Summary()
         )
         if c2_pre.mount_blocked:
@@ -988,34 +964,19 @@ def reconcile_once(
                 mount.free_bytes, cfg.reserve_bytes, cfg.warning_bytes
             )
 
-            if holds is None:
-                # Intake scope cannot be established: no C1 mutations this pass.
-                return _maybe_log_summary(
-                    ReconcileSummary(
-                        skipped_reason="upload_holds_unavailable",
-                        capacity_state=capacity.state,
-                    )
-                )
-
             # Phase 1: verify importer-owned `review/<id>/` directories.
             review_verified, review_conflicts = _reconcile_review_dirs(
-                mount, holds=holds, now_iso=now_iso, database=database
+                mount, now_iso=now_iso, database=database
             )
 
             # Phase 2: direct scan of `incoming/` and active candidate reconciliation.
-            # Candidates with a held member are not revalidated, released, or planned.
-            incoming_scan = scan_incoming(mount, holds=holds)
-            authority.observe_intake(incoming_scan, holds)
+            incoming_scan = scan_incoming(mount)
             obs_by_relpath, group_by_relpath = _index_incoming_groups(
                 incoming_scan.groups
             )
-            active_incoming = [
-                c
-                for c in storage.list_active_candidates(
-                    location="incoming", database=database
-                )
-                if not holds.covers(c.files)
-            ]
+            active_incoming = storage.list_active_candidates(
+                location="incoming", database=database
+            )
             planned_owned_relpaths, observing_candidates, planned_conflicts = (
                 _reconcile_planned_incoming(
                     active_incoming,
@@ -1064,16 +1025,13 @@ def reconcile_once(
                 mount,
                 jf,
                 ready_to_plan,
-                holds=holds,
                 now_dt=now_dt,
                 now_iso=now_iso,
                 database=database,
                 on_hash_chunk=on_hash_chunk,
             )
 
-        # Phase 6: execute newly committed durable C1 plans via C2 (with fresh MountGuard/
-        # capacity), under a hold view read again inside the gate.
-        post_holds = authority.holds() if execute_plans and newly_planned_ids else None
+        # Phase 6: execute newly committed durable C1 plans via C2 (with fresh MountGuard/capacity).
         c2_post = (
             execute_c2_plans(
                 cfg,
@@ -1083,9 +1041,8 @@ def reconcile_once(
                 database=database,
                 on_transition=on_transition,
                 only_candidate_ids=newly_planned_ids,
-                holds=post_holds,
             )
-            if post_holds is not None
+            if execute_plans and newly_planned_ids
             else C2Summary()
         )
 
@@ -1138,8 +1095,15 @@ def reconcile_scheduled() -> None:
     summary = reconcile_once()
     if summary.skipped_reason is not None:
         logger.info("media reconcile skipped: reason=%s", summary.skipped_reason)
-    # Native item links: bounded network lookup outside the reconcile lock.
+    # Outside the reconcile lock: inert upload partials, then native item links
+    # (bounded network lookups). Neither ever breaks reconciliation.
+    try:
+        UploadAuthority(
+            config_loader=load_config, mount_guard_factory=MountGuard, database=None
+        ).sweep()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("media: upload_sweep_failed error_type=%s", type(exc).__name__)
     try:
         refresh_links(load_config(), JellyfinClient())
-    except Exception as exc:  # noqa: BLE001 - links never break reconciliation
+    except Exception as exc:  # noqa: BLE001
         logger.warning("media: link_refresh_failed error_type=%s", type(exc).__name__)

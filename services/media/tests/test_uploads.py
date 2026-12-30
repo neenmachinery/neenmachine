@@ -1,4 +1,4 @@
-"""NM-309 browser upload: outside input, byte writes, recovery, handoff, and holds.
+"""NM-309 browser upload: outside input, chunk framing, byte writes, and one body.
 
 Real filesystem in a temp dir, real SQLite, deterministic barriers (no sleeps).
 """
@@ -9,35 +9,27 @@ import asyncio
 import json
 import os
 import sqlite3
-import subprocess
-import sys
 import threading
 import uuid
 from contextlib import contextmanager, nullcontext
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from media_upload_env import HANG_GUARD, RESERVE, Env, drain, join_or_fail, make_env
-from nm_svc_media import storage, upload_api, uploads
-from nm_svc_media.app import create_app
-from nm_svc_media.jellyfin import (
-    JellyfinClient,
-    JellyfinProbeResult,
-    JellyfinSearchResult,
+from media_upload_env import (
+    HANG_GUARD,
+    RESERVE,
+    Env,
+    drain,
+    join_or_fail,
+    make_app,
+    make_env,
 )
-from nm_svc_media.mount import MountCheckResult
-from nm_svc_media.reconciler import reconcile_once
-from nm_svc_media.uploads import METADATA_ALLOWANCE_BYTES, UploadAuthority
+from nm_svc_media import storage, upload_api, uploads
+from nm_svc_media.uploads import METADATA_ALLOWANCE_BYTES
 
 API = "/media/api"
 TESTS = Path(__file__).resolve().parent
-
-
-class _NoJellyfin(JellyfinClient):
-    def search_movies(self, config, *, title, year):
-        return JellyfinSearchResult(ok=True, items=())
 
 
 @pytest.fixture
@@ -47,42 +39,18 @@ def env(tmp_path: Path) -> Env:
 
 @pytest.fixture
 def locks() -> tuple[threading.Lock, threading.Lock]:
+    """(owner, body)."""
     return threading.Lock(), threading.Lock()
 
 
 def _app(env: Env, locks):
-    reconcile_lock, owner = locks
-    return create_app(
-        config_loader=lambda: env.cfg,
-        mount_checker=lambda _c: MountCheckResult(ok=True, layout_verified=True),
-        jellyfin_prober=lambda _c: JellyfinProbeResult(state="reachable"),
-        database=env.db,
-        enable_scheduler=False,
-        mount_guard_factory=env.guard,
-        reconcile_lock=reconcile_lock,
-        upload_owner=owner,
-    )
+    return make_app(env, *locks)
 
 
 @pytest.fixture
 def client(env: Env, locks):
     with TestClient(_app(env, locks)) as c:
         yield c
-
-
-def _reconcile(env: Env, locks, now: datetime | None = None):
-    reconcile_lock, owner = locks
-    return reconcile_once(
-        config_loader=lambda: env.cfg,
-        mount_guard_factory=env.guard,
-        jellyfin_client=_NoJellyfin(),
-        database=env.db,
-        now_fn=(lambda: now) if now else None,
-        execute_plans=False,
-        deliver_outboxes=False,
-        lock=reconcile_lock,
-        upload_owner=owner,
-    )
 
 
 def _create(client, name="Clip (2020).mkv", size=10, client_id=None):
@@ -103,7 +71,8 @@ def _patch(client, uid, offset, data: bytes, **headers):
 
 
 def _row(env: Env, uid: str):
-    return uploads.read_upload(uid, database=env.db)
+    with storage._tx(env.db) as db:
+        return uploads._load(db, uid)
 
 
 def _candidates(env: Env):
@@ -198,34 +167,7 @@ def test_create_is_idempotent_per_tab_uuid_and_journals_private_slot(client, env
     (slot,) = os.listdir(env.private)
     sst = os.lstat(env.private / slot)
     assert sst.st_size == 0 and sst.st_mode & 0o777 == 0o600 and sst.st_nlink == 1
-    assert _row(env, body["id"]).stage_ino == sst.st_ino
-
-
-def test_one_admitted_session_is_kept_until_its_durable_idle_expiry(env, locks):
-    clock = [datetime(2026, 6, 1, tzinfo=UTC)]
-    u = UploadAuthority(
-        config_loader=lambda: env.cfg,
-        mount_guard_factory=env.guard,
-        database=env.db,
-        owner=locks[1],
-        reconcile=locks[0],
-        now_fn=lambda: clock[0],
-    )
-    first, _ = u.mutate("create", str(uuid.uuid4()), name="a.mkv", size=5)
-    # A second tab during a long network pause of the first: busy, never a supersede.
-    for later in (timedelta(minutes=11), uploads.IDLE_EXPIRY - timedelta(seconds=1)):
-        clock[0] = datetime(2026, 6, 1, tzinfo=UTC) + later
-        with pytest.raises(uploads.UploadError) as exc:
-            u.mutate("create", str(uuid.uuid4()), name="b.mkv", size=5)
-        assert exc.value.code == "upload_busy"
-        assert _row(env, first.id).phase == "receiving"
-    clock[0] = datetime(2026, 6, 1, tzinfo=UTC) + uploads.IDLE_EXPIRY
-    # Only the reconcile pass carries out the expiry; admission then succeeds.
-    with locks[0]:
-        u.reconcile_pass()
-    second, created = u.mutate("create", str(uuid.uuid4()), name="b.mkv", size=5)
-    assert created and _row(env, first.id) is None
-    assert os.listdir(env.private) == [f"{second.id}.part"]
+    assert _row(env, body["id"]).file_ino == sst.st_ino
 
 
 def test_reserve_admission_boundary(client, env):
@@ -295,7 +237,7 @@ def test_patch_refusals_read_no_body_and_change_nothing(
             assert r.json()["offset"] == 0
     assert received == []
     assert _row(env, uid).committed == 0
-    assert os.path.getsize(env.private / f"{uid}.part") == 0
+    assert os.path.getsize(env.private / f".{uid}.nmpart") == 0
 
 
 def test_patch_refusals_for_busy_mount_and_reserve_read_nothing(env, locks):
@@ -305,9 +247,9 @@ def test_patch_refusals_for_busy_mount_and_reserve_read_nothing(env, locks):
         assert locks[1].acquire(blocking=False)
         try:
             r = _patch(c, uid, 0, b"abcd")
-            # Owner contention inspected nothing: a distinct retryable code.
-            assert r.status_code == 503 and r.headers["retry-after"] == "1"
-            assert r.json()["code"] == "upload_owner_busy"
+            # Another body is being received: retry later, nothing read.
+            assert r.status_code == 409 and r.headers["retry-after"] == "1"
+            assert r.json()["code"] == "upload_busy"
         finally:
             locks[1].release()
         env.free[0] = RESERVE
@@ -325,7 +267,7 @@ def test_short_and_excess_bodies_never_commit(client, env):
     excess = _patch(client, uid, 0, b"abcdef", **{"upload-length": "5"})
     assert excess.status_code == 400
     assert _row(env, uid).committed == 0
-    assert os.path.getsize(env.private / f"{uid}.part") == 0
+    assert os.path.getsize(env.private / f".{uid}.nmpart") == 0
 
 
 def test_chunk_without_http_length_but_with_app_length_commits(client, env):
@@ -345,35 +287,10 @@ def test_chunk_without_http_length_but_with_app_length_commits(client, env):
         },
     )
     assert r.status_code == 200 and r.json()["offset"] == 6
-    assert (env.private / f"{uid}.part").read_bytes() == b"abcdef"
+    assert (env.private / f".{uid}.nmpart").read_bytes() == b"abcdef"
 
 
-# --- full flow and handoff -------------------------------------------------------------
-
-
-def test_full_upload_hands_off_one_observing_candidate(client, env, locks):
-    data = os.urandom(3 * 1024 * 1024 + 7)
-    uid = _create(client, size=len(data)).json()["id"]
-    pos = 0
-    for step in (2 * 1024 * 1024, len(data) - 2 * 1024 * 1024):
-        r = _patch(client, uid, pos, data[pos : pos + step])
-        assert r.status_code == 200, r.text
-        pos += step
-        assert r.json()["offset"] == pos
-    early = client.post(f"{API}/uploads/{uid}/complete")
-    assert early.status_code == 200 and early.json()["state"] == "complete"
-    cand_id = early.json()["candidate_id"]
-    again = client.post(f"{API}/uploads/{uid}/complete").json()
-    assert again["candidate_id"] == cand_id and again["size"] is None
-    assert (env.incoming / "Clip (2020).mkv").read_bytes() == data
-    assert os.listdir(env.private) == []
-    rows = _candidates(env)
-    assert [(r["id"], r["state"], r["source_relpath"]) for r in rows] == [
-        (cand_id, "observing", "incoming/Clip (2020).mkv")
-    ]
-    _reconcile(env, locks)
-    assert len(_candidates(env)) == 1
-    assert client.delete(f"{API}/uploads/{uid}").json()["code"] == "already_complete"
+# --- complete ----------------------------------------------------------------------
 
 
 def test_incomplete_complete_reports_offset(client):
@@ -387,75 +304,22 @@ def test_incomplete_complete_reports_offset(client):
     }
 
 
-def test_handoff_waits_for_reconcile_lock_then_next_pass_settles(client, env, locks):
-    uid = _create(client, size=3).json()["id"]
-    _patch(client, uid, 0, b"xyz")
-    assert locks[0].acquire(blocking=False)
-    try:
-        r = client.post(f"{API}/uploads/{uid}/complete").json()
-        assert r["state"] == "finalizing"
-        assert not (env.incoming / "Clip (2020).mkv").exists()
-    finally:
-        locks[0].release()
-    _reconcile(env, locks)
-    assert _row(env, uid).phase == "complete"
-    assert len(_candidates(env)) == 1
-
-
-def test_name_conflict_including_case_alias_keeps_stage_and_allows_abort(client, env):
-    (env.incoming / "CLIP (2020).MKV").write_bytes(b"foreign")
-    uid = _create(client, size=3).json()["id"]
-    _patch(client, uid, 0, b"xyz")
-    r = client.post(f"{API}/uploads/{uid}/complete").json()
-    assert r["state"] == "finalizing" and r["issue"] == "name_conflict"
-    assert (env.incoming / "CLIP (2020).MKV").read_bytes() == b"foreign"
-    assert client.delete(f"{API}/uploads/{uid}").status_code == 204
-    assert os.listdir(env.private) == []
-    assert client.get(f"{API}/uploads/{uid}").status_code == 404
-
-
-def test_handoff_floor_check_blocks_rename_below_reserve(client, env, locks):
-    uid = _create(client, size=3).json()["id"]
-    _patch(client, uid, 0, b"xyz")
-    env.free[0] = RESERVE
-    r = client.post(f"{API}/uploads/{uid}/complete").json()
-    assert r["state"] == "finalizing" and r["issue"] == "space_reserve"
-    assert not (env.incoming / "Clip (2020).mkv").exists()
-    env.free[0] = 10**12
-    _reconcile(env, locks)
-    assert _row(env, uid).phase == "complete"
-
-
-def test_abort_removes_only_own_slot_and_expiry_cleans_idle(client, env, locks):
-    uid = _create(client, size=3).json()["id"]
-    assert client.delete(f"{API}/uploads/{uid}").status_code == 204
-    assert client.delete(f"{API}/uploads/{uid}").status_code == 204
-    assert os.listdir(env.private) == []
-    uid2 = _create(client, size=3).json()["id"]
-    _patch(client, uid2, 0, b"x", **{"upload-length": "1"})
-    later = datetime.now(UTC) + uploads.IDLE_EXPIRY + timedelta(minutes=1)
-    _reconcile(env, locks, now=later)
-    assert _row(env, uid2) is None and os.listdir(env.private) == []
-
-
 # --- recovery ----------------------------------------------------------------------
 
 
 def test_restart_truncates_uncommitted_tail_before_new_bytes(client, env, locks):
     uid = _create(client, size=6).json()["id"]
     _patch(client, uid, 0, b"abc")
-    with open(env.private / f"{uid}.part", "ab") as f:
+    with open(env.private / f".{uid}.nmpart", "ab") as f:
         f.write(b"ZZ")  # acknowledged prefix + unacknowledged tail
-    _reconcile(env, locks)
-    assert (env.private / f"{uid}.part").read_bytes() == b"abc"
     assert _patch(client, uid, 3, b"def").status_code == 200
-    assert (env.private / f"{uid}.part").read_bytes() == b"abcdef"
+    assert (env.private / f".{uid}.nmpart").read_bytes() == b"abcdef"
 
 
 def test_short_or_substituted_partial_is_an_integrity_error(client, env):
     uid = _create(client, size=6).json()["id"]
     _patch(client, uid, 0, b"abc")
-    slot = env.private / f"{uid}.part"
+    slot = env.private / f".{uid}.nmpart"
     os.truncate(slot, 1)
     r = _patch(client, uid, 3, b"def")
     assert r.status_code == 409 and r.json()["code"] == "upload_integrity"
@@ -496,242 +360,7 @@ def test_uncertain_commit_resolved_from_fresh_read(client, env):
         r = _patch(client, uid, 3, b"def")
     assert r.status_code == 503
     assert _row(env, uid).committed == 3
-    assert (env.private / f"{uid}.part").read_bytes() == b"abc"
-
-
-def _kill_script(env: Env, body: str) -> str:
-    return f"""
-import os, sys, threading
-sys.path.insert(0, {str(TESTS)!r})
-from pathlib import Path
-from media_upload_env import make_env
-from nm_svc_media import uploads
-env = make_env(Path({str(env.tmp)!r}), init=False)
-u = uploads.UploadAuthority(config_loader=lambda: env.cfg, mount_guard_factory=env.guard,
-                    database=env.db, owner=threading.Lock(), reconcile=threading.Lock())
-{body}
-"""
-
-
-def _run_killed(env: Env, body: str) -> None:
-    proc = subprocess.run(
-        [sys.executable, "-c", _kill_script(env, body)],
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
-    assert proc.returncode == 9, proc.stderr.decode()
-
-
-def test_process_kill_between_create_intent_and_exclusive_create(env, locks):
-    cid = str(uuid.uuid4())
-    _run_killed(
-        env,
-        f"""
-uploads.UploadAuthority._create_slot = lambda self, place, row: os._exit(9)
-u.mutate("create", {cid!r}, name="a.mkv", size=4)
-""",
-    )
-    (row,) = [r for r in _all_rows(env)]
-    assert row.phase == "creating" and os.listdir(env.private) == []
-    _reconcile(env, locks)
-    row = _row(env, row.id)
-    assert row.phase == "receiving" and os.listdir(env.private) == [row.slot]
-
-
-def _all_rows(env: Env):
-    with storage._tx(env.db) as db:
-        return [uploads._row(r) for r in db.execute("SELECT * FROM web_uploads")]
-
-
-def test_process_kill_after_write_before_offset_commit(client, env, locks):
-    uid = _create(client, size=6).json()["id"]
-    _run_killed(
-        env,
-        f"""
-w = u.mutate("chunk", {uid!r}, offset=0, length=6)
-w.write(b"abcdef")
-os.fsync(w._fd)
-os._exit(9)
-""",
-    )
-    assert (env.private / f"{uid}.part").read_bytes() == b"abcdef"
-    assert _row(env, uid).committed == 0
-    _reconcile(env, locks)
-    assert (env.private / f"{uid}.part").read_bytes() == b""
-    assert _patch(client, uid, 0, b"abcdef").json()["offset"] == 6
-
-
-def test_process_kill_after_rename_before_registration(client, env, locks):
-    uid = _create(client, size=3).json()["id"]
-    _patch(client, uid, 0, b"xyz")
-    _run_killed(
-        env,
-        f"""
-uploads.UploadAuthority._register = lambda self, row, mount: os._exit(9)
-u.complete({uid!r})
-""",
-    )
-    assert (env.incoming / "Clip (2020).mkv").read_bytes() == b"xyz"
-    assert _row(env, uid).phase == "finalizing" and _candidates(env) == []
-    # A stable window passes: the held inode is never discovered as a fresh drop.
-    _reconcile(env, locks)
-    assert _row(env, uid).phase == "complete"
-    rows = _candidates(env)
-    assert len(rows) == 1 and rows[0]["id"] == _row(env, uid).candidate_id
-
-
-def test_unprovable_finalizing_location_publishes_nothing(client, env, locks):
-    uid = _create(client, size=3).json()["id"]
-    _patch(client, uid, 0, b"xyz")
-    assert locks[0].acquire(blocking=False)
-    try:
-        client.post(f"{API}/uploads/{uid}/complete")
-    finally:
-        locks[0].release()
-    # Keep the stage inode alive elsewhere so the foreign file cannot reuse its number
-    # (ext4 does): the private slot is absent and the incoming file is a different inode.
-    os.rename(env.private / f"{uid}.part", env.root / ".staging" / "displaced")
-    (env.incoming / "Clip (2020).mkv").write_bytes(b"xyz")  # same name, different inode
-    _reconcile(env, locks)
-    row = _row(env, uid)
-    assert row.phase == "finalizing" and row.error == "integrity"
-    assert len(_candidates(env)) == 1  # the foreign file is an ordinary drop
-
-
-class _BarrierLock:
-    """Owner lock with a one-shot hook that runs right before an acquisition."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self.hook = None
-
-    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
-        hook, self.hook = self.hook, None
-        if hook is not None:
-            hook()
-        return self._lock.acquire(blocking, timeout)
-
-    def release(self) -> None:
-        self._lock.release()
-
-    def locked(self) -> bool:
-        return self._lock.locked()
-
-
-def test_recovery_reads_rows_only_after_taking_the_owner(env):
-    owner = _BarrierLock()
-    locks = (threading.Lock(), owner)
-    with TestClient(_app(env, locks)) as c:
-        uid = _create(c, size=12).json()["id"]
-        assert _patch(c, uid, 0, b"abcd").json()["offset"] == 4
-        acked: list[int] = []
-        # A chunk commits and releases the owner just before recovery acquires it.
-        owner.hook = lambda: acked.append(_patch(c, uid, 4, b"efgh").json()["offset"])
-        _reconcile(env, locks)
-        assert acked == [8] and owner.hook is None
-        assert _row(env, uid).committed == 8
-        assert (env.private / f"{uid}.part").read_bytes() == b"abcdefgh"
-        assert _patch(c, uid, 8, b"ijkl").json()["offset"] == 12
-        assert (env.private / f"{uid}.part").read_bytes() == b"abcdefghijkl"
-
-
-def test_expiry_decides_on_the_row_read_under_the_owner(env):
-    owner = _BarrierLock()
-    locks = (threading.Lock(), owner)
-    with TestClient(_app(env, locks)) as c:
-        uid = _create(c, size=8).json()["id"]
-        assert _patch(c, uid, 0, b"abcd").json()["offset"] == 4
-        with storage._tx(env.db, write=True) as db:
-            db.execute(
-                "UPDATE web_uploads SET expires_at = ? WHERE id = ?",
-                ("2000-01-01T00:00:00.000000Z", uid),
-            )
-        # The refreshing chunk lands at the barrier: the session is no longer idle.
-        owner.hook = lambda: _patch(c, uid, 4, b"efgh")
-        _reconcile(env, locks)
-        row = _row(env, uid)
-        assert row is not None and row.phase == "receiving" and row.committed == 8
-        assert (env.private / f"{uid}.part").read_bytes() == b"abcdefgh"
-
-
-def _finalizing(client, env, locks, name="Clip (2020).mkv") -> str:
-    uid = _create(client, name=name, size=3).json()["id"]
-    _patch(client, uid, 0, b"xyz")
-    assert locks[0].acquire(blocking=False)
-    try:
-        assert (
-            client.post(f"{API}/uploads/{uid}/complete").json()["state"] == "finalizing"
-        )
-    finally:
-        locks[0].release()
-    return uid
-
-
-@pytest.mark.parametrize("change", ["rename", "same_inode_write"])
-def test_registration_refuses_a_target_changed_after_the_check(
-    client, env, locks, monkeypatch, change
-):
-    uid = _finalizing(client, env, locks)
-    real_scan = uploads.scan_incoming
-    target = env.incoming / "Clip (2020).mkv"
-
-    def scan_after_change(mount, *, holds):
-        monkeypatch.setattr(uploads, "scan_incoming", real_scan)
-        if change == "rename":
-            target.rename(env.incoming / "Other (2021).mkv")
-        else:
-            with open(target, "ab") as f:
-                f.write(b"!")
-        return real_scan(mount, holds=holds)
-
-    monkeypatch.setattr(uploads, "scan_incoming", scan_after_change)
-    _reconcile(env, locks)
-    row = _row(env, uid)
-    assert row.phase == "finalizing" and row.error == "integrity"
-    # The hold stays: the changed inode is never discovered as a fresh drop.
-    assert _candidates(env) == []
-    _reconcile(env, locks)
-    assert _row(env, uid).phase == "finalizing" and _candidates(env) == []
-
-
-# --- intake holds at every C1 scan site --------------------------------------------
-
-
-def test_held_identity_excluded_before_grouping_at_every_scan_site(client, env, locks):
-    uid = _create(client, name="Clip.mp4", size=3).json()["id"]
-    _patch(client, uid, 0, b"xyz")
-    assert locks[0].acquire(blocking=False)
-    try:
-        assert (
-            client.post(f"{API}/uploads/{uid}/complete").json()["state"] == "finalizing"
-        )
-    finally:
-        locks[0].release()
-    # Simulate the rename having happened, then an external rename of the held file.
-    os.rename(env.private / f"{uid}.part", env.incoming / "Clip.renamed.mp4")
-    (env.incoming / "Clip.mkv").write_bytes(b"movie")
-    (env.incoming / "Clip.srt").write_bytes(b"subs")
-    (env.incoming / "Clip.renamed.srt").write_bytes(b"other")
-    t0 = datetime(2030, 1, 1, tzinfo=UTC)
-    _reconcile_lock, owner = locks
-    assert owner.acquire(blocking=False)  # keep the handoff unresolved across passes
-    try:
-        _reconcile(env, locks, now=t0)
-        _reconcile(env, locks, now=t0 + timedelta(seconds=120))
-    finally:
-        owner.release()
-    with storage._tx(env.db) as db:
-        files = db.execute(
-            "SELECT c.state, f.current_relpath FROM candidates c JOIN candidate_files f"
-            " ON f.candidate_id = c.id ORDER BY f.current_relpath"
-        ).fetchall()
-    paths = [f["current_relpath"] for f in files]
-    assert "incoming/Clip.renamed.mp4" not in paths
-    states = {f["current_relpath"]: f["state"] for f in files}
-    # The unrelated video and its subtitle planned past the stable window (not ambiguous).
-    assert states["incoming/Clip.mkv"] != "observing"
-    assert "incoming/Clip.srt" in states
+    assert (env.private / f".{uid}.nmpart").read_bytes() == b"abc"
 
 
 # --- concurrency -------------------------------------------------------------------
@@ -831,7 +460,7 @@ def test_one_active_body_and_reads_stay_responsive(env, locks):
                 == 200
             )
             second = _asgi(app, "PATCH", path, _chunk_headers(0, 8), [b"abcdefgh"])
-            assert await asyncio.wait_for(second, HANG_GUARD) == 503
+            assert await asyncio.wait_for(second, HANG_GUARD) == 409
             gate.set()
             assert await asyncio.wait_for(asyncio.shield(first), HANG_GUARD) == 200
         finally:
@@ -871,7 +500,7 @@ def test_disconnect_mid_body_settles_and_releases_owner(env, locks):
     asyncio.run(run())
     assert not locks[1].locked()
     assert _row(env, uid).committed == 0
-    assert os.path.getsize(env.private / f"{uid}.part") == 0
+    assert os.path.getsize(env.private / f".{uid}.nmpart") == 0
 
 
 def _blocking_step(monkeypatch, name: str):
@@ -924,7 +553,7 @@ def test_route_cancel_during_write_stops_receiving_and_drops_the_tail(
     _cancel_route_while(app, f"{API}/uploads/{uid}", entered, go)
     assert not locks[1].locked()
     assert _row(env, uid).committed == 0
-    assert os.path.getsize(env.private / f"{uid}.part") == 0
+    assert os.path.getsize(env.private / f".{uid}.nmpart") == 0
     monkeypatch.undo()
     with TestClient(app) as c:
         assert _patch(c, uid, 0, b"abcdefgh").json()["offset"] == 8
@@ -952,9 +581,9 @@ def test_route_cancel_during_commit_keeps_the_durable_offset(
     durable = _row(env, uid).committed
     assert durable == (0 if outcome == "unknown_rolled_back" else 8)
     # Unknown outcomes keep the tail; the durable offset alone decides what stays.
-    assert os.path.getsize(env.private / f"{uid}.part") == 8
+    assert os.path.getsize(env.private / f".{uid}.nmpart") == 8
     monkeypatch.undo()
     with TestClient(app) as c:
         rest = b"abcdefghijkl"[durable:]
         assert _patch(c, uid, durable, rest).json()["offset"] == 12
-    assert (env.private / f"{uid}.part").read_bytes() == b"abcdefghijkl"
+    assert (env.private / f".{uid}.nmpart").read_bytes() == b"abcdefghijkl"

@@ -7,14 +7,12 @@ import os
 import stat
 import unicodedata
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from nm_svc_media.config import ENV_MEDIA_ROOT, ENV_MEDIA_VOLUME_UUID, load_config
 from nm_svc_media.discovery import (
     SUBTITLE_EXTENSIONS,
     VIDEO_EXTENSIONS,
-    Holds,
     classify_filename,
     hash_observed_file,
     scan_incoming,
@@ -198,7 +196,7 @@ def test_direct_only_and_no_links_or_special_files_in_incoming_and_review(
 
     before = _snapshot_tree(media_root)
     with mount:
-        inc_scan = scan_incoming(mount, holds=Holds())
+        inc_scan = scan_incoming(mount)
         assert len(inc_scan.groups) == 1
         assert inc_scan.groups[0].group_kind == "movie"
         assert inc_scan.groups[0].primary.relpath == "incoming/Amber Horizon (2001).mkv"
@@ -367,7 +365,7 @@ def test_subtitle_grouping_matrix(
     # On case-insensitive macOS APFS, preserve actual on-disk names for the NFD case check.
     on_disk = sorted(os.listdir(incoming))
     with mount:
-        scan = scan_incoming(mount, holds=Holds())
+        scan = scan_incoming(mount)
 
     if len(on_disk) == len(files):
         actual = [
@@ -400,7 +398,7 @@ def test_no_follow_streaming_hash_and_mutation_detection(tmp_path: Path):
     expected_digest = hashlib.sha256(payload).hexdigest()
 
     with mount:
-        scan = scan_incoming(mount, holds=Holds())
+        scan = scan_incoming(mount)
         obs = scan.groups[0].primary
         incoming_fd = mount.child_fds["incoming"]
 
@@ -439,7 +437,7 @@ def test_no_follow_streaming_hash_and_mutation_detection(tmp_path: Path):
 
         # 3. Same-size overwrite + mtime bump during hashing is detected by post-fstat.
         target.write_bytes(payload)
-        obs2 = scan_incoming(mount, holds=Holds()).groups[0].primary
+        obs2 = scan_incoming(mount).groups[0].primary
         bumped = False
 
         def overwrite_mid_hash(_rel: str, idx: int) -> None:
@@ -463,7 +461,7 @@ def test_no_follow_streaming_hash_and_mutation_detection(tmp_path: Path):
 
         # 4. Atomic unlink+replace with symlink during hashing is detected by post-lstat.
         target.write_bytes(payload)
-        obs3 = scan_incoming(mount, holds=Holds()).groups[0].primary
+        obs3 = scan_incoming(mount).groups[0].primary
         replaced = False
         outside = tmp_path / "swap.mkv"
         outside.write_bytes(payload)
@@ -494,12 +492,3 @@ def test_no_follow_streaming_hash_and_mutation_detection(tmp_path: Path):
         )
         assert link_res.ok is False
         assert link_res.reason == "source_missing_or_invalid"
-
-
-def test_inode_only_tombstone_matches_every_state_and_is_never_superseded():
-    holds = Holds(tombstones=frozenset({(1, 2, None, None), (1, 3, 10, 20)}))
-    f = SimpleNamespace(source_dev=1, source_ino=2, size=99, mtime_ns=7)
-    assert holds.excludes(f) and holds.superseded(f) == []
-    changed = SimpleNamespace(source_dev=1, source_ino=3, size=11, mtime_ns=20)
-    assert not holds.excludes(changed)
-    assert holds.superseded(changed) == [(1, 3, 10, 20)]

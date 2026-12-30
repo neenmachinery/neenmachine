@@ -69,9 +69,8 @@ from .model import (
     validate_list_bounds,
 )
 from .mount import MountCheckResult, MountGuard
-from .reconciler import _RECONCILE_LOCK
 from .upload_api import build_upload_router
-from .uploads import UPLOAD_OWNER, UploadAuthority, UploadError
+from .uploads import UPLOAD_BODY, UPLOAD_OWNER, UploadAuthority, UploadError
 
 logger = logging.getLogger("nm_core.media")
 manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
@@ -89,8 +88,6 @@ ConfigLoader = Callable[[], MediaConfig]
 MountChecker = Callable[[MediaConfig], MountCheckResult]
 JellyfinProber = Callable[[MediaConfig], JellyfinProbeResult]
 MountGuardFactory = Callable[[MediaConfig], MountGuard]
-
-_GATE_WAIT_SECONDS = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,8 +331,6 @@ def _build_api_router(
     mount_checker: MountChecker,
     jellyfin_prober: JellyfinProber,
     database: Path | None,
-    reconcile_lock: threading.Lock,
-    authority: UploadAuthority,
 ) -> APIRouter:
     api = APIRouter(prefix=f"{manifest.route}/api")
 
@@ -422,41 +417,14 @@ def _build_api_router(
         candidate_id: str,
         payload: ManualImportRequest,
     ) -> ManualImportResponse:
-        def _queue_under_gate():
-            # Manual queue shares the reconcile mutation gate; contention fails promptly.
-            if not reconcile_lock.acquire(timeout=_GATE_WAIT_SECONDS):
-                raise UploadError(
-                    409,
-                    "item_busy",
-                    "This item is being processed. Try again.",
-                    retry_after=5,
-                )
-            try:
-                # The hold view is read inside the gate; held scope is left alone.
-                holds = authority.holds()
-                if holds is None:
-                    raise UploadError(
-                        503, "media_unavailable", "Media storage is not available."
-                    )
-                detail = storage.get_candidate_detail(candidate_id, database=database)
-                if holds.covers(detail.candidate.files):
-                    raise UploadError(
-                        409,
-                        "item_busy",
-                        "This item is being processed. Try again.",
-                        retry_after=5,
-                    )
-                return storage.queue_review_import(
-                    candidate_id,
-                    expected_version=payload.expected_version,
-                    title=payload.title,
-                    year=payload.year,
-                    database=database,
-                )
-            finally:
-                reconcile_lock.release()
-
-        cand, plan = await to_thread(_queue_under_gate)
+        cand, plan = await to_thread(
+            storage.queue_review_import,
+            candidate_id,
+            expected_version=payload.expected_version,
+            title=payload.title,
+            year=payload.year,
+            database=database,
+        )
         logger.info("media: manual_import_queued version=%d", cand.version)
         return ManualImportResponse(
             status="queued",
@@ -485,8 +453,8 @@ def create_app(
     database: Path | None = None,
     enable_scheduler: bool = True,
     mount_guard_factory: MountGuardFactory = MountGuard,
-    reconcile_lock: threading.Lock = _RECONCILE_LOCK,
     upload_owner: threading.Lock = UPLOAD_OWNER,
+    upload_body: threading.Lock = UPLOAD_BODY,
 ) -> FastAPI:
     """Create the guarded media FastAPI app with injectable runtime probes."""
 
@@ -512,6 +480,12 @@ def create_app(
             state.capacity.state,
             ",".join(state.reasons) if state.reasons else "none",
         )
+        try:
+            await to_thread(authority.sweep)
+        except Exception as exc:  # noqa: BLE001 - absent media never blocks startup
+            logger.warning(
+                "media: upload_sweep_failed error_type=%s", type(exc).__name__
+            )
         if enable_scheduler:
             async with scheduled(manifest):
                 yield
@@ -584,7 +558,7 @@ def create_app(
         mount_guard_factory=mount_guard_factory,
         database=database,
         owner=upload_owner,
-        reconcile=reconcile_lock,
+        body=upload_body,
     )
     application.include_router(
         _build_api_router(
@@ -592,8 +566,6 @@ def create_app(
             mount_checker=mount_checker,
             jellyfin_prober=jellyfin_prober,
             database=database,
-            reconcile_lock=reconcile_lock,
-            authority=authority,
         )
     )
     application.include_router(
