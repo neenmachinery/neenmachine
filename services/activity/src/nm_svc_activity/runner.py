@@ -135,6 +135,36 @@ def poll_github() -> None:
     _poll_and_warm("github", github.poll)
 
 
+# A webhook wake runs the source's poll this long after the first wake, so a burst
+# of deliveries (a matrix of finished CI runs) is one poll.
+WAKE_SECONDS = 5.0
+_woken: set[str] = set()
+_woken_guard = threading.Lock()
+_WAKES = {"github": poll_github}
+
+
+def wake(source: str) -> None:
+    """Run the source's poll soon on its own thread, debounced. A wake while that
+    poll runs schedules one more run (polls of a source never overlap)."""
+    with _woken_guard:
+        if source in _woken:
+            return
+        _woken.add(source)
+    timer = threading.Timer(WAKE_SECONDS, _run_woken, (source,))
+    timer.daemon = True
+    timer.start()
+
+
+def _run_woken(source: str) -> None:
+    with _woken_guard:
+        _woken.discard(source)
+    try:
+        _WAKES[source]()
+    except Exception as exc:  # noqa: BLE001 - the cron run records the failure too
+        message = str(exc) if isinstance(exc, SafeError) else f"{source} poll failed"
+        _LOG.warning("woken poll: %s", message)
+
+
 def poll_neenmachine() -> None:
     run_poll("neenmachine", neenmachine.poll)
     # Pruning deletes upload events: never beside the artifacts feed's own poll.

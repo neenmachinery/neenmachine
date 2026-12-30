@@ -3,7 +3,10 @@
 Endpoints:
 - `POST /v1/token {client, provider, purpose, account?}` -> `{access_token, expires_at,
   scopes, account}`; `409 ambiguous_account` when several connections match.
-- `GET /v1/webhook-secrets/{provider}` (activity) -> `{secrets: [...]}`.
+- `GET /v1/webhook-secrets/{provider}` (activity) -> `{secrets: [{connection, current,
+  previous?}]}`; `previous` only for 24 h after a rotation.
+- `POST /v1/reconcile/{provider}` (activity) -> `{}`; the provider's hooks are
+  reconciled soon on a background thread (a new GitHub repo).
 - `GET /v1/connections` -> `{key, connections}`; metadata only.
 - `POST /v1/import {provider, kind, value}` (accounts-cli) -> `{connection, account,
   scopes, status}`; never echoes the value.
@@ -33,7 +36,7 @@ from urllib.parse import unquote
 from nm_core.accounts import CLIENT_HEADER
 from nm_core.sealed import KeyUnavailable, SealedOpenError, load_or_create_key
 
-from . import github, linear, policy, store
+from . import github, github_hooks, linear, policy, store
 from .errors import ImportRefused
 
 _LOG = logging.getLogger("nm_core.accounts.broker")
@@ -167,6 +170,12 @@ class _Handler(BaseHTTPRequestHandler):
         prefix = "/v1/webhook-secrets/"
         if method == "GET" and path.startswith(prefix):
             return self._webhook_secrets(client, unquote(path.removeprefix(prefix)))
+        if method == "POST" and path == "/v1/reconcile/github":
+            self._body()
+            if client not in policy.RECONCILE:
+                raise _Refusal(403, "forbidden")
+            github_hooks.request(self.server.vault)
+            return 200, {}
         raise _Refusal(404, "not_found")
 
     def _audit(self, **fields) -> None:
@@ -234,9 +243,14 @@ class _Handler(BaseHTTPRequestHandler):
         except _Refusal as refusal:
             self._audit(**audit, outcome=refusal.code)
             raise
-        # Provider hooks and their secrets arrive with the hook slices; none exist yet.
+        try:
+            secrets = store.webhook_secrets(self.server.vault.key, provider)
+        except SealedOpenError:
+            _LOG.warning("broker could not open a sealed secret")
+            self._audit(**audit, outcome="unavailable")
+            raise _Refusal(503, "unavailable") from None
         self._audit(**audit, outcome="granted")
-        return 200, {"secrets": []}
+        return 200, {"secrets": secrets}
 
     def _import(self, client: str, body: dict) -> tuple[int, dict]:
         if set(body) != {"provider", "kind", "value"}:
@@ -276,6 +290,8 @@ class _Handler(BaseHTTPRequestHandler):
             connection_id=saved["id"],
             outcome="imported",
         )
+        if provider == "github":
+            github_hooks.request(self.server.vault)
         return 200, {
             "connection": saved["id"],
             "account": saved["account"],

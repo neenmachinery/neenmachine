@@ -142,9 +142,10 @@ def ci(tmp_path, monkeypatch):
     """Poll github through the runner with settable main-branch workflow runs."""
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("NM_HOME", raising=False)
-    monkeypatch.setattr(gh.GitHub, "active_repos", lambda self, **_: [_REPO])
+    active = [_REPO]
+    monkeypatch.setattr(gh.GitHub, "active_repos", lambda self, **_: list(active))
     monkeypatch.setattr(
-        gh.GitHub, "user_events", lambda self, cursor: ([], cursor, "example-user")
+        gh.GitHub, "repo_events", lambda self, repo, cursor: ([], cursor)
     )
     store.initialize()
     runs: list[dict] = []
@@ -169,6 +170,7 @@ def ci(tmp_path, monkeypatch):
         run_poll("github", github.poll)
         return [kind for kind, _ in _stored("github")]
 
+    poll.active = active
     return poll, sent
 
 
@@ -203,19 +205,29 @@ def test_fork_pull_request_run_from_a_branch_named_main_is_not_main_ci(ci):
     assert poll(_run(3, "ci", "success")) == []
 
 
-def test_legacy_events_cursor_is_kept_and_ci_starts_silent(ci, monkeypatch):
+def test_legacy_events_cursor_is_dropped_and_ci_starts_silent(ci, monkeypatch):
     poll, _ = ci
     seen = []
     monkeypatch.setattr(
         gh.GitHub,
-        "user_events",
-        lambda self, cursor: (seen.append(cursor) or [], cursor, "example-user"),
+        "repo_events",
+        lambda self, repo, cursor: (seen.append(cursor) or [], "917"),
     )
+    # The old user-events cursor names no repo: each repo starts at its newest item.
     with closing(connect("activity")) as db, db:
         db.execute("UPDATE source_state SET cursor = '916' WHERE name = 'github'")
     assert poll(_run(1, "ci", "failure")) == []
     assert poll(_run(2, "ci", "success")) == ["ci_fixed"]
-    assert seen == ["916", "916"]
+    assert seen == [None, "917"]
+
+
+def test_a_red_repo_stays_polled_after_it_leaves_the_active_list(ci):
+    poll, sent = ci
+    assert poll(_run(1, "ci", "failure")) == []
+    poll.active.clear()  # no push for two weeks: active_repos no longer lists it
+    assert poll(_run(2, "ci", "success")) == ["ci_fixed"]
+    assert poll(_run(3, "ci", "failure")) == ["ci_fixed"], "green and quiet: dropped"
+    assert len(sent) == 2
 
 
 def test_failed_ci_read_keeps_the_state(ci, monkeypatch):

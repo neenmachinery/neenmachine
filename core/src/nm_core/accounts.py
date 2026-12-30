@@ -216,6 +216,29 @@ def connections(client: str, *, at: Path | None = None) -> dict:
     return request("GET", "/v1/connections", client, at=at)
 
 
+def webhook_secrets(client: str, provider: str) -> list[bytes]:
+    """The provider's webhook secrets (each connection's current and previous), for
+    the client's signature checks; never logged or returned anywhere."""
+    payload = request("GET", f"/v1/webhook-secrets/{provider}", client)
+    rows = payload.get("secrets")
+    if not isinstance(rows, list):
+        raise Unavailable("unavailable")
+    found = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise Unavailable("unavailable")
+        for name in ("current", "previous"):
+            value = row.get(name)
+            if isinstance(value, str) and value:
+                found.append(value.encode())
+    return found
+
+
+def reconcile(client: str, provider: str) -> None:
+    """Ask accounts to reconcile the provider's hooks soon (it runs in the background)."""
+    request("POST", f"/v1/reconcile/{provider}", client, {})
+
+
 def import_secret(provider: str, kind: str, value: str) -> dict:
     """Send a secret to the broker (deploy CLI only); the answer never holds it."""
     return request(

@@ -19,11 +19,17 @@ TOKEN = frozenset(
 )
 # Clients that may read webhook secrets (GET /v1/webhook-secrets/{provider}).
 WEBHOOK_SECRETS = frozenset({"activity"})
+# Clients that may ask for a hook reconcile (POST /v1/reconcile/{provider}).
+RECONCILE = frozenset({"activity"})
 # Clients that may store a secret (POST /v1/import).
 IMPORT = frozenset({"accounts-cli"})
 # Every client the broker knows; GET /v1/connections (metadata) is open to these.
 CLIENTS = frozenset(
-    {client for client, _, _ in TOKEN} | WEBHOOK_SECRETS | IMPORT | {"accounts-web"}
+    {client for client, _, _ in TOKEN}
+    | WEBHOOK_SECRETS
+    | RECONCILE
+    | IMPORT
+    | {"accounts-web"}
 )
 
 

@@ -25,6 +25,7 @@ CURSOR = r"^[1-9][0-9]{0,18}$"
 MAX_EXTRA_BYTES = 4096
 
 manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
+ingress = webhooks.Ingress()
 
 
 @asynccontextmanager
@@ -32,12 +33,14 @@ async def lifespan(app: FastAPI):
     await to_thread(store.initialize)
     await to_thread(runner.initialize_feeds)
     stop_feeds = runner.start_feeds()
+    refresh = asyncio.create_task(ingress.github.run())
     # A failed bind (None) is logged and leaves the API and the polls running.
-    server = await webhooks.serve(webhooks.listener())
+    server = await ingress.serve()
     try:
         async with scheduled(manifest):
             yield
     finally:
+        refresh.cancel()
         if server is not None:
             server.close()
             server.close_clients()
@@ -272,6 +275,12 @@ def event_image(id: str, url: str = Query(max_length=4096)):
 def sources(response: Response):
     response.headers["Cache-Control"] = "no-store"
     return store.list_sources()
+
+
+@app.get(f"{manifest.route}/api/webhooks")
+def webhook_status(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return ingress.status()
 
 
 @app.get(f"{manifest.route}/healthz")
