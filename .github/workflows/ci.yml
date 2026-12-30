@@ -80,9 +80,61 @@ jobs:
       - run: bun run --bun build
         working-directory: web
       # Run the sweep and page kit mermaid check on Chromium; WebKit and the other web/check scripts stay manual.
-      # No browser cache: apt deps, not the 5s download, take most of this step's ~20s.
-      - run: ./node_modules/.bin/playwright install --with-deps --only-shell chromium
+      # Slow apt mirrors can take over 5 min. Allow three attempts per download step:
+      # 3 × (100 s + 10 s kill grace) for apt and 3 × (20 s + 10 s) for Chromium.
+      # That caps network waits at 420 s; with the offline install and ~150 s sweep,
+      # the 12 min job still has about 150 s for install, build, and other steps.
+      - name: install chromium dependencies
         working-directory: web
+        shell: bash
+        run: |
+          # Playwright's Linux dry run simulates apt rather than printing the command.
+          # Capture its requested packages, not the simulation's list of missing packages.
+          capture=$(mktemp -d)
+          trap 'rm -rf "$capture"' EXIT
+          cat > "$capture/apt-get" <<'SH'
+          #!/bin/bash
+          [[ $# -gt 3 && $1 == install && $2 == -s && $3 == --no-install-recommends ]] || exit 1
+          shift 3
+          for package; do
+            [[ $package =~ ^[a-z0-9][a-z0-9.+-]+$ ]] || exit 1
+          done
+          printf '%s\n' "$@" > "$PLAYWRIGHT_APT_PACKAGES"
+          SH
+          chmod +x "$capture/apt-get"
+          PATH="$capture:$PATH" PLAYWRIGHT_APT_PACKAGES="$capture/packages" \
+            ./node_modules/.bin/playwright install-deps --dry-run chromium >/dev/null
+          test -s "$capture/packages" || { echo "playwright install-deps --dry-run no longer runs apt-get install -s; update this step" >&2; exit 1; }
+          mapfile -t packages < "$capture/packages"
+
+          for attempt in 1 2 3; do
+            # Run timeout as root so its signals reach apt and its download workers.
+            # Download-only leaves dpkg untouched and lets apt reuse partial files.
+            if sudo -n timeout -k 10 100 bash -ec '
+              apt-get update -o APT::Update::Error-Mode=any
+              exec apt-get install -y --no-install-recommends --download-only "$@"
+            ' apt-download "${packages[@]}"; then
+              echo "apt download succeeded on attempt $attempt"
+              # No timeout during unpack/configure, and no fallback to the network.
+              sudo -n apt-get install -y --no-install-recommends --no-download "${packages[@]}"
+              exit 0
+            else
+              echo "apt download attempt $attempt failed (exit $?)" >&2
+            fi
+          done
+          exit 1
+      - name: install chromium shell
+        working-directory: web
+        run: |
+          for attempt in 1 2 3; do
+            if timeout -k 10 20 ./node_modules/.bin/playwright install --only-shell chromium; then
+              echo "chromium shell download succeeded on attempt $attempt"
+              exit 0
+            else
+              echo "chromium shell download attempt $attempt failed (exit $?)" >&2
+            fi
+          done
+          exit 1
       # This separate check runs once, not once per interaction shard.
       - name: page kit mermaid (chromium)
         if: matrix.shard == 1
