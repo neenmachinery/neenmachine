@@ -3,7 +3,6 @@ import logging
 import re
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPException, HTTPSConnection
-from itertools import chain
 
 from nm_core import accounts
 from nm_core.detail_limits import (
@@ -38,35 +37,20 @@ _ISSUE_FIELDS = f"""
 """
 _ISSUES = f"""
 query ActivityIssues($window: DateComparator!, $until: DateTimeOrDuration!,
-                     $after: String, $viewer: ID!) {{
+                     $after: String) {{
     issues(first: 250, after: $after, orderBy: createdAt, includeArchived: true,
-           filter: {{updatedAt: $window, createdAt: {{lt: $until}}, or: [
-               {{creator: {{id: {{eq: $viewer}}}}}},
-               {{assignee: {{id: {{eq: $viewer}}}}}},
-               {{activity: {{some: {{user: {{id: {{eq: $viewer}}}}}}}}}}
-           ]}}) {{
+           filter: {{updatedAt: $window, createdAt: {{lt: $until}}}}) {{
         nodes {{ {_ISSUE_FIELDS} }}
-        pageInfo {{ hasNextPage endCursor }}
-    }}
-}}
-"""
-_NOTIFICATIONS = f"""
-query ActivityNotifications($window: DateComparator!, $after: String) {{
-    notifications(first: 250, after: $after, orderBy: createdAt, includeArchived: true,
-                  filter: {{createdAt: $window, type: {{in: [
-                      "issueAssignedToYou", "issueUnassignedFromYou"
-                  ]}}}}) {{
-        nodes {{ ... on IssueNotification {{ issue {{ {_ISSUE_FIELDS} }} }} }}
         pageInfo {{ hasNextPage endCursor }}
     }}
 }}
 """
 _COMMENTS = f"""
 query ActivityComments($window: DateComparator!, $until: DateTimeOrDuration!,
-                       $after: String, $viewer: ID!) {{
+                       $after: String) {{
     comments(first: 250, after: $after, orderBy: createdAt, includeArchived: true,
              filter: {{updatedAt: $window, createdAt: {{lt: $until}},
-                       user: {{id: {{eq: $viewer}}}}, issue: {{null: false}}}}) {{
+                       issue: {{null: false}}}}) {{
         nodes {{ id createdAt url user {{ id displayName }} issue {{ {_ISSUE_LABEL} }} }}
         pageInfo {{ hasNextPage endCursor }}
     }}
@@ -194,13 +178,10 @@ def _assignee_extra(issue, assignee):
     }
 
 
-def _change_events(issue, change, viewer, assignee_id, initial):
+def _change_events(issue, change):
     old, new = change["fromAssigneeId"], change["toAssigneeId"]
     actor = change["actor"] or {}
-    creator_id = (issue["creator"] or {}).get("id")
-    if old != new and (
-        viewer in (old, new, actor.get("id")) or initial and creator_id == viewer
-    ):
+    if old != new:
         action = _assignment_action(new, change["toAssignee"])
         yield _event(
             issue,
@@ -211,13 +192,7 @@ def _change_events(issue, change, viewer, assignee_id, initial):
             f"assignee:{change['id']}",
             _assignee_extra(issue, change["toAssignee"] if new else None),
         )
-    if change["toStateId"] and viewer in (
-        creator_id,
-        assignee_id,
-        old,
-        new,
-        actor.get("id"),
-    ):
+    if change["toStateId"]:
         state = change["toState"] or {}
         closed = state.get("type") in ("completed", "canceled")
         kind = "issue_closed" if closed else "issue_state"
@@ -235,20 +210,18 @@ def _change_events(issue, change, viewer, assignee_id, initial):
         yield _event(issue, kind, action, change, actor, f"state:{change['id']}", extra)
 
 
-def _creation_events(issue, viewer, assignee_id, assignee, has_initial_history):
+def _creation_events(issue, assignee_id, assignee, has_initial_history):
     creator = issue["creator"] or {}
-    created = creator.get("id") == viewer
-    if created:
-        yield _event(
-            issue,
-            "issue_created",
-            "created",
-            issue,
-            creator,
-            f"created:{issue['id']}",
-            {"team": issue["team"]["key"]},
-        )
-    if not has_initial_history and assignee_id and (assignee_id == viewer or created):
+    yield _event(
+        issue,
+        "issue_created",
+        "created",
+        issue,
+        creator,
+        f"created:{issue['id']}",
+        {"team": issue["team"]["key"]},
+    )
+    if not has_initial_history and assignee_id:
         action = _assignment_action(assignee_id, assignee)
         yield _event(
             issue,
@@ -261,7 +234,7 @@ def _creation_events(issue, viewer, assignee_id, assignee, has_initial_history):
         )
 
 
-def _issue_events(issue, history, since, until, viewer):
+def _issue_events(issue, history, since, until):
     created = _date(issue["createdAt"])
     assignee = issue["assignee"] or {}
     assignee_id = assignee.get("id")
@@ -271,18 +244,15 @@ def _issue_events(issue, history, since, until, viewer):
         if when < since:
             break
         old, new = change["fromAssigneeId"], change["toAssigneeId"]
-        initial = when == created and old is None and new is not None
-        has_initial_history |= initial
+        has_initial_history |= when == created and old is None and new is not None
         if when < until:
-            yield from _change_events(issue, change, viewer, assignee_id, initial)
+            yield from _change_events(issue, change)
         # Rewind even changes after the watermark to recover the assignee at each event.
         if old != new:
             assignee_id, assignee = old, change["fromAssignee"]
     # Creation needs a complete rewind; a truncated history skips this inference.
     if since <= created < until:
-        yield from _creation_events(
-            issue, viewer, assignee_id, assignee, has_initial_history
-        )
+        yield from _creation_events(issue, assignee_id, assignee, has_initial_history)
 
 
 def _history(issue, query):
@@ -312,50 +282,30 @@ def _nodes(query, name, document, variables):
 
 
 def _poll(cursor, query):
+    """Every issue and comment change in every team the key sees, since the cursor."""
     until = datetime.now(UTC)
     since = _date(cursor) - _OVERLAP if cursor else until - timedelta(days=1)
-    viewer = query("query ActivityViewer { viewer { id } }")["viewer"]["id"]
     # Never cap mutable updatedAt: an edit during pagination would eject the issue.
     # Bound by creation time, page count, and the watermark on emitted issue history.
-    variables = {
-        "window": {"gte": _stamp(since)},
-        "until": _stamp(until),
-        "viewer": viewer,
-    }
-    notifications = _nodes(
-        query,
-        "notifications",
-        _NOTIFICATIONS,
-        {"window": {"gte": _stamp(since), "lt": _stamp(until)}},
-    )
-    # Favor transient assignments in the inbox if the poll hits a limit.
-    issues = chain(
-        (node["issue"] for node in notifications),
-        _nodes(query, "issues", _ISSUES, variables),
-    )
+    variables = {"window": {"gte": _stamp(since)}, "until": _stamp(until)}
     events = []
-    seen = set()
     try:
-        for issue in issues:
-            if issue["id"] in seen:
-                continue
-            seen.add(issue["id"])
-            events.extend(
-                _issue_events(issue, _history(issue, query), since, until, viewer)
-            )
+        for issue in _nodes(query, "issues", _ISSUES, variables):
+            events.extend(_issue_events(issue, _history(issue, query), since, until))
         for comment in _nodes(query, "comments", _COMMENTS, variables):
-            if comment["issue"] and (comment["user"] or {}).get("id") == viewer:
-                events.append(
-                    _event(
-                        comment["issue"],
-                        "comment",
-                        "commented on",
-                        comment,
-                        comment["user"],
-                        f"comment:{comment['id']}",
-                        {"comment_id": comment["id"]},
-                    )
+            if not comment["issue"]:
+                continue  # the filter asks for issue comments; never trust it blindly
+            events.append(
+                _event(
+                    comment["issue"],
+                    "comment",
+                    "commented on",
+                    comment,
+                    comment["user"],
+                    f"comment:{comment['id']}",
+                    {"comment_id": comment["id"]},
                 )
+            )
     except _PollLimit as limit:
         _LOG.warning("Linear poll truncated: %s", limit)
     return events, _stamp(until)

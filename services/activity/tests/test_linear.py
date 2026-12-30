@@ -21,14 +21,6 @@ def responses(monkeypatch, linear_broker):
     data = json.loads(
         (Path(__file__).parent / "fixtures/linear_activity.json").read_text()
     )
-    data["notifications"] = {
-        "data": {
-            "notifications": {
-                "nodes": [],
-                "pageInfo": {"hasNextPage": False, "endCursor": None},
-            }
-        }
-    }
     calls = []
 
     class FixtureConnection:
@@ -72,7 +64,7 @@ def responses(monkeypatch, linear_broker):
     return data, calls
 
 
-def test_poll_maps_viewer_activity_and_replays_stable_ids(responses):
+def test_poll_maps_every_team_change_and_replays_stable_ids(responses):
     data, calls = responses
     events, cursor = linear.poll(None)
     assert [(event.kind, event.title) for event in events] == [
@@ -83,6 +75,8 @@ def test_poll_maps_viewer_activity_and_replays_stable_ids(responses):
         ("issue_assigned", "assigned to Alex Example ENG-12 Fix login"),
         ("issue_assigned", "assigned to Sam Example ENG-13 Fix signout"),
         ("issue_created", "created ENG-13 Fix signout"),
+        # Closed by someone else on an issue nobody here touched: every team counts.
+        ("issue_closed", "closed ENG-14 Fix footer"),
         ("issue_assigned", "assigned to Sam Example ENG-14 Fix footer"),
         ("comment", "commented on ENG-12 Fix login"),
     ]
@@ -115,12 +109,17 @@ def test_poll_maps_viewer_activity_and_replays_stable_ids(responses):
         "assignee": "Sam Example",
     }
     assert len({event.external_id for event in events}) == len(events)
-    assert calls[2][1]["window"] == {"gte": "2026-11-30T11:02:00Z"}
-    assert calls[2][1]["until"] == cursor == _NOW
-    assert calls[3][1]["viewer"] == data["viewer"]["data"]["viewer"]["id"]
+    assert [operation for operation, _ in calls] == ["issues", "comments"]
+    assert calls[0][1] == {
+        "after": None,
+        "window": {"gte": "2026-11-30T11:02:00Z"},
+        "until": cursor,
+    }
+    assert cursor == _NOW
+    assert "viewer" not in json.dumps(calls), "no 'involving me' filter is sent"
 
     replay, _ = linear.poll(cursor)
-    assert calls[6][1]["window"] == {"gte": "2026-12-01T10:57:00Z"}
+    assert calls[2][1]["window"] == {"gte": "2026-12-01T10:57:00Z"}
     assert {event.external_id for event in replay} == {
         events[0].external_id,
         events[-1].external_id,
@@ -161,29 +160,18 @@ def test_issue_updated_past_watermark_keeps_earlier_transition(responses):
         for event in events
     ), "an edit beyond the watermark must not hide the earlier closure"
     assert cursor == _NOW
-    assert [operation for operation, _ in calls] == [
-        "viewer",
-        "notifications",
-        "issues",
-        "issues",
-        "comments",
-    ]
+    assert [operation for operation, _ in calls] == ["issues", "issues", "comments"]
 
 
 def test_assignment_and_unassignment_between_polls(responses):
     data, calls = responses
-    issues = data["issues"]["data"]["issues"]["nodes"]
-    issue = issues.pop(0)
+    issue = data["issues"]["data"]["issues"]["nodes"][0]
     issue["creator"] = issue["assignee"]
     issue["assignee"] = None
     unassignment, *_, assignment = issue["history"]["nodes"]
     unassignment.update(toAssigneeId=None, toAssignee=None)
     assignment["createdAt"] = "2026-12-01T10:59:00Z"
     issue["history"]["nodes"] = [unassignment, assignment]
-    data["notifications"]["data"]["notifications"]["nodes"] = [
-        {"issue": issue},
-        {"issue": issue},
-    ]
     expected = [f"assignee:{unassignment['id']}", f"assignee:{assignment['id']}"]
 
     def assignment_ids(events):
@@ -194,12 +182,7 @@ def test_assignment_and_unassignment_between_polls(responses):
         ]
 
     events, cursor = linear.poll("2026-12-01T10:57:00Z")
-    assert assignment_ids(events) == expected, "notifications recover both changes"
-    assert (
-        "notifications",
-        {"after": None, "window": {"gte": "2026-12-01T10:52:00Z", "lt": cursor}},
-    ) in calls
-    issues.append(issue)  # A later poll may discover the issue via both queries.
+    assert assignment_ids(events) == expected, "both changes, whoever is involved"
     replay, _ = linear.poll(cursor)
     assert assignment_ids(replay) == expected
 
@@ -223,12 +206,8 @@ def test_poll_returns_partial_results_at_page_limit(responses, monkeypatch):
         "endCursor": "opaque-issues",
     }
     events, cursor = linear.poll(None)
-    assert len(events) == 8 and cursor == _NOW
-    assert [operation for operation, _ in calls] == [
-        "viewer",
-        "notifications",
-        "issues",
-    ]
+    assert len(events) == 9 and cursor == _NOW
+    assert [operation for operation, _ in calls] == ["issues"]
 
 
 def test_state_changes_on_former_assignment_use_history_pages(responses):
@@ -259,7 +238,7 @@ def test_state_changes_on_former_assignment_use_history_pages(responses):
         "issue_assigned",
         "comment",
     ]
-    assert calls[3] == ("history", {"issue": issue["id"], "after": "opaque-history"})
+    assert calls[1] == ("history", {"issue": issue["id"], "after": "opaque-history"})
 
 
 def test_run_request_budget_commits_partial_poll(
@@ -280,8 +259,7 @@ def test_run_request_budget_commits_partial_poll(
         "pageInfo": {"hasNextPage": True, "endCursor": "opaque-history"},
     }
     data["history"] = {"data": {"issue": {"history": history}}}
-    data["notifications"]["data"]["notifications"]["nodes"] = [{"issue": issue}]
-    monkeypatch.setattr(linear, "_REQUEST_LIMIT", 3)
+    monkeypatch.setattr(linear, "_REQUEST_LIMIT", 2)
     monkeypatch.setattr(
         runner.detail, "warm", lambda events, root: None
     )  # poll calls only
@@ -302,11 +280,7 @@ def test_run_request_budget_commits_partial_poll(
         f"state:{history['nodes'][1]['id']}",
         f"state:{history['nodes'][2]['id']}",
     }
-    assert [operation for operation, _ in calls] == [
-        "viewer",
-        "notifications",
-        "history",
-    ]
+    assert [operation for operation, _ in calls] == ["issues", "history"]
     assert (
         sum("Linear poll truncated" in record.message for record in caplog.records) == 1
     )
@@ -314,9 +288,9 @@ def test_run_request_budget_commits_partial_poll(
     calls.clear()
     monkeypatch.setattr(linear, "_REQUEST_LIMIT", 50)
     runner.poll_linear()
-    assert calls[1] == (
-        "notifications",
-        {"after": None, "window": {"gte": "2026-12-01T10:57:00Z", "lt": _NOW}},
+    assert calls[0] == (
+        "issues",
+        {"after": None, "window": {"gte": "2026-12-01T10:57:00Z"}, "until": _NOW},
     )
 
 
@@ -386,7 +360,7 @@ def test_failed_linear_poll_keeps_cursor_and_stored_events(
     before = store.list_events(
         source="linear", kinds=set(), q=None, before=None, limit=50
     )
-    assert len(before["events"]) == 9
+    assert len(before["events"]) == 10
 
     class LaterClock(datetime):
         @classmethod
