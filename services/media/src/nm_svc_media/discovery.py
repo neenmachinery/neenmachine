@@ -264,22 +264,29 @@ class _HasIdentity(Protocol):
     def source_dev(self) -> int: ...
     @property
     def source_ino(self) -> int: ...
+    @property
+    def size(self) -> int: ...
+    @property
+    def mtime_ns(self) -> int: ...
 
 
 @dataclass(frozen=True, slots=True)
 class Holds:
     """The removal hold view, read fresh inside the reconcile gate.
 
-    `identities` are the `(st_dev, st_ino)` of every member of an unresolved removal.
+    `identities` are the `(st_dev, st_ino, st_size, st_mtime_ns)` of every member of an
+    unresolved removal: the exact file the removal accepts as that member. The inode
+    alone is not enough: once a member is replaced, its freed inode number can come back
+    as an unrelated new file (ext4 reuses them), which must stay ordinary intake.
     Every mutation entry (C1 scans and review verification, both C2 passes, the manual
     queue) reads one view under the reconcile lock and leaves held scope alone; an
     unreadable journal yields no view at all, and the caller then mutates nothing.
     """
 
-    identities: frozenset[tuple[int, int]] = frozenset()
+    identities: frozenset[tuple[int, int, int, int]] = frozenset()
 
     def held(self, f: _HasIdentity) -> bool:
-        return (f.source_dev, f.source_ino) in self.identities
+        return (f.source_dev, f.source_ino, f.size, f.mtime_ns) in self.identities
 
     def covers(self, files: Iterable[_HasIdentity]) -> bool:
         return any(self.held(f) for f in files)

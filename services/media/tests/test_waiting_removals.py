@@ -386,12 +386,14 @@ def _candidates(env: Env) -> list[tuple]:
     ]
 
 
-def _held_pass_keeps_intake(env: Env, lock, cid: str, at: float, caplog) -> None:
+def _held_pass_keeps_intake(
+    env: Env, lock, cid: str, at: float, caplog, *, drop=None
+) -> None:
     """The held candidate and its conflict intent stay as they are; the new file at
     its path is left alone, and an unrelated drop is still registered."""
     held = _candidates(env)
     intent = [tuple(r) for r in _rows(env, "SELECT * FROM media_removals")]
-    _drop(env, OTHER, b"o" * 4096)
+    (drop or (lambda: _drop(env, OTHER, b"o" * 4096)))()
     _reconcile(env, lock, at)
     _reconcile(env, lock, at + 61, execute=False)
     assert [tuple(r) for r in _rows(env, "SELECT * FROM media_removals")] == intent
@@ -420,6 +422,35 @@ def test_a_new_file_at_a_held_path_does_not_stop_intake(
     ((phase, conflict),) = _rows(env, "SELECT phase, conflict FROM media_removals")
     assert (phase, conflict) == ("claimed", 1)
     _held_pass_keeps_intake(env, lock, cid, 200, caplog)
+
+
+def test_an_unrelated_drop_on_a_replaced_member_inode_is_not_held(
+    client, env, lock, monkeypatch, caplog
+):
+    # A replaced member's inode number can come back as a new, unrelated file (ext4
+    # reuses freed inodes; CI saw it under xdist). Keep the old inode alive aside and
+    # turn it into the unrelated drop, so that reuse happens every run.
+    cid = _waiting(env, lock, "observing", client)
+    claim = removals.Removals._claim
+    aside = env.root / "aside.tmp"
+
+    def claim_then_replace(self, *a, **k):
+        claim(self, *a, **k)
+        os.rename(env.incoming / SUB, aside)  # the member's inode leaves incoming
+        (env.incoming / SUB).write_bytes(b"new subtitle")
+
+    def drop_on_the_old_inode():
+        ino = os.lstat(aside).st_ino
+        aside.write_bytes(b"o" * 4096)  # another file now, same (dev, ino)
+        os.rename(aside, env.incoming / OTHER)
+        assert os.lstat(env.incoming / OTHER).st_ino == ino
+
+    monkeypatch.setattr(removals.Removals, "_claim", claim_then_replace)
+    r = _delete(client, cid, _only(env)["version"])
+    assert (r.status_code, r.json()["code"]) == (409, "media_changed")
+    ((phase, conflict),) = _rows(env, "SELECT phase, conflict FROM media_removals")
+    assert (phase, conflict) == ("claimed", 1)
+    _held_pass_keeps_intake(env, lock, cid, 200, caplog, drop=drop_on_the_old_inode)
 
 
 def test_kill_after_the_claim_then_a_member_replaced(client, env, lock, caplog):
