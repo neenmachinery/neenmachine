@@ -10,6 +10,8 @@ path; change it only in a reviewed PR (doctor fails on any other Serve handler).
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from .pages import pages_origins
+
 WEBHOOK_HTTPS = 8443
 
 
@@ -78,3 +80,14 @@ def owned_paths(owner: str) -> tuple[str, ...]:
 def webhook_listeners(services: Iterable[str]) -> tuple[WebhookListener, ...]:
     """The listeners of the present owners, each once, in table order."""
     return tuple(dict.fromkeys(row.listener for row in public_webhooks(services)))
+
+
+def public_url(path: str, env: Mapping[str, str]) -> str:
+    """The public Funnel URL of one webhook path: Serve shares one host, which
+    NM_PAGES_ORIGIN names, so the URL is that host on WEBHOOK_HTTPS. Raises
+    ValueError when NM_PAGES_ORIGIN is unset or not an exact origin."""
+    if path not in {row.path for row in PUBLIC_WEBHOOKS}:
+        raise ValueError("not a public webhook path")
+    pages, _ = pages_origins(env.get("NM_PAGES_ORIGIN", ""))
+    host = pages.removeprefix("https://").rsplit(":", 1)[0]
+    return f"https://{host}:{WEBHOOK_HTTPS}{path}"
