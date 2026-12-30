@@ -898,10 +898,22 @@ class Storage:
             for row in self.db.execute("SELECT DISTINCT sha256 FROM blob_references")
         }
         physical, aliases, uploads = scan
+        self._report_missing_blobs(referenced - physical - aliases, stop)
+
+        for upload in uploads:
+            if stop.is_set():
+                return
+            _unlink_best_effort(upload)
+        for sha in physical - referenced:
+            if stop.is_set():
+                return
+            self._retire_unreferenced(sha)
+
+    def _report_missing_blobs(self, candidates: set[str], stop: Event):
         # An upload may have committed after we visited its shard. Only stat
         # apparent misses, not references already accounted for by the scan.
         missing = set()
-        for sha in referenced - physical - aliases:
+        for sha in candidates:
             if stop.is_set():
                 return
             if not self.blob_path(sha).is_file():
@@ -924,15 +936,6 @@ class Storage:
                         row["sha256"],
                         row["snapshot_id"],
                     )
-
-        for upload in uploads:
-            if stop.is_set():
-                return
-            _unlink_best_effort(upload)
-        for sha in physical - referenced:
-            if stop.is_set():
-                return
-            self._retire_unreferenced(sha)
 
     @contextmanager
     def stage(self):

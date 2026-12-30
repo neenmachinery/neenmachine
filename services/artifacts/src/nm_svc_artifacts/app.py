@@ -2,7 +2,7 @@ import json
 import logging
 import os
 import re
-from asyncio import CancelledError, create_task, get_running_loop
+from asyncio import CancelledError, create_task, gather, get_running_loop, to_thread
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, asynccontextmanager, closing, contextmanager, suppress
 from functools import partial
@@ -98,13 +98,13 @@ def open_publisher(root: Path):
 @asynccontextmanager
 async def background_recovery(storage: Storage, run_storage):
     stop = Event()
+    scanner = ThreadPoolExecutor(max_workers=1)
 
     async def recover():
         try:
-            with ThreadPoolExecutor(max_workers=1) as scanner:
-                scan = await get_running_loop().run_in_executor(
-                    scanner, storage.scan_recovery, stop
-                )
+            scan = await get_running_loop().run_in_executor(
+                scanner, storage.scan_recovery, stop
+            )
             if not stop.is_set():
                 await run_storage(storage.recover, scan, stop)
         except Exception:  # noqa: BLE001 - maintenance failure must not stop serving
@@ -114,9 +114,12 @@ async def background_recovery(storage: Storage, run_storage):
     try:
         yield
     finally:
-        # Stop the walk and wait before lifespan closes storage.
+        # Cancelling recovery does not stop a running scan. Lifespan owns the join.
         stop.set()
-        await task
+        try:
+            await gather(task, return_exceptions=True)
+        finally:
+            await to_thread(scanner.shutdown)
 
 
 @asynccontextmanager

@@ -349,6 +349,56 @@ def test_uploads_survive_recovery(blob_root, monkeypatch, caplog, scan_sees_publ
         assert not stage.exists()
 
 
+def test_recovery_queues_behind_uncommitted_upload(blob_root, monkeypatch):
+    start_scan, installed, finish_upload, queued = (Event() for _ in range(4))
+    digest = sha256(b"pending").hexdigest()
+    blob = blob_root / digest[:2] / digest
+    scan_blobs = storage._scan_blobs
+    install_blob = storage.Storage.install_blob
+    recovered = watch_recovery(monkeypatch)
+    submit = ThreadPoolExecutor.submit
+
+    def scan_after_install(*args):
+        assert start_scan.wait(10)
+        scan = scan_blobs(*args)
+        physical, _, _ = scan
+        assert digest in physical
+        return scan
+
+    def pause_install(self, file, sha):
+        install_blob(self, file, sha)
+        installed.set()
+        assert finish_upload.wait(10)
+
+    def watch_submit(self, fn, *args, **kwargs):
+        future = submit(self, fn, *args, **kwargs)
+        if getattr(fn, "__func__", None) is storage.Storage.recover:
+            queued.set()
+        return future
+
+    monkeypatch.setattr(storage, "_scan_blobs", scan_after_install)
+    monkeypatch.setattr(storage.Storage, "install_blob", pause_install)
+    monkeypatch.setattr(ThreadPoolExecutor, "submit", watch_submit)
+    with TestClient(app) as client, ThreadPoolExecutor(max_workers=1) as workers:
+        pending = workers.submit(upload, client, "pending.txt", b"pending")
+        try:
+            assert installed.wait(5)
+            assert blob.is_file()
+            start_scan.set()
+            assert queued.wait(5)
+            # The scan saw the uncommitted blob, but the reference read and
+            # cleanup cannot run until publication frees the storage worker.
+            assert not recovered.is_set()
+        finally:
+            finish_upload.set()
+            start_scan.set()
+        published = pending.result(timeout=5)
+        assert recovered.wait(5)
+        response = client.get(published["raw_url"])
+        assert response.status_code == 200
+        assert response.content == b"pending"
+
+
 def test_shutdown_stops_recovery_before_cleanup(blob_root, monkeypatch, caplog):
     blob_root.mkdir(parents=True)
     abandoned = blob_root / ".upload-abcdefgh"
@@ -370,6 +420,53 @@ def test_shutdown_stops_recovery_before_cleanup(blob_root, monkeypatch, caplog):
     assert stopped.is_set()
     assert abandoned.is_file()
     assert not any(r.levelname == "ERROR" for r in caplog.records)
+
+
+def test_cancelling_recovery_during_scan_does_not_block_lifespan(
+    blob_root, monkeypatch
+):
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        scanning, stopping = asyncio.Event(), asyncio.Event()
+        release, exited = Event(), Event()
+        tasks = []
+
+        def capture_task(coro):
+            task = asyncio.create_task(coro)
+            tasks.append(task)
+            return task
+
+        def pause_scan(_root, _prefix, stop):
+            loop.call_soon_threadsafe(scanning.set)
+            if stop.wait(5):
+                loop.call_soon_threadsafe(stopping.set)
+                release.wait(10)
+            exited.set()
+
+        monkeypatch.setattr(storage, "_scan_blobs", pause_scan)
+        monkeypatch.setattr(artifacts_app, "create_task", capture_task)
+        context = artifacts_app.lifespan(artifacts_app.api)
+        await context.__aenter__()
+        shutdown = None
+        try:
+            await asyncio.wait_for(scanning.wait(), 5)
+            (recovery,) = tasks
+            recovery.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(recovery, 10)
+            assert not exited.is_set(), "cancelling recovery joined the scanner"
+            shutdown = asyncio.create_task(context.__aexit__(None, None, None))
+            await asyncio.wait_for(stopping.wait(), 5)
+            assert not exited.is_set()
+            assert not shutdown.done()
+        finally:
+            release.set()
+            if shutdown is None:
+                shutdown = asyncio.create_task(context.__aexit__(None, None, None))
+            await asyncio.wait_for(shutdown, 10)
+        assert exited.is_set()
+
+    asyncio.run(exercise())
 
 
 def create_folder(client, name, parent_id=None):
