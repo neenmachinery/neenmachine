@@ -120,6 +120,19 @@ the `mcp` service (`/mcp`, loopback port `8110`) is one shared MCP server for ev
 - credentials: `nm_svc_mcp.credentials.token` alone reads them, from one deploy `.env` value per server: `MCP_GITHUB_TOKEN` and `LINEAR_API_KEY` (declared in `services/mcp/service.toml`). they move to `/accounts` (NM-305) later. they never reach a client, a reply, a log, or `mcp.db`.
 - clients: the admin creates a client (`POST /mcp/api/admin/clients {name, loopback}`) and gets a 5-minute single-use code; the machine sends `POST /mcp/api/enroll {code, name}` and gets its key once (only its sha256 is kept). a client enrolled through the gateway is bound to that Serve login. a `loopback` client (the hosted agent) works only on loopback: Caddy sets `X-NM-Gateway: 1` on every proxied `/mcp/api/*` request, and the service refuses a loopback key that carries it. a new client has the grant `* = write` (every server, now and later); `PUT /mcp/api/admin/clients/<id>/grants {grants: {<server or *>: read|write}}` narrows it. `DELETE /mcp/api/admin/clients/<id>` revokes the key at once. other admin routes: `GET servers`, `POST refresh`, `GET clients`, `POST clients/<id>/code`, `GET calls`.
 - client config: URL `https://<machine>.<tailnet>.ts.net/mcp/api/mcp` (the hosted agent: `http://127.0.0.1:8110/mcp/api/mcp`), header `Authorization: Bearer ${HUB_KEY}`; for zeta, `zeta mcp add hub --url <url> --header 'Authorization=Bearer ${HUB_KEY}'`. for the hosted agent, set the key with `bin/nm agent-mcp-secret HUB_KEY`, add `hub` in `/agent?tools`, then `bin/nm up agent`.
+- plain HTTP (same key, grants, audit, and call path as the MCP endpoint): `GET /mcp/api/tools[?server=]` returns `{tools: [{server, name, class, description, input_schema}]}` (granted only, upstream names); `POST /mcp/api/call {server, tool, arguments}` returns `{content, structured_content, is_error}`, or a refusal `{error, server, tool, hint}` with 404 (`unknown_tool`), 403 (`not_granted`), 504 (`timeout`), or 502.
+- `nm-mcp` (stdlib, Python 3.9+, served at `/mcp/cli`) uses the plain path. exit 0 ok, 1 tool or gateway error, 2 usage, 3 refused (401 or `not_granted`). `NM_MCP_KEY` overrides the key file and `NM_MCP_SERVER` the configured origin.
+
+  ```sh
+  o=https://<machine>.<tailnet>.ts.net; curl -fsS "$o/mcp/cli" -o ~/.local/bin/nm-mcp && chmod 0755 ~/.local/bin/nm-mcp && nm-mcp configure "$o"   # the hosted agent: configure http://127.0.0.1:8110
+  nm-mcp enroll --name laptop          # code from /mcp at a hidden prompt or one stdin line; key -> ~/.config/nm-mcp/key (0600), never printed
+  nm-mcp tools [server]                # granted tools: server, name, class, description
+  nm-mcp describe github get_me        # description and input schema
+  nm-mcp call github search_issues --query 'is:open' --per-page 5   # --kebab-flags map to schema properties by type; unknown flags fail before the call
+  nm-mcp call github get_me --json '{}'
+  nm-mcp env-file ~/.nm-node/hub.env   # HUB_KEY=<key> in a 0600 file
+  nm-mcp key --stdout | bin/nm agent-mcp-secret HUB_KEY   # refuses a terminal
+  ```
 - audit: one `calls` row per call (client, server, tool, class, outcome, duration, request and result byte counts), never arguments or results; pruned after 90 days (`prune-audit` schedule); in the normal SQLite backup. limits protect the host only: request body 1 MiB (413), result 4 MiB, per-server call timeout (default 60 s).
 - `bin/nm status` shows the ready server count; `bin/nm doctor` shows `mcp server <name>` (definition valid, catalog state, tool count) and the declared env names, never values.
 - rollback: additive, no floor. run `bin/nm down mcp` before rolling back below it; `mcp.db` stays for a roll-forward.

@@ -5,7 +5,7 @@ import json
 import re
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
@@ -50,6 +50,12 @@ class NewClient(Payload):
     loopback: bool = False
 
 
+class Call(Payload):
+    server: str = Field(max_length=64)
+    tool: str = Field(min_length=1, max_length=128)
+    arguments: dict[str, Any] | None = None
+
+
 class Grants(Payload):
     grants: dict[str, Literal["read", "write"]] = Field(max_length=64)
 
@@ -59,6 +65,14 @@ def _caller(request: Request) -> tuple[str | None, bool]:
     logins = request.headers.getlist("tailscale-user-login")
     login = logins[0] if len(logins) == 1 and logins[0] else None
     return login, bool(request.headers.getlist("x-nm-gateway"))
+
+
+# Plain-call HTTP status for each gateway refusal; the body names the code.
+REFUSALS = {
+    "unknown_tool": 404,
+    "not_granted": 403,
+    "timeout": 504,
+}
 
 
 def _key(request: Request) -> str | None:
@@ -88,6 +102,14 @@ async def _payload[T: Payload](request: Request, model: type[T]) -> T:
         return model.model_validate_json(data)
     except ValidationError:
         raise StoreError(422, "invalid_request") from None
+
+
+async def _client(store: Store, request: Request) -> dict:
+    """The caller's live client and grants; 401 for a missing or bad key."""
+    key = _key(request)
+    if key is None:
+        raise StoreError(401, "unauthorized")
+    return await asyncio.to_thread(store.authenticate, key, *_caller(request))
 
 
 def _admin(request: Request) -> None:
@@ -147,11 +169,8 @@ def create_app(
     async def mcp(request: Request):
         if request.method != "POST":
             return Response(status_code=405, headers={"Allow": "POST"})
-        key = _key(request)
-        if key is None:
-            return Response(status_code=401)
         try:
-            client = await asyncio.to_thread(store.authenticate, key, *_caller(request))
+            client = await _client(store, request)
         except StoreError as exc:
             return Response(status_code=exc.status)
         data = await _body(request)
@@ -188,9 +207,10 @@ def create_app(
                 gateway.page, client["grants"], params.get("cursor")
             )
         elif method == "tools/call":
-            result = await gateway.call(
+            outcome = await gateway.call(
                 client, params.get("name"), params.get("arguments")
             )
+            result = outcome.result
         else:
             return NoStoreJSON(
                 {
@@ -200,6 +220,28 @@ def create_app(
                 }
             )
         return NoStoreJSON({"jsonrpc": "2.0", "id": id, "result": result})
+
+    @app.get(f"{API}/tools")
+    async def tools(request: Request, server: str | None = None):
+        client = await _client(store, request)
+        listing = app.state.gateway.listing
+        return {"tools": await asyncio.to_thread(listing, client["grants"], server)}
+
+    @app.post(f"{API}/call")
+    async def call(request: Request):
+        client = await _client(store, request)
+        body = await _payload(request, Call)
+        outcome = await app.state.gateway.call_plain(
+            client, body.server, body.tool, body.arguments
+        )
+        if outcome.error is not None:
+            return NoStoreJSON(outcome.error, REFUSALS.get(outcome.code, 502))
+        result = outcome.result
+        return {
+            "content": result.get("content", []),
+            "structured_content": result.get("structuredContent"),
+            "is_error": result.get("isError") is True,
+        }
 
     @app.post(f"{API}/enroll", status_code=201)
     async def enroll(request: Request):
