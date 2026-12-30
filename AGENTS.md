@@ -189,7 +189,9 @@ from deploy, restore only the affected database:
 2. preserve: move the current `media.db` and its `-wal`, `-shm`, and `-journal` files together into a quarantine directory; keep every byte on the media volume. copy the verified snapshot to a working file outside `$NM_DATA_DIR/media/`.
 3. inventory (dry run, changes nothing): `uv run python -m nm_svc_media.restore_cli --working <working.db> --current <preserved media.db>`. it accepts the working copy only when it is a media DB that passes integrity and foreign key checks, and trusts the preserved DB only when it is a media DB (the current schema, or a media schema from before the upload journal). it prints counts only. exit 0: nothing to do; 1: actions pending; 2: the preserved DB is unreadable or not a media DB, so intake cannot be classified: keep media stopped, or add `--quarantine-unresolved` to move every unowned `incoming/` file to `.staging/.web-uploads/restore-held/` (bytes kept; copy the real drops back by hand); 3: error, nothing changed.
 4. apply: the same command with `--apply`. it moves pending handoff files out of intake, then strips upload rows and Jellyfin links from the working copy and checks it again.
-5. install the working copy as `$NM_DATA_DIR/media/media.db` (no old journal files), run `bin/nm media-init --verify-only`, then `bin/nm up media`, `bin/nm status`, and `bin/nm doctor`.
+5. install the working copy as `$NM_DATA_DIR/media/media.db` (no old journal files), run `bin/nm media-init --verify-only`, then (only when the stop condition below does not hold) `bin/nm up media`, `bin/nm status`, and `bin/nm doctor`.
+
+stop condition: do not start media after a DB-only restore while the working copy holds unsettled import plans (`sqlite3 -readonly <working.db> "SELECT count(*) FROM candidates WHERE state IN ('queued','staging','publishing','blocked_space')"` is not `0`). startup runs those plans first, and this release has no tool that reconciles them against the current tree: keep media stopped and resolve them offline first.
 
 a restored `artifacts.db` can list page versions whose blobs were deleted after the backup; restoring such a version returns 409 and the background startup scan reports missing blobs in `bin/nm logs artifacts`. `/artifacts/healthz` does not wait for the scan.
 
@@ -325,6 +327,7 @@ all database paths in `media.db` are root-relative, so moving the library to a d
 NM-292 adds no rollback floor:
 
 - before rolling back below `media`, run `bin/nm down media` from deploy; preserve `media.db` and all media bytes.
+- before rolling back below the browser upload release (NM-309), settle every upload: let each one finish, or cancel it until the cancel is verified (no `web_uploads` row in a phase other than `complete`). older releases cannot see upload holds, so their C1 would treat a held handoff or a moved partial as an ordinary drop. a row kept as integrity evidence needs offline resolution first.
 - never blindly reverse a completed import; Jellyfin can continue reading the organized `Movies/` directory.
 - if C2 has an active in-flight plan in `.staging/` or queued/staging state, let C2 settle or stop media and inspect durable state before downgrading.
 - older `timeline` code reads the unchanged schema and rejects keyed requests, leaving pending `media` timeline outboxes queued for roll-forward.

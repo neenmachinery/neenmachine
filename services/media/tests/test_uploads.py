@@ -135,6 +135,14 @@ def test_create_rejects_unsafe_or_non_video_names(client, env, name, status):
     assert not env.private.exists() or os.listdir(env.private) == []
 
 
+def test_lone_surrogate_name_gets_the_fixed_invalid_name_reply(client, env):
+    body = '{"client_id": "%s", "name": "a\\ud800.mkv", "size": 3}' % uuid.uuid4()
+    r = client.post(
+        f"{API}/uploads", content=body, headers={"content-type": "application/json"}
+    )
+    assert r.status_code == 422 and r.json()["code"] == "invalid_name", r.text
+
+
 @pytest.mark.parametrize("size", [0, -1, 1.5, "10", True, 1 << 51])
 def test_create_rejects_bad_sizes(client, size):
     r = _create(client, size=size)

@@ -67,39 +67,28 @@ def _imported(env: Env, title: str, *, seen: str) -> tuple[str, str]:
 
 
 class _Library(JellyfinClient):
-    """Fake native library: stable slices of `items`; `hooks[start]` can replace a page."""
+    """Fake native library: `find_movies` returns items whose path holds the term."""
 
     def __init__(self, items: list[JellyfinMovieItem]) -> None:
         super().__init__()
         self.items = list(items)
-        self.hooks: dict[int, object] = {}
-        self.starts: list[int] = []
-        self.id_reads: list[tuple[str, ...]] = []
+        self.terms: list[str] = []
+        self.hook = None
+        self.down = False
 
-    def movie_page(self, config, *, start_index, limit=200):
-        self.starts.append(start_index)
-        hook = self.hooks.pop(start_index, None)
-        if hook is not None:
-            page = hook()
-            if page is not None:
-                return page
-        chunk = tuple(self.items[start_index : start_index + limit])
+    def find_movies(self, config, *, search_term, limit):
+        self.terms.append(search_term)
+        if self.hook is not None:
+            self.hook()
+        if self.down:
+            return JellyfinMoviePage(ok=False, reason="jellyfin_unreachable")
+        hits = [i for i in self.items if search_term.lower() in i.path.lower()]
         return JellyfinMoviePage(
-            ok=True, items=chunk, total=len(self.items), raw_count=len(chunk)
+            ok=True,
+            items=tuple(hits[:limit]),
+            total=len(hits),
+            raw_count=len(hits[:limit]),
         )
-
-    def movies_by_id(self, config, item_ids):
-        self.id_reads.append(item_ids)
-        hit = tuple(i for i in self.items if i.item_id in item_ids)
-        return JellyfinMoviePage(ok=True, items=hit, total=len(hit), raw_count=len(hit))
-
-
-def _scanner(page_size: int = 100, pages: int = 2) -> links.LinkScanner:
-    return links.LinkScanner(page_size=page_size, pages_per_tick=pages, tick_budget=1e9)
-
-
-def _other(n: int) -> JellyfinMovieItem:
-    return JellyfinMovieItem(f"{n:032x}", f"/x/{n}.mkv")
 
 
 def _path(env: Env, title: str) -> str:
@@ -184,129 +173,63 @@ def test_exact_unique_path_links_and_same_titles_stay_distinct(env):
             JellyfinMovieItem("c" * 32, f"{env.root}/Movies/Twin (2001)/other.mkv"),
         ]
     )
-    scanner = _scanner()
-    summary = links.refresh_links(env.cfg, lib, database=env.db, scanner=scanner)
-    assert summary.complete and summary.linked == 2 and lib.starts == [0]
-    assert lib.id_reads == [(ID_A, ID_B)]
+    summary = links.refresh_links(env.cfg, lib, database=env.db)
+    assert summary.linked == 2 and lib.terms == ["Twin", "Twin 2"]
     assert _link(env, i1)["item_id"] == ID_A and _link(env, i2)["item_id"] == ID_B
     # Fresh links are not rechecked: no network until due.
-    assert (
-        links.refresh_links(env.cfg, lib, database=env.db, scanner=scanner).checked == 0
-    )
-    assert lib.starts == [0]
+    assert links.refresh_links(env.cfg, lib, database=env.db).checked == 0
+    assert lib.terms == ["Twin", "Twin 2"]
 
 
-def test_duplicate_path_or_absent_gives_no_link_and_backs_off(env):
+@pytest.mark.parametrize("case", ["two_exact", "no_match", "search_miss", "truncated"])
+def test_no_unique_exact_path_gives_no_link_and_backs_off(env, case):
     _c, imp = _imported(env, "Dup", seen="2026-01-01T00:00:00.000000Z")
-    _c2, absent = _imported(env, "Gone", seen="2026-01-01T00:00:00.000000Z")
-    lib = _Library(
-        [
-            JellyfinMovieItem(ID_A, _path(env, "Dup")),
-            JellyfinMovieItem(ID_B, _path(env, "Dup")),
+    _cache_link(env, imp, ID_A)  # an earlier link must not survive a conclusive miss
+    exact = _path(env, "Dup")
+    items = {
+        "two_exact": [JellyfinMovieItem(ID_A, exact), JellyfinMovieItem(ID_B, exact)],
+        "no_match": [JellyfinMovieItem(ID_A, f"{env.root}/Movies/Dup (2001)/x.mkv")],
+        # The title search does not find the item at all (renamed metadata).
+        "search_miss": [JellyfinMovieItem(ID_A, "/other/Elsewhere.mkv")],
+        "truncated": [
+            JellyfinMovieItem(f"{n:032x}", f"/x/Dup{n}.mkv") for n in range(30)
         ]
-    )
+        + [JellyfinMovieItem(ID_A, exact)],
+    }[case]
+    lib = _Library(items)
     now = datetime(2026, 2, 1, tzinfo=UTC)
-    links.refresh_links(env.cfg, lib, database=env.db, now=now, scanner=_scanner())
-    for i in (imp, absent):
-        row = _link(env, i)
-        assert row["item_id"] is None and row["attempts"] == 1
-        assert row["next_check_at"] > links._iso(now)
+    summary = links.refresh_links(env.cfg, lib, database=env.db, now=now)
+    assert summary.linked == 0 and summary.checked == 1
+    row = _link(env, imp)
+    assert row["item_id"] is None and row["attempts"] == 1
+    assert row["next_check_at"] > links._iso(now)
 
 
-def test_library_spanning_several_ticks_resumes_and_publishes_once_complete(env):
-    _c, imp = _imported(env, "Late", seen="2026-01-01T00:00:00.000000Z")
-    _c2, kept = _imported(env, "Kept", seen="2026-01-01T00:00:00.000000Z")
-    _cache_link(env, kept, ID_B)
-    lib = _Library(
-        [_other(n) for n in range(4)] + [JellyfinMovieItem(ID_A, _path(env, "Late"))]
-    )
-    scanner = _scanner(page_size=2, pages=1)
-    for expected_start in (0, 2):
-        summary = links.refresh_links(env.cfg, lib, database=env.db, scanner=scanner)
-        assert not summary.complete and summary.pages == 1
-        assert lib.starts[-1] == expected_start
-        # Nothing is published or cleared from an incomplete sweep.
-        assert _link(env, imp)["item_id"] is None
-        assert _link(env, kept)["item_id"] == ID_B
-    summary = links.refresh_links(env.cfg, lib, database=env.db, scanner=scanner)
-    assert summary.complete and lib.starts == [0, 2, 4]
-    assert _link(env, imp)["item_id"] == ID_A
-    assert _link(env, kept)["item_id"] is None  # the verified sweep says it is gone
-
-
-@pytest.mark.parametrize("fault", ["short", "empty", "total_changed", "repeat"])
-def test_unproven_page_sequence_discards_the_sweep(env, fault):
+def test_transient_failure_keeps_the_cached_link_and_backs_off(env):
     _c, imp = _imported(env, "Kept", seen="2026-01-01T00:00:00.000000Z")
     _cache_link(env, imp, ID_A)
-    items = [_other(n) for n in range(5)] + [
-        JellyfinMovieItem(ID_A, _path(env, "Kept"))
-    ]
-    lib = _Library(items)
-    middle = {
-        # A short middle page with a correct total would silently skip records.
-        "short": JellyfinMoviePage(ok=True, items=(items[2],), total=6, raw_count=1),
-        "empty": JellyfinMoviePage(ok=True, items=(), total=6, raw_count=0),
-        "total_changed": JellyfinMoviePage(
-            ok=True, items=tuple(items[2:4]), total=7, raw_count=2
-        ),
-        "repeat": JellyfinMoviePage(
-            ok=True, items=(items[1], items[2]), total=6, raw_count=2
-        ),
-    }[fault]
-    lib.hooks[2] = lambda: middle
-    scanner = _scanner(page_size=2, pages=5)
-    summary = links.refresh_links(env.cfg, lib, database=env.db, scanner=scanner)
-    assert not summary.complete
-    assert summary.failed_reason in ("page_coverage", "index_changed")
-    assert lib.id_reads == []
+    lib = _Library([])
+    lib.down = True
+    now = datetime(2026, 2, 1, tzinfo=UTC)
+    summary = links.refresh_links(env.cfg, lib, database=env.db, now=now)
+    assert summary.failed_reason == "jellyfin_unreachable"
     row = _link(env, imp)
-    assert row["item_id"] == ID_A and row["attempts"] == 0
-    # The next tick starts a fresh sweep from the first page and completes.
-    summary = links.refresh_links(env.cfg, lib, database=env.db, scanner=scanner)
-    assert summary.complete and lib.starts[-3:] == [0, 2, 4]
-    assert _link(env, imp)["item_id"] == ID_A
+    assert row["item_id"] == ID_A and row["attempts"] == 1
+    assert row["next_check_at"] > links._iso(now)
 
 
-def test_transient_failure_keeps_read_pages_and_retries_later(env):
-    _c, imp = _imported(env, "Late", seen="2026-01-01T00:00:00.000000Z")
-    lib = _Library(
-        [_other(n) for n in range(2)] + [JellyfinMovieItem(ID_A, _path(env, "Late"))]
+def test_lookups_per_tick_and_time_budget_are_bounded(env):
+    for n in range(links.LOOKUPS_PER_TICK + 3):
+        _imported(env, f"Film{n}", seen=f"2026-01-0{n + 1}T00:00:00.000000Z")
+    lib = _Library([])
+    summary = links.refresh_links(env.cfg, lib, database=env.db)
+    assert summary.checked == links.LOOKUPS_PER_TICK == len(lib.terms)
+    # The time budget ends a tick early: one lookup, then the clock has run out.
+    ticks = iter([0.0, 0.0, links.TICK_BUDGET_SECONDS, links.TICK_BUDGET_SECONDS])
+    summary = links.refresh_links(
+        env.cfg, lib, database=env.db, clock=lambda: next(ticks)
     )
-    clock = [0.0]
-    scanner = links.LinkScanner(
-        page_size=2, pages_per_tick=5, tick_budget=1e9, clock=lambda: clock[0]
-    )
-    lib.hooks[2] = lambda: JellyfinMoviePage(ok=False, reason="jellyfin_timeout")
-    summary = links.refresh_links(env.cfg, lib, database=env.db, scanner=scanner)
-    assert summary.failed_reason == "jellyfin_timeout" and lib.starts == [0, 2]
-    assert (
-        links.refresh_links(
-            env.cfg, lib, database=env.db, scanner=scanner
-        ).failed_reason
-        == "retry_wait"
-    )
-    clock[0] += links.MAX_FETCH_RETRY_SECONDS
-    summary = links.refresh_links(env.cfg, lib, database=env.db, scanner=scanner)
-    assert summary.complete and lib.starts == [0, 2, 2]
-    assert _link(env, imp)["item_id"] == ID_A
-
-
-def test_hit_whose_id_now_has_another_path_is_not_linked(env):
-    _c, imp = _imported(env, "Swap", seen="2026-01-01T00:00:00.000000Z")
-    lib = _Library([JellyfinMovieItem(ID_A, _path(env, "Swap"))])
-
-    class _Moved(_Library):
-        def movies_by_id(self, config, item_ids):
-            return JellyfinMoviePage(
-                ok=True,
-                items=(JellyfinMovieItem(ID_A, "/x/moved.mkv"),),
-                total=1,
-                raw_count=1,
-            )
-
-    moved = _Moved(lib.items)
-    links.refresh_links(env.cfg, moved, database=env.db, scanner=_scanner())
-    assert _link(env, imp)["item_id"] is None
+    assert summary.checked == 1
 
 
 def test_stale_result_discarded_when_import_path_changes_during_lookup(env):
@@ -314,17 +237,18 @@ def test_stale_result_discarded_when_import_path_changes_during_lookup(env):
     lib = _Library([JellyfinMovieItem(ID_A, _path(env, "Moved"))])
 
     def move():
+        lib.hook = None
         with storage._tx(env.db, write=True) as db:
             db.execute(
                 "UPDATE candidate_files SET current_relpath = ? WHERE candidate_id = ?",
                 ("Movies/Elsewhere (2001)/Moved (2001).mkv", cand),
             )
 
-    lib.hooks[0] = move  # moved on disk; the cache row is not reseeded yet
-    links.refresh_links(env.cfg, lib, database=env.db, scanner=_scanner())
+    lib.hook = move  # moved on disk; the cache row is not reseeded yet
+    links.refresh_links(env.cfg, lib, database=env.db)
     row = _link(env, imp)
     assert row["item_id"] is None and row["attempts"] == 0
-    links.refresh_links(env.cfg, lib, database=env.db, scanner=_scanner())
+    links.refresh_links(env.cfg, lib, database=env.db)
     assert _link(env, imp)["video_relpath"].startswith("Movies/Elsewhere")
 
 
@@ -541,3 +465,19 @@ def test_restore_validates_the_working_copy_before_any_move(env, tmp_path, kind)
     assert (env.incoming / leaf).exists(), "intake moved before validation"
     assert not (env.private / HELD_DIR).exists()
     assert code == 3 and out.startswith("error: working copy")
+
+
+def test_find_movies_sends_one_bounded_targeted_items_query(env, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        JellyfinClient,
+        "_items_query",
+        lambda self, config, query, *, limit: (
+            seen.append((query, limit)) or JellyfinMoviePage(ok=True, total=0)
+        ),
+    )
+    JellyfinClient().find_movies(env.cfg, search_term="Amélie & Co/1", limit=20)
+    ((query, limit),) = seen
+    assert limit == 20
+    assert query.startswith("/Items?Recursive=true&IncludeItemTypes=Movie&Fields=Path")
+    assert "&searchTerm=Am%C3%A9lie%20%26%20Co%2F1&Limit=20" in query

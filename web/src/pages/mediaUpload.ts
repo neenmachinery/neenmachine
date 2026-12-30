@@ -204,6 +204,8 @@ export function createUploadQueue(
         break
       } catch (err) {
         if (err instanceof UploadHttpError && err.code === 'already_complete') { onComplete(null); break }
+        // The server keeps a changed partial as evidence; cancel cannot remove it.
+        if (err instanceof UploadHttpError && err.code === 'upload_integrity') break
         await sleep(CANCEL_RETRY_MS)
       }
     }
