@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type MouseEvent, useEffect, useRef, useState } from 'react'
+import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { isWriteRefusal, readJson } from '../api'
 import { Dialog, openDialog } from '../Dialog'
 import { Ago, Until } from '../Time'
@@ -34,7 +34,8 @@ type Connection = {
 type Webhooks = {
   state: string; orgs?: string[]; repos?: string[]; poll?: string[]; sso_required?: string[]
   public?: boolean; teams?: string[]
-  ok: number; failing: number; last_delivery_at: string | null
+  // errors: the calls the last reconcile could not make (some left no hook row behind)
+  errors?: number; ok: number; failing: number; last_delivery_at: string | null
 }
 type Setup = { provider: string; command: string; revoke: string }
 type Google = { client: boolean; redirect_uri: string | null; scopes: string[] }
@@ -161,22 +162,23 @@ const pairedWidths = ['', 'w-[13rem]', 'w-[12rem]', 'w-[9.5rem]', 'w-[12.5rem]']
 // An identifier (address, workspace, client) breaks only at its separators, never inside a run of letters.
 const breakable = (text: string) => text.split(/(?<=[@/_-])|(?=\.)/).flatMap((part, index) => index ? [<wbr key={index} />, part] : [part])
 
-// Only a usable or once-usable key has an expiry. Google and Slack tokens are refreshed by the broker, so their expiry
-// is not something to act on; a refresh that fails shows as its own status.
+// Only a usable or once-usable key has an expiry. Google and Slack tokens are refreshed by the broker when asked for, so
+// a past expiry of a connected one is not something to act on; a refresh that fails sets its own status (Google
+// `refresh_failed`, Slack `failing`).
 const refreshed = (connection: Connection) => connection.provider === 'google' || connection.provider === 'slack'
 function Expires({ connection }: { connection: Connection }) {
   if (!['connected', 'refresh_failed', 'expired'].includes(connection.status)) return null
   const iso = connection.expires_at
-  if (!iso || (refreshed(connection) && Date.parse(iso) > Date.now())) return null
+  if (!iso || (refreshed(connection) && connection.status === 'connected')) return null
   return Date.parse(iso) > Date.now() ? <div className="text-2xs text-muted">expires <Until iso={iso} /></div>
     : <div className="text-2xs text-danger">{connection.status === 'refresh_failed' && 'expired '}<Ago iso={iso} /></div>
 }
 
-// Every scope shows: short names, broken only between scopes.
+// Every scope shows: short names, broken between scopes, and a name longer than its column only at its dots.
 function Scopes({ scopes }: { scopes: string[] }) {
   if (!scopes.length) return <span className="text-muted">all the key allows</span>
-  return <ul className="m-0 flex list-none flex-wrap gap-x-[1ch] p-0 text-2xs">{scopes.map((scope, index) =>
-    <li key={scope} className="max-w-full">{scopeName(scope)}{index < scopes.length - 1 && ','}</li>)}</ul>
+  return <ul className="m-0 flex min-w-0 list-none flex-wrap gap-x-[1ch] p-0 text-2xs">{scopes.map((scope, index) =>
+    <li key={scope} className="min-w-0 max-w-full">{breakable(scopeName(scope) ?? scope)}{index < scopes.length - 1 && ','}</li>)}</ul>
 }
 
 // Events that arrive need no line; only pending or failing ones do.
@@ -200,6 +202,8 @@ function WebhookState({ hooks, lastDelivery, subdued }: { hooks: Webhooks; lastD
   return <div>
     <div>hooks on {covered(hooks)}</div>
     {hooks.failing > 0 && <div className={`whitespace-nowrap ${subdued ? 'text-muted' : 'text-danger'}`}>hooks: {hooks.failing} of {hooks.ok + hooks.failing} failing</div>}
+    {/* A call the reconcile could not make can leave no hook row, so the failing count alone does not show it. */}
+    {!!hooks.errors && <div className={subdued ? 'text-muted' : 'text-danger'}>reconcile: {plural(hooks.errors, 'call')} failed, tried again every 15&nbsp;min</div>}
     <div className="text-2xs text-muted">last delivery {lastDelivery ? <Ago iso={lastDelivery} /> : 'none yet'}
       {polled > 0 && `, ${polled} polled`}{sso > 0 && `, ${sso} need sso`}</div>
   </div>
@@ -207,7 +211,11 @@ function WebhookState({ hooks, lastDelivery, subdued }: { hooks: Webhooks; lastD
 
 // What the hooks cover: Linear names teams, GitHub orgs and repos.
 function covered(hooks: Webhooks) {
-  if (hooks.teams === undefined) return `${plural(hooks.orgs?.length ?? 0, 'org')}, ${plural(hooks.repos?.length ?? 0, 'repo')}`
+  if (hooks.teams === undefined) {
+    // A zero part says nothing; with neither, "0 repos" says no hook exists.
+    const parts = [[hooks.orgs?.length ?? 0, 'org'], [hooks.repos?.length ?? 0, 'repo']] as const
+    return parts.filter(([n]) => n > 0).map(([n, noun]) => plural(n, noun)).join(', ') || plural(0, 'repo')
+  }
   const teams = hooks.teams.length
   if (!hooks.public) return plural(teams, 'private team')
   return teams ? `public + ${plural(teams, 'private team')}` : 'public teams'
@@ -267,17 +275,19 @@ function Status({ connection, subdued, expired, linearVerified }: { connection: 
   </div>
 }
 
-function Row({ connection, subdued, busy, connecting, linearVerified, onConnect, onDisconnect }: {
-  connection: Connection; subdued: boolean; busy: boolean; connecting: boolean; linearVerified: string | null; onConnect: () => void
+// `help`: steps to fix the row's problem, on a full-width line under it (a Google grant that lacks scopes).
+function Row({ connection, subdued, busy, connecting, linearVerified, help, onConnect, onDisconnect }: {
+  connection: Connection; subdued: boolean; busy: boolean; connecting: boolean; linearVerified: string | null; help?: ReactNode; onConnect: () => void
   onDisconnect: (event: MouseEvent<HTMLButtonElement>) => void
 }) {
   const user = connection.identity.user
   const [named, status, scopes, used, actions] = columns
-  // A connection whose key has expired is not usable, whatever the stored status says.
-  const expired = connection.status === 'connected' && connection.expires_at !== null && Date.parse(connection.expires_at) <= Date.now()
+  // A key that has expired is not usable, whatever the stored status says. A refreshed token's expiry is renewed on use.
+  const expired = !refreshed(connection) && connection.status === 'connected' && connection.expires_at !== null && Date.parse(connection.expires_at) <= Date.now()
   // A Slack app with no user token yet connects; every other row with the action reconnects.
   const verb = connection.provider === 'slack' && connection.status !== 'connected' ? 'connect' : 'reconnect'
-  return <tr className="@max-[56rem]:grid @max-[56rem]:grid-cols-[minmax(0,1fr)_auto] @max-[56rem]:gap-x-3 @max-[56rem]:border-b @max-[56rem]:border-line-soft @max-[56rem]:py-2">
+  const border = help ? '[&>td]:border-b-0' : '@max-[56rem]:border-b @max-[56rem]:border-line-soft'
+  return <><tr className={`@max-[56rem]:grid @max-[56rem]:grid-cols-[minmax(0,1fr)_auto] @max-[56rem]:gap-x-3 @max-[56rem]:py-2 ${border}`}>
     <td className={`${titleCell} wrap-break-word`} data-label={named}><div className="min-w-0">
       <div className="font-medium">{breakable(connection.provider)}</div><div>{breakable(label(connection))}</div>
       {user && <div className="text-2xs text-muted">as {user}</div>}</div></td>
@@ -295,6 +305,9 @@ function Row({ connection, subdued, busy, connecting, linearVerified, onConnect,
         aria-label={`disconnect ${connection.provider} ${label(connection)}`}>{busy ? 'disconnecting…' : 'disconnect'}</Button>
     </div></td>
   </tr>
+  {help && <tr className="@max-[56rem]:block @max-[56rem]:border-b @max-[56rem]:border-line-soft">
+    <td colSpan={columns.length} className="border-b border-line-soft pt-0 pb-3 @max-[56rem]:block @max-[56rem]:border-0">{help}</td></tr>}
+  </>
 }
 
 export function Component() {
@@ -374,6 +387,8 @@ export function Component() {
               busy={remove.isPending && remove.variables?.id === connection.id}
               connecting={connection.provider === 'google' ? googleOpening(connection.id)
                 : (slackConnect.isPending || slackConnect.isSuccess) && slackConnect.variables?.id === connection.id}
+              help={connection.provider === 'google' && (needsReconnect(connection) || connection.status === 'missing_scopes')
+                ? <div className="font-mono text-2xs text-muted">when the consent does not offer a scope, check the client's Cloud project:{cloud}</div> : undefined}
               onConnect={() => connection.provider === 'google' ? googleConnect.mutate(connection.id) : slackConnect.mutate(connection)}
               onDisconnect={(event) => openDialog(event, () => setConfirm(connection))} />)}</tbody>
           </table>

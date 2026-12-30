@@ -73,10 +73,10 @@ function Servers({ mcp, down }: { mcp: Mcp; down: boolean }) {
   const servers = Object.entries(data ?? {})
   const ready = servers.filter(([, s]) => s.valid && s.state === 'ready').length
   const { refresh } = mcp
-  // Two unbroken parts: a narrow header breaks at the separator, never inside "rebuilt every 6 h".
+  // The count stays whole; "rebuilt every 6 h" may wrap like prose (keeping "6 h" together), so it never runs under the button.
   // The ready count shows only when a server is not ready; each such row says why.
   return <Section title="servers" meta={data ? <><span className="whitespace-nowrap">{ready < servers.length ? `${ready} of ${count(servers.length, 'server')} ready` : count(servers.length, 'server')}</span>{' '}
-    <span className="whitespace-nowrap">· rebuilt every 6 h</span></> : ''}
+    <span>· rebuilt every 6&nbsp;h</span></> : ''}
     action={<Button className={data ? undefined : 'invisible'} busy={refresh.isPending} onClick={event => { event.currentTarget.focus({ preventScroll: true }); refresh.mutate() }}>
       {refresh.isPending ? 'refreshing…' : 'refresh catalog'}</Button>}>
     {!down && refresh.error && <p role="alert" className="my-2 mx-0 px-4 font-mono text-2xs text-danger">refresh failed: {said(refresh.error)} try again.</p>}
@@ -225,12 +225,13 @@ const enrollCommand = (origin: string, name: string, code: string) =>
   `curl -fsS --json ${shellQuote(JSON.stringify({ code, name }))} ${origin}/mcp/api/enroll`
 
 // The recipes stay for every new machine. The numbered steps show until a first machine has enrolled, and the hosted
-// agent's loopback steps until a loopback client exists; without the admin login (no client list) both show.
-function Connect({ clients }: { clients?: Client[] }) {
+// agent's loopback steps until a loopback client has enrolled; without the admin login (no client list) both show.
+// While the client list loads neither shows, so they do not flash in and out.
+function Connect({ clients, pending }: { clients?: Client[]; pending: boolean }) {
   const origin = location.origin
   const url = `${origin}/mcp/api/mcp`
   return <Section title="connect a machine">
-    {!clients?.some(client => client.enrolled) && <ol className="m-0 grid gap-1 px-4 pl-9 font-mono text-xs">
+    {!pending && !clients?.some(client => client.enrolled) && <ol className="m-0 grid gap-1 px-4 pl-9 font-mono text-xs">
       <li>an admin adds a client on this page and gets a one-time enrollment code (5 minutes).</li>
       <li>on the machine, over the tailnet, exchange the code for a key. the reply holds the key once; this page never sees it. save it as <code>HUB_KEY</code> in the machine's environment.</li>
       <li>add the hub to the machine's MCP client with the URL and header below.</li>
@@ -240,7 +241,7 @@ function Connect({ clients }: { clients?: Client[] }) {
       <Recipe label="hub URL" text={url} />
       <Recipe label="header" text={'Authorization: Bearer ${HUB_KEY}'} />
       <Recipe label="zeta command" text={`zeta mcp add hub --url ${url} --header 'Authorization=Bearer \${HUB_KEY}'`} />
-      {!clients?.some(client => client.loopback) && <p className="mt-4 mb-0 font-mono text-2xs text-muted [&_code]:[font:inherit]">the hosted agent uses a loopback client: enroll on this host at <code>{LOOPBACK}/mcp/api/enroll</code>, set the key with <code>bin/nm agent-mcp-secret HUB_KEY</code>, add <code>hub</code> with URL <code>{LOOPBACK}/mcp/api/mcp</code> in agent tools, then run <code>bin/nm up agent</code>.</p>}
+      {!pending && !clients?.some(client => client.loopback && client.enrolled) && <p className="mt-4 mb-0 font-mono text-2xs text-muted [&_code]:[font:inherit]">the hosted agent uses a loopback client: enroll on this host at <code>{LOOPBACK}/mcp/api/enroll</code>, set the key with <code>bin/nm agent-mcp-secret HUB_KEY</code>, add <code>hub</code> with URL <code>{LOOPBACK}/mcp/api/mcp</code> in agent tools, then run <code>bin/nm up agent</code>.</p>}
     </div>
   </Section>
 }
@@ -444,7 +445,7 @@ export function Component() {
       <Clients mcp={mcp} down={down} onAction={setAction} opener={opener} />
       <Calls mcp={mcp} down={down} />
     </>}
-    <Connect clients={mcp.clients.data} />
+    <Connect clients={mcp.clients.data} pending={mcp.admin && mcp.clients.isPending} />
     {action && <ActionDialog key={action.kind + ('client' in action ? action.client.id : '')} mcp={mcp} action={action} close={() => setAction(undefined)}
       onCreated={created => { opener.current = null; setCode(created) }}
       onRevoked={client => setCode(current => current?.client === client.id ? undefined : current)} />}
