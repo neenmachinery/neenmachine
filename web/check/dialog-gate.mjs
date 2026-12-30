@@ -80,10 +80,6 @@ const fixtures = {
   '/tasks/api/tickets/UX-1': ticket,
   '/tasks/api/changes': { ...cursorPage, next_cursor: 0, reset_required: false },
   '/tasks/api/views': { ...emptyPage, items: [{ id, name: 'ux saved view', url: '/tasks?status=todo', version: 1, created_at: now, updated_at: now, created_by: project.created_by, updated_by: project.updated_by }], total: 1 },
-  [`/board/api/boards/${id}/presence`]: { presence_id: 'gate', cursor: 0, presence: { presence_id: 'gate', actor: { kind: 'human', name: 'gate', login: null }, connected: false, status: 'editing', focus: [], target: null } },
-  [`/board/api/boards/${id}/presence/gate`]: {},
-  [`/board/api/boards/${id}/scene`]: { id, title: 'dialog gate board', revision: 0, cursor: 0, updated_at: now, elements: [], tombstones: [], presence: [] },
-  [`/board/api/boards/${id}/history`]: { items: [], next_before: null },
   ...(config ? JSON.parse(readFileSync(config, 'utf8')) : {}),
 }
 
@@ -93,7 +89,6 @@ const openLayers = '.dialog[data-open]'
 const locked = () => [document.documentElement, document.body].some((node) => getComputedStyle(node).overflowY === 'hidden')
 const palette = 'go to a page or search'
 const folderActions = 'ux folder folder actions'
-const boardHistoryStyle = 'board-history-sheet'
 const routes = [
   { path: '/', trigger: palette, name: palette, style: 'palette', initial: ['combobox'] },
   { path: '/artifacts/ux-image', trigger: 'view ux image.png larger', name: image.name, style: 'viewer', initial: ['button', 'close viewer'] },
@@ -105,21 +100,16 @@ const routes = [
   { path: '/pages', trigger: 'publish page', name: 'publish page', style: 'publication', initial: ['radio', 'upload file'] },
   { path: '/pages/ux-page', trigger: 'page actions', item: 'replace…', name: 'replace page', style: 'publication', initial: ['radio', 'upload file'] },
   { path: '/pages/ux-page', trigger: 'page actions', item: 'revoke…', name: 'revoke ux route page?', style: 'publication', initial: ['button', 'cancel'] },
-  { path: '/tasks?view=projects&id=UX', trigger: 'move to trash', name: 'move project UX to trash?', initial: ['button', 'cancel'] },
-  { path: `/board/${id}`, trigger: 'board actions', item: 'history…', name: 'board history', style: boardHistoryStyle, initial: ['button', 'close'] },
+  // `probe`: this row also runs the one-control and zero-control focus probes.
+  { path: '/tasks?view=projects&id=UX', trigger: 'move to trash', name: 'move project UX to trash?', initial: ['button', 'cancel'], probe: true },
 ]
 
 // The traversal rows above also use the one-Escape contract. These rows add the
 // remaining real dialogs without repeating the palette, Tab, or outside-press matrix.
-const pageActions = 'page actions'
 const reader = '/pages/ux-page'
 const relay = '/relay?view=machines'
 const saved = page => page.locator('[data-task-view-trigger]')
 const pressItem = (page, name) => page.getByRole('menuitem', { name, exact: true }).press('Enter')
-const history = async (page, activate) => {
-  await activate(button(page, pageActions))
-  await pressItem(page, 'history…')
-}
 const pagesLink = page => page.locator('#site-nav').getByRole('link', { name: 'pages', exact: true })
 const draftValue = 'scratch draft'
 const publicationTitle = page => page.getByRole('textbox', { name: 'title (optional)' })
@@ -129,10 +119,8 @@ const escapeRoutes = [
   { path: '/activity?id=1', trigger: 'view ux image.png larger', name: image.name, initial: ['button', 'close viewer'] },
   { path: '/activity?id=2', trigger: 'open larger', name: video.name, initial: ['button', 'close viewer'] },
   { path: '/health', setup: page => page.locator('main details > summary').click(), trigger: 'retire machine', pointer: true, initial: ['button', 'cancel'], opener: page => button(page.getByRole('article', { name: 'fixture desktop' }), 'retire machine'), name: 'retire machine?' },
-  { path: '/activity', trigger: 'keyboard shortcuts', name: 'keyboard shortcuts', keyboard: true },
   { path: '/activity', trigger: 'open menu', name: 'main', phone: true },
   { path: '/artifacts', trigger: 'new folder', name: 'new folder' },
-  { path: '/artifacts', trigger: 'upload with curl', name: 'upload with curl', keyboard: true },
   { path: '/artifacts', trigger: 'move selected', keyboard: true, name: 'move 2 selected', setup: async page => {
     await button(page, 'organize').click()
     await page.getByRole('button', { name: /ux image\.png/ }).click()
@@ -145,9 +133,7 @@ const escapeRoutes = [
   { path: '/artifacts?id=ux-image', trigger: 'view ux image.png larger', name: image.name, initial: ['button', 'close viewer'] },
   { path: '/artifacts?id=ux-video', trigger: 'open larger', name: video.name, keyboard: true, initial: ['button', 'close viewer'], modality: true },
   { path: `/artifacts?view=trash&id=${trash.id}`, trigger: 'delete permanently', name: 'delete ux.html permanently?' },
-  { path: reader, trigger: pageActions, item: 'history…', name: 'history of ux route page' },
-  { path: reader, trigger: 'delete version 1…', setup: history, name: 'delete version 1?' },
-  { path: reader, opener: page => page.getByRole('button', { name: /^notes/ }), name: 'notes', phone: true },
+  { path: reader, trigger: 'delete version 1…', name: 'delete version 1?' },
   { path: '/tasks', opener: page => page.getByRole('button', { name: /^filters/ }), name: 'filter tickets', phone: true },
   { path: '/pages', opener: page => page.getByRole('button', { name: /^filters/ }), name: 'filter pages', phone: true },
   { path: '/tasks', opener: saved, item: 'save current filters', name: 'save view' },
@@ -326,8 +312,6 @@ async function exercise(page, spec, touch, label, keys) {
   const opener = button(page, spec.trigger)
   const dialog = page.getByRole('dialog', { name: spec.name, exact: true }).and(page.locator(openLayers))
   const initial = dialog.getByRole(spec.initial[0], { name: spec.initial[1], exact: true })
-  const historySheet = spec.style === boardHistoryStyle
-  const closeHistory = button(dialog, 'close')
   await page.goto(new URL(spec.path, base).href)
   await opener.waitFor()
   const wasLocked = await page.evaluate(locked)
@@ -387,15 +371,16 @@ async function exercise(page, spec, touch, label, keys) {
       layers.length === after.length && layers.every((layer, i) => layer === after[i])
   }), `${shortcut} changed the open modal, accessibility, layer order or focus`)
   await before.dispose()
-  if (historySheet) {
-    // Keep the one/zero-stop probes without replacing traversal of the real sheet.
-    await popup.evaluate(node => {
+  if (spec.probe) {
+    // The one/zero-stop probes, after traversal of the real dialog: every control but the initial one is disabled.
+    await popup.evaluate((node, keep) => {
+      for (const control of node.querySelectorAll('button')) if (control !== keep) control.disabled = true
       node.insertAdjacentHTML('afterbegin', '<button hidden>hidden</button><div inert><button>inert</button></div>')
       node.insertAdjacentHTML('beforeend', '<button disabled>disabled</button><button style="display:none">unrendered</button>')
-    })
-    await closeHistory.focus()
+    }, await initial.elementHandle())
+    await initial.focus()
     assert.equal(await cycle(page, popup, `${label} one control`, keys), 1)
-    await closeHistory.evaluate(node => { node.disabled = true })
+    await initial.evaluate(node => { node.disabled = true })
     await activate(dialog.getByRole('heading', { name: spec.name, exact: true }))
     assert.ok(await popup.evaluate(node => document.activeElement === node), `${label}: real pointer focuses empty popup`)
     assert.equal(await cycle(page, popup, `${label} zero controls`, keys), 0)
@@ -434,12 +419,12 @@ const selected = process.env.DIALOG_GATE_ROW
 const path = process.env.DIALOG_GATE_PATH
 const repeat = Number(process.env.DIALOG_GATE_REPEAT ?? 1)
 assert.ok(Number.isSafeInteger(repeat) && repeat > 0)
-// NM-236: keep standalone board/history and palette traversal/pointer probes
+// NM-236: keep standalone one/zero-control and palette traversal/pointer probes
 // runnable, but separate from the migrated-route Escape contract. The palette
 // still runs its real Escape + exact-opener row in the default table.
-const standalone = routes.filter(spec => spec.style === 'palette' || spec.style === boardHistoryStyle || spec.video)
+const standalone = routes.filter(spec => spec.style === 'palette' || spec.probe || spec.video)
 const legacy = process.env.DIALOG_GATE_SCOPE === 'standalone'
-const cases = (legacy ? standalone : [...routes.filter(spec => spec.style !== boardHistoryStyle), ...escapeRoutes]).filter(spec => (!selected || spec.name === selected) && (!path || spec.path === path))
+const cases = (legacy ? standalone : [...routes.filter(spec => !spec.probe), ...escapeRoutes]).filter(spec => (!selected || spec.name === selected) && (!path || spec.path === path))
 assert.ok(cases.length, `no dialog row matched ${selected}`)
 console.log(`${cases.length} dialog rows`)
 let failures = 0
@@ -459,24 +444,12 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         page.setDefaultTimeout(4000)
         const errors = []
         page.on('pageerror', error => errors.push(`page: ${error.message}`))
-        const known = new Set()
         page.on('console', msg => {
           if (msg.type() !== 'error') return
-          if (spec.style === boardHistoryStyle && msg.text() === 'Permissions policy violation: unload is not allowed in this document.') known.add(msg.text())
-          else errors.push(`console: ${msg.text()}`)
+          errors.push(`console: ${msg.text()}`)
         })
         page.on('requestfailed', request => errors.push(`request: ${request.url()} ${request.failure().errorText}`))
         page.on('response', response => response.status() >= 400 && errors.push(`HTTP ${response.status()}: ${response.url()}`))
-        if (spec.style === boardHistoryStyle) await page.addInitScript(board => {
-          const fetchRequest = window.fetch
-          window.fetch = (url, options) => {
-            if (!String(url).startsWith(`/board/api/boards/${board}/watch?`)) return fetchRequest(url, options)
-            return Promise.resolve(new Response(new ReadableStream({ start(controller) {
-              controller.enqueue(new TextEncoder().encode('event: snapshot\ndata: {"cursor":0,"title":"dialog gate board","presence":[]}\n\n'))
-              options.signal.addEventListener('abort', () => controller.error(options.signal.reason), { once: true })
-            } }), { headers: { 'Content-Type': 'text/event-stream' } }))
-          }
-        }, id)
         // Hold one intercepted publication until the row closes. It never reaches the origin.
         const { promise: finishRow, resolve: finish } = Promise.withResolvers()
         let posts = 0
@@ -487,11 +460,10 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             await finishRow
             return route.abort().catch(() => {})
           }
-          const boardPresence = spec.style === boardHistoryStyle && (request.method() === 'POST' && url.pathname === `/board/api/boards/${id}/presence` || ['PATCH', 'DELETE'].includes(request.method()) && url.pathname === `/board/api/boards/${id}/presence/gate`)
           // The page reader records an open: its one write, answered with the page.
           const readerOpen = request.method() === 'PATCH' && url.pathname.startsWith('/artifacts/api/pages/') && request.postData() === '{"opened":true}'
           if (readerOpen) return route.fulfill({ json: fixtures['/artifacts/api/pages'].find(row => url.pathname.endsWith(`/${row.id}`)) })
-          if (!boardPresence && !['GET', 'HEAD'].includes(request.method())) {
+          if (!['GET', 'HEAD'].includes(request.method())) {
             errors.push(`unexpected mutation blocked: ${request.method()} ${url.pathname}`)
             return route.abort()
           }
@@ -512,7 +484,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           const count = escapeOnly ? await exerciseEscape(page, spec, touch) : await exercise(page, spec, touch, label, keys)
           assert.equal(posts, spec.pending ? 1 : 0)
           assert.deepEqual(errors, [], `${label}: console/network errors`)
-          console.log(escapeOnly ? `PASS ${label} (settled Escape)` : `PASS ${label} (${count} tabbable${spec.style === boardHistoryStyle ? ' + one/zero' : ''}; ${known.size} known console errors; no unexpected console/network errors)`)
+          console.log(escapeOnly ? `PASS ${label} (settled Escape)` : `PASS ${label} (${count} tabbable${spec.probe ? ' + one/zero' : ''}; no unexpected console/network errors)`)
           break
         } catch (error) {
           if (mode === 'live' && attempt === 1) {
@@ -522,7 +494,6 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             console.error(`FAIL ${label}: ${error.stack}\n${JSON.stringify(errors)}`)
           }
         } finally {
-          for (const warning of known) console.log(`NOTE ${label}: ${warning}`)
           try { await page.context().close() } finally { finish() }
         }
       }

@@ -5,7 +5,7 @@ import { notice } from '../notice'
 import { actsOnOnePress } from '../onePress'
 import { size } from '../size'
 import { Ago } from '../Time'
-import { Button, Facts, Note, readingStyle, StatusBadge } from '../ui'
+import { Button, Note, readingStyle, StatusBadge } from '../ui'
 import { ArtifactRefusal } from './artifactCommands'
 import { type PageVersion, type PublishedPage } from './pagesApi'
 import { AlreadyDone, historyBusy, pageWrites, usePages, usePageWrite, useVersions } from './pagesQuery'
@@ -52,43 +52,42 @@ function offerUndo(client: QueryClient, before: number, version: number, saved: 
       (error: Error) => {
         if (error instanceof AlreadyDone) return
         notice.error(error instanceof ArtifactRefusal && error.message === 'the page changed'
-          ? 'could not undo: the page changed since. open history from the page actions to see its versions.' : `could not undo. ${restoreFailure(error)}`, { id: `${id}-undo` })
+          ? 'could not undo: the page changed since. its versions show in the reader.' : `could not undo. ${restoreFailure(error)}`, { id: `${id}-undo` })
       })
   } })
 }
 
-// The page's versions, newest first. An earlier version can be previewed in the reader, restored in one click (undo
-// in the notice), or deleted for good. Focus starts on the dialog's title on every open, whether the list is loaded
-// or not. Row buttons have tabIndex 0, like the reader's bar: Safari's default Tab skips buttons without one.
-export function PageHistory({ page, onClose, onPreview, onRestored }: {
-  page: PublishedPage; onClose: () => void; onPreview: (version: number) => void; onRestored: () => void
+// The page's versions, newest first, a section of the reader's rail. An earlier version can be previewed in the
+// reader, restored in one click (undo in the notice), or deleted for good. Row buttons have tabIndex 0, like the
+// reader's bar: Safari's default Tab skips buttons without one.
+export function PageHistory({ page, onPreview, onRestored }: {
+  page: PublishedPage; onPreview: (version: number) => void; onRestored: () => void
 }) {
   const versions = useVersions(page.id, true)
   const { online } = usePages(false)
   const { restore, pending, version: restoring, error } = useRestore()
-  // A restore succeeded: the dialog is closing, and its restore buttons stay busy until it is gone.
-  const [restored, setRestored] = useState(false)
-  const restoreBusy = pending || restored
   const [deleting, setDeleting] = useState<{ version: number; opener: HTMLElement }>()
-  const closeButton = useRef<HTMLElement>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
   const failure = error && restoreFailure(error, true)
   const prunes = restorePrunes(versions.data)
   const prunesId = useId()
-  return <Dialog open title={`history of ${page.title}`} closeLabel="close"  busy={pending} onOpenChange={onClose} initialFocus="title">
-    {(close, complete) => <>
-      {failure && <Note tone="danger" role="alert" label="restore failed">{failure}</Note>}
-      {versions.isPending ? <p role="status">loading versions…</p>
-        : versions.isError ? <Note tone="danger" role="alert" label="could not load the versions"><Button tabIndex={0} busy={versions.isFetching} onClick={() => void versions.refetch()}>retry</Button></Note>
-        : <>{prunes && <p id={prunesId} className="mt-3 mb-0 text-xs text-muted">{prunes}</p>}<ol className="my-3 ms-1 list-none border-s border-line-strong p-0">{versions.data.map(row => { const busy = restoring === row.version && restoreBusy; return <li key={row.version} className="relative min-w-0 ps-4 pb-4 last:pb-0 before:absolute before:-start-1 before:top-2 before:size-[7px] before:bg-fg">
+  return <section className="page-history grid gap-[6px]" aria-labelledby="page-history-title">
+    <h2 ref={heading} id="page-history-title" tabIndex={-1} className="m-0 text-xs">history</h2>
+    {failure && <Note tone="danger" role="alert" label="restore failed" className="my-0">{failure}</Note>}
+    {versions.isPending ? <p className="m-0 text-muted" role="status">loading versions…</p>
+      : versions.isError ? <Note tone="danger" role="alert" label="could not load the versions" className="my-0"><Button tabIndex={0} busy={versions.isFetching} onClick={() => void versions.refetch()}>retry</Button></Note>
+      : <>{prunes && <p id={prunesId} className="m-0 text-(length:--text-2xs) text-muted">{prunes}</p>}<ol className="m-0 list-none p-0">{versions.data.map(row => {
+        const busy = restoring === row.version && pending
+        return <li key={row.version} className="page-version grid gap-[2px] border-t border-line-soft py-[8px] first:border-t-0">
           <Version row={row} title={page.title} />
-          {!row.current && <div className="actions flex flex-wrap items-center gap-1.5 mt-[8px]">
-            <Button tabIndex={0} onClick={() => complete(() => onPreview(row.version))}>preview</Button>
+          {!row.current && <div className="actions flex flex-wrap items-center gap-1.5 mt-[4px] [&>.button:first-child]:-ml-[11px]">
+            <Button tabIndex={0} className="ghost" onClick={() => onPreview(row.version)}>preview</Button>
             {/* Stack rest and busy labels in one grid cell so the button keeps one width and siblings never shift. */}
             <Button ref={actsOnOnePress} tabIndex={0}
               className="aria-busy:opacity-100! aria-busy:cursor-progress! aria-busy:bg-selected aria-busy:border-fg forced-colors:aria-busy:text-[ButtonText]!"
               busy={busy} aria-busy={busy || undefined} aria-describedby={prunes && prunesId} failed={!!failure && restoring === row.version}
-              disabled={!online || (restoreBusy && restoring !== row.version)}
-              onClick={() => restore(page, row.version, () => { setRestored(true); complete(onRestored) })}>
+              disabled={!online || (pending && restoring !== row.version)}
+              onClick={() => restore(page, row.version, onRestored)}>
               <span className="inline-grid place-items-center [&>*]:[grid-area:1/1]">
                 <span aria-hidden={busy || undefined} className={busy ? 'invisible' : undefined}>restore</span>
                 <span aria-hidden={!busy || undefined} className={`inline-flex items-center justify-center gap-[6px]${busy ? '' : ' invisible'}`}>
@@ -98,27 +97,29 @@ export function PageHistory({ page, onClose, onPreview, onRestored }: {
                 </span>
               </span>
             </Button>
-            <Button tabIndex={0} className="ghost danger" disabled={!online || restoreBusy} aria-label={`delete version ${row.version}…`}
+            <Button tabIndex={0} className="ghost danger" disabled={!online || pending} aria-label={`delete version ${row.version}…`}
               onClick={event => setDeleting({ version: row.version, opener: event.currentTarget })}>delete…</Button>
           </div>}
-        </li> })}</ol></>}
-      <div className="actions flex flex-wrap items-center gap-1.5 justify-end" ref={node => { closeButton.current = node?.querySelector('button') ?? null }}>{close}</div>
-      {deleting && <DeleteVersion page={page} version={deleting.version} onClose={() => setDeleting(undefined)}
-        finalFocus={deleted => deleted ? closeButton.current ?? false : deleting.opener} />}
-    </>}
-  </Dialog>
+        </li>
+      })}</ol></>}
+    {deleting && <DeleteVersion page={page} version={deleting.version} onClose={() => setDeleting(undefined)}
+      finalFocus={deleted => deleted ? heading.current ?? false : deleting.opener} />}
+  </section>
 }
 
+// One version on two short lines: its number, state and facts; then its note (and its title, when a restore would
+// change the page's title).
 function Version({ row, title }: { row: PageVersion; title: string }) {
   return <>
-    <p className="m-0 flex flex-wrap items-center gap-2"><strong>version {row.version}</strong>{row.current && <StatusBadge tone="good">current</StatusBadge>}</p>
+    <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-(length:--text-2xs) text-muted tabular-nums">
+      <strong className="text-fg font-medium">version {row.version}</strong>{row.current && <StatusBadge tone="good">current</StatusBadge>}
+      <span><Ago iso={row.created_at} />{row.published_by && ` by ${row.published_by}`}</span>
+      <span>{row.file_count} {row.file_count === 1 ? 'file' : 'files'} · {size(row.size)}</span>
+      {row.restored_from !== null && <span>restored from version {row.restored_from}</span>}
+    </p>
     {/* A restore takes the version's title with it: say so when it is not the page's title now. */}
-    {row.title !== title && <p className={`${readingStyle} my-1`}>titled “{row.title}”</p>}
-    <p className={`${readingStyle} my-1 whitespace-pre-wrap ${row.note ? '' : 'text-muted'}`}>{row.note ?? 'no note'}</p>
-    <Facts className="my-2 grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] tabular-nums" rows={[
-      ['published', <Ago iso={row.created_at} />], ['by', row.published_by],
-      ['files', `${row.file_count} · ${size(row.size)}`], ['restored from', row.restored_from === null ? null : `version ${row.restored_from}`],
-    ]} />
+    {row.title !== title && <p className={`${readingStyle} m-0`}>titled “{row.title}”</p>}
+    {row.note && <p className={`${readingStyle} m-0 whitespace-pre-wrap`}>{row.note}</p>}
   </>
 }
 

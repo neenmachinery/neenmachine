@@ -1,5 +1,4 @@
-import { type KeyboardEvent, type RefObject, useCallback, useLayoutEffect, useRef, useState } from 'react'
-import { Dialog } from '../Dialog'
+import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { mac } from '../shortcuts'
 import { actsOnOnePress } from '../onePress'
 import { Ago } from '../Time'
@@ -12,56 +11,21 @@ const maxNote = 4000
 const warnFrom = 3600
 const length = (text: string) => [...text].length
 
-// The reader's notes on this page: `beside` the frame when it is wide enough (a region, before the frame in the DOM so
-// Tab reaches it first), else a sheet. `here` reads where the reader is in the page now. Escape closes it, never the reader;
-// focus goes back to `opener`. A switch between the two is not a close: the sheet gives no focus back, and a note
-// being written keeps its caret (see `Composer`), and the notes resolved here stay (`kept`, see `shownNotes`).
-// `viewing`: the earlier version a preview shows; a note still goes on the current version.
-export function PageNotes({ page, beside, viewing, here, opener, onClose }: {
-  page: PublishedPage; beside: boolean; viewing?: number; here: () => NoteAnchor; opener: RefObject<HTMLButtonElement | null>; onClose: () => void
+// The reader's notes on this page, a section of the reader's rail. `here` reads where the reader is in the page now;
+// `field` is the note field, which the reader's `n` focuses. `viewing`: the earlier version a preview shows; a note
+// still goes on the current version.
+export function PageNotes({ page, viewing, here, field }: {
+  page: PublishedPage; viewing?: number; here: () => NoteAnchor; field: RefObject<HTMLTextAreaElement | null>
 }) {
-  const field = useRef<HTMLTextAreaElement>(null)
-  const caret = useRef<Caret>(null)
-  // A switch keeps the field's caret while the field still has focus: when the old field leaves, the sheet has taken
-  // focus out of it already. The sheet, when it leaves, reads whether it leaves for the panel or because the notes close.
-  const shown = useRef(beside)
-  if (shown.current !== beside) {
-    shown.current = beside
-    caret.current = caretOf(field.current)
-  }
-  // Cleared when the filter changes; the notes closing or another page unmounts this.
+  // Cleared when the filter changes; another page unmounts this.
   const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set())
-  const notes = { page, viewing, here, field, caret, kept, setKept }
-  if (!beside) return <Dialog open title="notes" closeLabel="close" className="page-notes-sheet flex flex-col [&_.page-notes-body]:-mx-[12px] [&_.page-notes-body]:border-y [&_.page-notes-body]:border-line-soft [&_.page-notes-body]:px-[12px] [&_.page-notes-body]:pt-[10px] [&_.page-note:last-child]:border-b-0" initialFocus={field}
-    finalFocus={() => !shown.current && opener.current || false} onOpenChange={onClose}>
-    {close => <><Notes {...notes} autoFocus={false} /><div className="actions flex flex-none flex-wrap items-center gap-1.5 justify-end mt-[10px]">{close}</div></>}
-  </Dialog>
-  const close = () => {
-    onClose()
-    opener.current?.focus()
-  }
-  return <section id="page-notes" className="row-start-1 col-start-2 flex min-h-0 flex-col border-l border-line-soft bg-canvas [&_.page-notes-body]:p-[12px]" aria-labelledby="page-notes-title" onKeyDown={(event: KeyboardEvent) => {
-    if (event.key !== 'Escape' || event.defaultPrevented || composing(event)) return
-    // Handled here: the reader's own Escape (back to the library, or out of a preview) must not also run.
-    event.preventDefault()
-    event.stopPropagation()
-    close()
-  }}>
-    <header className="flex h-[40px] flex-none items-center justify-between gap-[8px] border-b border-line-soft bg-toolbar pr-[8px] pl-[12px]"><h2 id="page-notes-title" className="m-0 text-xs">notes</h2>
-      <Button className="ghost" title="close notes (esc)" onClick={close}>close</Button></header>
-    <Notes {...notes} autoFocus />
+  return <section id="page-notes" className="page-notes grid gap-[10px]" aria-labelledby="page-notes-title">
+    <h2 id="page-notes-title" className="m-0 text-xs">notes</h2>
+    <Notes page={page} viewing={viewing} here={here} field={field} kept={kept} setKept={setKept} />
   </section>
 }
 
-// The note field's selection and scroll, kept when the panel becomes a sheet or the sheet a panel with focus in the
-// field, so typing goes on in the new field where it was.
-type Caret = { start: number; end: number; direction: 'forward' | 'backward' | 'none'; scroll: number }
-const caretOf = (field: HTMLTextAreaElement | null): Caret | null => field && document.activeElement === field
-  ? { start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection ?? 'none', scroll: field.scrollTop } : null
-type NotesProps = {
-  page: PublishedPage; viewing?: number; here: () => NoteAnchor; field: RefObject<HTMLTextAreaElement | null>; caret: RefObject<Caret | null>
-  autoFocus: boolean
-}
+type NotesProps = { page: PublishedPage; viewing?: number; here: () => NoteAnchor; field: RefObject<HTMLTextAreaElement | null> }
 type Kept = { kept: ReadonlySet<number>; setKept: (kept: ReadonlySet<number>) => void }
 
 // Where focus goes when the row that holds it leaves the list (deleted here, or changed elsewhere): the next row's first
@@ -73,11 +37,10 @@ function landing({ next, previous }: Leaving, filter: HTMLElement | null) {
   return row?.querySelector<HTMLElement>('.actions button') ?? row?.querySelector<HTMLElement>('button') ?? filter?.querySelector<HTMLElement>('input:checked')
 }
 
-function Notes({ page, viewing, here, field, caret, autoFocus, kept, setKept }: NotesProps & Kept) {
+function Notes({ page, viewing, here, field, kept, setKept }: NotesProps & Kept) {
   const notes = usePageNotes(page.id)
   const writes = useNoteWrites(page.id)
   const { online } = usePages(false)
-  // A layout switch shows `open` again; `kept` is empty unless `open` was shown already.
   const [filter, setFilter] = useState<NoteFilter>('open')
   const show = (next: NoteFilter) => {
     setFilter(next)
@@ -101,8 +64,8 @@ function Notes({ page, viewing, here, field, caret, autoFocus, kept, setKept }: 
   const open = notes.data?.filter(note => note.status === 'open') ?? []
   const shown = shownNotes(notes.data ?? [], filter, kept)
   const resolved = (notes.data?.length ?? 0) - open.length
-  return <div className="page-notes-body flex min-h-0 flex-1 flex-col gap-[10px] overflow-auto overscroll-contain [&_p]:m-0">
-    <Composer page={page} viewing={viewing} here={here} field={field} caret={caret} autoFocus={autoFocus} online={online} add={add => writes.mutate({ add })} />
+  return <div className="page-notes-body flex flex-col gap-[10px] [&_p]:m-0">
+    <Composer page={page} viewing={viewing} here={here} field={field} online={online} add={add => writes.mutate({ add })} />
     <div ref={filterRef}><Segmented label="show notes" name="page-notes-filter" value={filter} onChange={show}
       options={[{ value: 'open', label: 'open' }, { value: 'all', label: 'all' }]} /></div>
     {notes.isPending ? <p className="text-muted" role="status">loading notes…</p>
@@ -128,28 +91,19 @@ const anchorLine = (note: ShownNote) => [`v${note.version}`, note.section && `se
 // A touch screen has no ⌘↩.
 const hint = () => matchMedia('(hover: none)').matches ? 'plain text.' : `plain text. ${mac() ? '⌘' : 'ctrl+'}↩ saves.`
 
-// The composer reads where the reader is once, when it opens and after each save, so the anchor does not move while
-// a playing video keeps reporting. Each part of it is a toggle, to leave it out.
-function Composer({ page, viewing, here, field, caret, autoFocus, online, add }: NotesProps & {
+// The composer reads where the reader is when a new note starts (the field takes focus while it is empty) and after
+// each save, so the anchor does not move while a playing video keeps reporting. Each part of it is a toggle, to leave it out.
+function Composer({ page, viewing, here, field, online, add }: NotesProps & {
   online: boolean; add: (add: Extract<NoteWrite, { add: unknown }>['add']) => void
 }) {
   const draft = useNoteDraft(page.id)
-  // A field that comes in place of one that had focus takes its focus, selection and scroll (see `PageNotes`).
+  // A kept draft goes on where it ends.
   useLayoutEffect(() => {
     const element = field.current
-    const kept = caret.current
-    caret.current = null
     if (!element) return
-    // Else a draft goes on where it ends.
-    if (!kept) {
-      element.setSelectionRange(element.value.length, element.value.length)
-      element.scrollTop = element.scrollHeight
-      return
-    }
-    element.setSelectionRange(kept.start, kept.end, kept.direction)
-    element.focus({ preventScroll: true })
-    element.scrollTop = kept.scroll
-  }, [field, caret])
+    element.setSelectionRange(element.value.length, element.value.length)
+    element.scrollTop = element.scrollHeight
+  }, [field])
   const [anchor, setAnchor] = useState(here)
   const [keep, setKeep] = useState({ section: true, media: true })
   // The server trims the text, then counts.
@@ -168,7 +122,8 @@ function Composer({ page, viewing, here, field, caret, autoFocus, online, add }:
     onClick={() => setKeep(keep => ({ ...keep, [part]: !keep[part] }))}>{label}</button>
   return <form className="page-notes-compose grid gap-[6px]" onSubmit={event => { event.preventDefault(); save() }}>
     <label className="sr-only" htmlFor="page-note-text">add a note</label>
-    <textarea ref={field} id="page-note-text" data-primitive="" className="input box-border w-full min-h-[72px] font-mono text-base [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch resize-y rounded-control px-2 py-2 focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" rows={3} placeholder="add a note" autoFocus={autoFocus} value={draft.text}
+    <textarea ref={field} id="page-note-text" data-primitive="" className="input box-border w-full min-h-[72px] font-mono text-base [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch resize-y rounded-control px-2 py-2 focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" rows={3} placeholder="add a note" value={draft.text}
+      onFocus={() => { if (!draft.text) setAnchor(here()) }}
       aria-describedby="page-note-help" aria-invalid={over || undefined}
       onChange={event => setNoteDraft(page.id, { text: event.currentTarget.value, error: draft.error })}
       onKeyDown={event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !composing(event)) {
@@ -248,7 +203,7 @@ function NoteActions({ note, online, pending, failed, write }: { note: ShownNote
   }
   if (asking) return <div className="actions flex flex-wrap items-center gap-1.5 mt-[4px] [&>span]:text-muted [&>.button.ghost:first-child]:-ml-[11px]" onKeyDown={event => {
     if (event.key !== 'Escape' || composing(event)) return
-    // Only the question closes, not the notes.
+    // Only the question closes, not the reader.
     event.preventDefault()
     event.stopPropagation()
     setAsk(false)

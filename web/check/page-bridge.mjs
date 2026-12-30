@@ -537,23 +537,20 @@ try {
         assert.equal(opens.filter(id => id === parts[0]).length, before + 1, 'the step back to part 1 wrote opened')
         await leave()
       })
-      // On a phone the shelf shows one series; expanded, it stays expanded after opening a series from it and going back.
-      await step(`${engine}: the expanded series shelf stays expanded after opening a series and going back`, async () => {
+      // Every series shows on a phone too, and still shows after opening a series from the shelf and going back.
+      await step(`${engine}: the series shelf shows every series on a phone, also back from the reader`, async () => {
         await page.setViewportSize({ width: 390, height: 844 })
         const shown = () => page.locator('.pages-series li').evaluateAll(items => items.filter(item => item.checkVisibility()).length)
         await page.goto(`${APP}/pages`)
         await page.locator('.pages-series li').first().waitFor()
-        const collapsed = await shown()
-        await page.locator('.pages-series-more').click()
+        const before = await shown()
         await page.locator('.pages-series li').nth(1).locator('a').click()
         await page.locator('.html-preview-frame iframe').waitFor()
         await leave()
         await page.locator('.pages-series li').first().waitFor()
-        const after = [await shown(), await page.locator('.pages-series-more').getAttribute('aria-expanded')]
-        await page.locator('.pages-series-more').click()
+        const after = await shown()
         await page.setViewportSize({ width: 1440, height: 900 })
-        assert.equal(collapsed, 1, 'one series shows on a phone')
-        assert.deepEqual(after, [2, 'true'], 'back from the reader, the shelf is still expanded')
+        assert.deepEqual([before, after], [2, 2], 'both series show on a phone, before and after the reader')
       })
       await step(`${engine}: a frame's fragment survives a 302 without one, as /p/ -> /s/ needs`, async () => {
         await page.goto(`${redirects}/host`)

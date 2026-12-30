@@ -103,24 +103,20 @@ async function round(browser, width, colorScheme, gap, label) {
           resolved_by: data.resolved ? resolver : null, resolved_version: data.resolved ? resolvedVersion : null })
         return route.fulfill({ json: note })
       }
-      const json = path === pagesPath ? [published] : path === `${pagesPath}/${id}` ? published : {}
+      const json = path === pagesPath ? [published] : path === `${pagesPath}/${id}` ? published
+        : path === `${pagesPath}/${id}/versions` ? [{ version: 1, current: true, title: published.title, note: null, created_at: now, published_by: null, file_count: 1, size: 1, restored_from: null }] : {}
       return route.fulfill({ json })
     })
     await page.route('**/reader-fixture.html', route => route.fulfill({ contentType: 'text/html', body: '<h1>Reader notes fixture</h1><p>Four notes for a fixed-position resolve pass.</p>' }))
     await page.goto(`${base}/pages/${id}`)
-    const opener = page.locator('button.page-reader-notes')
-    await (touch ? opener.tap() : opener.click())
-    const surface = touch ? page.getByRole('dialog', { name: 'notes' }) : page.getByRole('region', { name: 'notes' })
+    // The notes are a section of the reader's rail: beside the frame on desktop, under it on a phone.
+    const surface = page.getByRole('region', { name: 'notes', exact: true })
     const rows = surface.locator('.page-note')
     const toggles = surface.getByRole('button', { name: 'resolve', exact: true })
     await toggles.last().waitFor()
     assert.equal(await toggles.count(), order.length)
     await page.evaluate(() => document.fonts.ready)
-    // Wait out the sheet's opening transform before measuring viewport coordinates.
-    await page.waitForFunction(() => {
-      const sheet = document.querySelector('.page-notes-sheet')
-      return !sheet || !sheet.hasAttribute('data-starting-style') && sheet.getAnimations().length === 0
-    })
+    await rows.first().evaluate(node => node.scrollIntoView({ block: 'start' }))
     const metaFontSize = await rows.locator('.page-note-meta').evaluateAll(items => [...new Set(items.map(item => getComputedStyle(item).fontSize))])
     await page.addStyleTag({ content: '.page-note .page-note-meta { font-size: 14px; }' }) // about 125% of the default 11px.
     const timeLabels = () => rows.locator('.page-note-meta time').allTextContents()
@@ -211,11 +207,11 @@ async function round(browser, width, colorScheme, gap, label) {
     assert.equal(await details.count(), 0, 'reopening removes the resolution details')
     let scrollBefore = null, scrollAfter = null
     if (!touch) {
-      // Clip the first resolve button at the scroller edge without Playwright scrolling it into view.
-      const scroller = surface.locator('.page-notes-body')
+      // Clip the first resolve button at the rail's edge without Playwright scrolling it into view.
+      const scroller = page.locator('.page-rail')
       const button = toggles.first()
       const [x, y, beforePress] = await button.evaluate(button => {
-        const list = button.closest('.page-notes-body')
+        const list = button.closest('.page-rail')
         const clipHeight = button.getBoundingClientRect().bottom - list.getBoundingClientRect().top - 8
         list.style.boxSizing = 'border-box'
         list.style.maxBlockSize = `${clipHeight}px`
@@ -224,7 +220,7 @@ async function round(browser, width, colorScheme, gap, label) {
         return [box.x + box.width / 2, box.y + box.height / 2, list.scrollTop]
       })
       assert.ok(await button.evaluate((button, [x, y]) => {
-        const list = button.closest('.page-notes-body')
+        const list = button.closest('.page-rail')
         const edge = list.getBoundingClientRect().top + list.clientTop + list.clientHeight
         return y < edge && edge < button.getBoundingClientRect().bottom && button.contains(document.elementFromPoint(x, y))
       }, [x, y]), 'press must hit a partly visible button')

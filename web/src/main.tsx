@@ -41,6 +41,7 @@ const details: Page[] = [
   { path: '/board/trash', name: 'board trash', lazy: () => import('./pages/boardTrash'), data: () => import('./pages/boardApi').then((module) => module.loadTrash) },
   { path: '/board/:id', name: 'board', lazy: () => import('./pages/board') },
   { path: '/pages/:id', name: 'pages', lazy: () => import('./pages/pageReader') },
+  { path: '/shortcuts', name: 'keyboard shortcuts', lazy: () => import('./pages/shortcuts') },
   { path: '/timeline/profile/:handle', name: 'timeline', lazy: () => import('./pages/timeline').then((module) => ({ Component: module.ProfileComponent })) },
   { path: '/timeline/post/:id', name: 'timeline', lazy: () => import('./pages/timeline').then((module) => ({ Component: module.PostComponent })) },
 ]

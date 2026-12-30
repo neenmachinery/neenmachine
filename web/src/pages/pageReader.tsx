@@ -1,5 +1,5 @@
 import { useAgentContextRef } from '../AgentContextRef'
-import { type ReactNode, type Ref, type RefObject, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, type Ref, type RefObject, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { FrameLoading, HtmlFrame } from '../ArtifactPreview'
 import { notice } from '../notice'
@@ -47,7 +47,7 @@ export function Component() {
   const more = useRef<HTMLButtonElement>(null)
   const backButton = useRef<HTMLButtonElement>(null)
   const goBack = () => leave(navigate, reader, back)
-  const [dialog, setDialog] = useState<{ action: 'history' | 'replace' | 'revoke'; page: PublishedPage }>()
+  const [dialog, setDialog] = useState<{ action: 'replace' | 'revoke'; page: PublishedPage }>()
   // A revocation drops the page from the list before its dialog closes and the route changes; the reader keeps it until then.
   const [held, setHeld] = useState<PublishedPage>()
   const [slow, setSlow] = useState(false)
@@ -64,11 +64,8 @@ export function Component() {
   // The step control a series step used and the part it opened, and the series' step controls.
   const stepped = useRef<{ step: Step; to: string }>(null)
   const steps = useRef<HTMLElement>(null)
-  // The notes beside the page, or a sheet where the page would get too narrow. Not in the URL: back never closes them.
-  const [notesOpen, setNotesOpen] = useState(false)
-  const notesButton = useRef<HTMLButtonElement>(null)
-  const [body, setBody] = useState<HTMLDivElement | null>(null)
-  const beside = useBeside(body)
+  // The note field in the rail: `n` and the bar's notes button focus it.
+  const noteField = useRef<HTMLTextAreaElement>(null)
   // Where the reader is in the current version's page (nm-bridge); a preview has no bridge: the whole page.
   const here = useRef<() => NoteAnchor>(null)
 
@@ -93,18 +90,11 @@ export function Component() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'n' && !ignoreHotkey(event) && page) {
         event.preventDefault()
-        if (notesOpen) notesButton.current?.focus()
-        setNotesOpen(!notesOpen)
+        noteField.current?.focus()
         return
       }
-      // Escape in the notes closes them there (stopped before it reaches the window).
       if (event.key !== 'Escape' || ignoreHotkey(event)) return
       event.preventDefault()
-      // Open notes close first, from anywhere in the app chrome.
-      if (notesOpen) {
-        notesButton.current?.focus()
-        return setNotesOpen(false)
-      }
       // Esc leaves a preview for the current version, not the reader.
       if (preview !== undefined) leavePreview()
       else goBack()
@@ -127,39 +117,42 @@ export function Component() {
     if (listedPage) setHeld(undefined)
   }
   // A menu item gives focus to the menu button first, so a dialog it opens returns focus there.
-  const open = (action: 'history' | 'replace' | 'revoke') => () => { more.current?.focus(); setHeld(page); setDialog({ action, page }) }
+  const open = (action: 'replace' | 'revoke') => () => { more.current?.focus(); setHeld(page); setDialog({ action, page }) }
   // A page's place among its series' live parts, when the series has two or more.
   const reload = () => setReloads(count => count + 1)
   const parts = page.series ? seriesParts(query.data ?? [], page.series.slug) : []
   const at = parts.findIndex(part => part.id === page.id)
   const series = parts.length >= 2 && at >= 0 ? { parts, at, title: seriesTitle(parts) } : undefined
-  return <main className="page-reader relative flex h-full w-full max-w-data mx-auto flex-col p-0 [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)]">
+  return <main className="page-reader relative flex h-full w-full max-w-data mx-auto flex-col p-0 [container:reader/inline-size] [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)]">
     <title>{`${page.title} · neenmachine`}</title>
     <ReaderBar title={page.title} onBack={goBack} backRef={backButton} cue={<FrameLoading slow={slow} />}>
       {series && <SeriesNav {...series} reader={reader} navRef={steps} onStep={(step, to) => { stepped.current = { step, to }; recordStep(reader, to) }} />}
       {/* A sandboxed iframe can fire load for a blank or blocked document. Keep a way out even after load. */}
       {published && <a data-primitive="" data-ui="button" className={`${buttonStyle} button flex-none min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-[700px]:min-h-target-coarse max-[700px]:px-2`} href={page.url} target="_blank" rel="noopener noreferrer"><span className="max-[700px]:sr-only">open </span>live page</a>}
-      <NotesButton id={page.id} open={notesOpen} beside={beside} buttonRef={notesButton} onToggle={() => setNotesOpen(!notesOpen)} />
-      <PageActions page={page} online={online} series={series} more={more} open={open} onReload={reload} />
+      <NotesButton id={page.id} onFocusField={() => noteField.current?.focus()} />
+      <PageActions page={page} online={online} more={more} open={open} onReload={reload} />
     </ReaderBar>
     {slow && <Note tone="warn" className="my-0 max-w-none mx-3" label="page is taking longer to load">
       <Button tabIndex={0} onClick={() => { if (more.current) focusLanding(more.current); reload() }}>retry reader</Button>
     </Note>}
     {preview !== undefined && <PreviewStrip page={page} preview={preview} shown={shown} failed={failed} online={online} onLeave={leavePreview} />}
-    {/* The frame keeps its parent and place whether the notes show or not: moving an iframe reloads its page. The notes
-        come first in the DOM (Tab: bar, notes, frame) and show on the right. */}
-    <div ref={setBody} className={`grid min-h-0 flex-1 [&>.html-preview-frame]:row-start-1 [&>.html-preview-frame]:col-start-1 [&>.html-preview-frame]:min-h-0 [&>.html-preview-frame]:flex-1 ${notesOpen && beside ? 'grid-cols-[minmax(0,1fr)_340px]' : 'grid-cols-[minmax(0,1fr)]'}`}>
-      {notesOpen && <PageNotes key={page.id} page={page} beside={beside} viewing={preview} here={() => here.current?.() ?? { section: null, media: null }}
-        opener={notesButton} onClose={() => setNotesOpen(false)} />}
+    {/* The rail (the page's facts, notes and history) shows beside the frame in a wide reader; in a narrow one (a
+        phone, a tablet, a window with the sidebar or the agent dock) it comes under the frame, which leaves the rail's
+        top in view, so a swipe there scrolls to it. The frame keeps its parent and place: moving an iframe reloads its page. */}
+    <div className="reader-body grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[calc(100%-3rem)_auto] overflow-y-auto [&>.html-preview-frame]:row-start-1 [&>.html-preview-frame]:col-start-1 [&>.html-preview-frame]:min-h-0 [@container_reader_(min-width:820px)]:grid-cols-[minmax(0,1fr)_340px] [@container_reader_(min-width:820px)]:grid-rows-[minmax(0,1fr)] [@container_reader_(min-width:820px)]:overflow-visible">
       {/* Shift+tab from the frame lands here and goes on to the back control; tab from the bar shows it as a way out. */}
       <Button tabIndex={0} className="flex-none whitespace-nowrap absolute not-focus:size-px! not-focus:min-w-0! not-focus:min-h-0! not-focus:p-0 not-focus:overflow-hidden not-focus:[clip-path:inset(50%)] not-focus:border-0 focus:z-(--layer-header) focus:top-[6px] focus:left-1/2 focus:-translate-x-1/2 focus:bg-canvas pointer-coarse:focus:top-0 [@media(max-width:700px)]:focus:top-[env(safe-area-inset-top)] [@media(max-width:700px)]:text-(length:--text-sm)" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>close page</Button>
       {/* Keyed on the shown version: a preview is a new frame, never a new entry in the frame's history that back walks. */}
       {preview === undefined ? <PageFrame key={`${page.id} ${page.updated_at} ${reloads}`} page={page} onSlow={setSlow} here={here} />
         : shown ? <HtmlFrame key={`${page.id} version ${preview} ${reloads}`} title={`${page.title}, version ${preview}`} src={versionViewUrl(page.id, preview)} onSlow={setSlow} />
         : <div className="html-preview-frame relative grid" />}
+      <aside className="page-rail row-start-2 col-start-1 grid content-start gap-5 border-t border-line-soft bg-canvas p-[12px] [@container_reader_(min-width:820px)]:row-start-1 [@container_reader_(min-width:820px)]:col-start-2 [@container_reader_(min-width:820px)]:min-h-0 [@container_reader_(min-width:820px)]:overflow-y-auto [@container_reader_(min-width:820px)]:overscroll-contain [@container_reader_(min-width:820px)]:border-t-0 [@container_reader_(min-width:820px)]:border-l" aria-label="page details">
+        <PageFacts page={page} series={series} online={online} />
+        <PageNotes key={page.id} page={page} viewing={preview} here={() => here.current?.() ?? { section: null, media: null }} field={noteField} />
+        <PageHistory key={`history ${page.id}`} page={page} onPreview={version => void setUrlParams({ version: String(version) })}
+          onRestored={() => { if (asked !== undefined) toCurrent() }} />
+      </aside>
     </div>
-    {dialog?.action === 'history' && <PageHistory page={page} onClose={close} onPreview={version =>
-      void setUrlParams({ version: String(version) })} onRestored={() => { if (asked !== undefined) toCurrent() }} />}
     {dialog?.action === 'replace' && <Publication command={{ action: 'replace', page: dialog.page }} onClose={close} onSaved={() => {}} />}
     {dialog?.action === 'revoke' && <RevokePublication page={dialog.page} onClose={close} onRevoked={() => {
       notice.success('page revoked. its published link no longer works.')
@@ -174,25 +167,24 @@ function length({ duration_sec: seconds, reading_time_min: minutes }: PublishedP
   return minutes === null ? null : `${minutes} min read`
 }
 
-// The page's actions: its facts, the link, a reload, done, history, replace, and revoke. `open` starts a dialog.
-function PageActions({ page, online, series, more, open, onReload }: {
-  page: PublishedPage; online: boolean; series?: { parts: PublishedPage[]; at: number; title: string }; more: RefObject<HTMLButtonElement | null>
-  open: (action: 'history' | 'replace' | 'revoke') => () => void; onReload: () => void
+// The page's facts, at the top of the rail: its series place, link, and size.
+function PageFacts({ page, series, online }: { page: PublishedPage; series?: { parts: PublishedPage[]; at: number; title: string }; online: boolean }) {
+  return <section className="page-facts grid gap-[2px] text-(length:--text-2xs) text-muted tabular-nums wrap-anywhere [&_time]:whitespace-nowrap" aria-label="page facts">
+    {series && <p className="m-0">part {series.at + 1} of {series.parts.length} · {series.parts.filter(part => part.done_at).length} done · <span className="text-fg">{series.title}</span></p>}
+    <p className="m-0 select-all text-fg" title={page.url}>{page.url}</p>
+    <p className="m-0">updated <Time iso={page.updated_at} />{length(page) && ` · ${length(page)}`} · version {page.version} · {page.file_count} {page.file_count === 1 ? 'file' : 'files'} · {size(page.size)}{page.done_at && ' · done'}</p>
+    {!online && <p className="m-0" role="status">offline. reconnect to mark done, write notes, restore, replace, or revoke this page.</p>}
+  </section>
+}
+
+// The page's actions: copy the link, reload, done, replace, and revoke. `open` starts a dialog.
+function PageActions({ page, online, more, open, onReload }: {
+  page: PublishedPage; online: boolean; more: RefObject<HTMLButtonElement | null>
+  open: (action: 'replace' | 'revoke') => () => void; onReload: () => void
 }) {
   const pageState = usePageState()
-  return <Menu label="page actions" trigger={<IconButton ref={more}   aria-label="page actions" title="page actions"><Glyph name="more" /></IconButton>}
-    note={<span className="grid max-w-[16rem] gap-[2px] [&>strong]:text-fg [&>strong]:font-medium [&_time]:whitespace-nowrap"><strong>{page.title}</strong>
-      {/* The series' place shows here, whole: the bar names only the page. */}
-      {series && <span>part {series.at + 1} of {series.parts.length} · {series.parts.filter(part => part.done_at).length} done · {series.title}</span>}
-      <span className="wrap-anywhere select-all" title={page.url}>{page.url}</span>
-      <span className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 border-t border-line-soft pt-1 [&>span:nth-child(even)]:text-fg">
-        <span>updated</span><span><Time iso={page.updated_at} /></span>
-        {length(page) && <><span>length</span><span>{length(page)}</span></>}
-        <span>version</span><span>{page.version}</span>
-        <span>files</span><span>{page.file_count} · {size(page.size)}</span>
-      </span>
-      {!online && <span>offline. reconnect to mark done, open history, replace, or revoke this page.</span>}</span>}>
-    <button type="button" onClick={() => void copyText(page.url, 'cannot copy here. open this menu again and select the link under the actions.')}>copy link</button>
+  return <Menu label="page actions" trigger={<IconButton ref={more} aria-label="page actions" title="page actions"><Glyph name="more" /></IconButton>}>
+    <button type="button" onClick={() => void copyText(page.url, 'cannot copy here. select the link in the page details.')}>copy link</button>
     <button type="button" onClick={onReload}>reload page</button>
     <button type="button" disabled={!online} onClick={() => pageState.mutate({ page, change: { done: !page.done_at } }, {
       // One notice per page's done state: a newer result replaces the previous one.
@@ -200,39 +192,19 @@ function PageActions({ page, online, series, more, open, onReload }: {
       onError: () => notice.error(page.done_at ? 'could not mark the page not done. try again.' : 'could not mark the page done. try again.', { id: `page-done-${page.id}` }),
     })}>
       {page.done_at ? 'mark not done' : 'mark done'}</button>
-    <button type="button" disabled={!online} onClick={open('history')}>history…</button>
     <button type="button" disabled={!online} onClick={open('replace')}>replace…</button>
     <button type="button" className="danger" disabled={!online} onClick={open('revoke')}>revoke…</button>
   </Menu>
 }
 
-// The notes button; its accessible name counts the open notes.
-function NotesButton({ id, open, beside, buttonRef, onToggle }: {
-  id: string; open: boolean; beside: boolean; buttonRef: Ref<HTMLButtonElement>; onToggle: () => void
-}) {
+// The notes button, in a narrow reader where the rail is under the frame: it goes to the note field. Its accessible
+// name counts the open notes.
+function NotesButton({ id, onFocusField }: { id: string; onFocusField: () => void }) {
   const notes = usePageNotes(id)
   const count = notes.data?.filter(note => note.status === 'open').length ?? 0
-  return <Button ref={buttonRef}  className="page-reader-notes flex-none whitespace-nowrap [@media(max-width:700px)]:text-(length:--text-sm) [@media(max-width:700px)]:px-[8px] [@media(max-width:700px)]:py-0 [@media(max-width:700px)]:[background:none] [@media(max-width:700px)]:text-muted" aria-expanded={open} aria-controls={open && beside ? 'page-notes' : undefined}
-    aria-label={count ? `notes, ${count} open` : 'notes'} title="notes (n)" aria-keyshortcuts={ariaKeys(shortcuts.pages.notes)}
-    onClick={event => { event.currentTarget.focus({ preventScroll: true }); onToggle() }}>
+  return <Button className="page-reader-notes flex-none whitespace-nowrap [@container_reader_(min-width:820px)]:hidden [@media(max-width:700px)]:text-(length:--text-sm) [@media(max-width:700px)]:px-[8px] [@media(max-width:700px)]:py-0 [@media(max-width:700px)]:[background:none] [@media(max-width:700px)]:text-muted"
+    aria-label={count ? `notes, ${count} open` : 'notes'} title="notes (n)" aria-keyshortcuts={ariaKeys(shortcuts.pages.notes)} onClick={onFocusField}>
     notes</Button>
-}
-
-// The notes show beside the page while the page keeps at least `frameMin` px next to their `notesWidth` px column
-// (page-reader.css); in a narrower reader (a phone, a tablet, a window with the sidebar or the agent dock) they open as a sheet.
-const notesWidth = 340
-const frameMin = 480
-function useBeside(body: HTMLElement | null) {
-  const [beside, setBeside] = useState(false)
-  useLayoutEffect(() => {
-    if (!body) return
-    const measure = () => setBeside(body.clientWidth >= notesWidth + frameMin)
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(body)
-    return () => observer.disconnect()
-  }, [body])
-  return beside
 }
 
 type Step = 'previous' | 'next'

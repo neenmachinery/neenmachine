@@ -230,7 +230,7 @@ async function assertSharedBehaviors(browser, browserName) {
         services: [],
       } }))
       await page.goto(`${base}/`)
-      const help = page.getByRole('button', { name: 'keyboard shortcuts' })
+      const help = page.getByRole('link', { name: 'keyboard shortcuts' })
       const agent = page.getByRole('button', { name: 'agent dock' })
       await help.waitFor()
       await verifyTooltipFamily(page, 'AppShell tooltips', help, agent, () => page.mouse.move(700, 450), 'keyboard shortcuts', 'agent dock')

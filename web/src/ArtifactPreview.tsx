@@ -6,15 +6,15 @@ import { Link } from 'react-router'
 import { Code, languageOf } from './Code'
 import type { Table } from './csv'
 import { ImagePreview, VideoPreview } from './ImageViewer'
-import { CodeBlock, codeSurface, ContentTable, Markdown } from './Markdown'
+import { CodeBlock, codeSurface, ContentTable, Markdown, MarkdownCopy } from './Markdown'
 import { type Artifact, folderUrl, isTsv, kindLabel, selectIn } from './pages/artifactsApi'
 import { size } from './size'
 import { textWorker, useTextWorker } from './textWorker'
 import { Time } from './Time'
-import { buttonStyle, Button, Facts, Note } from './ui'
+import { buttonStyle, Button, Note } from './ui'
 
-// One file of the artifacts service, shown read-only: its name, its preview, and its facts folded in one details
-// entry. The artifacts pages add their actions around these; the activity panel shows an uploaded file with ArtifactSummary.
+// One file of the artifacts service, shown read-only: its name, its facts on one line, and its preview. The artifacts
+// pages add their actions around these; the activity panel shows an uploaded file with ArtifactSummary.
 
 const textCap = 1_000_000
 
@@ -33,25 +33,32 @@ function Where({ artifact }: { artifact: Artifact }) {
   </span>
 }
 
-// A file's actions, its facts folded in one quiet details entry, and its preview. The preview reports the text encoding
-// it read, so the details name it. `more`: extra secondary content for the details (a curl recipe).
+// A file's actions, its facts, its preview, then `more`: extra secondary content (a curl recipe). The preview reports
+// the text encoding it read, so the facts name it.
 export function ArtifactBody({ artifact, alone, actions, more }: { artifact: Artifact; alone?: boolean; actions: ReactNode; more?: ReactNode }) {
   const [encoding, setEncoding] = useState<{ id: string; name: string }>()
+  const kind = kindLabel(artifact)
   return <>
     {actions}
-    <details className="artifact-details mt-3 text-(length:--text-2xs) text-muted [&:not([open])>:not(summary)]:hidden [&>summary]:w-fit [&>summary]:cursor-pointer pointer-coarse:[&>summary]:py-[calc((var(--spacing-target-coarse)-1lh)/2)]">
-      <summary>details</summary>
-      <Facts className="my-2 grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] [&_dd]:text-xs" rows={[
-        ['kind', kindLabel(artifact)], ['type', artifact.mime], ['size', size(artifact.size)], ['added', <Time iso={artifact.created_at} />],
-        ['folder', <Where artifact={artifact} />], ['encoding', encoding?.id === artifact.id ? encoding.name : null],
-        ['sha256', <code className="select-all">{artifact.sha256}</code>],
-      ]} />
-      {more}
-    </details>
+    <ArtifactFacts artifact={artifact} kind={kind} encoding={encoding?.id === artifact.id ? encoding.name : undefined} />
     <div className="preview mt-[20px]">
       <Preview artifact={artifact} alone={alone} onEncoding={name => setEncoding({ id: artifact.id, name })} />
     </div>
+    {more}
   </>
+}
+
+// The file's facts, one wrapping line: type (its kind only when the type does not already say it), size, added, folder,
+// encoding; then its sha256, whole and copyable.
+function ArtifactFacts({ artifact, kind, encoding }: { artifact: Artifact; kind: string; encoding?: string }) {
+  const type = artifact.mime.toLowerCase().includes(kind) ? artifact.mime : `${kind} · ${artifact.mime}`
+  return <div className="artifact-facts mt-3 grid gap-1 text-(length:--text-2xs) text-muted">
+    <p className="m-0 flex flex-wrap gap-x-2 gap-y-0.5 tabular-nums [&>span+span]:before:me-2 [&>span+span]:before:content-['·']">
+      <span className="wrap-anywhere">{type}</span><span>{size(artifact.size)}</span><span>added <Time iso={artifact.created_at} /></span>
+      <span className="min-w-0"><Where artifact={artifact} /></span>{encoding && <span>{encoding}</span>}
+    </p>
+    <p className="m-0 flex min-w-0 flex-wrap items-center gap-x-2"><span>sha256</span><code className="min-w-0 select-all wrap-anywhere text-fg">{artifact.sha256}</code><MarkdownCopy source={artifact.sha256} label="copy sha256" /></p>
+  </div>
 }
 
 // An uploaded file in another page's panel: its name, download, a link to it in artifacts, its details and preview.
@@ -279,8 +286,21 @@ function MarkdownPreview({ name, text, notes }: { name: string; text: string; no
 const entryCap = 500
 // The first two levels render open: below the root, fewer entries, so a 500 x 500 array stays small.
 const openEntryCap = 100
+// Below the second level, a branch with more than this many values folds; a smaller one shows open.
+const foldFrom = 12
 
-// One JSON value. Objects and arrays below the second level fold, closed, and render their entries only
+// The values in a branch, counted up to `limit`: past it, the count stops.
+function weight(value: unknown, limit: number): number {
+  if (value === null || typeof value !== 'object') return 1
+  let count = 1
+  for (const item of Array.isArray(value) ? value : Object.values(value)) {
+    count += weight(item, limit - count)
+    if (count > limit) break
+  }
+  return count
+}
+
+// One JSON value. Large objects and arrays below the second level fold, closed, and render their entries only
 // when opened, so a large file stays fast. Each container shows at most `entryCap` entries (`openEntryCap` at depth 1).
 function JsonValue({ value, depth }: { value: unknown; depth: number }): ReactNode {
   if (value === null || typeof value !== 'object') return <span className={`json-${value === null ? 'null' : typeof value} ${typeof value === 'string' ? 'text-(--hl-string)' : 'text-(--hl-literal)'}`}>{JSON.stringify(value)}</span>
@@ -295,7 +315,7 @@ function JsonValue({ value, depth }: { value: unknown; depth: number }): ReactNo
     </div>)}
     {entries.length > cap && <div className="text-muted">… {entries.length - cap} more</div>}
   </div>
-  if (depth < 2) return <>{open}{body()}{close}</>
+  if (depth < 2 || weight(value, foldFrom) <= foldFrom) return <>{open}{body()}{close}</>
   return <Fold summary={`${open} ${entries.length} ${array ? (entries.length === 1 ? 'item' : 'items') : (entries.length === 1 ? 'key' : 'keys')} ${close}`}>{body}</Fold>
 }
 

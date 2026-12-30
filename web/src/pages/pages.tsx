@@ -1,9 +1,7 @@
 import { FilterDisclosure } from '../FilterDisclosure'
-import { type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { flushSync } from 'react-dom'
+import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link, useLoaderData, useLocation, useNavigate } from 'react-router'
 import { openDialog } from '../Dialog'
-import { store, stored } from '../storage'
 import { type ParamChanges, setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, PageHeader, Select } from '../ui'
 import { continueShelf, type FilterChoice, pageFilters, type SeriesEntry, seriesShelf } from './pageFilters'
@@ -72,41 +70,13 @@ function LibraryFilter({ label, value, all, choices, glyphs = false, onChange }:
   </span>
 }
 
-const allSeriesKey = 'nm:pages:all-series'
-
-// One item per series, on the library's tracks, one row until `show n more series`: it opens the first part not done.
+// One item per series, on the library's tracks, every series shown: it opens the first part not done.
 // A card with a stack edge. Not in the j/k order and no data-id: back from the reader focuses
-// the part's card in the library. Expanded stays expanded in this tab, so back from a part opened from it shows it again.
+// the part's card in the library.
 function SeriesShelf({ series, read }: { series: SeriesEntry[]; read: (event: MouseEvent<HTMLAnchorElement>, id: string) => void }) {
-  const [all, setAll] = useState(() => stored(allSeriesKey, true) === '1')
-  const [tracks, setTracks] = useState(series.length)
-  const list = useRef<HTMLUListElement>(null)
-  const more = useRef<HTMLButtonElement>(null)
-  // The grid's own track count (auto-fill), measured before paint and on every resize.
-  useLayoutEffect(() => {
-    const grid = list.current!
-    const count = () => getComputedStyle(grid).gridTemplateColumns.split(' ').length
-    setTracks(count())
-    const observer = new ResizeObserver(() => {
-      const focused = !!more.current && document.activeElement === more.current
-      // A ResizeObserver callback runs before paint: commit the new count now, so the old one is never painted.
-      flushSync(() => setTracks(count()))
-      // The button goes once every series fits: focus goes on to the first series.
-      if (focused && !more.current) focusLanding(grid.querySelector('a')!)
-    })
-    observer.observe(grid)
-    return () => observer.disconnect()
-  }, [])
-  const hidden = Math.max(0, series.length - tracks)
-  const toggle = () => {
-    setAll(!all)
-    store(allSeriesKey, all ? null : '1', true)
-  }
   return <section className="pages-series pb-5" aria-labelledby="pages-series-title">
-    <div className="mb-3 flex min-h-[44px] items-center justify-between gap-2 bg-toolbar px-4"><h2 id="pages-series-title" className="m-0 font-mono text-sm font-semibold">Series</h2>
-      {!!hidden && <Button ref={more} className="ghost pages-series-more -mr-2" aria-expanded={all} aria-controls="pages-series-list" onClick={toggle}>
-        {all ? 'show fewer' : `show ${hidden} more series`}</Button>}</div>
-    <ul ref={list} id="pages-series-list" className={`${cardGrid} p-0`}>{(all ? series : series.slice(0, tracks)).map(entry => {
+    <div className="mb-3 flex min-h-[44px] items-center bg-toolbar px-4"><h2 id="pages-series-title" className="m-0 font-mono text-sm font-semibold">Series</h2></div>
+    <ul className={`${cardGrid} p-0`}>{series.map(entry => {
       return <li key={entry.slug}><Link to={pageLink(entry.next.id)} onClick={event => read(event, entry.next.id)} className={cardLayout}
         aria-label={entry.title} aria-describedby={`series-meta-${entry.slug}`}>
         <span className="page-card-title wrap-anywhere font-mono text-md/[1.35] font-normal text-fg" title={entry.title}>{entry.title}</span>
