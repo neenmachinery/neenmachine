@@ -14,6 +14,37 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # On PRs, gate web and sweep on paths they use; pushes to dev and main always run every job.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      web: ${{ steps.filter.outputs.web }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "web=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$BASE_SHA" HEAD -- \
+            'web/' \
+            '.github/workflows/' \
+            'services/board/src/nm_svc_board/assets/fonts/' \
+            'services/board/tests/fixtures/visual/')
+          if [ -n "$changed" ]; then
+            echo "web=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "web=false" >> "$GITHUB_OUTPUT"
+          fi
+
   checks:
     # Pinned until the pinned Playwright version supports Ubuntu 26.04 dependencies.
     runs-on: ubuntu-24.04
@@ -44,6 +75,8 @@ jobs:
       - run: uv run pytest -rs -n auto
 
   web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -63,6 +96,8 @@ jobs:
         working-directory: web
 
   sweep:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     # Pinned until the pinned Playwright version supports Ubuntu 26.04 dependencies.
     runs-on: ubuntu-24.04
     timeout-minutes: 12
