@@ -977,7 +977,8 @@ async function scenarios(browser, origin, viewport) {
       assert.equal(statements, 1, `${statements} statements of the block reason`)
       if (phone) {
         const height = await transcriptHeight(page)
-        assert.ok(height >= readyHeight - 60, `phone transcript ${height} px blocked vs ${readyHeight} px ready`)
+        // The block reason and its consequence share the composer's hint row, which can wrap to two lines on the phone.
+        assert.ok(height >= readyHeight - 80, `phone transcript ${height} px blocked vs ${readyHeight} px ready`)
         console.log(`    phone transcript ${height} px blocked, ${readyHeight} px ready`)
       }
       await expand(page)

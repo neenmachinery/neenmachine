@@ -131,7 +131,7 @@ async function verify(browser, name, width, colorScheme) {
       })
       const close = button(dialog, 'Close')
       const [popup, target] = await Promise.all([dialog.boundingBox(), close.boundingBox()])
-      assert.ok(target.x + target.width >= popup.x + popup.width - 12 && target.y - popup.y <= 12)
+      assert.ok(target.x + target.width >= popup.x + popup.width - 12 && target.y - popup.y <= 12, `close ${JSON.stringify(target)} in dialog ${JSON.stringify(popup)}`)
       await press(close)
       await dialog.waitFor({ state: 'hidden' })
       assert.equal(await opener.evaluate((node) => node === document.activeElement), true)
