@@ -66,8 +66,7 @@ export function PageHistory({ page, onClose, onPreview, onRestored }: {
   const [deleting, setDeleting] = useState<{ version: number; opener: HTMLElement }>()
   const closeButton = useRef<HTMLElement>(null)
   const failure = error && restoreFailure(error, true)
-  return <Dialog open title={`history of ${page.title}`} closeLabel="close"  busy={pending} onOpenChange={onClose} initialFocus="title"
-    description="the newest 20 versions are kept. older ones are deleted on the next replace or restore.">
+  return <Dialog open title={`history of ${page.title}`} closeLabel="close"  busy={pending} onOpenChange={onClose} initialFocus="title">
     {(close, complete) => <>
       {failure && <Note tone="danger" role="alert" label="restore failed">{failure}</Note>}
       {versions.isPending ? <p role="status">loading versions…</p>

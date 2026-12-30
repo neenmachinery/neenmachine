@@ -135,17 +135,15 @@ export function Component() {
   const series = parts.length >= 2 && at >= 0 ? { parts, at, title: seriesTitle(parts) } : undefined
   return <main className="page-reader relative flex h-full w-full max-w-data mx-auto flex-col p-0 [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)]">
     <title>{`${page.title} · neenmachine`}</title>
-    <ReaderBar title={page.title} onBack={goBack} backRef={backButton} cue={<FrameLoading slow={slow} />}
-      label={series && <span className="wrap-anywhere font-mono text-2xs text-muted tabular-nums" title={series.title}>part {series.at + 1} of {series.parts.length} · {series.title}</span>}>
+    <ReaderBar title={page.title} onBack={goBack} backRef={backButton} cue={<FrameLoading slow={slow} />}>
       {series && <SeriesNav {...series} reader={reader} navRef={steps} onStep={(step, to) => { stepped.current = { step, to }; recordStep(reader, to) }} />}
       {/* A sandboxed iframe can fire load for a blank or blocked document. Keep a way out even after load. */}
-      {published && <a data-primitive="" data-ui="button" className={`${buttonStyle} button flex-none min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-[700px]:min-h-target-coarse max-[700px]:px-2`} href={page.url} target="_blank" rel="noopener noreferrer"><span className="max-[700px]:grid max-[700px]:text-start"><span className="text-muted">page blank?</span>{' '}<span>open live page</span></span></a>}
+      {published && <a data-primitive="" data-ui="button" className={`${buttonStyle} button flex-none min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-[700px]:min-h-target-coarse max-[700px]:px-2`} href={page.url} target="_blank" rel="noopener noreferrer">open live page</a>}
       <NotesButton id={page.id} open={notesOpen} beside={beside} buttonRef={notesButton} onToggle={() => setNotesOpen(!notesOpen)} />
       <PageActions page={page} online={online} series={series} more={more} open={open} onReload={reload} />
     </ReaderBar>
     {slow && <Note tone="warn" className="my-0 max-w-none mx-3" label="page is taking longer to load">
-      <div className="flex flex-wrap items-center gap-2">{published && <p className="m-0">you can retry the reader or open the live page above.</p>}
-        <Button tabIndex={0} onClick={() => { if (more.current) focusLanding(more.current); reload() }}>retry reader</Button></div>
+      <Button tabIndex={0} onClick={() => { if (more.current) focusLanding(more.current); reload() }}>retry reader</Button>
     </Note>}
     {preview !== undefined && <PreviewStrip page={page} preview={preview} shown={shown} failed={failed} online={online} onLeave={leavePreview} />}
     {/* The frame keeps its parent and place whether the notes show or not: moving an iframe reloads its page. The notes
@@ -178,7 +176,7 @@ function PageActions({ page, online, series, more, open, onReload }: {
   const pageState = usePageState()
   return <Menu label="page actions" trigger={<IconButton ref={more}   aria-label="page actions" title="page actions"><Glyph name="more" /></IconButton>}
     note={<span className="grid max-w-[16rem] gap-[2px] [&>strong]:text-fg [&>strong]:font-medium [&_time]:whitespace-nowrap"><strong>{page.title}</strong>
-      {/* The bar cuts the series' name on a phone, and touch has no tooltip: the menu shows it whole. */}
+      {/* The series' place shows here, whole: the bar names only the page. */}
       {series && <span>part {series.at + 1} of {series.parts.length} · {series.title}</span>}
       <span className="wrap-anywhere select-all" title={page.url}>{page.url}</span>
       <span className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 border-t border-line-soft pt-1 [&>span:nth-child(even)]:text-fg">
@@ -201,7 +199,7 @@ function PageActions({ page, online, series, more, open, onReload }: {
   </Menu>
 }
 
-// The notes button, with the count of open notes.
+// The notes button; its accessible name counts the open notes.
 function NotesButton({ id, open, beside, buttonRef, onToggle }: {
   id: string; open: boolean; beside: boolean; buttonRef: Ref<HTMLButtonElement>; onToggle: () => void
 }) {
@@ -210,7 +208,7 @@ function NotesButton({ id, open, beside, buttonRef, onToggle }: {
   return <Button ref={buttonRef}  className="page-reader-notes flex-none whitespace-nowrap [@media(max-width:700px)]:text-(length:--text-sm) [@media(max-width:700px)]:px-[8px] [@media(max-width:700px)]:py-0 [@media(max-width:700px)]:[background:none] [@media(max-width:700px)]:text-muted" aria-expanded={open} aria-controls={open && beside ? 'page-notes' : undefined}
     aria-label={count ? `notes, ${count} open` : 'notes'} title="notes (n)" aria-keyshortcuts={ariaKeys(shortcuts.pages.notes)}
     onClick={event => { event.currentTarget.focus({ preventScroll: true }); onToggle() }}>
-    notes{count > 0 && <span className="ml-[6px] text-muted tabular-nums">{count}</span>}</Button>
+    notes</Button>
 }
 
 // The notes show beside the page while the page keeps at least `frameMin` px next to their `notesWidth` px column
@@ -260,14 +258,13 @@ function PageFrame({ page, onSlow, here }: { page: PublishedPage; onSlow: (slow:
 // The way back is a button with tabIndex 0: Safari's default Tab skips links and buttons without one. It is the page's
 // landing, so the first key acts on it and Tab goes on to the page's actions (the heading after it would skip it).
 // `cue` is a slow frame's FrameLoading, on the bar's bottom edge.
-// `label`: a small line under the title (a series part's place and its series).
-function ReaderBar({ title, label, onBack, backRef, loading, cue, children }: {
-  title: string; label?: ReactNode; onBack: () => void; backRef?: Ref<HTMLButtonElement>; loading?: boolean; cue?: ReactNode; children?: ReactNode
+function ReaderBar({ title, onBack, backRef, loading, cue, children }: {
+  title: string; onBack: () => void; backRef?: Ref<HTMLButtonElement>; loading?: boolean; cue?: ReactNode; children?: ReactNode
 }) {
   return <header className="page-reader-bar relative box-border flex min-h-[52px] min-w-0 flex-none flex-wrap items-center gap-1 border-b border-line-soft bg-toolbar px-3 py-1 [&>.frame-loading]:inset-x-0 [&>.frame-loading]:-bottom-px [&_.icon-button]:flex-none max-[700px]:pt-[max(4px,env(safe-area-inset-top))] max-[700px]:ps-[max(12px,env(safe-area-inset-left))] max-[700px]:pe-[max(12px,env(safe-area-inset-right))] max-[700px]:[&_button]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse">
     <Button ref={backRef}  tabIndex={0} data-landing className="ghost flex-none whitespace-nowrap [@media(max-width:700px)]:text-(length:--text-sm)" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</Button>
     <div className="mx-1.5 flex min-w-0 flex-1 flex-col justify-center max-[700px]:order-first max-[700px]:basis-full">
-      {loading ? <p className="text-muted m-0 wrap-anywhere font-mono text-md font-normal" role="status">{title}</p> : <h1 className="m-0 wrap-anywhere font-mono text-md font-normal" title={title}>{title}</h1>}{label}</div>
+      {loading ? <p className="text-muted m-0 wrap-anywhere font-mono text-md font-normal" role="status">{title}</p> : <h1 className="m-0 wrap-anywhere font-mono text-md font-normal" title={title}>{title}</h1>}</div>
     {children}
     {cue}
   </header>

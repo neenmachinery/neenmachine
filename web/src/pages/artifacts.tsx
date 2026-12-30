@@ -15,7 +15,7 @@ import { notice } from '../notice'
 import { shortcuts } from '../shortcuts'
 import { buttonStyle, IconButton, NameField, Button, focusList, Glyph, holdsFocus, Icon, ignoreHotkey, Menu, Note, PageHeader, Popover, StatusBadge, useFinderColumns } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
-import { ArtifactHead, Where } from '../ArtifactPreview'
+import { ArtifactHead } from '../ArtifactPreview'
 import { ArtifactView, FolderPicker, useMoveFile } from './artifact'
 import { Columns, type FinderFocusIntent, type FolderCommand, type Row, fileRow, folderRow } from './artifactsColumns'
 import { type Artifact, type Crumb, type Folder, type Listing, api, folderUrl, kindLabel, selectIn, trashUrl } from './artifactsApi'
@@ -25,7 +25,7 @@ import { Trash } from './artifactsTrash'
 export const artifactShell = [
   'artifacts [.content>&]:flex [.content>&]:flex-col [.content>&]:max-w-data [.content>&]:mx-auto [.content>&]:h-full',
   '[.content>&]:p-0 [container:artifacts/inline-size] [&_.list-detail]:flex-1 [&_.list-detail]:min-h-0 [&_.list-column]:h-full',
-  '[&_.list-column]:overflow-auto [&_.event-kind_.glyph]:text-muted [&_.form-error:not(:empty)]:mt-[8px] [&>.content-header]:flex-none [&>.content-header_:is(.page-title,h1)]:flex',
+  '[&_.list-column]:overflow-auto [&_.form-error:not(:empty)]:mt-[8px] [&>.content-header]:flex-none [&>.content-header_:is(.page-title,h1)]:flex',
   '[&>.content-header_:is(.page-title,h1)]:flex-[1_1_18rem] [&>.content-header_:is(.page-title,h1)]:items-center [&>.content-header_:is(.page-title,h1)]:gap-[4px] [&>.content-header_:is(.page-title,h1)]:min-w-0 [&>.content-header_.page-title>h1]:flex-[0_1_auto]',
   '[&>.content-header>.page-actions]:flex-none [&>.content-header>.page-actions>.button]:whitespace-nowrap pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header]:flex-wrap pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header]:h-auto pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header]:py-[6px]',
   'pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header]:gap-x-1 pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header]:gap-y-[6px] pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header>.page-actions]:contents pointer-fine:[@container_artifacts_(max-width:1247px)]:[&:not(.artifacts-browser)>.content-header>:is(.page-title,h1)]:flex-[1_1_0] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header]:flex-wrap',
@@ -44,17 +44,6 @@ export const artifactWorkspace = [
 export const artifactStatus = 'artifact-status m-0 px-[var(--spacing-gutter)] py-[8px]'
 export const artifactKind = 'cell kind font-mono text-2xs text-muted w-[4.5rem] [@media(max-width:700px)]:hidden [@container(max-width:600px)]:hidden'
 
-// Quiet, collapsed curl help for sending files from another machine. `copy` is the command as plain text.
-export function Curl({ copy, children }: { copy: string; children: ReactNode }) {
-  return (
-    <details className="curl mt-[12px] text-muted text-(length:--text-2xs) [&:not([open])>:not(summary)]:hidden">
-      <summary className="w-fit cursor-pointer pointer-coarse:py-[calc((var(--spacing-target-coarse)-1lh)/2)]">use curl</summary>
-      <CurlRecipe copy={copy}>{children}</CurlRecipe>
-    </details>
-  )
-}
-
-const count = (n: number, one: string, many: string) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
 
 // The folders that hold a search-everywhere result (file or folder), top first.
 const where = (item: { folder_path?: Crumb[] }) => item.folder_path?.map(({ name }) => name).join(' / ') || 'artifacts'
@@ -87,7 +76,7 @@ export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }
 export function ArtifactRouteError({ message, retry }: { message: string; retry?: () => void }) {
   return <main className="artifacts mx-auto box-border w-full max-w-data px-gutter pt-6 max-[700px]:pt-3">
     <title>artifacts · neenmachine</title>
-    <PageHeader title="Artifacts" description="Browse files and folders." />
+    <PageHeader title="Artifacts" />
     <Note role="alert" tone="danger" label="File or folder unavailable"><p>{message}</p></Note>
     <div className="flex flex-wrap gap-2">
       {retry && <Button onClick={retry}>retry</Button>}
@@ -134,7 +123,6 @@ function Browser() {
   const browser = useArtifactBrowser(folder, q, everywhere)
   const { listing, items, online } = browser
   const data = { folder, q, everywhere: !!q && everywhere, listing }
-  const total = listing?.total ?? 0
   // The selected row may not be in the new results.
   const [query, setQuery] = useUrlSearch({ drop: ['id'] })
   const pendingSearch = query !== q
@@ -383,7 +371,6 @@ function Browser() {
   // The selected row may not be in the new results; without a search, the folder's list does not change.
   const setEverywhere = (on: boolean) => void setUrlParams({ everywhere: on ? '1' : '0', ...(params.has('q') && { id: null }) })
 
-  const folderCount = rows.length - items.length
   const uploadUrl = `${window.location.origin}${api}/files${data.folder ? `?folder=${encodeURIComponent(folder)}` : ''}`
   const hasUploads = uploads.some((upload) => upload.folder === folder)
   const moreRows = <>
@@ -392,29 +379,17 @@ function Browser() {
     {browser.loadingMore && online && <p className="list-note m-0 px-gutter py-3" role="status">loading more files…</p>}
     <div ref={browser.edge} className="artifact-page-edge h-px [@media(max-width:700px)]:[main[data-detail]_&]:hidden" aria-hidden="true" />
   </>
-  // The keys that act in the open column. → and enter act only on a current folder row, space on a current file row:
-  // the only current row with the overview shown is the ringed file (`ringed`), so a fresh column names ↑, ↓ and ←.
-  const hints = (ringed: boolean) => effectiveShowColumns
-    ? [...folderCount + items.length ? ['↑ and ↓ to browse'] : [], ...current ? ['← for the parent column'] : [], ...ringed ? ['space for a full preview'] : []]
-    : ['↑ and ↓ to browse', 'enter to open']
-  const overview = (ringed = false) => <aside className="artifact-overview flex-1 min-w-0 overflow-auto px-7 py-6 border-l border-line-soft [.finder-main>&]:border-l-0 [@media(max-width:700px)]:hidden" aria-label="folder overview">
+  const overview = () => <aside className="artifact-overview flex-1 min-w-0 overflow-auto px-7 py-6 border-l border-line-soft [.finder-main>&]:border-l-0 [@media(max-width:700px)]:hidden" aria-label="folder overview">
     <h2 className="m-0 text-lg wrap-anywhere">{current?.name ?? 'artifacts'}</h2>
-    <p className="mt-2 mb-0 font-mono text-2xs">{q
-      ? `${count(folderCount, 'folder match', 'folder matches')} · ${count(total, 'file match', 'file matches')}`
-      : `${count(folderCount, 'folder', 'folders')} · ${count(total, 'file', 'files')}`}</p>
-    {!q && <p className="mt-1 mb-0 font-mono text-2xs text-muted">{size(items.reduce((bytes, file) => bytes + file.size, 0))} in {items.length === total ? 'this folder' : 'loaded files'}</p>}
     {!q && items.length > 0 && <><h3 className="mt-7 mb-2 font-mono text-2xs text-muted">recent uploads</h3><ul className="m-0 p-0 list-none">{items.slice(0, 3).map((file) => <li key={file.id} className="wrap-anywhere odd:bg-stripe">
       <Link className="flex box-border min-h-target-pointer items-center px-3 py-1.5 font-mono text-md/[1.35] text-fg no-underline hover:bg-hover pointer-coarse:min-h-target-coarse focus-visible:-outline-offset-2" to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
-    {/* The keys that work in the view on screen: Finder columns rename with enter, as in macOS Finder; the list opens
-        with it. A touch screen has no keys to name. */}
-    {!matchMedia('(hover: none)').matches && hints(ringed).length > 0 && <p className="mt-6 mb-0 font-mono text-2xs text-muted">open a folder or file with one click. use {new Intl.ListFormat('en').format(hints(ringed))}.</p>}
   </aside>
   if (listing === null) return <ArtifactRouteError message="this folder does not exist. it was deleted, or the link is wrong." />
 
   return (
-    <main onPointerDownCapture={onFolderPointerDownCapture} className={`artifacts mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-6 max-[1172px]:px-5 max-[700px]:pt-3 [container:artifacts/inline-size] [&_.list-detail]:flex-1 [&_.list-detail]:min-h-0 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_.event-kind_.glyph]:text-muted [&_.form-error:not(:empty)]:mt-2 ${artifactBrowser} [@media(max-width:700px)]:data-detail:[&>:not(.artifact-workspace)]:invisible [@media(max-width:700px)]:data-detail:[&_.list-column]:invisible`} data-detail={!!selected || undefined}>
+    <main onPointerDownCapture={onFolderPointerDownCapture} className={`artifacts mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-6 max-[1172px]:px-5 max-[700px]:pt-3 [container:artifacts/inline-size] [&_.list-detail]:flex-1 [&_.list-detail]:min-h-0 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_.form-error:not(:empty)]:mt-2 ${artifactBrowser} [@media(max-width:700px)]:data-detail:[&>:not(.artifact-workspace)]:invisible [@media(max-width:700px)]:data-detail:[&_.list-column]:invisible`} data-detail={!!selected || undefined}>
       <title>{`${current ? current.name : 'artifacts'} · neenmachine`}</title>
-      <PageHeader title="Artifacts" description="Browse files and folders." action={
+      <PageHeader title="Artifacts" action={
         <Button className="primary artifact-upload max-[700px]:min-h-target-coarse max-[700px]:px-2.5 max-[700px]:text-(length:--text-2xs) [@media(max-width:359px)]:w-[var(--spacing-control)] [@media(max-width:359px)]:p-0 [@media(max-width:359px)]:[&>.label]:hidden" disabled={!canUpload} aria-label="upload" title="upload" onClick={() => picker.current?.click()}>
           <Glyph name="upload" /><span className="label">upload</span>
         </Button>
@@ -502,7 +477,7 @@ function Browser() {
           }, bulkActions: () => <Button disabled={!online} onClick={() => setBatch([...selection.values()])}>move selected</Button> } : { selectionMode: 'single' as const })}
           prefetchItem={prefetchItem}
           group={(row) => (row.folder ? 'folders' : data.q ? (data.everywhere ? 'matches everywhere' : 'matches') : 'files')}
-          renderGroupHeader={(name, rows) => <h2 className="group-label sticky top-0 z-[2] m-0 flex h-(--group-label-height) items-center gap-2 bg-toolbar px-4 font-mono text-sm font-semibold capitalize">{name} <span className="text-(length:--text-2xs) font-normal text-muted tabular-nums">{rows.length}</span></h2>}
+          renderGroupHeader={(name) => <h2 className="group-label sticky top-0 z-[2] m-0 flex h-(--group-label-height) items-center gap-2 bg-toolbar px-4 font-mono text-sm font-semibold capitalize">{name}</h2>}
           title={(row) => row.folder
             ? <><Glyph name="folder" /><span className="flex min-w-0 flex-1 flex-col"><span className="row-title min-w-0 wrap-anywhere font-mono text-md/[1.35]">{row.folder.name}</span>
               {data.everywhere && <span className="row-where wrap-anywhere hidden text-muted text-(length:--text-2xs) font-normal [@container(max-width:680px)]:block">{where(row.folder)}</span>}</span><Glyph name="chevron" /></>
@@ -702,8 +677,7 @@ function Panel({ id, item, onTrashed, onGone }: {
   return (
     <>
       <ArtifactHead artifact={artifact} />
-      {(artifact.folder_path || artifact.folder_id !== item?.folder_id) && <Where artifact={artifact} />}
-      <ArtifactView artifact={artifact} onTrashed={onTrashed}>
+            <ArtifactView artifact={artifact} onTrashed={onTrashed}>
         <Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={`/artifacts/${artifact.id}`} viewTransition aria-label="full page" title="full page"><Icon name="page" />full page</Link>
       </ArtifactView>
     </>

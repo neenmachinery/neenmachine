@@ -1,8 +1,7 @@
 import { useEffect } from 'react'
 import { notice } from '../notice'
 import { actsOnOnePress } from '../onePress'
-import { Ago } from '../Time'
-import { Button, Note, StatusBadge } from '../ui'
+import { Button, Note } from '../ui'
 import { setUrlParams, useUrlParams } from '../urlParams'
 import { restoreFailure, useRestore } from './pageHistory'
 import { type PageVersion, type PublishedPage } from './pagesApi'
@@ -38,8 +37,8 @@ export function PreviewStrip({ page, preview, shown, failed, online, onLeave }: 
   const { restore, pending, error } = useRestore()
   const failure = error && restoreFailure(error)
   return <div className="box-border flex min-h-[40px] flex-none flex-wrap items-center gap-x-[6px] gap-y-[4px] border-b border-line-soft bg-toolbar px-[8px] py-[4px] [@media(max-width:700px)]:pl-[max(8px,env(safe-area-inset-left))] [@media(max-width:700px)]:pr-[max(8px,env(safe-area-inset-right))]" role="region" aria-label="version preview">
-    <p role="status" className="m-0 min-w-[12rem] flex-1 wrap-anywhere font-mono text-xs text-muted [&_strong]:font-medium [&_strong]:text-fg [@media(max-width:700px)]:basis-full"><StatusBadge>viewing version {preview}</StatusBadge>
-      {shown && <>{shown.title !== page.title && <> · titled “{shown.title}”</>} · <Ago iso={shown.created_at} />{shown.note && <> · <span title={shown.note}>{shown.note}</span></>}</>}
+    <p role="status" className="m-0 min-w-[12rem] flex-1 wrap-anywhere font-mono text-xs text-muted [&_strong]:font-medium [&_strong]:text-fg [@media(max-width:700px)]:basis-full"><strong>version {preview}</strong>
+      {shown && <>{shown.title !== page.title && <> · titled “{shown.title}”</>}{shown.note && <> · <span title={shown.note}>{shown.note}</span></>}</>}
     </p>
     {(failed || failure) && <Note tone="danger" role="alert" className="my-0 basis-full">{failed ? 'could not load this version. go back to the current page.' : failure}</Note>}
     <Button ref={actsOnOnePress} tabIndex={0} className="primary" busy={pending} failed={!!failure} disabled={!online || !shown}
