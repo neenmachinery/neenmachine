@@ -34,11 +34,7 @@ def checks(tmp_path, monkeypatch):
         return {"revision": "r1", "services": []}
 
     monkeypatch.setattr(neenmachine, "_dashboard", dashboard)
-    monkeypatch.setattr(neenmachine, "_poll_artifacts", list)
     monkeypatch.setattr(neenmachine, "_prune_artifacts", lambda: None)
-    monkeypatch.setattr(neenmachine, "_poll_tasks", lambda after: ([], after))
-    monkeypatch.setattr(neenmachine, "_poll_pages", lambda after: ([], after))
-    monkeypatch.setattr(neenmachine, "_poll_boards", lambda after: ([], after))
     clock = {"now": datetime(2026, 12, 18, 12, 0, tzinfo=UTC)}
 
     class Clock(datetime):

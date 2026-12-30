@@ -505,6 +505,25 @@ nm-sync run --only upload && nm-sync run --dry-run          # upload, then revie
 nm-sync install "$o"                                        # add the LaunchAgent; state is kept
 ```
 
+## activity wait
+
+`GET /activity/api/events/wait` is a long-poll for activity events. `after` is required: `0` (all retained history), an event id, or `latest` (the head). filters: `source`, `kind` (comma list; an unknown kind is 400), `q` (title substring), `scope`, `actor`, and up to 8 `match=key=value` (all must hold; compared with the text form of `extra[key]`: a string as is, an int in decimal, `true`/`false`, `null`; a missing key never matches). `timeout` is 0 to 300 s (default 55; 0 checks once), `limit` 1 to 200 (default 50). the reply is `{events, cursor, timed_out, reset_required}` with `Cache-Control: no-store`; events have the shape of the `after=` listing. send the next request with `after=<cursor>`: with matches the cursor is the last returned id, else the head id. a check reads at most 5,000 rows past the cursor; when it runs out it returns at once with no events, `timed_out: false`, and the last id it read. `reset_required: true` means `after` is above the head (the database was restored): start again from `0` or `latest`. each insert in the activity process wakes waiters at once; waiters also check every 5 s. `GET /activity/api/events` takes the same `scope`, `actor`, and `match` filters. poller upserts check before insert, so a duplicate never uses up an id.
+
+## nm-watch
+
+`nm-watch` (served at `/activity/cli`, Python 3.11+ stdlib) waits on activity events through `GET /activity/api/events/wait`. it prints each matching event as one JSON line on stdout and nothing else (`-v` adds progress and retries on stderr). server precedence: `--server`, `NM_WATCH_SERVER`, `~/.config/nm-watch/config.json` (mode 0600).
+
+```sh
+o=https://<machine>.<tailnet>.ts.net; curl -fsS "$o/activity/cli" -o ~/.local/bin/nm-watch && chmod 0755 ~/.local/bin/nm-watch && nm-watch configure "$o"
+nm-watch wait --source github --kind pr_merged,pr_closed --match number=541 --timeout 12h  # returns at once if it already happened
+c=$(nm-watch cursor); gh pr merge 541 --squash; nm-watch wait --after "$c" --kind pr_merged --match number=541
+nm-watch tail --source neenmachine --state notes   # follow; --state resumes after the last printed event
+nm-watch last -n 5 --source github                 # newest first; exit 1 when none
+nm-watch kinds                                     # sources and kinds
+```
+
+filters: `--source`, `--kind` (repeat or comma), `--match key=value` (repeat), `--q`, `--scope`, `--actor`. `wait` starts after `0` (history included), `--new` (only future events), or `--after ID`, and returns after `--count N` (default 1). `--timeout DUR` (`90`, `10m`, `12h`, `2d`) is wall-clock, so it holds across laptop sleep. each request asks for at most 55 s; network errors and 5xx retry with backoff 1 to 30 s, forever unless `--max-retry DUR`. `--state NAME` keeps the cursor in `${XDG_STATE_HOME:-~/.local/state}/nm-watch/NAME.json`, replaced atomically after each printed batch. exit codes: 0 matched, 1 none (`last`), 2 usage, 3 server rejected the request (message on stderr), 4 `reset_required` with `--after` or `--state` (run again with `--after 0` or `--new`), 75 `--max-retry` passed, 124 timeout, 130 interrupted. for an agent, start it as a background task: its exit is the wake-up.
+
 ## read-only github integration
 
 use `nm_core.github` for pull requests, workflow runs, and events. services authenticate with `GH_TOKEN` from the gitignored `.env`; `gh` login is only a fallback for local development. `bin/nm doctor` reports whether the manifest's required token is present. every request uses `gh api` with GET only, even if the token has write scopes.
@@ -518,8 +537,11 @@ uv sync --locked
 uv run ruff check .
 uv run ruff format --check .
 (cd web && bun install --frozen-lockfile)
-uv run pytest
+# focused tests: name the files you changed. without the slot script, drop its path.
+~/.zeta/scratch/neenmachine/local-ci/test-slot.sh uv run pytest tests/test_manifest.py
 ```
+
+agents run focused tests locally (`uv run pytest <files>`) and leave the full suite and the browser sweep to ci. cap xdist at `-n 4`; never run `-n auto` on this host, because it starts 10 workers. run at most one full suite per lane. on this host, wrap local test commands in the shared slot script when it exists (`~/.zeta/scratch/neenmachine/local-ci/test-slot.sh <command>`), which by default lets at most 3 wrapped runs go at once (for example `~/.zeta/scratch/neenmachine/local-ci/test-slot.sh uv run pytest tests/test_manifest.py`).
 
 a new web overlay kind must add a row to the overlay table in `web/check/overlay-palette.mjs` and name its rule: `palette` for a popup (Menu, Select, CheckMenu, Combobox, Popover): ⌘K closes it and opens the palette, the typed text goes to the palette, and one Escape closes only the palette with focus on the popup's opener; or `modal` for a Dialog or sheet: ⌘K opens no palette, the modal stays open with focus and typed text inside it, and one Escape closes it with focus on its opener.
 

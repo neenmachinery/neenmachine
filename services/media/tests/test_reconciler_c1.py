@@ -1588,3 +1588,76 @@ def test_precommit_group_validation_matrix_through_reconcile_once(
         assert cand.review_reason == "source_changed"
     else:
         raise AssertionError(f"Unexpected expected_state: {expected_state}")
+
+
+def test_reconcile_summary_log_gate_covers_skipped_and_transitions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from nm_svc_media import reconciler
+
+    _, db_path, ready_cfg, ready_guard = _setup_env(tmp_path, stable_seconds=60)
+    unmounted_cfg = load_config({ENV_MEDIA_ROOT: str(tmp_path / "unmounted" / "media")})
+    jf = _StubJellyfin({})
+
+    monkeypatch.setattr(reconciler, "_last_reconcile_state", None)
+    monkeypatch.setattr(reconciler, "_last_summary_logged_at", None)
+    monotonic_now = 1000.0
+    monkeypatch.setattr(reconciler.time, "monotonic", lambda: monotonic_now)
+
+    def summary_lines() -> list[str]:
+        return [
+            r.getMessage()
+            for r in caplog.records
+            if r.getMessage().startswith("media reconcile: ")
+        ]
+
+    def run(*, ready: bool) -> reconciler.ReconcileSummary:
+        nonlocal monotonic_now
+        monotonic_now += 60.0
+        caplog.clear()
+        if ready:
+            return reconcile_once(
+                config_loader=lambda: ready_cfg,
+                mount_guard_factory=lambda _c: ready_guard,
+                jellyfin_client=jf,
+                database=db_path,
+            )
+        return reconcile_once(
+            config_loader=lambda: unmounted_cfg,
+            mount_guard_factory=MountGuard,
+            jellyfin_client=jf,
+            database=db_path,
+        )
+
+    with caplog.at_level(logging.INFO, logger="nm_core.media"):
+        # First run (skipped): summary must be logged.
+        s1 = run(ready=False)
+        assert s1.skipped_reason is not None
+        assert len(summary_lines()) == 1
+
+        # Skipped -> ready before heartbeat: state change logs summary.
+        s2 = run(ready=True)
+        assert s2.skipped_reason is None
+        assert len(summary_lines()) == 1
+
+        # Repeated idle ready run before heartbeat: summary suppressed.
+        s3 = run(ready=True)
+        assert s3.skipped_reason is None
+        assert summary_lines() == []
+
+        # Ready -> skipped before heartbeat: state change logs summary.
+        s4 = run(ready=False)
+        assert s4.skipped_reason is not None
+        assert len(summary_lines()) == 1
+
+        # Skipped -> ready before heartbeat: recovery logs summary.
+        s5 = run(ready=True)
+        assert s5.skipped_reason is None
+        assert len(summary_lines()) == 1
+
+        # Repeated idle ready run after recovery: summary suppressed.
+        s6 = run(ready=True)
+        assert s6.skipped_reason is None
+        assert summary_lines() == []
