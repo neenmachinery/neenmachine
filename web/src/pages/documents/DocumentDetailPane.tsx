@@ -228,7 +228,7 @@ export function DocumentDetailPane({
           actionProblem.retry && (
             <Button
               aria-label={`Retry ${RETRY_NAMES[actionProblem.action]}`}
-              busy={actionProblem.retry === 'read' ? controller.readFetching : actionBusy === actionProblem.action}
+              busy={controller.readFetching}
               disabled={saving || (actionBusy !== null && actionBusy !== actionProblem.action)}
               onClick={controller.retryProblem}
             >
