@@ -505,6 +505,10 @@ nm-sync run --only upload && nm-sync run --dry-run          # upload, then revie
 nm-sync install "$o"                                        # add the LaunchAgent; state is kept
 ```
 
+## activity wait
+
+`GET /activity/api/events/wait` is a long-poll for activity events. `after` is required: `0` (all retained history), an event id, or `latest` (the head). filters: `source`, `kind` (comma list; an unknown kind is 400), `q` (title substring), `scope`, `actor`, and up to 8 `match=key=value` (all must hold; compared with the text form of `extra[key]`: a string as is, an int in decimal, `true`/`false`, `null`; a missing key never matches). `timeout` is 0 to 300 s (default 55; 0 checks once), `limit` 1 to 200 (default 50). the reply is `{events, cursor, timed_out, reset_required}` with `Cache-Control: no-store`; events have the shape of the `after=` listing. send the next request with `after=<cursor>`: with matches the cursor is the last returned id, else the head id. a check reads at most 5,000 rows past the cursor; when it runs out it returns at once with no events, `timed_out: false`, and the last id it read. `reset_required: true` means `after` is above the head (the database was restored): start again from `0` or `latest`. each insert in the activity process wakes waiters at once; waiters also check every 5 s. `GET /activity/api/events` takes the same `scope`, `actor`, and `match` filters. poller upserts check before insert, so a duplicate never uses up an id.
+
 ## read-only github integration
 
 use `nm_core.github` for pull requests, workflow runs, and events. services authenticate with `GH_TOKEN` from the gitignored `.env`; `gh` login is only a fallback for local development. `bin/nm doctor` reports whether the manifest's required token is present. every request uses `gh api` with GET only, even if the token has write scopes.
