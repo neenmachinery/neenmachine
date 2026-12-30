@@ -84,6 +84,22 @@ const transition = 'fixed z-(--layer-dialog) opacity-100 duration-160 ease-out d
 // Phone filter and account targets must stay full-size throughout the fade.
 const popupStyle = `${transition} [:where(&)]:box-border [:where(&)]:inset-0 [:where(&)]:m-auto [:where(&)]:w-[min(560px,calc(100%-32px))] [:where(&)]:h-fit [:where(&)]:max-h-[calc(100dvh-32px)] [:where(&)]:overflow-auto [:where(&)]:overscroll-contain [:where(&)]:p-5 text-(length:--text-xs) wrap-anywhere [&_p]:mt-0 [&_p]:mb-2.5 [&_fieldset]:m-0 [&_fieldset]:border-0 [&_fieldset]:p-0 [&_form_.input]:box-border [&_form_.input]:w-full [--error-gap:6px] [--error-row:30px] data-[error-row]:[&>:is(.actions,form>.actions):has(.primary,.danger)]:mt-0 data-[error-row]:[&>:is(.actions,form>.actions):has(.primary,.danger)]:pt-(--error-row) [&>:is(.form-error,form>.form-error):has(+.actions)]:box-border [&>:is(.form-error,form>.form-error):has(+.actions)]:min-h-(--error-row) [&>:is(.form-error,form>.form-error):has(+.actions)]:m-0 [&>:is(.form-error,form>.form-error):has(+.actions)]:py-(--error-gap) [&>:is(.form-error,form>.form-error):has(+.actions)]:leading-[18px] [&_.form-error+.actions]:[--error-row:0px] [@media(max-width:700px)]:[:where(&)]:inset-[auto_0_0] [@media(max-width:700px)]:[:where(&)]:w-full [@media(max-width:700px)]:[:where(&)]:max-h-[calc(100dvh-max(12px,env(safe-area-inset-top)))] [@media(max-width:700px)]:[:where(&)]:p-[16px_max(16px,env(safe-area-inset-right))_max(16px,env(safe-area-inset-bottom))_max(16px,env(safe-area-inset-left))] [@media(max-width:700px)]:[:where(&)]:origin-bottom [@media(max-width:700px)]:[&_:is(.button,.input)]:min-h-target-coarse [@media(max-width:700px)]:[&_:is(.button,.input)]:min-w-target-coarse transition-[opacity,scale] rounded-float border-0 [box-shadow:var(--shadow-pop)] focus:outline-none [&:not(.viewer)]:bg-canvas [&:not(.viewer)]:text-fg motion-safe:[@media(min-width:701px)]:[&:not(.viewer):is([data-starting-style],[data-ending-style])]:scale-[.97] motion-safe:[@media(max-width:700px)]:[&:not(.viewer,.agent-settings):is([data-starting-style],[data-ending-style])]:scale-[.97] [&.palette]:[transition:none]`
 
+// The trigger outside every popup that owns the popup holding node: its expanded trigger controls the popup (or a list
+// inside it), and a submenu's trigger sits in its parent popup, so walk out until the trigger is outside them all.
+function popupTrigger(node: Element | null) {
+  for (let popup = node?.closest('.choice-popup'); popup;) {
+    const trigger = [...document.querySelectorAll<HTMLElement>(expandedTrigger)].find(candidate => {
+      const controls = candidate.getAttribute('aria-controls')
+      const target = controls ? document.getElementById(controls) : null
+      return !!target && popup!.contains(target)
+    })
+    if (!trigger) return null
+    popup = trigger.closest('.choice-popup')
+    if (!popup) return trigger
+  }
+  return null
+}
+
 export function Dialog({ open, onOpenChange, title, description, intent, initialFocus = 'first', finalFocus,
   busy, closeLabel = 'cancel', closeIcon, className = '', children }: Props) {
   // Take the snapshot before the popup can move initial focus. Keep it through exit.
@@ -92,10 +108,10 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
     if (open) {
       const active = document.activeElement
       // A menu item goes away when its command opens the dialog. Let Base UI restore its trigger, and give a
-      // finalFocus that trigger as the opener: the expanded trigger outside every popup (still marked in this render).
+      // finalFocus that trigger as the opener: the one that owns the popup (still marked expanded in this render).
       const popup = !!active?.closest('.choice-popup')
       const opener = popup
-        ? [...document.querySelectorAll<HTMLElement>(expandedTrigger)].find(node => !node.closest('.choice-popup')) ?? null
+        ? popupTrigger(active)
         : active instanceof HTMLElement && active !== document.body && active.isConnected ? active : null
       setCycle({ open, popup, opener })
     } else setCycle({ ...cycle, open })

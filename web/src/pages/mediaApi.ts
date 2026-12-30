@@ -425,13 +425,18 @@ const ROOT_PROBLEMS: Record<string, readonly [cause: string, next: string]> = {
   volume_uuid_unavailable: ["The media drive's identity can't be read", 'Retry; if it stays, reconnect the drive.'],
   diskutil_unavailable: ["The media drive's identity can't be read", 'Retry; if it stays, reconnect the drive.'],
   boot_volume: ['The media folder is on the startup disk', 'Point the media folder setting at the media drive, then retry.'],
+  root_outside_mount: ["The media folder setting isn't on the media drive", 'Point the media folder setting at the media drive, then retry.'],
+  device_mismatch: ["The media folder isn't on the media drive", 'Point the media folder setting at a folder on the media drive, then retry.'],
+  root_symlink: ['The media folder path goes through a symlink', 'Point the media folder setting at the real folder, then retry.'],
+  root_not_directory: ["Part of the media folder path isn't a folder", 'Fix the media folder setting, then retry.'],
+  parent_missing: ["The folder that holds the media folder isn't there", 'Connect the media drive, or fix the media folder setting, then retry.'],
   root_inaccessible: ["The media folder can't be read", 'Give the media service access to the drive on the host, then retry.'],
   root_path_invalid: ['The media folder setting is invalid', 'Fix it in the host settings, then retry.'],
   volume_uuid_missing: ['The media drive setting is missing', 'Set it in the host settings, then retry.'],
   volume_uuid_invalid: ['The media drive setting is invalid', 'Fix it in the host settings, then retry.'],
   unsupported_platform: ["The media drive can't be checked on this host", 'Run media on the macOS host.'],
 }
-// Every other reason is the folder's layout (a symlink, a missing or wrong folder, a folder on another device).
+// Every other reason is the layout inside the media folder (a missing, extra, or wrong folder in it).
 const LAYOUT_PROBLEM = ["The media folder on the drive isn't set up as expected", 'Check it with media-init on the host, then retry.'] as const
 
 function rootProblem(reason: string | null): string {
@@ -439,12 +444,17 @@ function rootProblem(reason: string | null): string {
   return `${cause}, so imports and uploads are paused. ${next}`
 }
 
+/** True while the drive refuses imports and uploads (media answers an upload with 503 or 507); its problem is first. */
+export function drivePaused({ root, capacity }: Pick<MediaStatus, 'root' | 'capacity'>): boolean {
+  return root.readiness !== 'ready' || capacity.state === 'blocked' || capacity.state === 'unknown'
+}
+
 /** What is wrong with the drive or Jellyfin, worst first; empty when all is well. */
 export function mediaProblems({ root, capacity, jellyfin }: MediaStatus): MediaProblem[] {
   const problems: MediaProblem[] = []
   const free = formatBinaryBytes(capacity.free_bytes)
   const reserve = formatBinaryBytes(capacity.reserve_bytes)
-  const driveBlocked = root.readiness !== 'ready' || capacity.state === 'blocked' || capacity.state === 'unknown'
+  const driveBlocked = drivePaused({ root, capacity })
   if (root.readiness !== 'ready') {
     problems.push({ tone: 'danger', text: rootProblem(root.reason) })
   } else if (capacity.state === 'blocked') {
