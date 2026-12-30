@@ -32,6 +32,7 @@ async def lifespan(app: FastAPI):
     await to_thread(store.initialize)
     await to_thread(runner.initialize_feeds)
     stop_feeds = runner.start_feeds()
+    stop_google = runner.start_google()
     refresh = asyncio.create_task(ingress.github.run())
     # A failed bind (None) is logged and leaves the API and the polls running.
     server = await ingress.serve()
@@ -45,6 +46,7 @@ async def lifespan(app: FastAPI):
             server.close_clients()
             await server.wait_closed()
         await to_thread(stop_feeds)
+        await to_thread(stop_google)
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None)

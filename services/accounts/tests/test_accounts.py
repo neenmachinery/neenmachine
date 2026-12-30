@@ -483,8 +483,7 @@ def _connected(monkeypatch, tmp_path):
         account_id="42",
         identity={"login": "octo-user", "id": 42},
         scopes=[],
-        kind="classic",
-        value=GITHUB_CANARY,
+        secrets_by_kind={"classic": GITHUB_CANARY},
     )
     return stand_in, key, store.get_connection(saved["id"])
 

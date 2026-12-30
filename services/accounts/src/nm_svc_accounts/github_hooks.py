@@ -356,7 +356,7 @@ def reconcile_all(key: bytes | None) -> None:
     if key is None:
         return
     with run_lock:
-        for connection in store.connected("github"):
+        for connection in store.connections_of("github"):
             try:
                 reconcile(key, connection)
             except Exception as exc:  # noqa: BLE001 - one connection never stops the rest
