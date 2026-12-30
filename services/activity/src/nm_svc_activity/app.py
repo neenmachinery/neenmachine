@@ -1,4 +1,6 @@
+import asyncio
 import json
+import re
 from asyncio import to_thread
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -36,12 +38,43 @@ app = FastAPI(lifespan=lifespan, openapi_url=None)
 install_guard(app, manifest.name)
 
 
+MATCH_KEY = re.compile(r"[A-Za-z0-9_]{1,64}")
+MAX_MATCHES = 8
+# A waiter checks again this often without a signal: writes from another process.
+WAIT_TICK_SECONDS = 5.0
+
+
+def _kinds(kind: str | None) -> set[str]:
+    kinds = {value.strip() for value in kind.split(",")} if kind else set()
+    if not kinds <= KNOWN_KINDS:
+        raise HTTPException(400, "unknown activity kind")
+    return kinds
+
+
+def _matches(match: list[str] | None) -> tuple[tuple[str, str], ...]:
+    match = match or []
+    if len(match) > MAX_MATCHES:
+        raise HTTPException(422, f"at most {MAX_MATCHES} match filters")
+    pairs = []
+    for item in match:
+        key, sep, value = item.partition("=")
+        if not sep or not MATCH_KEY.fullmatch(key) or not 1 <= len(value) <= 200:
+            raise HTTPException(
+                422, "match is key=value: key of letters, digits, _; value 1-200 chars"
+            )
+        pairs.append((key, value))
+    return tuple(pairs)
+
+
 @app.get(f"{manifest.route}/api/events")
 def events(
     response: Response,
     source: str | None = None,
     kind: str | None = None,
     q: str | None = None,
+    scope: str | None = None,
+    actor: str | None = None,
+    match: Annotated[list[str] | None, Query()] = None,
     before: str | None = Query(None, pattern=CURSOR),
     after: str | None = Query(None, pattern=r"^0$|" + CURSOR),
     limit: int = Query(50, ge=1, le=200),
@@ -52,13 +85,70 @@ def events(
     after_id = int(after) if after is not None else None
     if max(event_id or 0, after_id or 0) > 2**63 - 1:
         raise HTTPException(422, "invalid activity cursor")
-    kinds = {value.strip() for value in kind.split(",")} if kind else set()
-    if not kinds <= KNOWN_KINDS:
-        raise HTTPException(400, "unknown activity kind")
+    kinds = _kinds(kind)
+    pairs = _matches(match)
     response.headers["Cache-Control"] = "no-store"
     return store.list_events(
-        source=source, kinds=kinds, q=q, before=event_id, after=after_id, limit=limit
+        source=source,
+        kinds=kinds,
+        q=q,
+        scope=scope,
+        actor=actor,
+        match=pairs,
+        before=event_id,
+        after=after_id,
+        limit=limit,
     )
+
+
+@app.get(f"{manifest.route}/api/events/wait")
+async def wait_events(
+    response: Response,
+    after: str = Query(pattern=r"^0$|^latest$|" + CURSOR),
+    source: str | None = None,
+    kind: str | None = None,
+    q: str | None = None,
+    scope: str | None = None,
+    actor: str | None = None,
+    match: Annotated[list[str] | None, Query()] = None,
+    timeout: float = Query(55, ge=0, le=300),
+    limit: int = Query(50, ge=1, le=200),
+):
+    """Long-poll for events above `after` that pass every filter.
+
+    Returns at once with matches, a scan budget cut, or `reset_required`; else
+    waits up to `timeout` seconds and returns the head as the cursor.
+    """
+    after_id = None if after == "latest" else int(after)
+    if after_id is not None and after_id > 2**63 - 1:
+        raise HTTPException(422, "invalid activity cursor")
+    filters = {
+        "source": source,
+        "kinds": _kinds(kind),
+        "q": q,
+        "scope": scope,
+        "actor": actor,
+        "match": _matches(match),
+        "limit": limit,
+    }
+    response.headers["Cache-Control"] = "no-store"
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    async with store.watch() as changed:
+        while True:
+            changed.clear()  # before the read: a commit during it wakes the wait
+            result, done = await to_thread(store.wait_check, after=after_id, **filters)
+            remaining = deadline - loop.time()
+            if done or remaining <= 0:
+                result["timed_out"] = not done
+                return result
+            after_id = int(result["cursor"])
+            try:
+                await asyncio.wait_for(
+                    changed.wait(), min(WAIT_TICK_SECONDS, remaining)
+                )
+            except TimeoutError:
+                pass
 
 
 Text = Annotated[str, StringConstraints(min_length=1, max_length=200)]
