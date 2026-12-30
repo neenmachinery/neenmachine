@@ -300,11 +300,18 @@ class Gateway:
         size_in = len(json.dumps(arguments, separators=(",", ":")).encode())
         resolved = await asyncio.to_thread(self.resolve, server, key, tool)
         tool, kind = (tool if isinstance(tool, str) else "?"), "unknown"
+        audited = tool
         if resolved is None:
             outcome = failure("unknown_tool", None, tool)
+            # The audit's tool column holds tool names, as on resolved rows: an
+            # exposed name whose prefix is a known server or definition loses it.
+            prefix, sep, rest = tool.partition("__")
+            if key == "name" and sep and rest and self._known(prefix):
+                audited = rest
         else:
             found, entry = resolved
             server, tool, kind = found.name, entry["upstream"], entry["class"]
+            audited = tool
             if not allowed(client["grants"], found, kind):
                 outcome = failure("not_granted", server, tool)
             else:
@@ -317,7 +324,7 @@ class Gateway:
             self.store.record_call,
             client["id"],
             server[:64],
-            tool[:128],
+            audited[:128],
             kind,
             outcome.code,
             ms,
@@ -328,6 +335,9 @@ class Gateway:
             "call server=%s outcome=%s ms=%d", log_name(server[:64]), outcome.code, ms
         )
         return outcome
+
+    def _known(self, name: str) -> bool:
+        return name in self.servers or name in self.definitions
 
     async def _forward(self, server: str, tool: str, arguments) -> Outcome:
         params = {"name": tool}
