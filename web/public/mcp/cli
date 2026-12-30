@@ -1,0 +1,447 @@
+#!/usr/bin/env python3
+"""nm-mcp: call the neenmachine MCP gateway's tools from a shell (Python 3.9+)."""
+
+import argparse
+import getpass
+import http.client
+import ipaddress
+import json
+import math
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+TIMEOUT = 120
+MAX_RESPONSE = 8 * 1024 * 1024
+CONFIG_DIR = Path("~/.config/nm-mcp").expanduser()
+CONFIG = CONFIG_DIR / "config.json"
+KEY = CONFIG_DIR / "key"
+ENV_NAME = "HUB_KEY"
+OK, TOOL_ERROR, USAGE, REFUSED = 0, 1, 2, 3
+COMMANDS = """commands:
+  configure ORIGIN                 https origin, or http on loopback
+  enroll --name NAME               reads the code from /mcp (hidden prompt or one stdin line)
+  tools [SERVER]                   granted tools with class
+  describe SERVER TOOL             description and input schema
+  call SERVER TOOL [--json OBJ] [--prop-name VALUE ...]
+                                   flags map to schema properties by type;
+                                   a boolean flag alone is true, --no-flag is false
+  env-file PATH                    write HUB_KEY=<key> to a 0600 file
+  key --stdout                     print the key into a pipe (refuses a terminal)
+
+exit: 0 ok, 1 tool or gateway error, 2 usage, 3 refused (bad key or not granted).
+server: --server, NM_MCP_SERVER, then ~/.config/nm-mcp/config.json.
+key: NM_MCP_KEY, then ~/.config/nm-mcp/key (0600, written by enroll)."""
+
+
+class Failure(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Failure(USAGE, message)
+
+
+def parser():
+    root = Parser(
+        prog="nm-mcp",
+        description=__doc__,
+        epilog=COMMANDS,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    root.add_argument("--server", dest="origin_override", metavar="ORIGIN")
+    commands = root.add_subparsers(dest="command", required=True)
+    commands.add_parser("configure", allow_abbrev=False).add_argument("origin")
+    enroll = commands.add_parser("enroll", allow_abbrev=False)
+    enroll.add_argument("--name", required=True)
+    commands.add_parser("tools", allow_abbrev=False).add_argument("server", nargs="?")
+    describe = commands.add_parser("describe", allow_abbrev=False)
+    describe.add_argument("server")
+    describe.add_argument("tool")
+    call = commands.add_parser("call", allow_abbrev=False, add_help=False)
+    call.add_argument("server")
+    call.add_argument("tool")
+    call.add_argument("flags", nargs=argparse.REMAINDER)
+    commands.add_parser("env-file", allow_abbrev=False).add_argument("path")
+    key = commands.add_parser("key", allow_abbrev=False)
+    key.add_argument("--stdout", action="store_true", required=True)
+    return root
+
+
+# config and key
+
+
+def is_loopback(host):
+    host = (host or "").lower().rstrip(".")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def origin(value):
+    bad = Failure(USAGE, "use an https origin without a path, or http on loopback")
+    if not value or any(c in value for c in "?#\\@ ") or not value.isprintable():
+        raise bad
+    try:
+        url = urlsplit(value)
+        port = url.port
+    except ValueError:
+        raise bad from None
+    if not url.hostname or url.path not in ("", "/") or port == 0:
+        raise bad
+    if url.scheme == "https" or (url.scheme == "http" and is_loopback(url.hostname)):
+        return value.rstrip("/")
+    raise bad
+
+
+def write_private(path, text):
+    """Replace `path` atomically with an owner-only (0600) file."""
+    path = Path(path).expanduser()
+    if path.is_dir():
+        raise Failure(USAGE, f"{path} is a directory")
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, staged = tempfile.mkstemp(dir=str(path.parent), prefix=".nm-mcp-")
+    except OSError:
+        raise Failure(USAGE, f"cannot write {path}") from None
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(staged, str(path))
+    except OSError:
+        raise Failure(USAGE, f"cannot write {path}") from None
+    finally:
+        if os.path.exists(staged):
+            os.unlink(staged)
+    return path
+
+
+def server_origin(override):
+    if override:
+        return origin(override)
+    if os.environ.get("NM_MCP_SERVER"):
+        return origin(os.environ["NM_MCP_SERVER"])
+    try:
+        return origin(json.loads(CONFIG.read_text(encoding="utf-8"))["server"])
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Failure(USAGE, "no server: run 'nm-mcp configure ORIGIN'") from None
+
+
+def valid_key(key):
+    return 20 <= len(key) <= 128 and key.isascii() and key.isprintable()
+
+
+def client_key():
+    key = os.environ.get("NM_MCP_KEY")
+    if key is not None:
+        if not valid_key(key):
+            raise Failure(USAGE, "NM_MCP_KEY is not a valid key")
+        return key
+    try:
+        info = KEY.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+            raise Failure(USAGE, f"{KEY} must be a regular 0600 file")
+        key = KEY.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        raise Failure(USAGE, "no key: run 'nm-mcp enroll --name NAME'") from None
+    except (OSError, UnicodeError):
+        raise Failure(USAGE, f"cannot read {KEY}") from None
+    if not valid_key(key):
+        raise Failure(USAGE, f"{KEY} does not hold a valid key")
+    return key
+
+
+# http
+
+
+class NoRedirect(HTTPRedirectHandler):
+    # Never send the key to another origin.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class DirectLoopback(ProxyHandler):
+    def proxy_open(self, req, proxy, type):
+        if is_loopback(urlsplit(req.full_url).hostname):
+            return None
+        return super().proxy_open(req, proxy, type)
+
+
+def api(server, method, path, *, key=None, payload=None, query=None):
+    """One gateway request: (status, JSON body). Transport failures raise."""
+    url = f"{server}/mcp/api{path}"
+    if query:
+        url += "?" + urlencode(query)
+    headers = {"Accept": "application/json"}
+    if key is not None:
+        headers["Authorization"] = f"Bearer {key}"
+    data = None
+    if payload is not None:
+        data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = Request(url, data=data, headers=headers, method=method)
+    opener = build_opener(NoRedirect(), DirectLoopback())
+    try:
+        try:
+            response = opener.open(request, timeout=TIMEOUT)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            status, raw = response.status, response.read(MAX_RESPONSE + 1)
+    except (URLError, OSError, http.client.HTTPException):
+        raise Failure(TOOL_ERROR, f"cannot reach {server}") from None
+    if status == 401:
+        raise Failure(REFUSED, "refused: the key is missing, wrong, or revoked")
+    try:
+        body = json.loads(raw) if raw and len(raw) <= MAX_RESPONSE else None
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise Failure(TOOL_ERROR, f"unexpected reply from the gateway (HTTP {status})")
+    return status, body
+
+
+def checked(status, body):
+    """The body of a 2xx reply, else the right failure."""
+    if 200 <= status < 300:
+        return body
+    code = clean(body.get("error") or body.get("code") or "error")
+    hint = clean(body.get("hint") or "")
+    if code == "not_granted":
+        raise Failure(REFUSED, f"refused: not_granted. {hint}".strip())
+    if status in (413, 422):
+        raise Failure(USAGE, f"the gateway rejected the request: {code}")
+    message = f"{code}. {hint}".strip()
+    if body.get("detail"):
+        message += f" ({clean(body['detail'])})"
+    raise Failure(TOOL_ERROR, message)
+
+
+def clean(text):
+    """Server text with terminal control characters replaced."""
+    return "".join(c if c.isprintable() or c in "\n\t" else "?" for c in str(text))
+
+
+# commands
+
+
+def configure(value):
+    value = origin(value)
+    write_private(CONFIG, json.dumps({"server": value}) + "\n")
+    print(f"configured {value}")
+
+
+def read_code():
+    if sys.stdin.isatty():
+        return getpass.getpass("enrollment code from /mcp: ").strip()
+    return sys.stdin.readline().strip()
+
+
+def enroll(server, name):
+    code = read_code()
+    if not code:
+        raise Failure(USAGE, "no enrollment code given")
+    status, body = api(server, "POST", "/enroll", payload={"code": code, "name": name})
+    key = checked(status, body).get("key")
+    if not isinstance(key, str) or not valid_key(key):
+        raise Failure(TOOL_ERROR, "the gateway sent no valid key")
+    write_private(KEY, key + "\n")
+    print(f"enrolled {clean(name)}; key saved to {KEY}")
+
+
+def tool_list(server, only=None):
+    query = {"server": only} if only else None
+    status, body = api(server, "GET", "/tools", key=client_key(), query=query)
+    tools = checked(status, body).get("tools")
+    if not isinstance(tools, list):
+        raise Failure(TOOL_ERROR, "unexpected tool list")
+    return [t for t in tools if isinstance(t, dict)]
+
+
+def find(server, name, tool):
+    for entry in tool_list(server, name):
+        if entry.get("name") == tool:
+            return entry
+    raise Failure(USAGE, f"no granted tool {clean(name)} {clean(tool)}")
+
+
+def show_tools(server, only):
+    for t in tool_list(server, only):
+        about = (str(t.get("description") or "").strip().splitlines() or [""])[0]
+        row = (t.get("server"), t.get("name"), t.get("class"), about[:100])
+        print(clean("\t".join(str(v) for v in row)))
+
+
+def describe(server, name, tool):
+    print(clean(json.dumps(find(server, name, tool), indent=2, ensure_ascii=False)))
+
+
+def schema_type(schema):
+    kind = schema.get("type") if isinstance(schema, dict) else None
+    if isinstance(kind, list):
+        kind = next((k for k in kind if k != "null"), None)
+    return kind
+
+
+def convert(flag, kind, raw):
+    """A flag value parsed by its schema type; strings and untyped stay as given."""
+    try:
+        if kind == "integer":
+            return int(raw)
+        if kind == "number":
+            value = float(raw)
+            if not math.isfinite(value):
+                raise ValueError
+            return int(raw) if raw.lstrip("-").isdigit() else value
+        if kind == "boolean":
+            lowered = raw.lower()
+            if lowered in ("true", "1", "yes"):
+                return True
+            if lowered in ("false", "0", "no"):
+                return False
+            raise ValueError
+        if kind in ("array", "object"):
+            value = json.loads(raw)
+            if isinstance(value, list if kind == "array" else dict):
+                return value
+            raise ValueError
+    except ValueError:
+        raise Failure(USAGE, f"--{flag} needs a valid {kind}") from None
+    return raw
+
+
+def split_flags(tokens):
+    """`[(flag, value or None)]` from `--flag value`, `--flag=value`, or `--flag`."""
+    flags, i = [], 0
+    while i < len(tokens):
+        token = tokens[i]
+        if not token.startswith("--") or token == "--":
+            raise Failure(USAGE, f"unexpected argument {token!r}")
+        flag, eq, value = token[2:].partition("=")
+        if eq:
+            i += 1
+        elif i + 1 < len(tokens) and not tokens[i + 1].startswith("--"):
+            value, i = tokens[i + 1], i + 2
+        else:
+            value, i = None, i + 1
+        flags.append((flag, value))
+    return flags
+
+
+def arguments(server, name, tool, tokens):
+    """The call arguments from --json and schema-typed flags; checked before the call."""
+    args, typed = {}, []
+    for flag, value in split_flags(tokens):
+        if flag != "json":
+            typed.append((flag, value))
+            continue
+        try:
+            base = json.loads(value or "")
+        except ValueError:
+            base = None
+        if not isinstance(base, dict):
+            raise Failure(USAGE, "--json needs a JSON object")
+        args.update(base)
+    if not typed:
+        return args
+    schema = find(server, name, tool).get("input_schema")
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    properties = properties if isinstance(properties, dict) else {}
+
+    def lookup(flag):
+        return next(
+            (p for p in (flag, flag.replace("-", "_")) if p in properties), None
+        )
+
+    for flag, value in typed:
+        prop = lookup(flag)
+        if prop is None and value is None and flag.startswith("no-"):
+            negated = lookup(flag[3:])
+            if negated and schema_type(properties[negated]) == "boolean":
+                args[negated] = False
+                continue
+        if prop is None:
+            raise Failure(USAGE, f"unknown flag --{flag} for {name} {tool}")
+        kind = schema_type(properties[prop])
+        if value is None:
+            if kind != "boolean":
+                raise Failure(USAGE, f"--{flag} needs a value")
+            args[prop] = True
+        else:
+            args[prop] = convert(flag, kind, value)
+    return args
+
+
+def call(server, name, tool, tokens):
+    args = arguments(server, name, tool, tokens)
+    payload = {"server": name, "tool": tool, "arguments": args}
+    status, body = api(server, "POST", "/call", key=client_key(), payload=payload)
+    body = checked(status, body)
+    content = body.get("content") if isinstance(body.get("content"), list) else []
+    for item in content:
+        if isinstance(item, dict) and item.get("type") == "text":
+            print(clean(item.get("text", "")))
+        else:
+            print(clean(json.dumps(item, ensure_ascii=False)))
+    structured = body.get("structured_content")
+    if not content and structured is not None:
+        print(clean(json.dumps(structured, indent=2, ensure_ascii=False)))
+    return TOOL_ERROR if body.get("is_error") is True else OK
+
+
+def env_file(path):
+    written = write_private(path, f"{ENV_NAME}={client_key()}\n")
+    print(f"wrote {ENV_NAME} to {written}")
+
+
+def print_key():
+    if sys.stdout.isatty():
+        raise Failure(USAGE, "refusing to print the key to a terminal; pipe it")
+    sys.stdout.write(client_key() + "\n")
+
+
+def run(argv):
+    args = parser().parse_args(argv)
+    if args.command == "configure":
+        return configure(args.origin)
+    if args.command == "env-file":
+        return env_file(args.path)
+    if args.command == "key":
+        return print_key()
+    server = server_origin(args.origin_override)
+    if args.command == "enroll":
+        return enroll(server, args.name)
+    if args.command == "tools":
+        return show_tools(server, args.server)
+    if args.command == "describe":
+        return describe(server, args.server, args.tool)
+    return call(server, args.server, args.tool, args.flags)
+
+
+def main(argv=None):
+    try:
+        return run(sys.argv[1:] if argv is None else argv) or OK
+    except Failure as exc:
+        print(f"nm-mcp: {exc}", file=sys.stderr)
+        return exc.code
+    except KeyboardInterrupt:
+        return USAGE
+
+
+if __name__ == "__main__":
+    sys.exit(main())

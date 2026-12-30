@@ -50,17 +50,19 @@ def allowed(grants: dict[str, str], server: str, kind: str) -> bool:
     return granted == "write" or granted == kind == "read"
 
 
-def failure(code: str, server: str | None, tool: str | None, detail=None) -> dict:
+@dataclass
+class Outcome:
+    result: dict  # the MCP tool result
+    code: str  # the audit outcome
+    error: dict | None = None  # a gateway refusal, also in `result` as JSON text
+
+
+def failure(code: str, server: str | None, tool: str | None, detail=None) -> Outcome:
     body = {"error": code, "server": server, "tool": tool, "hint": HINTS[code]}
     if detail:
         body["detail"] = detail
-    return {"content": [{"type": "text", "text": json.dumps(body)}], "isError": True}
-
-
-@dataclass
-class Outcome:
-    result: dict
-    code: str
+    text = [{"type": "text", "text": json.dumps(body)}]
+    return Outcome({"content": text, "isError": True}, code, body)
 
 
 class Gateway:
@@ -126,20 +128,40 @@ class Gateway:
             states[name] = {"valid": False, "state": "invalid", "tools": 0}
         return dict(sorted(states.items()))
 
-    def granted_tools(self, grants: dict[str, str]) -> tuple[str, list[dict]]:
-        """The granted tools in a stable order, and a version for page cursors."""
+    def granted(
+        self, grants: dict[str, str], only: str | None = None
+    ) -> tuple[str, list[tuple[str, dict]]]:
+        """The granted `(server, entry)` pairs in a stable order, and a version tag."""
         catalog = self.store.catalog()
-        tools, versions = [], []
+        entries, versions = [], []
         for name in sorted(self.servers):
             row = catalog.get(name)
-            if row is None:
+            if row is None or only not in (None, name):
                 continue
             versions.append(f"{name}{row['version']}")
-            for entry in row["tools"]:
-                if allowed(grants, name, entry["class"]):
-                    tools.append({"name": entry["name"], **entry["definition"]})
+            entries += [
+                (name, e) for e in row["tools"] if allowed(grants, name, e["class"])
+            ]
         tag = hashlib.sha256(":".join(versions).encode()).hexdigest()[:12]
-        return tag, tools
+        return tag, entries
+
+    def granted_tools(self, grants: dict[str, str]) -> tuple[str, list[dict]]:
+        """The granted MCP tool definitions, and a version for page cursors."""
+        tag, entries = self.granted(grants)
+        return tag, [{"name": e["name"], **e["definition"]} for _, e in entries]
+
+    def listing(self, grants: dict[str, str], server: str | None) -> list[dict]:
+        """The plain tool list: upstream names, class, description, input schema."""
+        return [
+            {
+                "server": name,
+                "name": entry["upstream"],
+                "class": entry["class"],
+                "description": entry["definition"].get("description"),
+                "input_schema": entry["definition"].get("inputSchema"),
+            }
+            for name, entry in self.granted(grants, server)[1]
+        ]
 
     def page(self, grants: dict[str, str], cursor) -> dict:
         tag, tools = self.granted_tools(grants)
@@ -152,41 +174,45 @@ class Gateway:
             result["nextCursor"] = f"{tag}:{offset + PAGE}"
         return result
 
-    def resolve(self, name) -> tuple[str, dict] | None:
-        if not isinstance(name, str) or "__" not in name:
-            return None
-        server = name.split("__", 1)[0]
-        if server not in self.servers:
+    def resolve(self, server: str, key: str, value) -> tuple[str, dict] | None:
+        """The catalog entry of `server` whose `key` (`name` or `upstream`) is value."""
+        if server not in self.servers or not isinstance(value, str):
             return None
         row = self.store.catalog().get(server)
         entry = next(
-            (e for e in (row["tools"] if row else ()) if e["name"] == name), None
+            (e for e in (row["tools"] if row else ()) if e[key] == value), None
         )
         return (server, entry) if entry else None
 
     # calls
 
-    async def call(self, client: dict, name, arguments) -> dict:
-        """Forward one tools/call; always one audit row, never its content."""
+    async def call(self, client: dict, name, arguments) -> Outcome:
+        """One MCP tools/call by exposed name `<server>__<tool>`."""
+        server = name.split("__", 1)[0] if isinstance(name, str) else "?"
+        return await self._call(client, server, "name", name, arguments)
+
+    async def call_plain(self, client: dict, server: str, tool: str, arguments):
+        """One plain call by server and upstream tool name."""
+        return await self._call(client, server, "upstream", tool, arguments)
+
+    async def _call(self, client: dict, server: str, key: str, tool, arguments):
+        """Forward one call; always one audit row, never its content."""
         started = time.monotonic()
         size_in = len(json.dumps(arguments, separators=(",", ":")).encode())
-        resolved = await asyncio.to_thread(self.resolve, name)
-        server = name.split("__", 1)[0] if isinstance(name, str) else "?"
-        tool, kind = (name if isinstance(name, str) else "?"), "unknown"
+        resolved = await asyncio.to_thread(self.resolve, server, key, tool)
+        tool, kind = (tool if isinstance(tool, str) else "?"), "unknown"
         if resolved is None:
-            outcome = Outcome(failure("unknown_tool", None, tool), "unknown_tool")
+            outcome = failure("unknown_tool", None, tool)
         else:
             server, entry = resolved
             tool, kind = entry["upstream"], entry["class"]
             if not allowed(client["grants"], server, kind):
-                outcome = Outcome(failure("not_granted", server, tool), "not_granted")
+                outcome = failure("not_granted", server, tool)
             else:
                 outcome = await self._forward(server, tool, arguments)
         size_out = len(json.dumps(outcome.result, separators=(",", ":")).encode())
         if size_out > MAX_RESULT and outcome.code == "ok":
-            outcome = Outcome(
-                failure("result_too_large", server, tool), "result_too_large"
-            )
+            outcome = failure("result_too_large", server, tool)
         ms = int((time.monotonic() - started) * 1000)
         await asyncio.to_thread(
             self.store.record_call,
@@ -200,7 +226,7 @@ class Gateway:
             size_out,
         )
         _LOG.info("call server=%s outcome=%s ms=%d", server[:64], outcome.code, ms)
-        return outcome.result
+        return outcome
 
     async def _forward(self, server: str, tool: str, arguments) -> Outcome:
         params = {"name": tool}
@@ -209,9 +235,9 @@ class Gateway:
         try:
             result = await self.upstreams[server].request("tools/call", params)
         except UpstreamError as exc:
-            return Outcome(failure(exc.code, server, tool, exc.detail), exc.code)
+            return failure(exc.code, server, tool, exc.detail)
         except Exception as exc:  # noqa: BLE001 - any other failure is upstream_error
             # No exception text: it could hold the injected credential.
             _LOG.warning("call failed server=%s type=%s", server, type(exc).__name__)
-            return Outcome(failure("upstream_error", server, tool), "upstream_error")
+            return failure("upstream_error", server, tool)
         return Outcome(result, "tool_error" if result.get("isError") is True else "ok")
