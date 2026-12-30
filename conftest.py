@@ -7,10 +7,10 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _isolated_state(monkeypatch, tmp_path_factory):
-    # Keep app logs, data, and .env out of the host: drop inherited NM_* settings and
-    # tokens, then undo configure_logging's handlers so later tests (caplog) see
+    # Keep app logs, data, and .env out of the host: drop inherited NM_* settings,
+    # then undo configure_logging's handlers so later tests (caplog) see
     # nm_core records again.
-    for name in [n for n in os.environ if n.startswith("NM_") or n == "GH_TOKEN"]:
+    for name in [n for n in os.environ if n.startswith("NM_")]:
         monkeypatch.delenv(name)
     # 127.0.0.1:2019 is the live gateway's admin endpoint; tests must never reach it.
     monkeypatch.setenv("NM_CADDY_ADMIN_PORT", "off")
