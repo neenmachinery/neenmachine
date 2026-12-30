@@ -270,8 +270,11 @@ def _artifact_gone(conn: http.client.HTTPConnection, route: str, artifact_id: st
     return None
 
 
-def _prune_artifacts() -> None:
-    """Drop upload events whose file is gone; an artifacts outage keeps them all."""
+def prune_artifacts() -> None:
+    """Drop upload events whose file is gone; an artifacts outage keeps them all.
+
+    The runner calls it on the slow neenmachine schedule (it makes many requests),
+    under the artifacts feed's lock."""
     prefix, deleted = "artifact_uploaded:", []
     try:
         manifest = load_manifest(_ARTIFACTS_MANIFEST)
@@ -898,9 +901,6 @@ def poll(cursor: str | None) -> tuple[list[Event], str | None]:
     next_cursor |= {
         key: value for key, value in check_state.items() if value is not None
     }
-    # Uploads are read by the fast feed loop; pruning makes many requests, so it
-    # stays on this schedule.
-    _prune_artifacts()
     return events, json.dumps(next_cursor, separators=(",", ":"))
 
 
