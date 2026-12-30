@@ -42,7 +42,7 @@ export const artifactWorkspace = [
   'min-[701px]:[&>.list-detail.open>.detail-panel]:border-line-soft min-[701px]:[&_.resize-handle]:hidden',
 ].join(' ')
 export const artifactStatus = 'artifact-status m-0 px-[var(--spacing-gutter)] py-[8px]'
-export const artifactKind = 'cell kind font-mono text-2xs text-muted w-[4.5rem] [@media(max-width:700px)]:hidden [@container(max-width:600px)]:hidden'
+export const artifactKind = 'cell kind font-sans text-2xs text-muted w-[4.5rem] [@media(max-width:700px)]:hidden [@container(max-width:600px)]:hidden'
 
 // Quiet, collapsed curl help for sending files from another machine. `copy` is the command as plain text.
 export function Curl({ copy, children }: { copy: string; children: ReactNode }) {
@@ -72,7 +72,7 @@ export function When({ iso }: { iso: string }) {
 
 // Keep the current label's room first. Fold parents as a group when their full labels won't fit.
 export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }) {
-  return <span className="crumbs -ml-[6px] flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-[2px] font-mono text-xs wrap-anywhere [.page-title_&]:flex-[0_1_auto] [&_:is(a,[aria-current])]:px-[6px] [&_:is(a,[aria-current])]:py-[2px] [&_a]:inline-flex [&_a]:items-center [&_a]:min-h-target-pointer pointer-coarse:[&_a]:min-h-target-coarse [&_a]:text-muted [&_a]:no-underline [&_a]:hover:bg-hover [&_a]:hover:text-fg [&_a]:focus-visible:-outline-offset-2 [&_[aria-current]]:text-fg">
+  return <span className="crumbs -ml-[6px] flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-[2px] font-sans text-xs wrap-anywhere [.page-title_&]:flex-[0_1_auto] [&_:is(a,[aria-current])]:px-[6px] [&_:is(a,[aria-current])]:py-[2px] [&_a]:inline-flex [&_a]:items-center [&_a]:min-h-target-pointer pointer-coarse:[&_a]:min-h-target-coarse [&_a]:text-muted [&_a]:no-underline [&_a]:hover:bg-hover [&_a]:hover:text-fg [&_a]:focus-visible:-outline-offset-2 [&_[aria-current]]:text-fg">
     <Link to="/artifacts" aria-current={!path.length && !current ? 'page' : undefined}>artifacts</Link>
     {path.map((crumb, i) => <span key={crumb.id} className="crumb flex min-w-0 max-w-full items-center gap-[2px] [&>.glyph]:size-[12px] [&>.glyph]:shrink-0 [&>.glyph]:text-muted">
       <Glyph name="chevron" />
@@ -399,15 +399,15 @@ function Browser() {
     : ['↑ and ↓ to browse', 'enter to open']
   const overview = (ringed = false) => <aside className="artifact-overview flex-1 min-w-0 overflow-auto px-7 py-6 border-l border-line-soft [.finder-main>&]:border-l-0 [@media(max-width:700px)]:hidden" aria-label="folder overview">
     <h2 className="m-0 text-lg wrap-anywhere">{current?.name ?? 'artifacts'}</h2>
-    <p className="mt-2 mb-0 font-mono text-2xs">{q
+    <p className="mt-2 mb-0 font-sans text-2xs">{q
       ? `${count(folderCount, 'folder match', 'folder matches')} · ${count(total, 'file match', 'file matches')}`
       : `${count(folderCount, 'folder', 'folders')} · ${count(total, 'file', 'files')}`}</p>
-    {!q && <p className="mt-1 mb-0 font-mono text-2xs text-muted">{size(items.reduce((bytes, file) => bytes + file.size, 0))} in {items.length === total ? 'this folder' : 'loaded files'}</p>}
-    {!q && items.length > 0 && <><h3 className="mt-7 mb-2 font-mono text-2xs text-muted">recent uploads</h3><ul className="m-0 p-0 list-none">{items.slice(0, 3).map((file) => <li key={file.id} className="wrap-anywhere odd:bg-stripe">
-      <Link className="flex box-border min-h-target-pointer items-center px-3 py-1.5 font-mono text-md/[1.35] text-fg no-underline hover:bg-hover pointer-coarse:min-h-target-coarse focus-visible:-outline-offset-2" to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
+    {!q && <p className="mt-1 mb-0 font-sans text-2xs text-muted">{size(items.reduce((bytes, file) => bytes + file.size, 0))} in {items.length === total ? 'this folder' : 'loaded files'}</p>}
+    {!q && items.length > 0 && <><h3 className="mt-7 mb-2 font-sans text-2xs text-muted">recent uploads</h3><ul className="m-0 p-0 list-none">{items.slice(0, 3).map((file) => <li key={file.id} className="wrap-anywhere odd:bg-stripe">
+      <Link className="flex box-border min-h-target-pointer items-center px-3 py-1.5 font-sans text-md/[1.35] text-fg no-underline hover:bg-hover pointer-coarse:min-h-target-coarse focus-visible:-outline-offset-2" to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
     {/* The keys that work in the view on screen: Finder columns rename with enter, as in macOS Finder; the list opens
         with it. A touch screen has no keys to name. */}
-    {!matchMedia('(hover: none)').matches && hints(ringed).length > 0 && <p className="mt-6 mb-0 font-mono text-2xs text-muted">open a folder or file with one click. use {new Intl.ListFormat('en').format(hints(ringed))}.</p>}
+    {!matchMedia('(hover: none)').matches && hints(ringed).length > 0 && <p className="mt-6 mb-0 font-sans text-2xs text-muted">open a folder or file with one click. use {new Intl.ListFormat('en').format(hints(ringed))}.</p>}
   </aside>
   if (listing === null) return <ArtifactRouteError message="this folder does not exist. it was deleted, or the link is wrong." />
 
@@ -437,7 +437,7 @@ function Browser() {
           resultTarget={() => document.querySelector<HTMLElement>('.list-column [tabindex="0"], .finder-rows[data-current]:has([role="option"])')}>
           <fieldset className="m-0 flex flex-wrap border-0 p-0">
             <legend className="sr-only">search in</legend>
-            {[false, true].map(all => <label key={String(all)} className="relative flex min-h-(--spacing-row) cursor-pointer items-center px-2 font-mono text-(length:--text-xs) text-muted has-checked:text-fg has-checked:underline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-fg -outline-offset-2 forced-colors:has-[:focus-visible]:outline-[Highlight]">
+            {[false, true].map(all => <label key={String(all)} className="relative flex min-h-(--spacing-row) cursor-pointer items-center px-2 font-sans text-(length:--text-xs) text-muted has-checked:text-fg has-checked:underline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-fg -outline-offset-2 forced-colors:has-[:focus-visible]:outline-[Highlight]">
               <input className="absolute inset-0 m-0 size-full cursor-inherit opacity-0" type="radio" name="artifact-scope" checked={everywhere === all} onChange={() => setEverywhere(all)} />
               {all ? 'everywhere' : current ? 'this folder' : 'top level'}
             </label>)}
@@ -502,21 +502,21 @@ function Browser() {
           }, bulkActions: () => <Button disabled={!online} onClick={() => setBatch([...selection.values()])}>move selected</Button> } : { selectionMode: 'single' as const })}
           prefetchItem={prefetchItem}
           group={(row) => (row.folder ? 'folders' : data.q ? (data.everywhere ? 'matches everywhere' : 'matches') : 'files')}
-          renderGroupHeader={(name, rows) => <h2 className="group-label sticky top-0 z-[2] m-0 flex h-(--group-label-height) items-center gap-2 bg-toolbar px-4 font-mono text-sm font-semibold capitalize">{name} <span className="text-(length:--text-2xs) font-normal text-muted tabular-nums">{rows.length}</span></h2>}
+          renderGroupHeader={(name, rows) => <h2 className="group-label sticky top-0 z-[2] m-0 flex h-(--group-label-height) items-center gap-2 bg-toolbar px-4 font-sans text-sm font-semibold capitalize">{name} <span className="text-(length:--text-2xs) font-normal text-muted tabular-nums">{rows.length}</span></h2>}
           title={(row) => row.folder
-            ? <><Glyph name="folder" /><span className="flex min-w-0 flex-1 flex-col"><span className="row-title min-w-0 wrap-anywhere font-mono text-md/[1.35]">{row.folder.name}</span>
+            ? <><Glyph name="folder" /><span className="flex min-w-0 flex-1 flex-col"><span className="row-title min-w-0 wrap-anywhere font-sans text-md/[1.35]">{row.folder.name}</span>
               {data.everywhere && <span className="row-where wrap-anywhere hidden text-muted text-(length:--text-2xs) font-normal [@container(max-width:680px)]:block">{where(row.folder)}</span>}</span><Glyph name="chevron" /></>
-            : <><Glyph name={row.file.kind} /><span className="flex min-w-0 flex-1 flex-col"><span className="row-title min-w-0 wrap-anywhere font-mono text-md/[1.35]">{row.file.name}</span>
+            : <><Glyph name={row.file.kind} /><span className="flex min-w-0 flex-1 flex-col"><span className="row-title min-w-0 wrap-anywhere font-sans text-md/[1.35]">{row.file.name}</span>
               {/* Where a narrow list has no room for the "where" column, the folder goes under the name. */}
               {data.everywhere && <span className="row-where wrap-anywhere hidden text-muted text-(length:--text-2xs) font-normal [@container(max-width:680px)]:block">{where(row.file)}</span>}</span></>}
           meta={(row) => row.folder ? <>
-            {data.everywhere && <span className="cell wrap-anywhere text-end font-mono text-2xs text-muted where w-[12rem] pr-[12px] text-right [@media(max-width:700px)]:hidden [@container(max-width:680px)]:hidden" title={where(row.folder)}>{where(row.folder)}</span>}
-            <span className={`${artifactKind} invisible`} /><span className="cell wrap-anywhere text-end font-mono text-2xs text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:empty:hidden" /><When iso={row.folder.created_at} />
+            {data.everywhere && <span className="cell wrap-anywhere text-end font-sans text-2xs text-muted where w-[12rem] pr-[12px] text-right [@media(max-width:700px)]:hidden [@container(max-width:680px)]:hidden" title={where(row.folder)}>{where(row.folder)}</span>}
+            <span className={`${artifactKind} invisible`} /><span className="cell wrap-anywhere text-end font-sans text-2xs text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:empty:hidden" /><When iso={row.folder.created_at} />
           </> : <>
             {/* Cut from the start, so the nearest folder stays in view. */}
-            {data.everywhere && <span className="cell wrap-anywhere text-end font-mono text-2xs text-muted where w-[12rem] pr-[12px] text-right [@media(max-width:700px)]:hidden [@container(max-width:680px)]:hidden" title={where(row.file)}>{where(row.file)}</span>}
+            {data.everywhere && <span className="cell wrap-anywhere text-end font-sans text-2xs text-muted where w-[12rem] pr-[12px] text-right [@media(max-width:700px)]:hidden [@container(max-width:680px)]:hidden" title={where(row.file)}>{where(row.file)}</span>}
             <span className={artifactKind}>{kindLabel(row.file)}</span>
-            <span className="cell wrap-anywhere text-end font-mono text-2xs text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:pl-2 [@media(max-width:700px)]:empty:hidden">{size(row.file.size)}</span>
+            <span className="cell wrap-anywhere text-end font-sans text-2xs text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:pl-2 [@media(max-width:700px)]:empty:hidden">{size(row.file.size)}</span>
             <When iso={row.file.created_at} />
           </>}
           href={(row) => (row.folder ? folderUrl(row.folder.id) : `/artifacts/${row.file.id}`)}

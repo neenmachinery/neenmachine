@@ -28,7 +28,7 @@ const target = 'min-w-target-pointer min-h-target-pointer pointer-coarse:min-w-t
 const disabled = 'data-[disabled]:cursor-not-allowed data-[disabled]:text-muted forced-colors:data-[disabled]:text-[GrayText]'
 const flat = 'box-border rounded-control bg-transparent touch-manipulation'
 const hover = '[@media(hover:hover)_and_(pointer:fine)]:not-data-[disabled]:hover:underline not-data-[disabled]:active:underline'
-const optionStyle = `choice-option ${flat} ${focus} ${target} ${disabled} ${hover} flex items-center gap-[7px] px-2 py-[6px] cursor-default select-none data-[highlighted]:not-data-[disabled]:text-fg data-[highlighted]:not-data-[disabled]:underline data-[selected]:not-data-[disabled]:text-fg data-[action]:mt-1 data-[action]:font-medium`
+const optionStyle = `choice-option ${flat} ${focus} ${target} ${disabled} ${hover} flex items-center gap-[7px] px-2 py-[6px] cursor-default select-none data-[highlighted]:not-data-[disabled]:text-fg data-[highlighted]:not-data-[disabled]:underline [.palette_&]:data-[highlighted]:not-data-[disabled]:bg-selected data-[selected]:not-data-[disabled]:text-fg data-[action]:mt-1 data-[action]:font-medium`
 const indicatorStyle = 'choice-check flex w-[14px] shrink-0 text-fg invisible [[data-selected]>&]:visible [[data-highlighted]>&]:visible [.palette_&]:hidden'
 const menuItemStyle = `${optionStyle} choice-menu-item w-full justify-between text-inherit [font:inherit] no-underline data-[popup-open]:not-data-[disabled]:text-fg data-[popup-open]:not-data-[disabled]:underline [&.danger]:text-danger disabled:opacity-35 aria-disabled:opacity-35 forced-colors:aria-disabled:opacity-100`
 const menuSeparatorStyle = 'choice-menu-separator m-1 border-0 border-t border-line-soft'
@@ -40,7 +40,7 @@ const scrollCue = '[background:linear-gradient(var(--color-canvas),var(--color-c
 const menuPopupStyle = `${popupStyle} choice-menu ${scrollCue} max-h-(--available-height) p-1 overscroll-contain`
 const listStyle = `choice-list max-h-[min(22.5rem,var(--available-height))] overflow-y-auto overscroll-contain p-1 [.choice-popup>&]:box-border [.choice-popup>&]:max-h-[min(calc(7.5*var(--spacing-target-pointer)+8px),var(--available-height))] pointer-coarse:[.choice-popup>&]:max-h-[min(calc(7.5*var(--spacing-target-coarse)+8px),var(--available-height))] ${scrollCue} [.palette_&]:max-h-[min(22rem,50dvh)] pointer-coarse:[.palette_&]:max-h-[min(26rem,60dvh)]`
 const boxStyle = `choice-box ${flat} ${focus} ${disabled} ${hover} grid size-target-pointer pointer-coarse:size-target-coarse shrink-0 place-items-center p-0 text-fg`
-const markerStyle = 'inline-block w-[3ch] shrink-0 whitespace-pre font-mono text-xs font-medium forced-colors:forced-color-adjust-none forced-colors:text-[CanvasText] forced-colors:[[data-disabled]>&]:text-[GrayText]'
+const markerStyle = 'inline-block w-[3ch] shrink-0 whitespace-pre font-sans text-xs font-medium forced-colors:forced-color-adjust-none forced-colors:text-[CanvasText] forced-colors:[[data-disabled]>&]:text-[GrayText]'
 const labelStyle = `choice-check-label ${target} flex items-center gap-2 cursor-default touch-manipulation [&>span:not(.choice-box)]:flex [&>span:not(.choice-box)]:items-center [&>span:not(.choice-box)]:gap-[7px]`
 const fieldsetStyle = 'choice-fieldset m-0 min-w-0 border-0 p-0 [&_legend]:mb-1 [&_legend]:font-medium'
 const inputButtonStyle = `${flat} ${focus} ${hover} ${disabled} absolute grid size-target-pointer pointer-coarse:size-target-coarse place-items-center p-0 text-muted`
@@ -50,7 +50,7 @@ const cross = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"
 const caret = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" className="fill-current"><path d="m5 6 3 3 3-3" /></svg>
 
 function OptionCopy({ option }: { option: ChoiceOption }) {
-  return <>{option.icon && <span className="choice-icon flex shrink-0 [.palette_&]:text-muted">{option.icon}</span>}<span className="choice-copy flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-3 gap-y-0 [&>span:first-child]:wrap-anywhere"><span>{option.label}</span>{option.hint && <span className="choice-hint max-w-full truncate text-muted text-2xs/[15px] [&_.failed]:text-danger [&_.failed]:font-medium">{option.hint}</span>}</span></>
+  return <>{option.icon && <span className="choice-icon flex shrink-0 [.palette_&]:text-muted">{option.icon}</span>}<span className="choice-copy flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-3 gap-y-0 [&>span:first-child]:wrap-anywhere"><span>{option.label}</span>{option.hint && <span className="choice-hint max-w-full truncate text-muted text-2xs [&_.failed]:text-danger [&_.failed]:font-medium">{option.hint}</span>}</span></>
 }
 
 // The arrow keys, Home and End skip disabled options, like a native select. (Base UI keeps them reachable.)
@@ -82,7 +82,7 @@ function SelectItems({ options }: { options: ChoiceOption[] }) {
     else runs.push([option])
   }
   return runs.map((run) => run[0].group
-    ? <BaseSelect.Group key={`group-${run[0].value}`}><BaseSelect.GroupLabel className="choice-group-label px-2 pt-2 pb-1 text-muted font-mono text-2xs font-medium">{run[0].group}</BaseSelect.GroupLabel>
+    ? <BaseSelect.Group key={`group-${run[0].value}`}><BaseSelect.GroupLabel className="choice-group-label px-2 pt-2 pb-1 text-muted font-sans text-2xs font-medium">{run[0].group}</BaseSelect.GroupLabel>
       {run.map((option) => <SelectItem key={option.value} option={option} />)}</BaseSelect.Group>
     : run.map((option) => <SelectItem key={option.value} option={option} />))
 }
@@ -105,7 +105,7 @@ export function Select({ label, value, options, onValueChange, placeholder, disa
   const selected = options.find((option) => option.value === value)
   return (
     <BaseSelect.Root {...closable} items={options} value={selected?.value ?? null} onValueChange={(next) => next !== null && next !== selected?.value && onValueChange(next)} disabled={disabled}>
-      <BaseSelect.Trigger data-primitive="" className={`choice-trigger ${flat} ${focus} ${target} ${disabled} ${hover} relative inline-flex items-center justify-between gap-[6px] px-[9px] py-[6px] pointer-coarse:py-0 font-mono text-xs text-inherit cursor-default data-[active]:text-fg data-[active]:font-medium data-[popup-open]:underline [.activity_&]:min-w-0`} data-ui="choice-trigger" data-active={active || undefined} aria-labelledby={`${id}-label ${id}-value`}>
+      <BaseSelect.Trigger data-primitive="" className={`choice-trigger ${flat} ${focus} ${target} ${disabled} ${hover} relative inline-flex items-center justify-between gap-[6px] px-[9px] py-[6px] pointer-coarse:py-0 font-sans text-xs text-inherit cursor-default data-[active]:text-fg data-[active]:font-medium data-[popup-open]:underline [.activity_&]:min-w-0`} data-ui="choice-trigger" data-active={active || undefined} aria-labelledby={`${id}-label ${id}-value`}>
         <span id={`${id}-label`} className="choice-trigger-label text-muted">{label}</span><BaseSelect.Value id={`${id}-value`} className="choice-value min-w-0 truncate">{selected ? selected.group ? `${selected.group} ${selected.label}` : selected.label : placeholder ?? 'choose…'}</BaseSelect.Value>
         <BaseSelect.Icon className="choice-caret flex shrink-0 text-muted">{caret}</BaseSelect.Icon>
       </BaseSelect.Trigger>
@@ -153,10 +153,10 @@ function ComboField({ label, placeholder, inline, listRef, popupClassName = '', 
   const list = <ComboList listRef={listRef} empty={empty} />
   return <>
     <div className="choice-field inline-flex flex-col gap-[3px] [.palette_&]:block">
-      <label htmlFor={id} className="choice-field-label font-mono text-2xs font-medium [.palette_&]:sr-only">{label}</label>
+      <label htmlFor={id} className="choice-field-label font-sans text-2xs font-medium [.palette_&]:sr-only">{label}</label>
       <BaseCombobox.InputGroup className={`choice-input-group ${flat} ${target} ${disabled} relative isolate inline-flex items-center [.palette_&]:w-[calc(100%-2*var(--focus-space))] [.palette_&]:m-(--focus-space)`}>
         {/* Inline (the palette) focuses on mount, so keys typed as the dialog opens are not lost before its own focus step. */}
-        <BaseCombobox.Input data-primitive="" id={id} className={`choice-input border-0 ${flat} ${focus} ${disabled} h-target-pointer pointer-coarse:h-target-coarse min-w-0 w-full pl-[9px] pr-target-pointer pointer-coarse:pr-target-coarse [.choice-input-group:has(.choice-input-clear)_&]:pr-[calc(2*var(--spacing-target-pointer))] pointer-coarse:[.choice-input-group:has(.choice-input-clear)_&]:pr-[calc(2*var(--spacing-target-coarse))] py-0 font-mono text-base pointer-coarse:text-input-touch text-inherit placeholder:text-muted [.palette_&]:h-12 [.palette_&]:text-(length:--text-base)`} data-ui="choice-input" placeholder={placeholder} autoComplete="off" spellCheck={false} autoFocus={inline} enterKeyHint={enterKeyHint} />
+        <BaseCombobox.Input data-primitive="" id={id} className={`choice-input border-0 ${flat} ${focus} ${disabled} h-target-pointer pointer-coarse:h-target-coarse min-w-0 w-full pl-[9px] pr-target-pointer pointer-coarse:pr-target-coarse [.choice-input-group:has(.choice-input-clear)_&]:pr-[calc(2*var(--spacing-target-pointer))] pointer-coarse:[.choice-input-group:has(.choice-input-clear)_&]:pr-[calc(2*var(--spacing-target-coarse))] py-0 font-sans text-base pointer-coarse:text-input-touch text-inherit placeholder:text-muted [.palette_&]:h-12 [.palette_&]:text-(length:--text-base)`} data-ui="choice-input" placeholder={placeholder} autoComplete="off" spellCheck={false} autoFocus={inline} enterKeyHint={enterKeyHint} />
         {onClear && <button data-primitive="" type="button" className={`choice-input-clear ${inputButtonStyle} right-target-pointer pointer-coarse:right-target-coarse`} aria-label={`clear ${label}`} onMouseDown={(event) => event.preventDefault()} onClick={onClear}>{cross}</button>}
         {!inline && <BaseCombobox.Trigger data-primitive="" className={`choice-input-trigger ${inputButtonStyle} right-0 data-[popup-open]:text-fg`} aria-label={`open ${label}`}>{caret}</BaseCombobox.Trigger>}
       </BaseCombobox.InputGroup>
@@ -276,7 +276,7 @@ function MenuPopup({ label, note, finalFocus, children }: { label: string; note?
   return <BaseMenu.Positioner data-primitive="" className={positionerStyle} sideOffset={4} align="start">
     <BaseMenu.Popup data-primitive="" finalFocus={finalFocus} className={menuPopupStyle} aria-label={label} aria-describedby={note ? noteId : undefined}>
       {children}
-      {note && <p id={noteId} className="choice-menu-note m-[4px_0_0] px-2 pt-[6px] pb-1 text-muted text-2xs/[15px] wrap-anywhere">{note}</p>}
+      {note && <p id={noteId} className="choice-menu-note m-[4px_0_0] px-2 pt-[6px] pb-1 text-muted text-2xs wrap-anywhere">{note}</p>}
     </BaseMenu.Popup>
   </BaseMenu.Positioner>
 }

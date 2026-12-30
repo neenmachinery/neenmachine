@@ -52,7 +52,7 @@ function TrashRow({ batch, result, restore, openProject }: {
   const path = result?.kind === 'restored' ? result.path : undefined
   return <li className="grid grid-cols-[minmax(0,1fr)_minmax(0,13rem)] gap-x-[16px] min-h-[47px] gap-y-[8px] px-4 py-[10px] odd:bg-stripe [&_:is(h4,p)]:m-0 [&_:is(h4,p)]:mb-[4px] [@media(max-width:550px)]:grid-cols-1" data-batch={batch.id}>
     <div className="min-w-0">
-      <h4 className="font-mono text-sm/[1.45] wrap-anywhere" tabIndex={-1} data-trash-batch-heading="">{name}</h4>
+      <h4 className="font-sans text-sm/[1.45] wrap-anywhere" tabIndex={-1} data-trash-batch-heading="">{name}</h4>
       <p className="text-muted"><StatusBadge>{batch.root_type}</StatusBadge> {batch.project.name} ({batch.project.key})</p>
       {batch.root_type === 'project' && <p className="text-muted">
         {plural(batch.counts.arcs, 'arc')} · {plural(batch.counts.tickets, 'ticket')} · {plural(batch.counts.docs, 'doc')}
@@ -121,9 +121,9 @@ export function TasksTrash({ filters }: { filters: Filters }) {
   else if (!list.data.length) content = <p role="status">Trash is empty.</p>
   else if (!matches.length) content = <p role="status">no matches in Trash.</p>
   else content = [...projects].map(([id, rows]) => <section key={id} aria-labelledby={`trash-${id}`}>
-    <h2 className="m-0 mt-6 bg-toolbar px-4 py-3 font-mono text-sm font-semibold wrap-anywhere" id={`trash-${id}`}>{rows[0].project.name} <span className="text-muted">{rows[0].project.key}</span></h2>
+    <h2 className="m-0 mt-6 bg-toolbar px-4 py-3 font-sans text-sm font-semibold wrap-anywhere" id={`trash-${id}`}>{rows[0].project.name} <span className="text-muted">{rows[0].project.key}</span></h2>
     {[...groupBy(rows, row => row.root_type)].map(([type, batches]) => <section key={type} aria-labelledby={`trash-${id}-${type}`}>
-      <h3 className="m-0 px-4 py-2 font-mono text-2xs/[15px] text-muted" id={`trash-${id}-${type}`}>{plural(batches.length, type)}</h3>
+      <h3 className="m-0 px-4 py-2 font-sans text-2xs/[19px] text-muted" id={`trash-${id}-${type}`}>{plural(batches.length, type)}</h3>
       <ul>{batches.map(batch => <TrashRow key={batch.id} batch={batch} result={results[batch.id]}
         restore={() => void restore(batch)} openProject={() => openProject(batch)} />)}</ul>
     </section>)}
@@ -133,7 +133,7 @@ export function TasksTrash({ filters }: { filters: Filters }) {
     <title>trash · tasks · neenmachine</title>
     <PageHeader title="Tasks" description="Browse and triage tickets." action={<Button type="button" className="primary" onClick={() => void (location.state?.fromTaskSwitcher ? navigate(-1) : navigate('/tasks', { replace: true }))}>close Trash</Button>} />
     <div className="tasks-trash-body mt-2 min-h-0 overflow-auto pb-8 [@media(max-width:700px)]:mt-1">
-      <div className="flex min-h-12 items-center justify-between bg-toolbar px-4 font-mono"><h2 className="m-0 font-mono text-sm font-semibold">Trash</h2><nav aria-label="views"><TaskViewSwitcher filters={filters} /></nav></div>
+      <div className="flex min-h-12 items-center justify-between bg-toolbar px-4 font-sans"><h2 className="m-0 font-sans text-sm font-semibold">Trash</h2><nav aria-label="views"><TaskViewSwitcher filters={filters} /></nav></div>
       <div className="mt-3 flex flex-wrap gap-[8px] max-w-[40rem] [&_.input]:flex-[1_1_14rem] [&_.input]:w-full" role="search" aria-label="Trash">
         <Input ref={input} type="search" aria-label="search Trash" placeholder="key, title, or project"
           value={search} onChange={event => setSearch(event.target.value)} onKeyDown={event => {

@@ -94,7 +94,7 @@ function anchorNode(place: Place, box: HTMLElement, list: HTMLElement) {
 
 // `content` changes when rows arrive or streamed text grows; `live` is whether live rows are still pending. The list
 // is rendered while `shown`; it carries `data-row` on each message row.
-export function useTranscriptDisclosures(groups: readonly (readonly string[])[], content: string, live: boolean, shown: boolean) {
+export function useTranscriptDisclosures(groups: readonly (readonly string[])[], content: string, live: boolean, shown: boolean, targetId?: string) {
   const list = useRef<HTMLOListElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
   const [open, setOpenIds] = useState<ReadonlySet<string>>(() => new Set())
@@ -199,8 +199,26 @@ export function useTranscriptDisclosures(groups: readonly (readonly string[])[],
   // After each commit (or first in `settle`, which a reply's body can call from an earlier layout effect).
   useLayoutEffect(() => restore())
 
-  // After the restore above: new content pins or keeps the anchor.
-  const rendered = useCallback(() => settle(follow.current), [settle])
+  const landTarget = useCallback((focusTarget: boolean) => {
+    if (!targetId || !scroll.current || !list.current) return
+    const box = scroll.current
+    const row = list.current.querySelector<HTMLElement>('[data-search-target="true"]')
+    if (!row) return
+    if (focusTarget) row.focus({ preventScroll: true })
+    else if (document.activeElement !== row) return
+    row.scrollIntoView({ block: 'center' })
+    follow.current = false
+    place.current = measure(box, list.current)
+    measuredBottom.current = Math.max(0, box.scrollHeight - box.clientHeight)
+    setShowJump(measuredBottom.current - box.scrollTop > followDistance)
+  }, [targetId])
+
+  // After the restore above: new content pins or keeps the anchor. Parsed Markdown in the bounded search
+  // context can change heights above the selected row; keep that row visible while it still owns focus.
+  const rendered = useCallback(() => {
+    settle(follow.current)
+    landTarget(false)
+  }, [settle, landTarget])
   useLayoutEffect(rendered, [content, rendered])
 
   useLayoutEffect(() => {
@@ -211,6 +229,9 @@ export function useTranscriptDisclosures(groups: readonly (readonly string[])[],
     observer.observe(list.current)
     return () => observer.disconnect()
   }, [shown, settle])
+
+  // A search context opens around a selected committed message after the initial transcript settle.
+  useLayoutEffect(() => landTarget(true), [landTarget])
 
   function onScroll(event: UIEvent<HTMLDivElement>) {
     const box = event.currentTarget

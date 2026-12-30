@@ -53,10 +53,10 @@ import {
 } from './agentPeopleLogic'
 
 export const peopleActionStyle = 'scroll-mt-[60px] max-[700px]:scroll-mt-[68px] pointer-coarse:scroll-mt-[68px] max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse'
-const fieldLabelStyle = 'font-mono text-2xs font-medium text-muted'
+const fieldLabelStyle = 'font-sans text-2xs font-medium text-muted'
 const inputBoxStyle = 'w-full min-w-0 border! border-line-control bg-canvas!'
-const selectBoxStyle = 'box-border h-target-pointer min-h-target-pointer w-full min-w-0 border border-line-control bg-canvas px-2 font-mono text-base text-fg outline-none focus-visible:border-fg focus-visible:focus-indicator max-[700px]:h-target-coarse max-[700px]:min-h-target-coarse max-[700px]:text-input-touch pointer-coarse:h-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:text-input-touch'
-const textareaBoxStyle = 'box-border block w-full min-w-0 resize-y border border-line-control bg-canvas px-2.5 py-2 font-mono text-base/[22px] text-fg outline-none placeholder:text-muted focus-visible:border-fg focus-visible:focus-indicator max-[700px]:text-input-touch pointer-coarse:text-input-touch'
+const selectBoxStyle = 'box-border h-target-pointer min-h-target-pointer w-full min-w-0 border border-line-control bg-canvas px-2 font-sans text-base text-fg outline-none focus-visible:border-fg focus-visible:focus-indicator max-[700px]:h-target-coarse max-[700px]:min-h-target-coarse max-[700px]:text-input-touch pointer-coarse:h-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:text-input-touch'
+const textareaBoxStyle = 'box-border block w-full min-w-0 resize-y border border-line-control bg-canvas px-2.5 py-2 font-sans text-base/[24px] text-fg outline-none placeholder:text-muted focus-visible:border-fg focus-visible:focus-indicator max-[700px]:text-input-touch pointer-coarse:text-input-touch'
 
 const directionOptions: { value: CommitmentDirection; label: string }[] = [
   { value: 'operator_to_person', label: 'i promised them' },
@@ -80,7 +80,7 @@ function Field({ label, hint, children }: {
   return <div className="grid min-w-0 gap-1">
     <label htmlFor={id} className={fieldLabelStyle}>{label}</label>
     {children(id, hintId)}
-    {hint && <p id={hintId} className="m-0 font-mono text-2xs text-muted wrap-anywhere">{hint}</p>}
+    {hint && <p id={hintId} className="m-0 font-sans text-2xs text-muted wrap-anywhere">{hint}</p>}
   </div>
 }
 
@@ -141,7 +141,7 @@ function CreateCheckBanner<T>({ state, alertRef, onCheck, onSaved }: {
     consumed: 'this create was saved and then deleted. cancel and start a new draft to create a new record.',
   }[state.phase]
   return <div ref={alertRef} tabIndex={-1} role="status"
-    className="flex min-w-0 flex-wrap items-center gap-2 border border-orange bg-canvas px-2.5 py-2 font-mono text-xs text-orange outline-none focus:focus-indicator">
+    className="flex min-w-0 flex-wrap items-center gap-2 border border-orange bg-canvas px-2.5 py-2 font-sans text-xs text-orange outline-none focus:focus-indicator">
     <span className="min-w-0 wrap-anywhere">{message}</span>
     {state.phase === 'failed' && <Button className={peopleActionStyle} onClick={onCheck}>check again</Button>}
     {state.phase === 'saved' && <Button className={peopleActionStyle} onClick={() => onSaved(state.record)}>use saved record</Button>}
@@ -180,7 +180,7 @@ function RecordConflictBanner({
 }) {
   if (!conflict) return null
   if (conflict.phase === 'reloading') {
-    return <p role="status" className="m-0 border border-orange bg-canvas px-2.5 py-2 font-mono text-xs text-orange wrap-anywhere">
+    return <p role="status" className="m-0 border border-orange bg-canvas px-2.5 py-2 font-sans text-xs text-orange wrap-anywhere">
       {conflict.reason === 'unknown'
         ? `could not confirm your update. reloading current ${noun} — your draft is kept below…`
         : `this ${noun} changed since you opened it. reloading current data — your draft is kept below…`}
@@ -188,7 +188,7 @@ function RecordConflictBanner({
   }
   if (conflict.reloadError) {
     return <div ref={alertRef} tabIndex={-1} role="alert"
-      className="flex min-w-0 flex-wrap items-center justify-between gap-2 border border-danger bg-canvas px-2.5 py-2 font-mono text-xs text-danger outline-none focus:focus-indicator">
+      className="flex min-w-0 flex-wrap items-center justify-between gap-2 border border-danger bg-canvas px-2.5 py-2 font-sans text-xs text-danger outline-none focus:focus-indicator">
       <span className="min-w-0 flex-1 wrap-anywhere">
         this {noun} changed, and reloading failed: {conflict.reloadError} your draft is kept below.
       </span>
@@ -197,7 +197,7 @@ function RecordConflictBanner({
   }
   if (conflict.phase === 'locked' && version !== undefined) {
     return <div ref={alertRef} tabIndex={-1} role="alert"
-      className="grid min-w-0 gap-1 border border-orange bg-canvas px-2.5 py-2 font-mono text-xs text-orange outline-none focus:focus-indicator">
+      className="grid min-w-0 gap-1 border border-orange bg-canvas px-2.5 py-2 font-sans text-xs text-orange outline-none focus:focus-indicator">
       <p className="m-0 wrap-anywhere">
         this {noun} is now {lockedStatus} (v{version}) and can no longer be edited. your draft is kept below for reference.
       </p>
@@ -206,7 +206,7 @@ function RecordConflictBanner({
   }
   if (conflict.phase === 'gone') {
     return <div ref={alertRef} tabIndex={-1} role="alert"
-      className="grid min-w-0 gap-1 border border-orange bg-canvas px-2.5 py-2 font-mono text-xs text-orange outline-none focus:focus-indicator">
+      className="grid min-w-0 gap-1 border border-orange bg-canvas px-2.5 py-2 font-sans text-xs text-orange outline-none focus:focus-indicator">
       <p className="m-0 wrap-anywhere">
         this {noun} was deleted while you were editing. your draft is kept below — {goneActionText}.
       </p>
@@ -215,7 +215,7 @@ function RecordConflictBanner({
   if (version === undefined) return null
   const delta = conflict.changes.length > 0 ? `: ${conflict.changes.join('; ')}` : ''
   return <div ref={alertRef} tabIndex={-1} role="alert"
-    className="grid min-w-0 gap-2 border border-orange bg-canvas px-2.5 py-2 font-mono text-xs text-orange outline-none focus:focus-indicator">
+    className="grid min-w-0 gap-2 border border-orange bg-canvas px-2.5 py-2 font-sans text-xs text-orange outline-none focus:focus-indicator">
     <p className="m-0 wrap-anywhere">
       {conflict.reason === 'unknown'
         ? `could not confirm your update. reloaded current record (v${version}${delta}). your draft is kept below.`
@@ -251,7 +251,7 @@ function BirthdayFieldset({
     <legend className={fieldLabelStyle}>birthday (month and day; year is optional and never inferred)</legend>
     <div className="grid min-w-0 grid-cols-1 gap-2 min-[520px]:grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)_minmax(0,1fr)]">
       <div className="grid min-w-0 gap-1">
-        <label htmlFor={monthId} className="font-mono text-2xs text-muted">month</label>
+        <label htmlFor={monthId} className="font-sans text-2xs text-muted">month</label>
         <select id={monthId} className={selectBoxStyle} disabled={busy} value={month}
           onChange={(event) => onChange('birthdayMonth', event.target.value)}>
           <option value="">none</option>
@@ -259,13 +259,13 @@ function BirthdayFieldset({
         </select>
       </div>
       <div className="grid min-w-0 gap-1">
-        <label htmlFor={dayId} className="font-mono text-2xs text-muted">day</label>
+        <label htmlFor={dayId} className="font-sans text-2xs text-muted">day</label>
         <Input id={dayId} type="number" inputMode="numeric" min={1} max={31} placeholder="1–31"
           className={inputBoxStyle} disabled={busy} value={day}
           onChange={(event) => onChange('birthdayDay', event.target.value)} />
       </div>
       <div className="grid min-w-0 gap-1">
-        <label htmlFor={yearId} className="font-mono text-2xs text-muted">year (optional)</label>
+        <label htmlFor={yearId} className="font-sans text-2xs text-muted">year (optional)</label>
         <Input id={yearId} type="number" inputMode="numeric" min={MIN_BIRTHDAY_YEAR} max={MAX_BIRTHDAY_YEAR} placeholder="optional"
           className={inputBoxStyle} disabled={busy} value={year}
           onChange={(event) => onChange('birthdayYear', event.target.value)} />
@@ -430,7 +430,7 @@ export function PersonForm({
       else void submitEdit()
     }}>
     <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-2">
-      <h3 id={titleId} className="m-0 font-mono text-sm font-medium text-fg">
+      <h3 id={titleId} className="m-0 font-sans text-sm font-medium text-fg">
         {mode === 'create' ? 'add person' : `edit ${basePerson?.display_name ?? 'person'}`}
       </h3>
       {mode === 'edit' && basePerson && <span className="font-mono text-2xs text-muted tabular-nums">v{basePerson.version}</span>}
@@ -503,7 +503,7 @@ export function PersonForm({
       </div>}
     </Field>
 
-    {error && <p role="alert" className="m-0 font-mono text-xs text-danger wrap-anywhere">{error}</p>}
+    {error && <p role="alert" className="m-0 font-sans text-xs text-danger wrap-anywhere">{error}</p>}
 
     <div className="flex flex-wrap items-center gap-2 pt-1">
       <Button type="submit" className={`primary ${peopleActionStyle}`} busy={busy} disabled={submitDisabled}>
@@ -679,7 +679,7 @@ export function CommitmentForm({
       else void submitEdit()
     }}>
     <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-2">
-      <h4 id={titleId} className="m-0 font-mono text-sm font-medium text-fg">
+      <h4 id={titleId} className="m-0 font-sans text-sm font-medium text-fg">
         {mode === 'create' ? `add commitment for ${personName}` : 'edit commitment'}
       </h4>
       {mode === 'edit' && baseCommitment && <span className="font-mono text-2xs text-muted tabular-nums">v{baseCommitment.version}</span>}
@@ -760,7 +760,7 @@ export function CommitmentForm({
       onCheckedChange={(checked) => updateField('cancel', checked)}
       label="cancel this commitment (stops reminders; keeps row until deleted)" />}
 
-    {error && <p role="alert" className="m-0 font-mono text-xs text-danger wrap-anywhere">{error}</p>}
+    {error && <p role="alert" className="m-0 font-sans text-xs text-danger wrap-anywhere">{error}</p>}
 
     <div className="flex flex-wrap items-center gap-2 pt-1">
       {!locked && <Button type="submit" className={`primary ${peopleActionStyle}`} busy={busy} disabled={submitDisabled}>
@@ -898,13 +898,13 @@ export function SnoozeForm({
       </Button>)}
     </div>
 
-    <p className="m-0 font-mono text-2xs text-muted wrap-anywhere">
+    <p className="m-0 font-sans text-2xs text-muted wrap-anywhere">
       {base.due_at
         ? `sets follow-up review date${targetPreview ? ` to ${targetPreview}` : ''}. the stated due date stays unchanged — use edit to move the deadline.`
         : `moves the review reminder${targetPreview ? ` to ${targetPreview}` : ''}.`}
     </p>
 
-    {error && <p role="alert" className="m-0 font-mono text-xs text-danger wrap-anywhere">{error}</p>}
+    {error && <p role="alert" className="m-0 font-sans text-xs text-danger wrap-anywhere">{error}</p>}
 
     <div className="flex flex-wrap items-center gap-2">
       {!terminal && <Button type="submit" className={`primary ${peopleActionStyle}`} busy={busy} disabled={submitDisabled}>
@@ -1023,7 +1023,7 @@ export function DeleteRetentionDialog({
       </p>
     </div>}>
     {(cancel, complete) => <>
-      {staleInfo && <p className="m-0 mb-2 font-mono text-xs text-orange wrap-anywhere" role="alert">{staleInfo}</p>}
+      {staleInfo && <p className="m-0 mb-2 font-sans text-xs text-orange wrap-anywhere" role="alert">{staleInfo}</p>}
       {error && <p className="form-error m-0 text-xs text-danger empty:hidden" role="alert">{error}</p>}
       <div className="actions flex flex-wrap items-center gap-2">
         {cancel}

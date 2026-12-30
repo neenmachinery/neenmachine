@@ -135,7 +135,7 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
 // Keep native table elements, order and headers; the container is the detail panel, not the viewport.
 export function ContentTable({ className = '', stickyHead, ...props }: ComponentProps<'table'> & { stickyHead?: boolean }) {
   return <div className="@container min-w-0 [--wide-table:initial]">
-    <table {...props} className={`w-full table-fixed border-collapse font-mono text-sm/[1.45]
+    <table {...props} className={`w-full table-fixed border-collapse font-sans text-sm/[1.45]
       [&>:is(thead,tbody,tfoot)>tr>:is(th,td)]:wrap-anywhere [&>:is(thead,tbody,tfoot)>tr>:is(th,td)]:align-top
       [&>:is(thead,tbody,tfoot)>tr>:is(th,td)]:px-[min(1.5%,.75rem)] [&>:is(thead,tbody,tfoot)>tr>:is(th,td)]:py-[.55rem]
       [&>thead>tr>th]:bg-toolbar [&>thead>tr>th]:[font:inherit] [&>thead>tr>th]:font-medium

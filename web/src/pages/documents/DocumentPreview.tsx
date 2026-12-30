@@ -74,7 +74,7 @@ export function DocumentPreview({
   return (
     <section className="mt-6" aria-labelledby={`preview-heading-${docId}`}>
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <h3 id={`preview-heading-${docId}`} className="m-0 font-mono text-sm font-medium text-fg">
+        <h3 id={`preview-heading-${docId}`} className="m-0 font-sans text-sm font-medium text-fg">
           Original ({mimeLabel(mime)})
         </h3>
         <div className="flex flex-wrap items-center gap-2">
@@ -98,13 +98,13 @@ export function DocumentPreview({
       </div>
 
       {!visible && (
-        <p className="m-0 font-mono text-xs text-muted">
+        <p className="m-0 font-sans text-xs text-muted">
           Preview hidden. The temporary browser object URL has been revoked.
         </p>
       )}
 
       {visible && state.status === 'loading' && (
-        <p className="m-0 border border-line-strong bg-stripe px-3 py-4 font-mono text-xs text-muted" role="status">
+        <p className="m-0 border border-line-strong bg-stripe px-3 py-4 font-sans text-xs text-muted" role="status">
           Decrypting preview…
         </p>
       )}
@@ -127,7 +127,7 @@ export function DocumentPreview({
             src={state.url}
             title={`${title} PDF preview`}
           />
-          <p className="m-0 font-mono text-2xs text-muted">
+          <p className="m-0 font-sans text-2xs text-muted">
             Decrypted in memory for this view only (no-store). If the embedded PDF viewer is blank, use Download original.
           </p>
         </div>

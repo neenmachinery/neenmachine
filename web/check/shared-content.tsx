@@ -1,5 +1,6 @@
 import '../src/app.css'
 import { createRoot } from 'react-dom/client'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import { Preview } from '../src/ArtifactPreview'
 import type { Artifact } from '../src/pages/artifactsApi'
@@ -34,7 +35,7 @@ const fallback = '> '.repeat(65) + long
 const tones = ['neutral', 'good', 'warn', 'bad'] as const
 const noteTones = ['neutral', 'tip', 'warn', 'danger'] as const
 
-createRoot(document.getElementById('root')!).render(<MemoryRouter>
+createRoot(document.getElementById('root')!).render(<QueryClientProvider client={new QueryClient()}><MemoryRouter>
   <main className="mx-auto box-border w-full max-w-data px-gutter py-5">
     <PageHeader title="Snapshot review" description="Read-only export results." />
     <ReadingHeading>Export facts</ReadingHeading>
@@ -71,4 +72,4 @@ createRoot(document.getElementById('root')!).render(<MemoryRouter>
       <Preview artifact={file('empty.csv', 'csv', 0)} />
     </section>
   </main>
-</MemoryRouter>)
+</MemoryRouter></QueryClientProvider>)

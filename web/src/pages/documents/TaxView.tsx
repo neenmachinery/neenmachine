@@ -75,7 +75,7 @@ function TaxBucketRow({
       <button
         type="button"
         data-primitive=""
-        className={`${focusStyle} box-border flex min-h-target-pointer pointer-coarse:min-h-target-coarse w-full min-w-0 cursor-pointer flex-col items-start gap-1 border-0 bg-transparent px-3 py-2 text-left font-mono text-fg touch-manipulation [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover`}
+        className={`${focusStyle} box-border flex min-h-target-pointer pointer-coarse:min-h-target-coarse w-full min-w-0 cursor-pointer flex-col items-start gap-1 border-0 bg-transparent px-3 py-2 text-left font-sans text-fg touch-manipulation [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover`}
         onClick={() => onOpenDocument(item.id)}
       >
         <div className="flex w-full min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -145,22 +145,22 @@ function TaxBucketSection({
           id={headingId}
           ref={headingRef}
           tabIndex={-1}
-          className={`${focusStyle} ${BUCKET_HEADING_SCROLL} m-0 font-mono text-base font-medium text-fg`}
+          className={`${focusStyle} ${BUCKET_HEADING_SCROLL} m-0 font-sans text-base font-medium text-fg`}
         >
           {title}{' '}
           <span className="font-normal text-muted tabular-nums">({totalCount.toLocaleString('en-US')})</span>
         </h2>
         {partiallyShown && (
-          <span className="font-mono text-2xs text-muted tabular-nums">
+          <span className="font-sans text-2xs text-muted tabular-nums">
             showing {items.length.toLocaleString('en-US')} of {totalCount.toLocaleString('en-US')}
           </span>
         )}
       </div>
 
-      <p className="m-0 mb-3 max-w-reading font-mono text-xs text-muted wrap-anywhere">{description}</p>
+      <p className="m-0 mb-3 max-w-reading font-sans text-xs text-muted wrap-anywhere">{description}</p>
 
       {items.length === 0 ? (
-        <p className="m-0 border border-line-soft bg-stripe px-3 py-2.5 font-mono text-xs text-muted">{emptyText}</p>
+        <p className="m-0 border border-line-soft bg-stripe px-3 py-2.5 font-sans text-xs text-muted">{emptyText}</p>
       ) : (
         <ul className="m-0 list-none border border-line-strong bg-canvas p-0">
           {items.map((item) => (
@@ -172,7 +172,7 @@ function TaxBucketSection({
       {showPagination && (
         <div className="mt-2 flex flex-col gap-2 border border-line-soft bg-stripe px-3 py-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="m-0 font-mono text-2xs text-muted wrap-anywhere">
+            <p className="m-0 font-sans text-2xs text-muted wrap-anywhere">
               {truncatedSummaryCopy(bucket, items.length, totalCount)}
             </p>
             {hasMore && (
@@ -182,7 +182,7 @@ function TaxBucketSection({
             )}
           </div>
           {loadMoreError && (
-            <p className="m-0 font-mono text-2xs text-danger" role="alert">
+            <p className="m-0 font-sans text-2xs text-danger" role="alert">
               {loadMoreError}
             </p>
           )}
@@ -228,7 +228,7 @@ function TaxExportFeedback({
     return (
       <Note tone="danger" role="alert" label="export failed" className="mt-3 mb-0!">
         <p className="m-0 text-xs">{exportState.message}</p>
-        <p className="mt-1 mb-0 font-mono text-2xs text-muted">code: {exportState.code}</p>
+        <p className="mt-1 mb-0 font-sans text-2xs text-muted">code: {exportState.code}</p>
         <div className="mt-2 flex flex-wrap gap-2">
           <Button disabled={!canExport} onClick={onExport}>
             Retry export
@@ -285,10 +285,10 @@ function TaxExportPanel({
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <h2 id={`${exportHelpId}-heading`} className="m-0 font-mono text-sm font-medium text-fg">
+          <h2 id={`${exportHelpId}-heading`} className="m-0 font-sans text-sm font-medium text-fg">
             Export documents assigned to {year}
           </h2>
-          <p className="mt-1 mb-0 max-w-reading font-mono text-xs text-muted wrap-anywhere">
+          <p className="mt-1 mb-0 max-w-reading font-sans text-xs text-muted wrap-anywhere">
             {includedCount > 0
               ? `Streams ${taxDownloadFilename(year)} directly to the browser with ${includedCount.toLocaleString('en-US')} unchanged original ${includedCount === 1 ? 'file' : 'files'} and index.csv (Cache-Control: no-store; never saved as an artifact).`
               : `No confirmed tax receipts are assigned to ${year} yet.`}
@@ -327,7 +327,7 @@ function TaxExportPanel({
 
       {requiresAcknowledgement && (
         <div className="mt-3 border-t border-line-soft pt-3">
-          <p className="m-0 mb-2 max-w-reading font-mono text-xs text-orange wrap-anywhere">
+          <p className="m-0 mb-2 max-w-reading font-sans text-xs text-orange wrap-anywhere">
             Review gaps exist for {year}: {counts.needs_review.toLocaleString('en-US')} needing review and{' '}
             {counts.unassigned.toLocaleString('en-US')} unassigned. Those documents are excluded from the ZIP until
             confirmed.
@@ -342,7 +342,7 @@ function TaxExportPanel({
       )}
 
       {exportDisabledReason && (
-        <p id={exportHelpId} className="mt-2 mb-0 font-mono text-2xs text-muted">
+        <p id={exportHelpId} className="mt-2 mb-0 font-sans text-2xs text-muted">
           {exportDisabledReason}
         </p>
       )}
@@ -393,7 +393,7 @@ function TaxYearToolbar({
     <div className="sticky top-0 z-[2] border-b border-line-soft bg-toolbar px-gutter py-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <form className="flex flex-wrap items-center gap-1.5" onSubmit={onSubmit}>
-          <label htmlFor={yearInputId} className="font-mono text-xs text-muted">
+          <label htmlFor={yearInputId} className="font-sans text-xs text-muted">
             Tax year
           </label>
           <Button
@@ -439,7 +439,7 @@ function TaxYearToolbar({
       </div>
 
       {draftError && !urlHasError && (
-        <p className="mt-1.5 mb-0 font-mono text-xs text-danger" role="alert">
+        <p className="mt-1.5 mb-0 font-sans text-xs text-danger" role="alert">
           {draftError}
         </p>
       )}
@@ -491,7 +491,7 @@ function TaxSummaryContent({
       />
 
       <nav aria-label="Jump to tax list section" className="flex flex-wrap items-center gap-1.5">
-        <span className="font-mono text-2xs text-muted">Jump to:</span>
+        <span className="font-sans text-2xs text-muted">Jump to:</span>
         <Button className="ghost" onClick={() => jumpToHeading(includedRef)}>
           Included ({summary.counts.included.toLocaleString('en-US')})
         </Button>
@@ -719,7 +719,7 @@ export function TaxView({
       />
 
       <div className="flex min-w-0 flex-col gap-5 px-gutter py-4">
-        <p className="m-0 max-w-reading font-mono text-xs text-muted wrap-anywhere">
+        <p className="m-0 max-w-reading font-sans text-xs text-muted wrap-anywhere">
           {summary?.scope_notice ?? TAX_FALLBACK_SCOPE_NOTICE}
         </p>
 
@@ -741,7 +741,7 @@ export function TaxView({
         )}
 
         {activeYear !== null && taxQuery.isLoading && !summary && (
-          <p className="m-0 font-mono text-xs text-muted" role="status">
+          <p className="m-0 font-sans text-xs text-muted" role="status">
             Loading documents assigned to {activeYear}…
           </p>
         )}

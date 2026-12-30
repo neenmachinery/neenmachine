@@ -23,7 +23,7 @@ const outcomeTone = { delivered: 'good', refused_admission: 'warn', delivery_fai
 // A built-in alert's repeat while its key is still open was not handed on: the agent already has it.
 const outcomeName: Partial<Record<string, string>> = { suppressed_open: 'already alerted' }
 const label = (value: string) => value.replace(/_/g, ' ')
-const fieldLabel = 'font-mono text-2xs font-medium text-muted'
+const fieldLabel = 'font-sans text-2xs font-medium text-muted'
 const areaStyle = 'input box-border w-full min-h-(--spacing-target-coarse) resize-y rounded-control border border-line-control bg-canvas p-[8px] font-mono text-base text-fg placeholder:text-muted [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)'
 // Inputs take the textareas' border: one look for every field of the form.
 const inputBox = 'border! border-line-control bg-canvas!'
@@ -58,7 +58,7 @@ function useWrite(reread: () => void, home: () => void) {
   // Focus the report once it shows its text: an empty report is hidden and cannot take focus (WebKit).
   useEffect(() => { if (outcome) line.current?.focus({ preventScroll: true }) }, [outcome])
   const report = <p ref={line} tabIndex={-1} role={outcome?.tone === 'danger' ? 'alert' : 'status'}
-    className={`m-0 flex min-h-target-pointer flex-wrap items-center gap-x-3 gap-y-1 px-gutter font-mono text-xs outline-none focus-visible:focus-indicator empty:hidden ${
+    className={`m-0 flex min-h-target-pointer flex-wrap items-center gap-x-3 gap-y-1 px-gutter font-sans text-xs outline-none focus-visible:focus-indicator empty:hidden ${
       outcome?.tone === 'danger' ? 'text-danger' : outcome?.tone === 'warn' ? 'text-orange' : 'text-muted'}`}>
     {outcome && <span className="min-w-0 wrap-anywhere">{outcome.text}</span>}
     {outcome?.stale && <Button onClick={() => { home(); setOutcome(undefined); reread() }}>read again</Button>}
@@ -111,11 +111,11 @@ function DryRunResult({ result }: { result: DryRun }) {
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => { void box.current?.scrollIntoView({ block: 'nearest' }) }, [result])
   return <div ref={box} className="grid gap-1" role="status">
-    <p className="m-0 font-mono text-xs">matched {result.matched.length} of the last {result.checked} events{result.matched.length ? ':' : '.'}</p>
+    <p className="m-0 font-sans text-xs">matched {result.matched.length} of the last {result.checked} events{result.matched.length ? ':' : '.'}</p>
     {!!result.matched.length && <ul className="m-0 list-none p-0">{result.matched.map((event) => <li key={event.id} className="odd:bg-stripe">
       <Link to={`/activity?id=${event.id}`} className={`${rowLink} px-2!`}>
-        <span className="min-w-0 font-mono text-sm wrap-anywhere">{event.title || `untitled event ${event.id}`}</span>
-        <span className="font-mono text-2xs text-muted">{event.kind && kindLabel(event.kind)}{event.kind && event.occurred_at && ' · '}{event.occurred_at && <Ago iso={event.occurred_at} />}</span>
+        <span className="min-w-0 font-sans text-sm wrap-anywhere">{event.title || `untitled event ${event.id}`}</span>
+        <span className="font-sans text-2xs text-muted">{event.kind && kindLabel(event.kind)}{event.kind && event.occurred_at && ' · '}{event.occurred_at && <Ago iso={event.occurred_at} />}</span>
       </Link></li>)}</ul>}
   </div>
 }
@@ -168,7 +168,7 @@ function WatcherForm({ watcher, source, kind, onSaved, onCancel }: {
   const submit = (event: FormEvent) => { event.preventDefault(); void run('save') }
   const titleId = useId()
   return <form className="grid max-w-reading gap-4 px-gutter py-3" onSubmit={submit} aria-labelledby={titleId}>
-    <h3 id={titleId} className="m-0 font-mono text-sm font-medium">{watcher ? `edit ${watcher.name}` : 'new watcher'}</h3>
+    <h3 id={titleId} className="m-0 font-sans text-sm font-medium">{watcher ? `edit ${watcher.name}` : 'new watcher'}</h3>
     <Field label="name" hint="lowercase letters, digits, and hyphens.">{(id, hint) =>
       <Input id={id} aria-describedby={hint} className={inputBox} required maxLength={64} pattern="[a-z0-9][a-z0-9\-]*" autoComplete="off" autoCapitalize="none" spellCheck={false}
         value={draft.name} onChange={set('name')} autoFocus />}</Field>
@@ -238,13 +238,13 @@ function eventName(hit: WatchHit) {
 function HitRow({ hit, version, onTrace }: { hit: WatchHit; version: number; onTrace: () => void }) {
   const judge = judgeText(hit.judge)
   return <li className="grid gap-1 px-gutter py-2 odd:bg-stripe" data-hit={hit.id}>
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-sans text-2xs text-muted">
       <StatusBadge tone={outcomeTone[hit.outcome]}>{outcomeName[hit.outcome] ?? label(hit.outcome)}</StatusBadge>
       <Ago iso={hit.created_at} />
       {hit.watcher_version !== version && <span>at watcher v{hit.watcher_version}</span>}
       {judge && <span className="min-w-0 wrap-anywhere">{judge}</span>}
     </div>
-    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-xs">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 font-sans text-xs">
       <Link to={`/activity?id=${hit.activity_id}`} onClick={onTrace} className="inline-flex min-h-target-pointer min-w-0 items-center text-fg wrap-anywhere underline decoration-line-strong underline-offset-[.2em] outline-none hover:decoration-current focus-visible:focus-indicator pointer-coarse:min-h-target-coarse">
         {eventName(hit)}</Link>
       {/* The transcript has no per-event anchor to link to yet. */}
@@ -298,7 +298,7 @@ function Hits({ id, name, version, attempt }: { id: number; name: string; versio
       setMore(undefined)
     } catch { setMore('failed') }
   }
-  const title = <h4 ref={heading} tabIndex={-1} className="m-0 bg-toolbar px-gutter py-1.5 font-mono text-sm font-medium outline-none focus-visible:focus-indicator focus-visible:outline-offset-[-2px]">
+  const title = <h4 ref={heading} tabIndex={-1} className="m-0 bg-toolbar px-gutter py-1.5 font-sans text-sm font-medium outline-none focus-visible:focus-indicator focus-visible:outline-offset-[-2px]">
     hits <span className="font-normal text-muted">newest first</span></h4>
   if (error) return <>{title}<StateMessage role="alert" message="cannot load the hits." action={<Button aria-label={`retry the hits of ${name}`}
     onClick={() => { heading.current?.focus({ preventScroll: true }); retry() }}>retry</Button>} /></>
@@ -340,7 +340,7 @@ function Detail({ id, onBack }: { id: number; onBack: (notice?: string) => void 
   const watcher = shown ?? value
   const bar = <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 bg-toolbar px-gutter py-2">
     <Button onClick={() => onBack()}>back to watchers</Button>
-    <h3 ref={heading} tabIndex={-1} className="m-0 min-w-0 flex-1 font-mono text-base/[21px] font-normal wrap-anywhere outline-none focus-visible:focus-indicator focus-visible:outline-offset-3 max-[700px]:order-last max-[700px]:basis-full">
+    <h3 ref={heading} tabIndex={-1} className="m-0 min-w-0 flex-1 font-sans text-base/[24px] font-normal wrap-anywhere outline-none focus-visible:focus-indicator focus-visible:outline-offset-3 max-[700px]:order-last max-[700px]:basis-full">
       {watcher?.name ?? 'watcher'}</h3>
   </div>
   if (error) return <>{bar}<StateMessage role="alert" message="cannot load this watcher. it may be deleted."
@@ -358,12 +358,12 @@ function Detail({ id, onBack }: { id: number; onBack: (notice?: string) => void 
         setShown(saved); setEditing(false); write.clear()
         requestAnimationFrame(home)
       }} /> : <div className="grid gap-3 px-gutter py-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-2 font-mono text-2xs text-muted">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 font-sans text-2xs text-muted">
           <StatusBadge tone={watcher.enabled ? 'good' : 'warn'}>{watcher.enabled ? 'enabled' : 'paused'}</StatusBadge>
           <StatusBadge>{`by ${watcher.created_by}`}</StatusBadge>
           <span>version {watcher.version}</span><span>updated <Ago iso={watcher.updated_at} /></span>
         </div>
-        <dl className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 font-mono text-xs max-[700px]:grid-cols-[minmax(0,1fr)] [&_dt]:text-muted max-[700px]:[&_dd+dt]:mt-1.5">
+        <dl className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 font-sans text-xs max-[700px]:grid-cols-[minmax(0,1fr)] [&_dt]:text-muted max-[700px]:[&_dd+dt]:mt-1.5">
           <dt>source</dt><dd className="m-0 wrap-anywhere">{watcher.filter.source}</dd>
           <dt>kinds</dt><dd className="m-0 wrap-anywhere">{watcher.filter.kinds.join(', ') || <span className="text-muted">any</span>}</dd>
           <dt>match</dt><dd className="m-0"><Rules rules={watcher.filter.match} /></dd>
@@ -402,7 +402,7 @@ function WatcherList({ source, kind, attempt, returnTo, home }: {
   return <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-label="watchers" tabIndex={0}>
     <Note className="mx-gutter! my-3! max-w-none! text-xs!">a watcher reads new activity events. a hit is handed to the main agent as an event,
       and the agent decides whether to text you. a watcher never texts by itself.</Note>
-    {scope && <p className="m-0 flex flex-wrap items-center gap-x-3 px-gutter pb-2 font-mono text-xs text-muted">
+    {scope && <p className="m-0 flex flex-wrap items-center gap-x-3 px-gutter pb-2 font-sans text-xs text-muted">
       <span className="wrap-anywhere">watchers for {scope}</span>
       <Link to={panel()} replace className={`${linkButton} ghost`} onClick={() => requestAnimationFrame(home)}>show all</Link></p>}
     {error ? <StateMessage role="alert" message="cannot load watchers." action={<Button onClick={() => { home(); retry() }}>retry</Button>} />
@@ -411,11 +411,11 @@ function WatcherList({ source, kind, attempt, returnTo, home }: {
       : <ol className="m-0 list-none p-0">{shown.map((row) => <li key={row.id} className="odd:bg-stripe">
         <Link to={panel({ watchers: String(row.id) })} data-watcher={row.id} className={rowLink}>
           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-            <span className="min-w-0 font-mono text-sm wrap-anywhere">{row.name}</span>
+            <span className="min-w-0 font-sans text-sm wrap-anywhere">{row.name}</span>
             {!row.enabled && <StatusBadge tone="warn">paused</StatusBadge>}
             <StatusBadge>{`by ${row.created_by}`}</StatusBadge>
           </span>
-          <span className="flex min-w-0 flex-wrap gap-x-[1.5ch] font-mono text-2xs text-muted tabular-nums">
+          <span className="flex min-w-0 flex-wrap gap-x-[1.5ch] font-sans text-2xs text-muted tabular-nums">
             <span className="wrap-anywhere">{row.filter.source}{row.filter.kinds.length ? ` · ${row.filter.kinds.join(', ')}` : ''}</span>
             <span>{row.last_hit_at ? <>last hit <Ago iso={row.last_hit_at} /></> : 'no hits'}</span>
             <span>{row.hits_24h} in 24 h</span>
@@ -457,7 +457,7 @@ export function AgentWatchers({ onClose }: { onClose: () => void }) {
   const scoped = Object.fromEntries(Object.entries({ source, kind }).filter(([, value]) => value))
   return <section className="flex min-h-0 flex-1 flex-col" aria-labelledby="agent-watchers-title">
     <div className={`flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-gutter py-2 ${id ? 'hidden' : ''}`}>
-      <h2 id="agent-watchers-title" ref={heading} tabIndex={-1} className="m-0 font-mono text-base/[21px] font-normal outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
+      <h2 id="agent-watchers-title" ref={heading} tabIndex={-1} className="m-0 font-sans text-base/[24px] font-normal outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
         watchers</h2>
       <div className="flex flex-wrap items-center gap-1">
         {creating ? <Button onClick={() => back()}>back to watchers</Button>
@@ -470,7 +470,7 @@ export function AgentWatchers({ onClose }: { onClose: () => void }) {
         <WatcherForm source={source} kind={kind} onCancel={() => back()}
           onSaved={(saved) => navigate(panel({ watchers: String(saved.id) }), { replace: true })} />
       </div>
-      : <>{notice && <p ref={noticeLine} tabIndex={-1} role="status" className="m-0 flex min-h-target-pointer items-center px-gutter font-mono text-xs text-muted outline-none wrap-anywhere focus-visible:focus-indicator">
+      : <>{notice && <p ref={noticeLine} tabIndex={-1} role="status" className="m-0 flex min-h-target-pointer items-center px-gutter font-sans text-xs text-muted outline-none wrap-anywhere focus-visible:focus-indicator">
         {notice}</p>}<WatcherList source={source} kind={kind} attempt={attempt} returnTo={returnTo} home={() => heading.current?.focus({ preventScroll: true })} /></>}
   </section>
 }

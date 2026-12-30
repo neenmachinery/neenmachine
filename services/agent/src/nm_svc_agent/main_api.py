@@ -247,6 +247,14 @@ async def search(
     return {"results": await service(request).search(q)}
 
 
+@router.get("/main/search/{message_id}/context")
+async def search_context(message_id: Id, request: Request):
+    context = await service(request).search_context(message_id)
+    if context is None:
+        raise Problem(404, "not_found", "Message not found.")
+    return context
+
+
 @router.get("/main/steps/{message_id}")
 async def step_detail(message_id: Id, request: Request):
     detail = await service(request).step_detail(message_id)

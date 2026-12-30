@@ -306,7 +306,7 @@ const actionLinkStyle = `${buttonStyle} button min-h-target-pointer min-w-target
 function PreviewImage({ src, alt, fit }: { src: string | null; alt: string; fit: 'cover' | 'contain' }) {
   const [failed, setFailed] = useState(false)
   if (!src || failed) {
-    return <p className="m-0 mt-5 border border-line-strong bg-stripe px-4 py-3 font-mono text-2xs text-muted">preview unavailable</p>
+    return <p className="m-0 mt-5 border border-line-strong bg-stripe px-4 py-3 font-sans text-2xs text-muted">preview unavailable</p>
   }
   return <figure className="m-0 mt-5 border border-line-strong bg-stripe">
     <img
@@ -329,12 +329,12 @@ function pageLength(page: Pick<PageContextSummary, 'duration_sec' | 'reading_tim
 
 function PageChangeSection({ change }: { change: PageContextChange }) {
   return <section className="mt-6 border border-line-strong bg-selected px-4 py-3 [&>:last-child]:mb-0">
-    <h3 className="mx-0 mt-0 mb-1.5 font-mono text-2xs text-muted">event change</h3>
+    <h3 className="mx-0 mt-0 mb-1.5 font-sans text-2xs text-muted">event change</h3>
     {change.type === 'published' && <p className="m-0">published version {change.version} · {change.object_title}</p>}
     {change.type === 'updated' && <p className="m-0">updated to version {change.version} · {change.object_title}</p>}
     {change.type === 'restored' && <p className="m-0">restored version {change.version} from version {change.restored_from} · {change.object_title}</p>}
     {change.type === 'noted' && <>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-sans text-2xs text-muted">
         <StatusBadge tone={change.live && change.resolved ? 'good' : 'neutral'}>
           {!change.live ? 'note deleted' : change.resolved ? 'resolved' : 'open'}
         </StatusBadge>
@@ -359,7 +359,7 @@ function PageContextView({ detail }: { detail: PageContext }) {
   const { page, change } = detail
   const lengthText = pageLength(page)
   return <div className="mt-6 wrap-anywhere">
-    <p className="mx-0 mt-0 mb-[8px] flex flex-wrap items-center gap-[8px] font-mono text-2xs font-medium text-muted">
+    <p className="mx-0 mt-0 mb-[8px] flex flex-wrap items-center gap-[8px] font-sans text-2xs font-medium text-muted">
       <FileGlyph name={page.kind ?? 'file'} />
       <span>current page</span>
       {page.kind && <span>{page.kind}</span>}
@@ -367,7 +367,7 @@ function PageContextView({ detail }: { detail: PageContext }) {
     </p>
     <h2>{page.title}</h2>
     {page.subtitle && <p className="mt-1 mb-0 text-sm text-muted wrap-anywhere">{page.subtitle}</p>}
-    <p className={`${metaStyle} mt-1.5 mb-0 mx-0 font-mono text-2xs`}>
+    <p className={`${metaStyle} mt-1.5 mb-0 mx-0 font-sans text-2xs`}>
       {page.author && <span>{page.author}</span>}
       {lengthText && <span>{lengthText}</span>}
       {page.series && <span>{page.series.title} · #{page.series.position}</span>}
@@ -384,13 +384,13 @@ function PageContextView({ detail }: { detail: PageContext }) {
 
 function BoardChangeSection({ change }: { change: BoardContextChange }) {
   return <section className="mt-6 border border-line-strong bg-selected px-4 py-3 [&>:last-child]:mb-0">
-    <h3 className="mx-0 mt-0 mb-1.5 font-mono text-2xs text-muted">event change</h3>
+    <h3 className="mx-0 mt-0 mb-1.5 font-sans text-2xs text-muted">event change</h3>
     {change.type === 'created' && <p className="m-0">created {change.object_title} · revision {change.revision}</p>}
     {change.type === 'renamed' && <p className="m-0">renamed to {change.object_title} · revision {change.revision}</p>}
     {change.type === 'trashed' && <p className="m-0">moved {change.object_title} to trash · revision {change.revision}</p>}
     {change.type === 'restored' && <p className="m-0">restored {change.object_title} · revision {change.revision}</p>}
     {change.type === 'updated' && <>
-      <p className={`${metaStyle} m-0 font-mono text-2xs`}>
+      <p className={`${metaStyle} m-0 font-sans text-2xs`}>
         <span>revision {change.revision}</span>
         <span>{change.object_title}</span>
       </p>
@@ -412,12 +412,12 @@ function BoardContextView({ detail }: { detail: BoardContext }) {
   const { board, change } = detail
   const trashed = detail.type === 'neenmachine_board_trashed'
   return <div className="mt-6 wrap-anywhere">
-    <p className="mx-0 mt-0 mb-[8px] flex flex-wrap items-center gap-[8px] font-mono text-2xs font-medium text-muted">
+    <p className="mx-0 mt-0 mb-[8px] flex flex-wrap items-center gap-[8px] font-sans text-2xs font-medium text-muted">
       <Icon name="board" />
       <span>{trashed ? 'trashed board' : 'current board'}</span>
     </p>
     <h2>{board.title}</h2>
-    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
+    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-sans text-2xs text-muted">
       {trashed && <StatusBadge tone="warn">in trash</StatusBadge>}
       <StatusBadge>revision {board.revision}</StatusBadge>
       <span>updated <Time iso={board.updated_at} /></span>

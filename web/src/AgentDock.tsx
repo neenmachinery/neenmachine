@@ -45,7 +45,7 @@ function DockMain({ fieldRef, dockControls, opener }: { fieldRef: RefObject<HTML
   if (pages) return <pages.AgentMain fieldRef={fieldRef} dockControls={dockControls} />
   return <section className="agent-main mx-auto box-border flex min-h-0 h-full w-full max-w-data flex-col">
     <header className="flex min-w-0 items-center gap-2 bg-toolbar px-gutter">
-      <span className="me-auto font-mono text-base font-normal">main agent</span>
+      <span className="me-auto font-sans text-base font-normal">main agent</span>
       {dockControls}
     </header>
     {failed ? <Note className="mx-gutter" role="alert">cannot load the agent. check the connection, then retry.{' '}

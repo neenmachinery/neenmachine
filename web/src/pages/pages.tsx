@@ -31,7 +31,7 @@ const cardLayout = "flex flex-col gap-[3px] border-t border-line-soft pt-2 text-
 const cardCover = "page-cover relative mb-[8px] block aspect-video w-full overflow-hidden bg-stripe [@media(max-width:700px)]:aspect-[4/1] [@media(max-width:700px)]:max-h-24"
 const cardTail = "[@media(width>700px)]:order-last"
 const cardPadding = "p-0 pt-3 pb-8"
-const metaLine = "flex flex-wrap gap-x-[13px] overflow-hidden font-mono text-2xs whitespace-nowrap text-muted [&>*+*]:relative [&>*+*]:before:absolute [&>*+*]:before:start-[-9px] [&>*+*]:before:content-['·']"
+const metaLine = "flex flex-wrap gap-x-[13px] overflow-hidden font-sans text-2xs whitespace-nowrap text-muted [&>*+*]:relative [&>*+*]:before:absolute [&>*+*]:before:start-[-9px] [&>*+*]:before:content-['·']"
 const cardMeta = "mt-[3px] flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-muted"
 
 // Why a page matched: plain text with the matched words marked and, for captions, the hit time.
@@ -115,7 +115,7 @@ function SeriesShelf({ series, read }: { series: SeriesEntry[]; read: (event: Mo
     store(allSeriesKey, all ? null : '1', true)
   }
   return <section className="pages-series pb-5" aria-labelledby="pages-series-title">
-    <div className="mb-3 flex min-h-[44px] items-center justify-between gap-2 bg-toolbar px-4"><h2 id="pages-series-title" className="m-0 font-mono text-sm font-semibold">Series</h2>
+    <div className="mb-3 flex min-h-[44px] items-center justify-between gap-2 bg-toolbar px-4"><h2 id="pages-series-title" className="m-0 font-sans text-sm font-semibold">Series</h2>
       {!!hidden && <Button ref={more} className="ghost pages-series-more -mr-2" aria-expanded={all} aria-controls="pages-series-list" onClick={toggle}>
         {all ? 'show fewer' : `show ${hidden} more series`}</Button>}</div>
     <ul ref={list} id="pages-series-list" className={`${cardGrid} p-0`}>{(all ? series : series.slice(0, tracks)).map(entry => {
@@ -123,7 +123,7 @@ function SeriesShelf({ series, read }: { series: SeriesEntry[]; read: (event: Mo
       const state = allDone ? 'done' : entry.parts.some(page => pageStatus(page) !== 'unread') ? 'reading' : 'unread'
       return <li key={entry.slug}><Link to={pageLink(entry.next.id)} onClick={event => read(event, entry.next.id)} className={cardLayout}
         aria-label={entry.title} aria-describedby={`series-meta-${entry.slug}`}>
-        <span className="page-card-title wrap-anywhere font-mono text-md/[1.35] font-normal text-fg" title={entry.title}>{entry.title}</span>
+        <span className="page-card-title wrap-anywhere font-sans text-md/[1.35] font-normal text-fg" title={entry.title}>{entry.title}</span>
         <span id={`series-meta-${entry.slug}`} className={cardMeta}>
           <StatusBadge tone={allDone ? 'good' : 'neutral'}>{state}</StatusBadge>
           <span>{entry.parts.length} parts</span>
@@ -165,7 +165,7 @@ function TextHits({ text, hits, others, results, retryLanding }: { text: TextSea
   if (text.state === 'answer' && !hits.length && !others) return null
   return <section ref={section} tabIndex={-1} className="pages-text" aria-labelledby={hits.length ? 'pages-text-title' : undefined}
     aria-label={hits.length ? undefined : 'in page text'} aria-busy={text.state === 'waiting' || undefined}>
-    {!!hits.length && <><h2 id="pages-text-title" className="m-0 flex min-h-[44px] items-center bg-toolbar px-4 font-mono text-sm font-semibold">In page text</h2>{results(hits)}</>}
+    {!!hits.length && <><h2 id="pages-text-title" className="m-0 flex min-h-[44px] items-center bg-toolbar px-4 font-sans text-sm font-semibold">In page text</h2>{results(hits)}</>}
     {text.state === 'long' && <p className="m-0 px-(--spacing-gutter) pt-[8px] pb-[16px] text-(length:--text-xs) text-muted [&_p]:m-0 [&_p]:mb-[8px]" role="status">page text search takes up to {maxTextQuery} characters; this search has {text.length}.</p>}
     {text.state === 'offline' && <p className="m-0 px-(--spacing-gutter) pt-[8px] pb-[16px] text-(length:--text-xs) text-muted [&_p]:m-0 [&_p]:mb-[8px]" role="status">text search needs a connection.</p>}
     {text.state === 'failed' && <div className="m-0 px-(--spacing-gutter) pt-[8px] pb-[16px] text-(length:--text-xs) text-muted [&_p]:m-0 [&_p]:mb-[8px]" role="alert"><p>could not search page text.</p>
@@ -286,11 +286,11 @@ export function Component() {
   // The library's pages as cards; a text hit shows its snippet in place of the subtitle.
   const results = (shown: Shown) => <ul className={narrowed ? "m-0 list-none p-0 pb-5" : `${cardGrid} ${cardPadding}`}>{shown.map(({ page, match }) => <li key={page.id} className={narrowed ? "odd:bg-stripe" : undefined}>
     <Link {...open(page)} className={narrowed ? "flex min-h-[47px] flex-col justify-center gap-1 px-4 py-2 text-inherit no-underline hover:bg-hover focus-visible:-outline-offset-2" : cardLayout} aria-label={page.title} aria-describedby={`page-meta-${page.id}`}>
-      <span className="page-card-title wrap-anywhere font-mono text-md/[1.35] font-normal text-fg" title={page.title}>{page.title}</span>
+      <span className="page-card-title wrap-anywhere font-sans text-md/[1.35] font-normal text-fg" title={page.title}>{page.title}</span>
       <Meta page={page} part={parts.get(page.id)} />
       {!narrowed && <Cover key={page.cover_url} page={page} />}
       {match ? <Snippet match={match} /> : page.subtitle && <span className="line-clamp-2 wrap-anywhere text-xs text-muted">{page.subtitle}</span>}
-      {!!page.tags.length && <span className={`${cardTail} mt-1.5 flex flex-wrap gap-x-2 font-mono`}>{page.tags.slice(0, 3).map(value => <span key={value} className="max-w-full wrap-anywhere text-2xs text-muted before:content-['#']" title={value}>{value}</span>)}
+      {!!page.tags.length && <span className={`${cardTail} mt-1.5 flex flex-wrap gap-x-2 font-sans`}>{page.tags.slice(0, 3).map(value => <span key={value} className="max-w-full wrap-anywhere text-2xs text-muted before:content-['#']" title={value}>{value}</span>)}
         {page.tags.length > 3 && <span className="max-w-full wrap-anywhere text-2xs text-muted">+{page.tags.length - 3}</span>}</span>}
     </Link>
   </li>)}</ul>
@@ -298,7 +298,7 @@ export function Component() {
     <title>pages · neenmachine</title>
     <PageHeader title="Pages" description="Browse published pages." action={publishButton} />
     <div className="mt-2 [@media(max-width:700px)]:mt-1 flex min-h-[50px] shrink-0 items-center justify-between gap-2 bg-toolbar px-4">
-      <p className="m-0 flex flex-wrap items-center gap-x-2 font-mono text-sm font-semibold">{narrowed ? 'Results' : 'Library'} <span className="text-(length:--text-2xs) font-normal text-muted tabular-nums" role="status">{text.state === 'waiting' ? 'searching…' : !query.isPending && `${found} ${found === 1 ? 'page' : 'pages'}`}</span></p>
+      <p className="m-0 flex flex-wrap items-center gap-x-2 font-sans text-sm font-semibold">{narrowed ? 'Results' : 'Library'} <span className="text-(length:--text-2xs) font-normal text-muted tabular-nums" role="status">{text.state === 'waiting' ? 'searching…' : !query.isPending && `${found} ${found === 1 ? 'page' : 'pages'}`}</span></p>
       {(!!library.length || query.isPending) && <div ref={filterArea}><FilterDisclosure label="filter pages" activeCount={[kind, tag, status].filter(Boolean).length}
         resultTarget={() => list.current?.querySelector<HTMLElement>('a[data-id]')}
         search={{ label: 'search pages', placeholder: 'search pages…', value: search, onChange: setSearch }}>
@@ -314,17 +314,17 @@ export function Component() {
       </div>
       {/* Not in the j/k order and no data-id: back from the reader focuses the page's card in the library below. */}
       {!!shelf.length && <section className="@container pb-5" aria-labelledby="pages-continue-title">
-        <h2 id="pages-continue-title" className="m-0 flex min-h-[44px] items-center bg-toolbar px-4 font-mono text-sm font-semibold mb-2">Continue</h2>
+        <h2 id="pages-continue-title" className="m-0 flex min-h-[44px] items-center bg-toolbar px-4 font-sans text-sm font-semibold mb-2">Continue</h2>
         <ul className={`${tileGrid} [@container_(width<calc(49.5rem+40px))]:has-[>:nth-child(3)]:grid-cols-[minmax(0,1fr)]`}>{shelf.map(page => <li key={page.id} className="bg-stripe">
           <Link className="flex min-h-[47px] items-center gap-3 px-3 py-2 text-inherit no-underline [&>.glyph]:flex-none [&>.glyph]:text-muted focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-2 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover pointer-coarse:min-h-(--spacing-target-coarse)" to={pageLink(page.id)} onClick={event => read(event, page.id)}><Glyph name={page.kind ?? 'page'} />
-            <span className="flex min-w-0 flex-col gap-[2px]"><span className="wrap-anywhere font-mono text-md/[1.35] font-normal text-fg" title={page.title}>{page.title}</span>
+            <span className="flex min-w-0 flex-col gap-[2px]"><span className="wrap-anywhere font-sans text-md/[1.35] font-normal text-fg" title={page.title}>{page.title}</span>
               <span className={metaLine}>{parts.has(page.id) && <span className="page-part">part {parts.get(page.id)!.n} of {parts.get(page.id)!.m}</span>}
                 {page.kind && <span>{page.kind}</span>}{unsaved.get(page.id)?.status === 'failed'
                   ? <span className="text-deleted">open not saved</span> : <span>opened <Ago iso={page.last_opened_at!} /></span>}</span></span></Link>
         </li>)}</ul>
       </section>}
       {!narrowed && !!series.length && <SeriesShelf series={series} read={read} />}
-      {shelved && !!items.length && <h2 className="m-0 flex min-h-[44px] items-center bg-toolbar px-4 font-mono text-sm font-semibold">All pages</h2>}
+      {shelved && !!items.length && <h2 className="m-0 flex min-h-[44px] items-center bg-toolbar px-4 font-sans text-sm font-semibold">All pages</h2>}
       {!!items.length && results(items.map(page => ({ page })))}
       {text.state !== 'off' && !!library.length && <TextHits text={text} hits={hits} others={!!items.length} results={results}
         retryLanding={() => filterArea.current?.querySelector('button')} />}
@@ -332,8 +332,8 @@ export function Component() {
         <span className="sr-only" role="status">loading pages…</span>
         <ul className={`page-skeleton ${cardGrid} ${cardPadding} [&_i]:block [&_i]:[--bar:linear-gradient(var(--color-line-soft),var(--color-line-soft))]`} aria-hidden="true">
           {[0, 1, 2, 3, 4, 5].map(at => <li key={at} className={cardLayout}>
-            <i className="h-[1lh] font-mono text-base/[20px] [background:var(--bar)_0_50%/70%_10px_no-repeat]" />
-            <i className={`${cardTail} mt-[3px] h-[1lh] font-mono text-2xs [background:var(--bar)_0_50%/40%_8px_no-repeat]`} />
+            <i className="h-[1lh] font-sans text-base/[24px] [background:var(--bar)_0_50%/70%_10px_no-repeat]" />
+            <i className={`${cardTail} mt-[3px] h-[1lh] font-sans text-2xs [background:var(--bar)_0_50%/40%_8px_no-repeat]`} />
             <span className={cardCover} />
             <i className="h-[2lh] text-xs [background:var(--bar)_0_25%/90%_8px_no-repeat,var(--bar)_0_75%/60%_8px_no-repeat]" />
             <i className={`${cardTail} mt-1.5 h-[18px] w-[48px] rounded-control bg-line-soft`} />

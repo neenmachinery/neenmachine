@@ -100,7 +100,7 @@ export function DocumentDetailPane({
     return (
       <article className="min-w-0 wrap-anywhere">
         <h2>{listItem ? documentTitle(listItem) : 'Document'}</h2>
-        <p className="font-mono text-xs text-muted" role="status">
+        <p className="font-sans text-xs text-muted" role="status">
           Loading document details…
         </p>
       </article>
@@ -140,7 +140,7 @@ export function DocumentDetailPane({
     <article className="documents-detail min-w-0 wrap-anywhere">
       {/* 1. Status & review summary first */}
       <header className="mb-4">
-        <h2 className="m-0 mb-2 wrap-anywhere font-mono text-lg font-normal text-fg">{title}</h2>
+        <h2 className="m-0 mb-2 wrap-anywhere font-sans text-lg font-normal text-fg">{title}</h2>
         <div className="flex flex-wrap items-center gap-1.5">
           <StatusBadge tone={stateTone(detail.state)}>{stateLabel(detail.state)}</StatusBadge>
           {detail.review_state === 'reviewed' && <StatusBadge tone="good">reviewed</StatusBadge>}
@@ -149,8 +149,8 @@ export function DocumentDetailPane({
           )}
           {trashed && <StatusBadge tone="bad">in trash</StatusBadge>}
           <span className="font-mono text-2xs text-muted tabular-nums">v{detail.version}</span>
-          <span className="font-mono text-2xs text-muted">{mimeLabel(detail.mime)}</span>
-          <span className="font-mono text-2xs text-muted">{detail.source_kind}</span>
+          <span className="font-sans text-2xs text-muted">{mimeLabel(detail.mime)}</span>
+          <span className="font-sans text-2xs text-muted">{detail.source_kind}</span>
         </div>
       </header>
 
@@ -183,7 +183,7 @@ export function DocumentDetailPane({
             )}
           </p>
           {detail.last_error_code && (
-            <p className="mt-1 mb-0 font-mono text-2xs text-muted">code: {detail.last_error_code}</p>
+            <p className="mt-1 mb-0 font-sans text-2xs text-muted">code: {detail.last_error_code}</p>
           )}
         </Note>
       )}
@@ -197,7 +197,7 @@ export function DocumentDetailPane({
           </ul>
           {detail.metadata.candidates.length > 0 && (
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="font-mono text-2xs text-muted">Top candidates:</span>
+              <span className="font-sans text-2xs text-muted">Top candidates:</span>
               {detail.metadata.candidates.slice(0, 3).map((candidate) => (
                 <Button
                   key={candidate.category}
@@ -224,7 +224,7 @@ export function DocumentDetailPane({
           className="my-3 border border-line-strong bg-stripe px-3 py-2.5"
           aria-label="Unconfirmed extracted fields"
         >
-          <p className="m-0 mb-2 font-mono text-xs text-fg">
+          <p className="m-0 mb-2 font-sans text-xs text-fg">
             Confirm extracted fields so future reprocessing preserves them:
           </p>
           <div className="flex flex-wrap gap-1.5">
@@ -286,10 +286,10 @@ export function DocumentDetailPane({
       {/* 2. Correction & confirmation controls */}
       <section className="mt-4 border-t border-line-soft pt-4" aria-labelledby={`edit-heading-${docId}`}>
         <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-          <h3 id={`edit-heading-${docId}`} className="m-0 font-mono text-sm font-medium text-fg">
+          <h3 id={`edit-heading-${docId}`} className="m-0 font-sans text-sm font-medium text-fg">
             Metadata &amp; review
           </h3>
-          {dirty && !trashed && <span className="font-mono text-2xs text-orange">unsaved changes</span>}
+          {dirty && !trashed && <span className="font-sans text-2xs text-orange">unsaved changes</span>}
         </div>
 
         <form
@@ -302,7 +302,7 @@ export function DocumentDetailPane({
         >
           <fieldset className="m-0 flex flex-col gap-3 border-0 p-0" disabled={formDisabled}>
             <div className="flex flex-col gap-1">
-              <label htmlFor={`${formId}-name`} className="font-mono text-2xs text-muted">
+              <label htmlFor={`${formId}-name`} className="font-sans text-2xs text-muted">
                 Display name
               </label>
               <NameField
@@ -321,7 +321,7 @@ export function DocumentDetailPane({
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex min-w-0 flex-col gap-1">
-                <span className="flex items-center justify-between gap-2 font-mono text-2xs text-muted">
+                <span className="flex items-center justify-between gap-2 font-sans text-2xs text-muted">
                   <span>Category</span>
                   {detail.metadata.category && (
                     <span className={detail.metadata.confirmations.category ? 'text-positive' : 'text-orange'}>
@@ -353,7 +353,7 @@ export function DocumentDetailPane({
               <div className="flex min-w-0 flex-col gap-1">
                 <label
                   htmlFor={`${formId}-issue`}
-                  className="flex items-center justify-between gap-2 font-mono text-2xs text-muted"
+                  className="flex items-center justify-between gap-2 font-sans text-2xs text-muted"
                 >
                   <span>Issue date</span>
                   {detail.metadata.issue_date && (
@@ -381,7 +381,7 @@ export function DocumentDetailPane({
               <div className="flex min-w-0 flex-col gap-1">
                 <label
                   htmlFor={`${formId}-expiry`}
-                  className="flex items-center justify-between gap-2 font-mono text-2xs text-muted"
+                  className="flex items-center justify-between gap-2 font-sans text-2xs text-muted"
                 >
                   <span>Expiry date</span>
                   {detail.metadata.expiry_date && (
@@ -408,7 +408,7 @@ export function DocumentDetailPane({
               <div className="flex min-w-0 flex-col gap-1">
                 <label
                   htmlFor={`${formId}-tax-year`}
-                  className="flex items-center justify-between gap-2 font-mono text-2xs text-muted"
+                  className="flex items-center justify-between gap-2 font-sans text-2xs text-muted"
                 >
                   <span>Tax year</span>
                   {detail.metadata.tax_year !== null && (
@@ -436,7 +436,7 @@ export function DocumentDetailPane({
             </div>
 
             <div className="flex flex-col gap-1">
-              <label htmlFor={`${formId}-tags`} className="font-mono text-2xs text-muted">
+              <label htmlFor={`${formId}-tags`} className="font-sans text-2xs text-muted">
                 Tags (comma-separated, up to 20)
               </label>
               <Input
@@ -463,7 +463,7 @@ export function DocumentDetailPane({
           </fieldset>
 
           {controller.formError && (
-            <p className="m-0 font-mono text-xs text-danger" role="alert">
+            <p className="m-0 font-sans text-xs text-danger" role="alert">
               {controller.formError}
             </p>
           )}
@@ -510,7 +510,7 @@ export function DocumentDetailPane({
 
       {/* 4. Source facts & lifecycle actions */}
       <section className="mt-6 border-t border-line-soft pt-4" aria-labelledby={`facts-heading-${docId}`}>
-        <h3 id={`facts-heading-${docId}`} className="m-0 mb-2 font-mono text-sm font-medium text-fg">
+        <h3 id={`facts-heading-${docId}`} className="m-0 mb-2 font-sans text-sm font-medium text-fg">
           Document facts &amp; actions
         </h3>
         <Facts
@@ -531,7 +531,7 @@ export function DocumentDetailPane({
         />
 
         {controller.actionError && (
-          <p className="mb-3 font-mono text-xs text-danger" role="alert">
+          <p className="mb-3 font-sans text-xs text-danger" role="alert">
             {controller.actionError}
           </p>
         )}
@@ -615,7 +615,7 @@ export function DocumentDetailPane({
             className="flex flex-col gap-3"
           >
             <div className="flex flex-col gap-1">
-              <label htmlFor={`${formId}-purge-confirm`} className="font-mono text-2xs text-muted">
+              <label htmlFor={`${formId}-purge-confirm`} className="font-sans text-2xs text-muted">
                 Type <code>{expectedPurgeToken}</code> to confirm
               </label>
               <Input
@@ -634,7 +634,7 @@ export function DocumentDetailPane({
               />
             </div>
             {controller.purgeError && (
-              <p className="form-error font-mono text-xs text-danger" role="alert">
+              <p className="form-error font-sans text-xs text-danger" role="alert">
                 {controller.purgeError}
               </p>
             )}

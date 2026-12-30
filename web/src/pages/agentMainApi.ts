@@ -20,6 +20,7 @@ export type MainSnapshot = QueueState & {
 }
 export type Receipt = { event_id: string; state: 'accepted'; position: number | null }
 export type SearchHit = { message_id: string; role: Message['role']; snippet: { text: string; hit: boolean }[] }
+export type SearchContext = { target_id: string; messages: Message[]; has_before: boolean; has_after: boolean }
 export type LegacyRow = Conversation & { preview: string }
 export type LegacySnapshot = Conversation & { messages: Message[] }
 
@@ -128,6 +129,12 @@ export async function searchMain(q: string, signal: AbortSignal) {
       && list(row.snippet, (part) => text(part?.text) && typeof part.hit === 'boolean')))
   return results
 }
+
+export const readSearchContext = (id: string, signal: AbortSignal) =>
+  get<SearchContext>(`/main/search/${encodeURIComponent(id)}/context`, signal,
+    (body) => body?.target_id === id && list(body.messages, isMessage)
+      && body.messages.some((message: Message) => message.id === id)
+      && flag(body.has_before) && flag(body.has_after))
 
 export const readStep = (id: string, signal: AbortSignal) => get<StepDetail>(`/main/steps/${encodeURIComponent(id)}`, signal, isStepDetail)
 export const readReasoning = (id: string, signal: AbortSignal) =>

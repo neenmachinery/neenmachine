@@ -33,7 +33,7 @@ function InboxDetail({ id, about, focus }: { id: string; about: string; focus: (
   if (error) return <ReadFailure error={cause} what="this message" retry={retry} focus={focus} retryLabel={`retry message for ${about}`} />
   if (!value) return <p className="m-0 text-2xs text-muted">loading message…</p>
   return <div className="grid gap-1 border-s border-line-soft ps-3">
-    <pre className="m-0 whitespace-pre-wrap bg-stripe p-2 font-mono text-xs/[18px] wrap-anywhere [font-variant-ligatures:none]">{value.body || '(empty message)'}</pre>
+    <pre className="m-0 whitespace-pre-wrap bg-stripe p-2 font-mono text-xs/[20px] wrap-anywhere [font-variant-ligatures:none]">{value.body || '(empty message)'}</pre>
     {value.truncated && <p className="m-0 text-2xs text-muted">message body shortened to 64 KiB.</p>}
   </div>
 }
@@ -44,8 +44,8 @@ function InboxRow({ item }: { item: RequestInboxItem }) {
   const toggle = useRef<HTMLButtonElement>(null)
   const about = `${label(item.kind)} ${quote(item.title || 'untitled')} from ${item.sender || 'unknown sender'}`
   return <li className="grid gap-1.5 px-gutter py-2 odd:bg-stripe">
-    <p className="m-0 font-mono text-sm/[20px] wrap-anywhere">{item.title || <span className="text-muted">(no title)</span>}</p>
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
+    <p className="m-0 font-sans text-sm/[21px] wrap-anywhere">{item.title || <span className="text-muted">(no title)</span>}</p>
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-sans text-2xs text-muted">
       <StatusBadge tone={statusTone[item.status]}>{item.status}</StatusBadge>
       <StatusBadge tone="neutral">{label(item.kind)}</StatusBadge>
       <StatusBadge tone="neutral">origin: {item.origin}</StatusBadge>
@@ -64,8 +64,8 @@ function InboxRow({ item }: { item: RequestInboxItem }) {
 
 function AttentionRow({ item }: { item: RequestAttentionItem }) {
   return <li className="grid gap-1 px-gutter py-2 odd:bg-stripe">
-    <p className="m-0 font-mono text-sm/[20px] wrap-anywhere">{item.title || <span className="text-muted">(no title)</span>}</p>
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
+    <p className="m-0 font-sans text-sm/[21px] wrap-anywhere">{item.title || <span className="text-muted">(no title)</span>}</p>
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-sans text-2xs text-muted">
       <StatusBadge tone={item.requires_action ? 'warn' : 'neutral'}>{label(item.kind)}</StatusBadge>
       <StatusBadge tone={item.requires_action ? 'warn' : 'neutral'}>{item.requires_action ? 'action needed' : 'fyi'}</StatusBadge>
       {item.session_id && <span className="min-w-0 wrap-anywhere">session {item.session_id}</span>}
@@ -78,7 +78,7 @@ function Group({ title, count, empty, children }: { title: string; count: number
   const heading = useId()
   return <section aria-labelledby={heading} className="grid gap-0">
     <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 bg-toolbar px-gutter py-1.5">
-      <h3 id={heading} className="m-0 font-mono text-sm font-medium">{title} <span className="font-normal text-muted tabular-nums">{count}</span></h3>
+      <h3 id={heading} className="m-0 font-sans text-sm font-medium">{title} <span className="font-normal text-muted tabular-nums">{count}</span></h3>
     </div>
     {count ? <ul className="m-0 list-none p-0">{children}</ul> : <p className="m-0 px-gutter py-2 text-xs text-muted">{empty}</p>}
   </section>
@@ -115,7 +115,7 @@ export function AgentRequests({ onClose }: { onClose: () => void }) {
   </div>
   return <section className="flex min-h-0 flex-1 flex-col" aria-labelledby="agent-requests-title">
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-gutter py-2">
-      <h2 id="agent-requests-title" ref={heading} tabIndex={-1} className="m-0 font-mono text-base/[21px] font-normal outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
+      <h2 id="agent-requests-title" ref={heading} tabIndex={-1} className="m-0 font-sans text-base/[24px] font-normal outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
         requests <span className="text-(length:--text-2xs) text-muted">read-only</span>
       </h2>
       <div className="flex flex-wrap items-center gap-1">

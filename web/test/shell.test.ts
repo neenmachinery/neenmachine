@@ -27,13 +27,19 @@ test('the palette lists only pages for empty text and filters them by name or pa
   expect(paletteOptions(pages, '/re').filter((option) => !option.value.includes('?')).map((option) => option.value)).toEqual(['/relay'])
 })
 
-test('palette searches hand the exact trimmed text to activity, artifacts everywhere and, last, tasks', () => {
+test('palette search handoffs name their scope and keep the exact trimmed text', () => {
   const text = ' a&b #1 ü+? '
-  const [activity, artifacts, tasks] = paletteOptions(pages, text).slice(-3).map((option) => new URL(option.value, 'http://x'))
+  const handoffs = paletteOptions(pages, text).slice(-5)
+  expect(handoffs.every(option => option.action)).toBe(true)
+  const [pageSearch, activity, artifacts, documents, tasks] = handoffs.map((option) => new URL(option.value, 'http://x'))
+  expect(pageSearch.pathname).toBe('/pages')
+  expect([...pageSearch.searchParams]).toEqual([['q', 'a&b #1 ü+?']])
   expect(activity.pathname).toBe('/activity')
   expect([...activity.searchParams]).toEqual([['q', 'a&b #1 ü+?']])
   expect(artifacts.pathname).toBe('/artifacts')
   expect([...artifacts.searchParams]).toEqual([['q', 'a&b #1 ü+?'], ['everywhere', '1']])
+  expect(documents.pathname).toBe('/documents')
+  expect([...documents.searchParams]).toEqual([['q', 'a&b #1 ü+?']])
   expect(tasks.pathname).toBe('/tasks')
   expect([...tasks.searchParams]).toEqual([['q', 'a&b #1 ü+?']])
 })

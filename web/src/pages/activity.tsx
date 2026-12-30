@@ -426,7 +426,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     setRetrying(true)
     setAttempt(attempt + 1)
   }}>{retrying ? 'retrying…' : 'retry'}</Button>
-  const kindLine = event && <p className="mx-0 mt-0 mb-[8px] flex items-center gap-[8px] font-mono text-2xs font-medium text-muted min-[701px]:min-h-[28px] min-[701px]:mt-[-34px] min-[701px]:pr-[36px]"><Glyph source={event.source} kind={event.kind} />{label(event.kind)}</p>
+  const kindLine = event && <p className="mx-0 mt-0 mb-[8px] flex items-center gap-[8px] font-sans text-2xs font-medium text-muted min-[701px]:min-h-[28px] min-[701px]:mt-[-34px] min-[701px]:pr-[36px]"><Glyph source={event.source} kind={event.kind} />{label(event.kind)}</p>
   const fileId = artifact && typeof reply === 'object' && !reply.error && reply.status !== 404 && reply.detail?.type === 'neenmachine' && reply.detail.artifact_id
   // The shared summary supplies the destination once it knows the file's current folder.
   const openArtifact = artifact && typeof event.url === 'string' && /^\/artifacts\/[0-9a-f]{32}$/.test(event.url)
@@ -436,18 +436,18 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     {parent || artifact || hasPageBoardHeading(reply) ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>}
     {gitDetail && event?.title !== title && event?.title !== gitDetail.context.title && <p className="mt-1 mb-0 text-muted">{event?.title}</p>}
     {!event && reply !== 'loading' && <p className="text-muted">this event is not in the loaded list.</p>}
-    {event && <p className={`${metaStyle} mt-1.5 mb-0 mx-0 font-mono text-2xs`}>
+    {event && <p className={`${metaStyle} mt-1.5 mb-0 mx-0 font-sans text-2xs`}>
       <span>{event.source}</span>
       {event.actor && <span>{event.actor}</span>}
       {event.scope && <span>{event.scope}</span>}
       <Time iso={event.occurred_at} />
     </p>}
-    {event && <p className="mt-1 mb-0"><Link className="inline-flex min-h-target-pointer items-center font-mono text-2xs text-muted underline decoration-line-strong underline-offset-[.2em] hover:decoration-current pointer-coarse:min-h-target-coarse"
+    {event && <p className="mt-1 mb-0"><Link className="inline-flex min-h-target-pointer items-center font-sans text-2xs text-muted underline decoration-line-strong underline-offset-[.2em] hover:decoration-current pointer-coarse:min-h-target-coarse"
       to={`/agent?${new URLSearchParams({ watchers: '', source: event.source, kind: event.kind })}`}>watchers for this kind</Link></p>}
     {!parent && openTicket}
     {!fileId && openArtifact}
-    {gitDetail && <p className={`${metaStyle} mt-1 mb-0 mx-0 font-mono text-2xs`}><span>current {gitName}</span><span>{gitDetail.state}</span><span>{gitDetail.author ?? 'unknown author'}</span></p>}
-    {!ticketEvent && !pageBoard && event && href && <p className="mt-3 mb-0"><a className={`inline-flex min-h-target-pointer items-center font-mono text-xs text-fg underline decoration-line-strong underline-offset-[.2em] hover:decoration-current${gitObject ? ' pointer-coarse:min-h-target-coarse' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
+    {gitDetail && <p className={`${metaStyle} mt-1 mb-0 mx-0 font-sans text-2xs`}><span>current {gitName}</span><span>{gitDetail.state}</span><span>{gitDetail.author ?? 'unknown author'}</span></p>}
+    {!ticketEvent && !pageBoard && event && href && <p className="mt-3 mb-0"><a className={`inline-flex min-h-target-pointer items-center font-sans text-xs text-fg underline decoration-line-strong underline-offset-[.2em] hover:decoration-current${gitObject ? ' pointer-coarse:min-h-target-coarse' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
       {gitObject ? `open ${gitName} on GitHub` : event.source === 'github' || event.source === 'linear' ? `open on ${event.source}` : 'open'}<span aria-hidden="true"> ↗</span>
     </a></p>}
     {pageBoard && <PageBoardDetail subject={pageBoard} reply={reply} retry={retry} />}
@@ -497,7 +497,7 @@ function TicketParent({ detail: { ticket, change, comments }, link }: { detail: 
     </p>
     {link}
     {change.type !== 'comment' && <section className="mt-6 bg-selected px-4 py-3 [&>:last-child]:mb-0">
-      <h3 className="mx-0 mt-0 mb-1.5 font-mono text-2xs text-muted">event change</h3>
+      <h3 className="mx-0 mt-0 mb-1.5 font-sans text-2xs text-muted">event change</h3>
       <p>{change.type === 'other' ? change.label : change.before
         ? <>{statusName(change.before)} <span aria-label="to">→</span> {statusName(change.after)}</>
         : <>status changed to {statusName(change.after)}</>}</p>
@@ -608,10 +608,10 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
             const section = document.getElementById(`${id}-file-${n}`)
             section?.scrollIntoView({ block: 'start' })
             section?.focus({ preventScroll: true })
-          }}><span className="min-w-0 flex-1 wrap-anywhere text-left font-mono text-2xs">{file.filename ?? 'unnamed file'}</span><Counts file={file} /></a>
+          }}><span className="min-w-0 flex-1 wrap-anywhere text-left font-sans text-2xs">{file.filename ?? 'unnamed file'}</span><Counts file={file} /></a>
         </li>)}</ul>}
         <FullBleed>{detail.files.map((file, n) => <section key={n} id={`${id}-file-${n}`} tabIndex={-1} className="diff-file mt-5 focus-visible:focus-indicator focus-visible:-outline-offset-2">
-          <h3 className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 border-y border-line-strong bg-toolbar px-4 py-2 font-mono text-2xs font-normal">
+          <h3 className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 border-y border-line-strong bg-toolbar px-4 py-2 font-sans text-2xs font-normal">
             <code className="min-w-0 wrap-anywhere">{file.previous_filename && <>{file.previous_filename} → </>}{file.filename ?? 'unnamed file'}</code>
             {file.status && <span className="text-muted">{file.status}</span>}
             <Counts file={file} />
@@ -825,13 +825,13 @@ function Timeline({ state, dispatch, page, showInitialFooter, onClear }: {
       key={shown?.query ?? state.query} busy={!!shown && shown.query !== state.query}
       items={items}
       group={event => dayLabel(event.occurred_at)}
-      renderGroupHeader={(name, rows) => <h2 className="group-label sticky top-0 z-[2] m-0 flex h-(--group-label-height) items-center gap-2 bg-toolbar px-4 font-mono text-sm font-semibold">{name} <span className="font-normal text-(length:--text-2xs) text-muted tabular-nums">{rows.length}</span></h2>}
+      renderGroupHeader={(name, rows) => <h2 className="group-label sticky top-0 z-[2] m-0 flex h-(--group-label-height) items-center gap-2 bg-toolbar px-4 font-sans text-sm font-semibold">{name} <span className="font-normal text-(length:--text-2xs) text-muted tabular-nums">{rows.length}</span></h2>}
       // The glyph is decoration; screen readers hear the kind word instead.
-      title={event => <><Glyph source={event.source} kind={event.kind} title={event.title} /><span className="sr-only">{label(event.kind)}: </span><span className="row-title min-w-0 wrap-anywhere font-mono text-md/[1.35]">
+      title={event => <><Glyph source={event.source} kind={event.kind} title={event.title} /><span className="sr-only">{label(event.kind)}: </span><span className="row-title min-w-0 wrap-anywhere font-sans text-md/[1.35]">
         {displayTitle(event)}
       </span></>}
       meta={event => <>
-        <span className="cell wrap-anywhere text-end font-mono text-2xs text-muted w-auto max-w-52 pr-[16px] [@media(max-width:700px)]:hidden [@container(max-width:560px)]:hidden">{event.scope ?? event.source}</span>
+        <span className="cell wrap-anywhere text-end font-sans text-2xs text-muted w-auto max-w-52 pr-[16px] [@media(max-width:700px)]:hidden [@container(max-width:560px)]:hidden">{event.scope ?? event.source}</span>
         <time className="cell wrap-anywhere text-end text-(length:--text-2xs) text-muted time [@container(max-width:300px)]:hidden w-[4.75rem]" dateTime={event.occurred_at}>{clock.format(new Date(event.occurred_at))}</time>
       </>}
       href={event => itemHref(event.url)}
@@ -894,7 +894,7 @@ export function Component() {
     [&_.detail-panel:has([role=tablist])]:[--sticky-tabs:var(--pr-tabs-height)]">
     <title>activity · neenmachine</title>
     <PageHeader title="Activity" description="Events from connected sources." action={
-      <div className="flex max-w-[24rem] flex-wrap justify-end gap-x-4 gap-y-1 font-mono text-2xs text-muted max-[700px]:max-w-[8.5rem] max-[700px]:[&_button]:min-h-target-coarse" role="group" aria-label="source status">
+      <div className="flex max-w-[24rem] flex-wrap justify-end gap-x-4 gap-y-1 font-sans text-2xs text-muted max-[700px]:max-w-[8.5rem] max-[700px]:[&_button]:min-h-target-coarse" role="group" aria-label="source status">
         {sources.map(source => <PollStatus key={source.name} source={source} />)}
       </div>
     } />
@@ -916,7 +916,7 @@ export function Component() {
         {showUpdatingCue && timelineState.delayedQueryKey !== null && <span
           key={timelineState.delayedQueryKey}
           role="status"
-          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono text-2xs text-muted"
+          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-sans text-2xs text-muted"
         >
           <span
             aria-hidden="true"

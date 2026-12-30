@@ -27,13 +27,13 @@ function Row({ item, thread, act }: { item: QueueItem; thread: MainThread; act: 
   return <li tabIndex={-1} aria-label={`${state} ${who} message: ${item.preview.slice(0, 80)}`}
     className="flex min-w-0 items-start gap-x-3 px-3 py-2 outline-none odd:bg-stripe focus-visible:focus-indicator focus-visible:-outline-offset-2 max-[700px]:flex-wrap" data-event={item.event_id}>
     <div className="grid min-w-0 flex-1 gap-1">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted [&>span:first-child]:leading-(--text-2xs--line-height)!">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-sans text-2xs text-muted [&>span:first-child]:leading-(--text-2xs--line-height)!">
         <StatusBadge tone={stateTone(item)}>{state}</StatusBadge>
-        <span className="inline-flex items-center gap-1 font-mono text-2xs text-muted [&_.icon]:size-3">
+        <span className="inline-flex items-center gap-1 font-sans text-2xs text-muted [&_.icon]:size-3">
           {item.channel === 'imessage' && <Icon name="agent" />}{who}
         </span>
       </div>
-      <p className="m-0 whitespace-pre-wrap font-mono text-xs wrap-anywhere">{item.preview}</p>
+      <p className="m-0 whitespace-pre-wrap font-sans text-xs wrap-anywhere">{item.preview}</p>
     </div>
     {!started && <Button className="shrink-0" busy={busy} aria-label={`cancel queued ${who} message${item.position ? ` ${item.position}` : ''}`}
       onClick={() => act(item)}>cancel</Button>}
@@ -59,7 +59,7 @@ export function MainQueue({ thread, collapsed, hideHeading, fallback }: { thread
     {/* First, so the phone shows it right below the summary row. */}
     {queueError && <Note tone="danger" className="my-0! max-w-none! text-xs!"><p className="m-0" role="alert">{queueError}</p></Note>}
     {!collapsed && <>
-      {!hideHeading && <h2 ref={heading} tabIndex={-1} className="m-0 flex flex-wrap items-baseline gap-x-2 font-mono text-xs font-normal text-muted outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
+      {!hideHeading && <h2 ref={heading} tabIndex={-1} className="m-0 flex flex-wrap items-baseline gap-x-2 font-sans text-xs font-normal text-muted outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
         queue {conversationId && <span className="tabular-nums">{active || waiting.length ? `${active ? 'running 1' : 'idle'} · waiting ${waiting.length}` : 'idle'}</span>}
       </h2>}
       {(active || waiting.length > 0) && <ol className="m-0 grid list-none border border-line-soft p-0" role="list">

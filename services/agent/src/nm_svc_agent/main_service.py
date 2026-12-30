@@ -77,6 +77,7 @@ HEARTBEAT = 15  # seconds without a frame before an SSE comment
 FRAMES = 1024  # retained SSE frames; an older cursor gets 410
 POLL = 1  # queue re-read while work is queued or running
 SNAPSHOT_MESSAGES = 200
+SEARCH_CONTEXT_RADIUS = 8
 WEB = Presentation(format="markdown", verbosity="normal")
 
 
@@ -149,6 +150,35 @@ def _search(db, conversation, q):
         }
         for row in rows
     ]
+
+
+def _search_context(db, conversation, message_id):
+    target = db.execute(
+        "SELECT rowid FROM messages WHERE id=? AND conversation_id=? AND role IN ('user','assistant')",
+        (message_id, conversation),
+    ).fetchone()
+    if target is None:
+        return None
+    before = db.execute(
+        f"{_MESSAGES} WHERE m.conversation_id=? AND m.rowid<=? ORDER BY m.rowid DESC LIMIT ?",
+        (conversation, target[0], SEARCH_CONTEXT_RADIUS + 2),
+    ).fetchall()
+    after = db.execute(
+        f"{_MESSAGES} WHERE m.conversation_id=? AND m.rowid>? ORDER BY m.rowid LIMIT ?",
+        (conversation, target[0], SEARCH_CONTEXT_RADIUS + 1),
+    ).fetchall()
+    return {
+        "target_id": message_id,
+        "messages": [
+            _Database._message(row)
+            for row in [
+                *reversed(before[: SEARCH_CONTEXT_RADIUS + 1]),
+                *after[:SEARCH_CONTEXT_RADIUS],
+            ]
+        ],
+        "has_before": len(before) > SEARCH_CONTEXT_RADIUS + 1,
+        "has_after": len(after) > SEARCH_CONTEXT_RADIUS,
+    }
 
 
 async def _account_rpc(client, method, **params):
@@ -413,6 +443,12 @@ class MainThreadService:
     async def search(self, q):
         conversation = self.thread.conversation_id
         return await self.thread._db(lambda db: _search(db, conversation, q))
+
+    async def search_context(self, message_id):
+        conversation = self.thread.conversation_id
+        return await self.thread._db(
+            lambda db: _search_context(db, conversation, message_id)
+        )
 
     async def step_detail(self, message_id):
         """A main-thread step's redacted detail, or None for any other row.

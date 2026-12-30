@@ -29,8 +29,8 @@ import {
 
 const columnClass = 'timeline-page mx-auto box-border w-full max-w-[720px] px-gutter pt-6 pb-16 max-[700px]:pt-3'
 const buttonLinkClass = `${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse [@media(max-width:700px)]:min-h-target-coarse [@media(max-width:700px)]:min-w-target-coarse`
-const filterLinkClass = 'inline-flex shrink-0 items-center justify-center border border-transparent px-2.5 font-mono text-xs text-muted no-underline aria-[current=page]:border-line-strong aria-[current=page]:bg-selected aria-[current=page]:font-medium aria-[current=page]:text-fg [@media(hover:hover)_and_(pointer:fine)]:hover:not-aria-[current=page]:bg-hover [@media(max-width:700px)]:min-h-target-coarse [@media(max-width:700px)]:min-w-target-coarse'
-const backLinkClass = 'inline-flex items-center -ml-[6px] font-mono text-xs text-muted no-underline hover:text-fg hover:underline [@media(max-width:700px)]:min-h-target-coarse [@media(max-width:700px)]:min-w-target-coarse'
+const filterLinkClass = 'inline-flex shrink-0 items-center justify-center border border-transparent px-2.5 font-sans text-xs text-muted no-underline aria-[current=page]:border-line-strong aria-[current=page]:bg-selected aria-[current=page]:font-medium aria-[current=page]:text-fg [@media(hover:hover)_and_(pointer:fine)]:hover:not-aria-[current=page]:bg-hover [@media(max-width:700px)]:min-h-target-coarse [@media(max-width:700px)]:min-w-target-coarse'
+const backLinkClass = 'inline-flex items-center -ml-[6px] font-sans text-xs text-muted no-underline hover:text-fg hover:underline [@media(max-width:700px)]:min-h-target-coarse [@media(max-width:700px)]:min-w-target-coarse'
 const touchLinkClass = '[@media(max-width:700px),(pointer:coarse)]:min-h-target-coarse'
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -82,7 +82,7 @@ function ProfileAvatar({
     <div
       aria-hidden="true"
       data-avatar-fallback=""
-      className={`${sizeClass} flex shrink-0 items-center justify-center border border-line-strong bg-stripe font-mono font-medium text-muted select-none`}
+      className={`${sizeClass} flex shrink-0 items-center justify-center border border-line-strong bg-stripe font-sans font-medium text-muted select-none`}
     >
       {profileInitial(profile)}
     </div>
@@ -98,14 +98,14 @@ type MediaItemLayout = {
 
 function postMediaLayout(count: number, index: number, compact: boolean): MediaItemLayout {
   const unavailableBase =
-    'flex min-w-0 items-center justify-center border border-line-strong bg-stripe px-3 py-2 text-center font-mono text-xs text-muted'
+    'flex min-w-0 items-center justify-center border border-line-strong bg-stripe px-3 py-2 text-center font-sans text-xs text-muted'
   const gridFrameBase = 'relative block w-full overflow-hidden border border-line-strong bg-stripe'
   const gridImageClass = 'absolute inset-0 block h-full w-full object-contain'
 
   if (count === 1) {
     return {
       unavailableClass:
-        'flex min-h-[44px] w-full items-center border border-line-strong bg-stripe px-3 py-2 font-mono text-xs text-muted',
+        'flex min-h-[44px] w-full items-center border border-line-strong bg-stripe px-3 py-2 font-sans text-xs text-muted',
       linkClass: `${focusStyle} block w-fit max-w-full min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse [@media(max-width:700px)]:min-h-target-coarse [@media(max-width:700px)]:min-w-target-coarse`,
       frameClass: 'flex max-w-full items-center justify-center overflow-hidden border border-line-strong bg-stripe',
       imageClass: compact
@@ -251,21 +251,21 @@ function PostRow({
             to={timelineProfileHref(post.profile.handle)}
             className={`${focusStyle} inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 text-fg no-underline hover:underline ${touchLinkClass}`}
           >
-            <span className="font-mono text-sm font-medium text-fg wrap-anywhere">{post.profile.display_name}</span>
-            <span className="font-mono text-xs text-muted wrap-anywhere">@{post.profile.handle}</span>
+            <span className="font-sans text-sm font-medium text-fg wrap-anywhere">{post.profile.display_name}</span>
+            <span className="font-sans text-xs text-muted wrap-anywhere">@{post.profile.handle}</span>
           </Link>
-          <span aria-hidden="true" className="font-mono text-xs text-muted">·</span>
+          <span aria-hidden="true" className="font-sans text-xs text-muted">·</span>
           <Link
             to={timelinePostHref(post.id)}
             data-post-permalink=""
             aria-label={full}
-            className={`${focusStyle} inline-flex items-center font-mono text-2xs text-muted no-underline hover:underline ${touchLinkClass} [@media(max-width:700px),(pointer:coarse)]:min-w-target-coarse`}
+            className={`${focusStyle} inline-flex items-center font-sans text-2xs text-muted no-underline hover:underline ${touchLinkClass} [@media(max-width:700px),(pointer:coarse)]:min-w-target-coarse`}
           >
             <time dateTime={post.created_at} title={full}>{compactWhen}</time>
           </Link>
         </header>
         {showReplyContext && post.reply_to && (
-          <p className="mt-1 mb-0 min-w-0 font-mono text-2xs text-muted wrap-anywhere">
+          <p className="mt-1 mb-0 min-w-0 font-sans text-2xs text-muted wrap-anywhere">
             <Link
               to={timelinePostHref(post.reply_to.id)}
               className={`${focusStyle} inline-flex max-w-full items-center text-muted no-underline hover:text-fg hover:underline ${touchLinkClass}`}
@@ -274,7 +274,7 @@ function PostRow({
             </Link>
           </p>
         )}
-        <p className={`${compact ? 'mt-1 text-sm/[1.5]' : 'mt-1.5 text-base/[1.6]'} mb-0 min-w-0 font-mono text-fg whitespace-pre-wrap wrap-anywhere`}>
+        <p className={`${compact ? 'mt-1 text-sm/[1.5]' : 'mt-1.5 text-base/[1.6]'} mb-0 min-w-0 font-sans text-fg whitespace-pre-wrap wrap-anywhere`}>
           {post.body}
         </p>
         {post.links.length > 0 && (
@@ -284,7 +284,7 @@ function PostRow({
                 <a
                   href={url}
                   rel="noreferrer"
-                  className={`${focusStyle} inline-flex max-w-full items-center font-mono text-xs text-muted underline underline-offset-[.2em] wrap-anywhere hover:text-fg ${touchLinkClass}`}
+                  className={`${focusStyle} inline-flex max-w-full items-center font-sans text-xs text-muted underline underline-offset-[.2em] wrap-anywhere hover:text-fg ${touchLinkClass}`}
                 >
                   {formatLinkLabel(url)}
                 </a>
@@ -294,7 +294,7 @@ function PostRow({
         )}
         <PostMediaGrid media={post.media} compact={compact} />
         {selected && (
-          <p className="mt-3 mb-0 font-mono text-2xs text-muted">
+          <p className="mt-3 mb-0 font-sans text-2xs text-muted">
             <Time iso={post.created_at} />
           </p>
         )}
@@ -497,7 +497,7 @@ function TimelineFeedSection({
         <p
           ref={emptyRef}
           tabIndex={-1}
-          className={`${focusStyle} m-0 py-8 font-mono text-sm text-muted`}
+          className={`${focusStyle} m-0 py-8 font-sans text-sm text-muted`}
         >
           no posts yet
         </p>
@@ -528,7 +528,7 @@ function TimelineFeedSection({
             {busy ? 'loading…' : 'load older'}
           </a>
           {failed && (
-            <span className="font-mono text-xs text-danger" aria-hidden="true">
+            <span className="font-sans text-xs text-danger" aria-hidden="true">
               could not load older posts
             </span>
           )}
@@ -569,7 +569,7 @@ function ProfileNav({
         </div>
       </nav>
       {failed && (
-        <div role="alert" className="mt-2 flex flex-wrap items-center gap-3 font-mono text-xs text-danger">
+        <div role="alert" className="mt-2 flex flex-wrap items-center gap-3 font-sans text-xs text-danger">
           <span>could not load profiles</span>
           <Button onClick={onRetry}>retry</Button>
         </div>
@@ -690,23 +690,23 @@ export function ProfileComponent() {
       <header className="flex min-w-0 items-start gap-4 border-b border-line-strong pb-4 max-[700px]:gap-3">
         <ProfileAvatar profile={profile} size="header" />
         <div className="min-w-0 flex-1">
-          <h1 tabIndex={-1} className="m-0 font-mono text-title font-normal tracking-[-.01em] text-fg wrap-anywhere max-[700px]:text-2xl">
+          <h1 tabIndex={-1} className="m-0 font-sans text-title font-normal tracking-[-.01em] text-fg wrap-anywhere max-[700px]:text-2xl">
             {profile.display_name}
           </h1>
-          <p className="mt-1 mb-0 font-mono text-sm text-muted wrap-anywhere">@{profile.handle}</p>
+          <p className="mt-1 mb-0 font-sans text-sm text-muted wrap-anywhere">@{profile.handle}</p>
           {profile.bio.length > 0 && (
-            <p className="mt-2.5 mb-0 font-mono text-base/[1.6] text-fg whitespace-pre-wrap wrap-anywhere">
+            <p className="mt-2.5 mb-0 font-sans text-base/[1.6] text-fg whitespace-pre-wrap wrap-anywhere">
               {profile.bio}
             </p>
           )}
         </div>
       </header>
       {postsQuery.isPending ? (
-        <p className="m-0 py-8 font-mono text-sm text-muted" role="status">
+        <p className="m-0 py-8 font-sans text-sm text-muted" role="status">
           loading…
         </p>
       ) : !postsQuery.data ? (
-        <div role="alert" className="flex flex-wrap items-center gap-3 py-8 font-mono text-sm text-danger">
+        <div role="alert" className="flex flex-wrap items-center gap-3 py-8 font-sans text-sm text-danger">
           <span>{errorMessage(postsQuery.error, 'could not load posts')}</span>
           {isRetryableError(postsQuery.error) ? (
             <Button onClick={() => void postsQuery.refetch()}>retry</Button>
@@ -793,17 +793,17 @@ export function PostComponent() {
       <PostRow post={post} nowMs={clockNow} showReplyContext={!parent} selected />
       <section aria-labelledby={repliesHeadingId} className="min-w-0 pt-5">
         <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line-strong pb-2">
-          <h2 id={repliesHeadingId} className="m-0 font-mono text-sm font-medium text-muted">
+          <h2 id={repliesHeadingId} className="m-0 font-sans text-sm font-medium text-muted">
             replies
           </h2>
           {reply_count > replies.length && (
-            <span className="font-mono text-2xs text-muted">
+            <span className="font-sans text-2xs text-muted">
               {replies.length} of {reply_count}
             </span>
           )}
         </div>
         {replies.length === 0 ? (
-          <p className="m-0 py-6 font-mono text-sm text-muted">no replies yet</p>
+          <p className="m-0 py-6 font-sans text-sm text-muted">no replies yet</p>
         ) : (
           <ol className="m-0 list-none p-0">
             {replies.map((reply) => (

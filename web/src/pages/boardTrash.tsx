@@ -183,7 +183,7 @@ export function Component() {
                 <li key={board.id} data-board={board.id} className="flex flex-wrap items-center gap-x-[16px] gap-y-[6px] py-[6px] pl-[8px]">
                   <span className="grid min-w-0 flex-1 gap-[2px] [@media(width<=480px)]:basis-full">
                     <span className="min-w-0 wrap-anywhere [@media(width<=480px)]:w-full [@media(width<=480px)]:whitespace-normal [@media(width<=480px)]:wrap-anywhere">{board.title}</span>
-                    <span className="flex flex-none gap-[12px] whitespace-nowrap font-mono text-2xs text-muted [@media(width<=480px)]:w-full [@media(width<=480px)]:gap-[8px] flex-wrap gap-y-0"><span>deleted <Ago iso={board.deleted_at} /></span><StatusBadge tone="warn">{purges(board.purge_at)}</StatusBadge></span>
+                    <span className="flex flex-none gap-[12px] whitespace-nowrap font-sans text-2xs text-muted [@media(width<=480px)]:w-full [@media(width<=480px)]:gap-[8px] flex-wrap gap-y-0"><span>deleted <Ago iso={board.deleted_at} /></span><StatusBadge tone="warn">{purges(board.purge_at)}</StatusBadge></span>
                   </span>
                   <span className="board-trash-actions ml-auto flex flex-none gap-[4px]">
                     <Button ref={actsOnOnePress} busy={busy.has(board.id)} failed={failed === board.id} aria-label={`restore ${board.title}`} onClick={() => void restore(board)}>
@@ -197,7 +197,7 @@ export function Component() {
           </>)}
           <ListRows value={() => list.current?.querySelectorAll<HTMLElement>('li > .board-trash-actions > button:first-child') ?? []}>
             <ListMore label="older boards" onLoad={() => void pages.loadOlder()} more={pages.more}>
-              <span className="font-mono text-2xs tabular-nums text-muted">{pages.items.length} of {pages.total}</span>
+              <span className="font-sans text-2xs tabular-nums text-muted">{pages.items.length} of {pages.total}</span>
             </ListMore>
           </ListRows>
         </section>

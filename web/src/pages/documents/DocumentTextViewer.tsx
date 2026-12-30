@@ -146,7 +146,7 @@ export function DocumentTextViewer({
   return (
     <section className="mt-6" aria-labelledby={`ocr-heading-${docId}`}>
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <h3 id={`ocr-heading-${docId}`} className="m-0 font-mono text-sm font-medium text-fg">
+        <h3 id={`ocr-heading-${docId}`} className="m-0 font-sans text-sm font-medium text-fg">
           Extracted text
         </h3>
         {hasText && totalPages > 1 && (
@@ -181,7 +181,7 @@ export function DocumentTextViewer({
       </div>
 
       {!hasText && (
-        <p className="m-0 font-mono text-xs text-muted">
+        <p className="m-0 font-sans text-xs text-muted">
           {docState === 'processing'
             ? 'Local OCR is still running. Extracted text will appear once processing finishes.'
             : docState === 'failed'
@@ -191,7 +191,7 @@ export function DocumentTextViewer({
       )}
 
       {hasText && loadState.status === 'loading' && (
-        <p className="m-0 font-mono text-xs text-muted" role="status">
+        <p className="m-0 font-sans text-xs text-muted" role="status">
           Loading extracted text…
         </p>
       )}
@@ -209,7 +209,7 @@ export function DocumentTextViewer({
 
       {hasText && loadState.status === 'ready' && (
         <div className="flex flex-col gap-2">
-          <p className="m-0 font-mono text-2xs text-muted tabular-nums">
+          <p className="m-0 font-sans text-2xs text-muted tabular-nums">
             {loadState.accumulated.length.toLocaleString('en-US')} of{' '}
             {loadState.range.total_chars.toLocaleString('en-US')} chars shown
             {totalPages > 0 ? ` · ${totalPages} ${totalPages === 1 ? 'page' : 'pages'}` : ''}
@@ -220,10 +220,10 @@ export function DocumentTextViewer({
               {loadState.accumulated}
             </pre>
           ) : (
-            <p className="m-0 font-mono text-xs text-muted">This page has no extracted text.</p>
+            <p className="m-0 font-sans text-xs text-muted">This page has no extracted text.</p>
           )}
           {loadState.moreError && (
-            <p className="m-0 font-mono text-xs text-danger" role="alert">
+            <p className="m-0 font-sans text-xs text-danger" role="alert">
               {loadState.moreError}
             </p>
           )}

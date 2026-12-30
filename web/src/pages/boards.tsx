@@ -61,7 +61,7 @@ export function Component() {
         <Button className="primary max-[700px]:min-h-target-coarse max-[700px]:px-2.5 max-[700px]:text-(length:--text-2xs)" form="board-create" type="submit" busy={creating}>{creating ? 'creating…' : 'create board'}</Button>
       } />
       <form id="board-create" className="mt-2 [@media(max-width:700px)]:mt-1 mb-5 grid max-w-[36rem] gap-1.5" onSubmit={submit} aria-describedby={createError ? 'board-create-error' : undefined}>
-        <label className="font-mono text-(length:--text-xs) text-fg" htmlFor="board-title">create a board</label>
+        <label className="font-sans text-(length:--text-xs) text-fg" htmlFor="board-title">create a board</label>
         <NameField className="w-full bg-stripe px-3 max-[700px]:min-h-target-coarse max-[700px]:text-input-touch" ref={titleInput} id="board-title" name="title" placeholder="board title…" autoComplete="off" maxLength={200} required value={title}
           aria-describedby={createError ? 'board-title-help board-create-error' : 'board-title-help'}
           aria-invalid={createError ? true : undefined} onChange={(event) => setTitle(event.target.value)} />
@@ -71,7 +71,7 @@ export function Component() {
 
     <section className="[&>.list-note]:mt-3 [&>.list-note]:p-0" aria-labelledby="boards-heading">
       <div className="flex min-h-[50px] items-center justify-between gap-2 bg-toolbar px-4">
-        <h2 className="m-0 flex items-center gap-2 font-mono text-sm font-semibold" id="boards-heading">Boards <span className="font-normal text-(length:--text-2xs) text-muted tabular-nums">{pages.total}</span></h2>
+        <h2 className="m-0 flex items-center gap-2 font-sans text-sm font-semibold" id="boards-heading">Boards <span className="font-normal text-(length:--text-2xs) text-muted tabular-nums">{pages.total}</span></h2>
         <Link data-primitive="" data-ui="button" className={`${buttonStyle} button ghost min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse`} to={boardTrashPath}><Glyph name="trash" />trash</Link>
       </div>
       {pages.total === 0 ? (
@@ -81,8 +81,8 @@ export function Component() {
           {pages.items.map((board) => (
             <li key={board.id} data-board={board.id} className="group/board flex items-center gap-1 odd:bg-stripe pr-1">
               <ListRow className="flex min-h-[47px] min-w-0 flex-1 items-center justify-between gap-4 px-4 py-2 text-fg no-underline [@media(width<=480px)]:flex-col [@media(width<=480px)]:items-start [@media(width<=480px)]:gap-0.5 [@media(width<=480px)]:py-2" to={`/board/${encodeURIComponent(board.id)}`}>
-                <span className="min-w-0 wrap-anywhere font-mono text-md/[1.35]">{board.title}</span>
-                <span className="flex flex-none items-baseline gap-3 whitespace-nowrap font-mono text-2xs text-muted [@media(width<=480px)]:w-full [@media(width<=480px)]:justify-between"><StatusBadge>revision {board.revision}</StatusBadge><Ago iso={board.updated_at} /></span>
+                <span className="min-w-0 wrap-anywhere font-sans text-md/[1.35]">{board.title}</span>
+                <span className="flex flex-none items-baseline gap-3 whitespace-nowrap font-sans text-2xs text-muted [@media(width<=480px)]:w-full [@media(width<=480px)]:justify-between"><StatusBadge>revision {board.revision}</StatusBadge><Ago iso={board.updated_at} /></span>
               </ListRow>
               <IconButton ref={actsOnOnePress} className="flex-none max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover/board:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/board:opacity-100" aria-label={`move ${board.title} to trash`} title="move to trash"
                 aria-disabled={trashing.has(board.id) || undefined} failed={trashFailed === board.id} onClick={() => { if (!trashing.has(board.id)) void trash(board) }}>
@@ -94,7 +94,7 @@ export function Component() {
       )}
       <ListRows value={() => list.current?.querySelectorAll('a') ?? []}>
         <ListMore label="older boards" onLoad={() => void pages.loadOlder()} more={pages.more}>
-          <span className="font-mono text-2xs tabular-nums text-muted">{pages.items.length} of {pages.total}</span>
+          <span className="font-sans text-2xs tabular-nums text-muted">{pages.items.length} of {pages.total}</span>
         </ListMore>
       </ListRows>
     </section>
