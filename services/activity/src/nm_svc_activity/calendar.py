@@ -267,6 +267,12 @@ class Channels:
         self._numbers: dict[str, int] = {}
         self._asked = 0.0
         self._lock = threading.Lock()
+        self.last_verified_at: str | None = None
+
+    @property
+    def secret(self) -> str:
+        """`set` once a live channel token is known (the listener status)."""
+        return "set" if self._by_id else "unset"
 
     def replace(self, rows: list[dict]) -> None:
         channels = {
@@ -308,6 +314,7 @@ class Channels:
             if int(number) <= self._numbers.get(channel, 0):
                 return "replayed"
             self._numbers[channel] = int(number)
+        self.last_verified_at = utc_timestamp(datetime.now(UTC))
         return True
 
     async def handle(self, headers, _body: bytes) -> str:
