@@ -136,11 +136,11 @@ def poll_github() -> None:
 
 
 # A webhook wake runs the source's poll this long after the first wake, so a burst
-# of deliveries (a matrix of finished CI runs) is one poll.
-WAKE_SECONDS = 5.0
+# of deliveries (a matrix of finished CI runs, one Linear edit's several hooks) is
+# one poll.
+WAKE_SECONDS = {"github": 5.0, "linear": 2.0}
 _woken: set[str] = set()
 _woken_guard = threading.Lock()
-_WAKES = {"github": poll_github}
 
 
 def wake(source: str) -> None:
@@ -150,7 +150,7 @@ def wake(source: str) -> None:
         if source in _woken:
             return
         _woken.add(source)
-    timer = threading.Timer(WAKE_SECONDS, _run_woken, (source,))
+    timer = threading.Timer(WAKE_SECONDS[source], _run_woken, (source,))
     timer.daemon = True
     timer.start()
 
@@ -174,6 +174,9 @@ def poll_neenmachine() -> None:
 
 def poll_linear() -> None:
     _poll_and_warm("linear", linear.poll)
+
+
+_WAKES = {"github": poll_github, "linear": poll_linear}
 
 
 def feed_source(name: str) -> str:

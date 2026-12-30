@@ -32,7 +32,7 @@ from nm_core.manifest import LOOPBACK
 from nm_core.webhook_listener import Headers, Listener, Route, unconfigured
 from nm_core.webhooks import ACTIVITY_LISTENER, owned_paths
 
-from . import github, runner, store
+from . import github, linear_webhook, runner, store
 from .model import utc_timestamp
 
 GITHUB_PATH = "/webhooks/github"
@@ -174,13 +174,21 @@ class Ingress:
     """The activity listener: the GitHub route, an unconfigured route for each
     other activity path, and the status `/activity/api/webhooks` shows."""
 
-    def __init__(self, github_route: GitHubRoute | None = None):
+    def __init__(
+        self,
+        github_route: GitHubRoute | None = None,
+        linear_route: linear_webhook.LinearRoute | None = None,
+    ):
         self.github = github_route or GitHubRoute()
-        routes = [
-            self.github.route() if path == GITHUB_PATH else unconfigured(path)
-            for path in owned_paths("activity")
-        ]
-        self.listener = Listener("activity", routes)
+        self.linear = linear_route or linear_webhook.LinearRoute()
+        routes = {path: unconfigured(path) for path in owned_paths("activity")}
+        routes[GITHUB_PATH] = self.github.route()
+        routes[linear_webhook.PATH] = self.linear.route()
+        self.listener = Listener("activity", routes.values())
+
+    async def run(self) -> None:
+        """Keep each route's secrets fresh (until cancelled)."""
+        await asyncio.gather(self.github.run(), self.linear.secrets.run())
 
     def status(self) -> dict:
         """Names, states, counts, and times only."""
@@ -194,6 +202,8 @@ class Ingress:
                         "last_verified_at": self.github.last_verified_at,
                     }
                     if path == GITHUB_PATH
+                    else self.linear.status()
+                    if path == linear_webhook.PATH
                     else {"secret": "unset", "last_verified_at": None}
                 )
                 for path in owned_paths("activity")
