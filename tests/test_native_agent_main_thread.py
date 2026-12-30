@@ -66,10 +66,7 @@ def test_open_archives_history_and_old_writer_can_still_open():
             if original["archived_at"]:
                 assert migrated["archived_at"] == original["archived_at"]
             assert migrated | {"archived_at": original["archived_at"]} == original
-        # Legacy rows are kept as they were; the added turn column is empty on them.
-        assert rows("SELECT * FROM messages ORDER BY rowid") == [
-            row | {"turn": None} for row in messages
-        ]
+        assert rows("SELECT * FROM messages ORDER BY rowid") == messages
         assert (await MainThread.open()).conversation_id == main.conversation_id
         assert (
             rows(
@@ -87,9 +84,7 @@ def test_open_archives_history_and_old_writer_can_still_open():
         new_legacy = legacy_conversation("Created during rollback")
         assert (await MainThread.open()).conversation_id == main.conversation_id
         assert rolled_back.row(new_legacy)["archived_at"]
-        assert rows("SELECT * FROM messages ORDER BY rowid") == [
-            row | {"turn": None} for row in messages
-        ]
+        assert rows("SELECT * FROM messages ORDER BY rowid") == messages
         assert not rows("PRAGMA foreign_key_check")
 
     asyncio.run(check())
@@ -352,8 +347,11 @@ def test_each_projected_row_is_marked_with_its_engine_turn():
             "end",
         )
         assert [
-            (row["text"], row.get("turn"))
-            for row in rows("SELECT * FROM messages ORDER BY rowid")
+            (row["text"], row["turn"])
+            for row in rows(
+                "SELECT m.text,t.turn FROM messages m"
+                " LEFT JOIN message_turns t ON t.message_id=m.id ORDER BY m.rowid"
+            )
         ] == [
             ("input question", text.id),
             ("answer", text.id),

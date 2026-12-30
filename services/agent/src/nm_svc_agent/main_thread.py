@@ -1298,8 +1298,9 @@ class MainThread:
                 attachment_fields(dict(row) | step_fields(row["role"], row["tool"]))
                 for row in db.execute(
                     """SELECT m.rowid AS seq,m.id,m.role,m.text,m.created_at,
-                    m.delivery_id,m.state,m.tool,m.turn,a.artifact_id,a.name,a.mime,a.size
+                    m.delivery_id,m.state,m.tool,t.turn,a.artifact_id,a.name,a.mime,a.size
                     FROM messages m LEFT JOIN message_attachment a ON a.message_id=m.id
+                    LEFT JOIN message_turns t ON t.message_id=m.id
                     WHERE m.conversation_id=? AND m.rowid>?
                     ORDER BY m.rowid LIMIT 128""",
                     (self.conversation_id, after),
@@ -2600,7 +2601,8 @@ def _project_turn(db, conversation, session, turn):
         ).fetchone()
     )
     db.execute(
-        "UPDATE messages SET turn=? WHERE rowid>? AND conversation_id=? AND turn IS NULL",
+        """INSERT OR IGNORE INTO message_turns(message_id,turn)
+        SELECT id,? FROM messages WHERE rowid>? AND conversation_id=?""",
         (event[0] if event else turn.id or first[0], before, conversation),
     )
 
