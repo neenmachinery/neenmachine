@@ -38,7 +38,7 @@ function Trend({ history }: { history: Machine['history'] }) {
 
 function Largest({ label, paths }: { label: string; paths: NamedPath[] }) {
   return paths.length > 0 && <div className="[&+div]:mt-2.5">
-    <h5 className="mx-0 mt-0 mb-1 font-mono text-2xs text-muted">{label}</h5>
+    <h4 className="mx-0 mt-0 mb-1 font-mono text-2xs text-muted">{label}</h4>
     <ul className="m-0 list-none p-0">{paths.slice(0, 5).map(({ path, bytes }) => <li key={path} className="flex min-h-[47px] items-center justify-between gap-3 px-3 py-2 odd:bg-stripe"><code className="min-w-0 text-2xs">{path}</code><span className="shrink-0 font-mono text-2xs text-muted">{size(bytes)}</span></li>)}</ul>
   </div>
 }
@@ -50,7 +50,7 @@ function uptime(seconds: number) {
 
 function DiskSummary({ disk }: { disk: NonNullable<Machine['latest']>['disk'] | undefined }) {
   return <section className="mt-3 px-4">
-    <h4 className="mx-0 mt-0 mb-2 font-mono text-2xs text-muted">disk</h4>
+    <h3 className="mx-0 mt-0 mb-2 font-mono text-2xs text-muted">disk</h3>
     {disk && disk.total_bytes > 0 ? <>
       <StatGrid rows={[[`free of ${size(disk.total_bytes)}`, <>
         {size(disk.free_bytes)} <span className="text-2xs/[15px] text-muted">· {percentage.format(disk.free_bytes / disk.total_bytes)} free</span>
@@ -88,7 +88,7 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
 
   return <article className="min-w-0 wrap-anywhere tabular-nums bg-canvas" aria-labelledby={id}>
     <header className="bg-toolbar px-4 py-3">
-      <div className="mb-1 flex items-baseline justify-between gap-3"><h3 className="m-0 min-w-0 font-mono text-md font-normal" id={id}>{machine.name}</h3><div className="shrink-0"><StatusBadge tone={stateTone[state]}>{state}</StatusBadge></div></div>
+      <div className="mb-1 flex items-baseline justify-between gap-3"><h2 className="m-0 min-w-0 font-mono text-md font-normal" id={id}>{machine.name}</h2><div className="shrink-0"><StatusBadge tone={stateTone[state]}>{state}</StatusBadge></div></div>
       <p className="m-0 font-mono text-2xs text-muted">reported <Ago iso={machine.last_report_at} />{lastKnown && <> · last known</>}</p>
       {lastKnown && <p className="m-0 font-mono text-2xs text-muted">last received <Time iso={machine.last_report_at} /></p>}
       {latest && latest.observed_at !== machine.last_report_at && <p className="m-0 font-mono text-2xs text-muted">measured <Ago iso={latest.observed_at} /></p>}
@@ -97,7 +97,7 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
     <div className="mt-4 px-4">
       <Trend history={history} />
       <section className="mt-4">
-        <h4 className="mx-0 mt-0 mb-2 font-mono text-2xs text-muted">cleanup</h4>
+        <h3 className="mx-0 mt-0 mb-2 font-mono text-2xs text-muted">cleanup</h3>
         <Facts className="my-0!" rows={[
           ['scratch', scratch ? size(scratch.bytes) : missing()],
           ['worktrees', worktrees ? `${size(worktrees.bytes)} · ${count(worktrees.count, 'worktree')}` : missing()],
@@ -109,13 +109,13 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
         ]} />
         {latest?.path_detail === 'aggregate' ? <p className="mt-3 mx-0 mb-0 font-mono text-2xs text-muted">path names hidden on this machine</p>
           : !!(scratch?.largest.length || worktrees?.largest.length) && <div className="mt-3.5 mx-0 mb-0">
-            <h4 className="mx-0 mt-0 mb-2 font-mono text-2xs text-muted">largest paths</h4>
+            <h3 className="mx-0 mt-0 mb-2 font-mono text-2xs text-muted">largest paths</h3>
             <Largest label="scratch" paths={scratch?.largest ?? []} />
             <Largest label="worktrees" paths={worktrees?.largest ?? []} />
           </div>}
       </section>
       <section className="mt-4">
-        <h4 className="mx-0 mt-0 mb-2 font-mono text-2xs text-muted">system</h4>
+        <h3 className="mx-0 mt-0 mb-2 font-mono text-2xs text-muted">system</h3>
         <Facts className="my-0!" rows={[
           ['os', system ? `${system.os} ${system.os_version}` : missing()],
           ['uptime', system ? uptime(system.uptime_seconds) : missing()],
