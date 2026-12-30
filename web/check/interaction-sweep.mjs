@@ -778,6 +778,7 @@ async function replaySlowPublication(browser) {
       await route.fulfill({ json: [{ ...(posts ? created : publishedPage), match: { at: null, snippet: [{ text: 'zqkeep', hit: true }] } }] })
     })
     await page.route(`**/artifacts/api/pages/${created.id}`, route => route.fulfill({ json: created }))
+    await page.route(`**/artifacts/api/pages/${created.id}/versions`, route => route.fulfill({ json: [{ version: 1, current: true, title: created.title, note: null, created_at: now, published_by: null, file_count: 1, size: 128, restored_from: null }] }))
     await page.goto(new URL('/pages?q=zqkeep', base).href)
     await page.locator('.pages-text a[data-id]').waitFor()
     await button(page, 'publish page').click()
@@ -1424,6 +1425,7 @@ function createBoardRecoveryFixture() {
           trashed.set(id, row)
           return route.fulfill({ json: row })
         }
+        if (method === 'GET' && /^\/board\/api\/boards\/(board-a|board-b)\/history$/.test(pathname)) return route.fulfill({ json: { items: [], next_before: null } })
         const sceneMatch = method === 'GET' ? /^\/board\/api\/boards\/(board-a|board-b)\/scene$/.exec(pathname) : null
         if (sceneMatch) {
           const id = sceneMatch[1]

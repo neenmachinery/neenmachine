@@ -20,6 +20,8 @@ const delay = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => 
 })
 const message = (e: unknown) => e instanceof Error ? e.message : 'board request failed'
 const saveFailure = 'the board could not save your changes. your draft is kept. try again.'
+// A failed history read names no transport detail (a browser's "Failed to fetch").
+const historyFailure = 'could not load the history.'
 const saveMessage = (e: unknown) => e instanceof api.BoardFailure ? e.message : saveFailure
 function snapshot(scene: api.Scene): Baseline {
   const elements: Elements = new Map(scene.elements.map(row => [row.element.id, row.element]))
@@ -557,7 +559,7 @@ export class BoardSession {
     try {
       const result = await api.history(this.board, more ? this.state.historyNext : null, signal)
       if (!signal.aborted) this.publish({ history: more ? [...this.state.history, ...result.items] : result.items, historyNext: result.next_before })
-    } catch (e) { if (!signal.aborted && !this.trashed(e)) this.publish({ historyError: { message: message(e), older: more } }) }
+    } catch (e) { if (!signal.aborted && !this.trashed(e)) this.publish({ historyError: { message: historyFailure, older: more } }) }
     finally { if (!signal.aborted) this.publish({ historyLoading: false }) }
   }
   undoOperation = async (id: string) => {
