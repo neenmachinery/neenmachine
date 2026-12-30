@@ -855,3 +855,32 @@ def test_restore_refuses_a_partly_captured_group_it_cannot_resolve(
     assert code == 2, out.getvalue()
     assert "unresolved intake entries: 1" in out.getvalue()
     assert video.read_bytes() == b"v" * 4096  # nothing moved
+
+
+def test_failed_first_parent_sync_is_retried_by_the_next_claim(
+    client, env, lock, monkeypatch
+):
+    """`mkdir` of the private directory succeeded but syncing `.staging` failed: the
+    entry may not be durable. The next DELETE finds the directory and must sync the
+    parent again before it claims."""
+    movie, _clip = _place(env, lock)
+    staging_ino = (env.root / ".staging").stat().st_ino
+    real_fsync = os.fsync
+    staging_syncs: list[bool] = []
+
+    def fsync(fd: int) -> None:
+        if os.fstat(fd).st_ino == staging_ino:
+            fail = not staging_syncs
+            staging_syncs.append(not fail)
+            if fail:
+                raise OSError(5, "simulated EIO")
+        real_fsync(fd)
+
+    monkeypatch.setattr(removals.os, "fsync", fsync)
+    assert _delete(client, movie, _version(env, movie)).status_code == 503
+    assert _private(env).is_dir() and _rows(env, "media_removals") == []
+    assert (env.root / MOVIE).is_dir()
+
+    assert _delete(client, movie, _version(env, movie)).status_code == 204
+    assert staging_syncs[:2] == [False, True]
+    assert not (env.root / MOVIE).exists() and _gone(env, movie)

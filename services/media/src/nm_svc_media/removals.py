@@ -258,23 +258,32 @@ def mark_library_dirty(db: sqlite3.Connection, now: str) -> None:
 
 
 def _open_private(mount: VerifiedMount, *, create: bool) -> int:
+    """Open the private slot directory. The claim path (`create`) makes it when missing
+    and syncs `.staging` every time, even when it already exists: an earlier claim whose
+    first parent sync failed after `mkdir` left an entry that may not be durable yet."""
     staging_fd = mount.child_fds[".staging"]
+    if create:
+        try:
+            os.mkdir(PRIVATE_DIR, 0o700, dir_fd=staging_fd)
+        except FileExistsError:
+            pass
     try:
         fd = os.open(PRIVATE_DIR, _O_DIR, dir_fd=staging_fd)
     except FileNotFoundError:
-        if not create:
-            raise _Conflict from None
-        os.mkdir(PRIVATE_DIR, 0o700, dir_fd=staging_fd)
-        os.fsync(staging_fd)
-        fd = os.open(PRIVATE_DIR, _O_DIR, dir_fd=staging_fd)
-    st = os.fstat(fd)
-    if (
-        not stat.S_ISDIR(st.st_mode)
-        or st.st_dev != mount.root_dev
-        or stat.S_IMODE(st.st_mode) != 0o700
-    ):
+        raise _Conflict from None
+    try:
+        st = os.fstat(fd)
+        if (
+            not stat.S_ISDIR(st.st_mode)
+            or st.st_dev != mount.root_dev
+            or stat.S_IMODE(st.st_mode) != 0o700
+        ):
+            raise _Conflict
+        if create:
+            os.fsync(staging_fd)
+    except BaseException:
         os.close(fd)
-        raise _Conflict
+        raise
     return fd
 
 
@@ -343,7 +352,7 @@ class Removals:
                     raise ConflictError("version_conflict", "This item changed.")
                 if existing.conflict:
                     raise _changed()
-                self._settle(existing, fresh=False)
+                self._settle(existing)
                 return
             try:
                 detail = storage.get_candidate_detail(candidate_id, database=self._db)
@@ -458,11 +467,12 @@ class Removals:
             if intent.conflict:
                 continue
             try:
-                self._settle(intent, fresh=False)
+                self._settle(intent)
             except MediaError as exc:
                 logger.warning("media: removal_replay code=%s", exc.code)
 
-    def _settle(self, intent: Intent, *, fresh: bool) -> None:
+    def _settle(self, intent: Intent) -> None:
+        """Replay a durable intent (never a fresh claim)."""
         result, mount = self._guards(self._cfg()).open_verified()
         if not result.ok or mount is None:
             raise _pending()
@@ -477,7 +487,7 @@ class Removals:
             except OSError:
                 raise _pending() from None
             try:
-                self._run(intent, mount, private_fd, fresh=fresh)
+                self._run(intent, mount, private_fd, fresh=False)
             finally:
                 os.close(private_fd)
 
