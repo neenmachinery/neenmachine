@@ -28,6 +28,8 @@ from .errors import SafeError
 SOCKET_NAME = "broker.sock"
 CLIENT_HEADER = "X-NM-Client"
 TIMEOUT = 15.0
+# An import waits for the broker's own provider check (15 s), so it waits longer.
+IMPORT_TIMEOUT = 45.0
 RESPONSE_BYTES = 1024 * 1024
 REFRESH_BEFORE = timedelta(minutes=5)
 
@@ -107,9 +109,10 @@ def request(
     body: dict | None = None,
     *,
     at: Path | None = None,
+    timeout: float = TIMEOUT,
 ) -> dict:
     """One broker call; return the JSON object or raise an `AccountsError`."""
-    conn = _UnixConnection(at or socket_path(), TIMEOUT)
+    conn = _UnixConnection(at or socket_path(), timeout)
     headers = {CLIENT_HEADER: client}
     data = None
     if body is not None:
@@ -146,9 +149,15 @@ _lock = threading.Lock()
 
 
 def token(
-    client: str, provider: str, purpose: str = "read", *, account: str | None = None
+    client: str,
+    provider: str,
+    purpose: str = "read",
+    *,
+    account: str | None = None,
+    at: Path | None = None,
 ) -> Token:
-    """The provider token for `client`, from the cache or the broker."""
+    """The provider token for `client`, from the cache or the broker (the socket
+    under `at` when the caller is not a service with `NM_DATA_DIR`)."""
     key = (client, provider, purpose, account)
     now = datetime.now(UTC)
     with _lock:
@@ -158,7 +167,7 @@ def token(
     body: dict = {"client": client, "provider": provider, "purpose": purpose}
     if account is not None:
         body["account"] = account
-    payload = request("POST", "/v1/token", client, body)
+    payload = request("POST", "/v1/token", client, body, at=at)
     try:
         scopes = payload["scopes"]
         if not isinstance(scopes, list) or not all(isinstance(s, str) for s in scopes):
@@ -184,10 +193,15 @@ def _text(value) -> str:
     return value
 
 
-def forget(client: str, provider: str) -> None:
-    """Drop cached tokens of a provider, for example after the provider said 401."""
+def forget(client: str, provider: str, account: str | None = None) -> None:
+    """Drop cached tokens of a provider (of one account when named), for example
+    after the provider said 401."""
     with _lock:
-        for key in [key for key in _cache if key[:2] == (client, provider)]:
+        for key in [
+            key
+            for key in _cache
+            if key[:2] == (client, provider) and account in (None, key[3])
+        ]:
             del _cache[key]
 
 
@@ -209,4 +223,5 @@ def import_secret(provider: str, kind: str, value: str) -> dict:
         "/v1/import",
         "accounts-cli",
         {"provider": provider, "kind": kind, "value": value},
+        timeout=IMPORT_TIMEOUT,
     )

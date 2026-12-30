@@ -4,7 +4,11 @@ import { isWriteRefusal, readJson, UnknownWrite } from '../api'
 
 export type Access = 'read' | 'write'
 export type Grants = Record<string, Access>
-export type Server = { valid: boolean; state: string; tools: number; built_at?: string | null }
+// `definition`: the server definition this server comes from. A definition with several connected accounts (Linear workspaces)
+// gives one server per account (`linear_acme`); grants name the definition, which covers all of them.
+export type Server = { valid: boolean; state: string; tools: number; built_at?: string | null; definition?: string
+  // Where its credential comes from: `broker` is an account connected in /accounts, `env` the deploy .env.
+  credential?: string }
 export type Client = {
   id: string; name: string; loopback: boolean; enrolled: boolean; grants: Grants
   created_at: string; enrolled_at: string | null; last_used_at: string | null
@@ -25,7 +29,8 @@ const maybeWhen = (value: unknown) => value === null || value === undefined || w
 const id = (value: unknown) => text(value) && /^[0-9a-f]{32}$/.test(value as string)
 const access = (value: unknown) => value === 'read' || value === 'write'
 const validGrants = (g: unknown) => !!g && typeof g === 'object' && Object.values(g).every(access)
-const validServer = (s: any) => typeof s?.valid === 'boolean' && text(s.state) && Number.isInteger(s.tools) && maybeWhen(s.built_at)
+const validServer = (s: any) => typeof s?.valid === 'boolean' && text(s.state) && Number.isInteger(s.tools) && maybeWhen(s.built_at) &&
+  (s.definition === undefined || text(s.definition))
 const validClient = (c: any) => id(c?.id) && text(c.name) && typeof c.loopback === 'boolean' && typeof c.enrolled === 'boolean' &&
   validGrants(c.grants) && when(c.created_at) && maybeWhen(c.enrolled_at) && maybeWhen(c.last_used_at)
 const validCall = (c: any) => Number.isInteger(c?.id) && when(c.at) && text(c.client_id) && text(c.server) && text(c.tool) &&
@@ -151,6 +156,21 @@ export function useMcp() {
     onSettled: settle,
   })
   return { servers, clients, calls, admin, reload, refresh, create, code, revoke, grant }
+}
+
+// What a grant can name besides `*`: each valid server's definition, once. The gateway refuses any other name (422).
+export const definitions = (servers: Record<string, Server>) =>
+  [...new Set(Object.values(servers).flatMap(server => server.valid && server.definition ? [server.definition] : []))].sort()
+
+// A grant with only names the gateway still takes. `dropped`: the names it refuses, such as a server definition that is gone.
+export function grantable(grants: Grants, names: string[]) {
+  const kept: Grants = {}
+  const dropped: string[] = []
+  for (const [name, value] of Object.entries(grants)) {
+    if (name === ALL || names.includes(name)) kept[name] = value
+    else dropped.push(name)
+  }
+  return { kept, dropped: dropped.sort() }
 }
 
 const level = (value: Access) => value === 'write' ? 'read+write' : 'read only'

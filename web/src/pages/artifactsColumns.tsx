@@ -116,7 +116,6 @@ function useHistoryRing(folder: string, listed: boolean, selected: string | null
   return {
     key,
     ringed: active?.id ?? null,
-    hasRing: !!active && present,
     remember: (id: string) => setClosed({ folder, id }),
     clear: (id: string) => setClosed((current) => current?.id === id ? null : current),
   }
@@ -166,7 +165,7 @@ function usePreviewRevalidation(context: PreviewContext, clearRing: (id: string)
 }
 
 export function Columns({ listing, path, folder, selected, items, preview, more, overview, online, pendingSearch, onFocusIntent, onFolderCommand, onFileTrash, onMove }: {
-  listing: Listing; path: Crumb[]; folder: string; selected: string | null; items: Artifact[]; preview: ReactNode; more: ReactNode; overview: ((ringed: boolean) => ReactNode) | null; online: boolean;
+  listing: Listing; path: Crumb[]; folder: string; selected: string | null; items: Artifact[]; preview: ReactNode; more: ReactNode; overview: (() => ReactNode) | null; online: boolean;
   pendingSearch?: boolean; onFocusIntent?: (intent: FinderFocusIntent) => void;
   onFolderCommand: (command: FolderCommand) => void; onFileTrash: (file: Artifact) => void; onMove: (file: Artifact, to: Folder) => Promise<void>
 }) {
@@ -389,7 +388,7 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
             )
           })}
         </div>
-        {file ? <section ref={previewPanel} className="finder-preview detail-panel flex-1 min-w-0 border-l-0 overflow-auto" aria-label="preview"><div className="panel-body px-7 pt-5 pb-10 [&>.event-kind:first-child]:mt-0 [&>.event-kind:first-child]:pr-0">{preview}</div></section> : overview?.(ring.hasRing)}
+        {file ? <section ref={previewPanel} className="finder-preview detail-panel flex-1 min-w-0 border-l-0 overflow-auto" aria-label="preview"><div className="panel-body px-7 pt-5 pb-10">{preview}</div></section> : overview?.()}
       </div>
       <nav className="finder-path flex max-h-[40dvh] shrink-0 flex-wrap items-center gap-[2px] min-h-[var(--spacing-control)] px-[calc(var(--spacing-gutter)-6px)] overflow-y-auto bg-toolbar font-mono text-2xs wrap-anywhere" aria-label="path">
         {crumbs.map((crumb, level) => (

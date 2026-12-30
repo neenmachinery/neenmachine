@@ -2013,9 +2013,6 @@ def mounted_agent(monkeypatch):
     monkeypatch.setattr(agent.Runner, "run", service_run)  # nor the activity stream
     for key in (*ENV, SECRET_ENV):
         monkeypatch.delenv(key, raising=False)
-    with socket.socket() as probe:  # never the live default listener port
-        probe.bind(("127.0.0.1", 0))
-        monkeypatch.setenv(WEBHOOK_PORT_ENV, str(probe.getsockname()[1]))
     return agent
 
 

@@ -3,7 +3,6 @@ import {
   DocumentsApiError,
   documentRawUrl,
   fetchDocumentRawBlob,
-  fetchVaultHealth,
   getDocument,
   getDocumentText,
   getTaxSummary,
@@ -139,23 +138,6 @@ function mockFetch(
     return handler(url, init)
   }) as typeof fetch
 }
-
-test('fetchVaultHealth validates readiness payloads and uses no-store', async () => {
-  for (const readiness of ['ready', 'setup_required', 'key_unavailable'] as const) {
-    mockFetch((url, init) => {
-      expect(url).toBe('/documents/healthz')
-      expect(init?.cache).toBe('no-store')
-      return Response.json({ status: 'ok', readiness })
-    })
-    expect(await fetchVaultHealth()).toEqual({ status: 'ok', readiness })
-  }
-
-  mockFetch(() => new Response('<html>not json</html>', { status: 200, headers: { 'content-type': 'text/html' } }))
-  await expect(fetchVaultHealth()).rejects.toBeInstanceOf(DocumentsApiError)
-
-  mockFetch(() => Response.json({ status: 'ok', readiness: 'bogus' }))
-  await expect(fetchVaultHealth()).rejects.toBeInstanceOf(DocumentsApiError)
-})
 
 test('listDocuments encodes structured URL filters and search query with no-store', async () => {
   const filters: DocumentUrlFilters = {

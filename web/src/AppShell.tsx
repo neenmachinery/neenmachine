@@ -155,7 +155,7 @@ function NavItem({ path, name, observe, active, onClick }: NavPage & { active: b
   </Link>
 }
 
-export function AppShell({ pages, revision, children }: { pages: NavPage[]; revision?: string; children: ReactNode }) {
+export function AppShell({ pages, children }: { pages: NavPage[]; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   const [palette, setPalette] = useState(false)
   const [sidebarMin] = useState(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-min')))
@@ -349,7 +349,6 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         <div className="relative mt-auto flex flex-wrap items-center gap-[8px] [@media(max-width:700px)]:hidden">
           <Shortcuts />
           {desktop && agentTrigger}
-          {revision && <small className="revision w-full px-3 wrap-anywhere font-mono text-2xs text-muted tabular-nums [&>code]:text-[length:1em]" title="deployed git revision">deployed <code>{revision}</code></small>}
         </div>
         <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={sidebarMin} max={() => 360} column={() => sidebar.current} />
         </TooltipGroup>

@@ -6,7 +6,7 @@ import { CodeBlock, codeSurface } from '../Markdown'
 import { Ago, Time } from '../Time'
 import { Button, Checkbox, focusLanding, Input, Note, PageHeader, RadioGroup, Select, StatusBadge } from '../ui'
 import { CopyButton, shellQuote } from './artifactCommands'
-import { ALL, type Access, type Call, type Client, type Code, clientName, forbidden, type Grants, grantSummary, isDefault, Refusal, said, type Server, short, transient, useMcp } from './mcpApi'
+import { ALL, type Access, type Call, type Client, type Code, clientName, definitions, forbidden, type Grants, grantable, grantSummary, isDefault, Refusal, said, type Server, short, transient, useMcp } from './mcpApi'
 
 type Mcp = ReturnType<typeof useMcp>
 type Action = { kind: 'create' } | { kind: 'revoke'; client: Client } | { kind: 'grants'; client: Client }
@@ -60,7 +60,8 @@ function serverState(server: Server): { tone: 'good' | 'warn' | 'bad' | 'neutral
   if (!server.valid) return { tone: 'bad', label: 'invalid definition', error: 'invalid' }
   if (server.state === 'ready') return { tone: 'good', label: 'ready' }
   if (server.state === 'pending') return { tone: 'neutral', label: 'pending' }
-  if (server.state === 'credential_unavailable') return { tone: 'warn', label: 'needs credential', hint: 'set its credential in the deploy .env, then refresh catalog' }
+  if (server.state === 'credential_unavailable') return { tone: 'warn', label: 'needs credential', hint: server.credential === 'broker'
+    ? 'connect its account in /accounts, then refresh catalog' : 'set its credential in the deploy .env, then refresh catalog' }
   return { tone: 'bad', label: 'failing', error: server.state }
 }
 
@@ -70,7 +71,7 @@ function Servers({ mcp, down }: { mcp: Mcp; down: boolean }) {
   const servers = Object.entries(data ?? {})
   const ready = servers.filter(([, s]) => s.valid && s.state === 'ready').length
   const { refresh } = mcp
-  return <Section title="servers" meta={data && `${ready} of ${count(servers.length, 'server')} ready · catalog rebuilds every 6 hours`}
+  return <Section title="servers" meta={data && `${ready} of ${count(servers.length, 'server')} ready · rebuilt every 6 h`}
     action={<Button className={data ? undefined : 'invisible'} busy={refresh.isPending} onClick={event => { event.currentTarget.focus({ preventScroll: true }); refresh.mutate() }}>
       {refresh.isPending ? 'refreshing…' : 'refresh catalog'}</Button>}>
     {!down && refresh.error && <p role="alert" className="my-2 mx-0 px-4 font-mono text-2xs text-danger">refresh failed: {said(refresh.error)} try again.</p>}
@@ -236,10 +237,11 @@ const levelOptions = [
   { value: 'none', label: 'no access, only the servers below' },
 ]
 
-function GrantEditor({ client, servers, grants, onChange }: { client: Client; servers: string[]; grants: Grants; onChange: (grants: Grants) => void }) {
+// `names`: the server definitions. `dropped`: names in the saved grant the gateway no longer takes; saving removes them.
+function GrantEditor({ client, names, dropped, shared, grants, onChange }: {
+  client: Client; names: string[]; dropped: string[]; shared: string[]; grants: Grants; onChange: (grants: Grants) => void
+}) {
   const base = (grants[ALL] as Access | undefined) ?? 'none'
-  // Servers named in the grant stay editable even after their definition is gone.
-  const names = [...new Set([...servers, ...Object.keys(grants).filter(name => name !== ALL)])].sort()
   const inherit = base === 'none' ? 'no access' : `same as all servers (${base === 'write' ? 'read+write' : 'read only'})`
   // Values start in one column: the label column fits the longest server name.
   const labels = { '--label': `${Math.max(0, ...names.map(name => name.length)) + 2}ch` } as CSSProperties
@@ -252,6 +254,7 @@ function GrantEditor({ client, servers, grants, onChange }: { client: Client; se
     }} />
     <fieldset style={labels} className="m-0 grid gap-1 border-0 p-0 [&_.choice-caret]:ml-auto [&_.choice-trigger]:w-full [&_.choice-trigger]:justify-start [&_.choice-trigger-label]:w-(--label) [&_.choice-trigger-label]:shrink-0 [&_.choice-trigger-label]:text-left">
       <legend className="mb-1 p-0 font-medium">per server</legend>
+      {!!shared.length && <p className="m-0 mb-1 font-mono text-2xs text-muted">{shared.join(', ')}: one setting covers every connected account.</p>}
       {names.map(name => <Select key={name} label={name} value={grants[name] ?? 'inherit'} fit options={[
         { value: 'inherit', label: inherit }, { value: 'write', label: 'read+write' }, { value: 'read', label: 'read only' },
       ]} onValueChange={value => {
@@ -261,6 +264,7 @@ function GrantEditor({ client, servers, grants, onChange }: { client: Client; se
         onChange(next)
       }} />)}
     </fieldset>
+    {!!dropped.length && <p className="m-0 font-mono text-2xs text-orange">saving removes {dropped.join(', ')}: access is set per server definition now.</p>}
     <p className="m-0 font-mono text-2xs text-muted">{client.name}: {grantSummary(grants)}</p>
   </div>
 }
@@ -269,7 +273,12 @@ function ActionDialog({ mcp, action, close, onCreated, onRevoked }: { mcp: Mcp; 
   const [error, setError] = useState<Error>()
   const { blocked, errorRef } = useUnknownResult<HTMLParagraphElement>(error)
   const [busy, setBusy] = useState(false)
-  const [grants, setGrants] = useState<Grants>(action.kind === 'grants' ? action.client.grants : {})
+  // Grants name `*` or a server definition. With no server list loaded the saved grant stays as it is.
+  const servers = mcp.servers.data
+  const names = servers ? definitions(servers) : Object.keys(action.kind === 'grants' ? action.client.grants : {}).filter(name => name !== ALL).sort()
+  const [{ kept: initial, dropped }] = useState(() => grantable(action.kind === 'grants' ? action.client.grants : {}, names))
+  const shared = names.filter(name => Object.values(servers ?? {}).filter(server => server.definition === name).length > 1)
+  const [grants, setGrants] = useState<Grants>(initial)
   const created = useRef(false)
   const removed = useRef(false)
   // After a revoke focus goes to the next client's heading (else the previous one, else the list heading), in view.
@@ -326,7 +335,7 @@ function ActionDialog({ mcp, action, close, onCreated, onRevoked }: { mcp: Mcp; 
         <label className="grid gap-[8px] font-mono text-xs">client name<Input name="name" required maxLength={32} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="e.g. laptop" /></label>
         <LoopbackField />
       </>}
-      {action.kind === 'grants' && <GrantEditor client={action.client} servers={Object.keys(mcp.servers.data ?? {})} grants={grants} onChange={setGrants} />}
+      {action.kind === 'grants' && <GrantEditor client={action.client} names={names} dropped={dropped} shared={shared} grants={grants} onChange={setGrants} />}
       {error && <p ref={errorRef} tabIndex={-1} role="alert" className="form-error m-0 text-(length:--text-2xs) text-danger has-[+.actions]:mb-[-8px]">{error.message}</p>}
       <div className="actions flex flex-wrap items-center gap-1.5">{cancel}
         <Button type="submit" className={action.kind === 'revoke' ? 'danger' : 'primary'} busy={busy} failed={!!error} disabled={blocked}>

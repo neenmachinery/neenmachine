@@ -69,6 +69,28 @@ const tasks = {
 }
 const board = { id: uid(5), title: `${title} — snapshot-${digest.slice(0, 80)}`, revision: 1, updated_at: now }
 const boards = { '/board/api/boards': collection([board]), '/board/api/trash': collection([{ ...board, deleted_at: now, purge_at: '2099-01-01T00:00:00Z' }]) }
+const documentRow = {
+  id: `doc_${'d'.repeat(32)}`, state: 'needs_review', review_state: 'pending', version: 1, source_kind: 'web', mime: 'image/png',
+  ciphertext_size: 2048, created_at: now, updated_at: now, deleted_at: null, last_error_code: null, has_text: true,
+  display_name: `Fixture lease agreement ${'renewal '.repeat(12)}`.trim(), category: 'lease', tags: ['fixture'], issue_date: '2025-01-15',
+  expiry_date: '2027-06-30', tax_year: null, confirmations: { category: false, issue_date: true, expiry_date: false, tax_year: false },
+  reminders_enabled: true, needs_review: true, confidence: 0.55, page_count: 1, snippet: null,
+}
+const documentDetail = {
+  ...Object.fromEntries(Object.entries(documentRow).filter(([key]) => !['display_name', 'category', 'tags', 'issue_date', 'expiry_date', 'tax_year', 'confirmations', 'reminders_enabled', 'needs_review', 'confidence', 'page_count', 'snippet'].includes(key))),
+  job_state: 'done', job_attempts: 1,
+  metadata: {
+    display_name: documentRow.display_name, category: 'lease', tags: ['fixture'], issue_date: '2025-01-15', expiry_date: '2027-06-30', tax_year: null,
+    confirmations: documentRow.confirmations, reminders_enabled: true, confidence: 0.55, category_confidence: 0.55, ocr_confidence: 0.9,
+    needs_review: true, reasons: ['low_category_confidence'], candidates: [{ category: 'lease', score: 8 }, { category: 'insurance', score: 6 }],
+    rules_version: 'fixture', ocr: null,
+  },
+}
+const documents = {
+  '/documents/api/documents': { items: [documentRow, { ...documentRow, id: `doc_${'e'.repeat(32)}`, state: 'ready', review_state: 'reviewed', needs_review: false, display_name: 'Fixture passport' }], limit: 50, has_more: false, next_cursor: null, candidates_truncated: false },
+  [`/documents/api/documents/${documentRow.id}`]: documentDetail,
+  [`/documents/api/documents/${documentRow.id}/raw`]: { contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') },
+}
 const folders = ['Archive', 'Manifests', 'Migration', 'Scheduled builds', `snapshot-${digest}`].map((name, i) => ({ id: `folder-${i}`, name, parent_id: i ? `folder-${i - 1}` : null, created_at: now }))
 const formats = [
   ['text', 'ts', 'text/plain', line],
@@ -261,7 +283,7 @@ async function openTrashBatch(page) {
   const date = await batch.locator(`time[datetime="${projectBatch.deleted_at}"]`).innerText()
   assert.ok(date.trim(), 'the selected batch renders its deletion date')
   assert.equal(await batch.innerText().then(text => text.replace(/\s+/g, ' ').trim()), [
-    `${projectBatch.key} · ${projectBatch.title}`, `project ${trashProject.name} (${trashProject.key})`,
+    `${projectBatch.key} · ${projectBatch.title}`, `${trashProject.name} (${trashProject.key})`,
     '2 arcs · 13 tickets · 4 docs', `deleted ${date} · by ${projectBatch.deleted_by.name}`, 'restore',
   ].join(' '))
   await heading.press(page.context().browser().browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
@@ -387,14 +409,14 @@ const fixtures = [
   { label: 'activity-missing-parent', path: '/activity?id=247', responses: activityReply(404, 'GitHub object not found'), sentinel: '.detail-panel h3', content: ['pull request unavailable', 'open pull request on GitHub'] },
   { label: 'activity-upstream-error', path: '/activity?id=247', responses: activityReply(502, 'GitHub did not return this object'), sentinel: '.detail-panel [role=alert]', content: ['details are unavailable: github did not return this object.', 'retry'] },
   { label: 'activity-list', path: '/activity', responses: activity, sentinel: '.list-column .row', content: [title] },
-  { label: 'home-services', path: '/', responses: home, sentinel: '.list-column .row', content: [service.name] },
-  { label: 'home-service-detail', path: '/?id=archive-maintenance', responses: home, sentinel: '.detail-panel h2', split: 'ordinary' },
+  { label: 'home-services', path: '/', responses: home, sentinel: 'main.home .rows .row', content: [service.name] },
+  { label: 'home-details', path: '/', responses: home, sentinel: 'main.home details > summary', setup: page => page.locator('main.home details > summary').press('Enter'), settled: 'main.home details[open] dd code' },
   { label: 'home-empty', path: '/', responses: { '/api/services': { ...home['/api/services'], services: [] } }, sentinel: 'main :text("no services yet")' },
   { label: 'home-error', path: '/', responses: { '/api/services': failed }, sentinel: 'main [role=alert]' },
   { label: 'agent-history', path: '/agent?history', responses: agent, sentinel: '[data-conversation]', content: [row.title, row.preview], wideShot: true },
   { label: 'agent-transcript', path: '/agent', responses: agent, sentinel: '.markdown table', content: [...cells, line], wideShot: true },
   { label: 'artifacts-root', path: '/artifacts', responses: artifactResponses, sentinel: 'main :text-is("Archive"):visible' },
-  { label: 'artifacts-deep-finder', path: '/artifacts?folder=folder-4', responses: artifactResponses, sentinel: 'main a[href*="id="]', content: [folders.at(-1).name], wideShot: true },
+  { label: 'artifacts-deep-finder', path: '/artifacts?folder=folder-4', responses: artifactResponses, sentinel: `main :text-is("${artifacts[0].name}"):visible`, content: [folders.at(-1).name], wideShot: true },
   { label: 'artifacts-search', path: '/artifacts?q=snapshot&everywhere=1', responses: artifactResponses, sentinel: '.list-column .row', content: [artifacts[0].name] },
   { label: 'artifacts-preview', path: `/artifacts?folder=folder-4&id=${artifacts[0].id}`, responses: artifactResponses, sentinel: '.detail-panel .preview pre:visible', content: [line], wideShot: true },
   ...artifacts.map((artifact, i) => ({ label: `artifact-${artifact.kind}`, path: `/artifacts/${artifact.id}`, responses: artifactResponses,
@@ -413,7 +435,7 @@ const fixtures = [
   { label: 'artifact-image-viewer', path: `/artifacts/${artifacts[3].id}`, responses: artifactResponses, sentinel: 'main .preview img', setup: page => page.locator('.preview-open').press('Enter'), settled: '[role=dialog] .viewer-stage' },
   { label: 'board-empty', path: '/board', responses: { '/board/api/boards': collection([]) }, sentinel: 'main :text-is("no boards yet.")', setup: page => page.locator('#board-title').fill(board.title) },
   { label: 'board-editor', path: boardPath, responses: editor, sentinel: '.board-connection.live', content: [board.title], wideShot: true, boardPresence: true },
-  { label: 'board-history', path: boardPath, responses: editor, sentinel: '.board-canvas .excalidraw', setup: click('button', 'history'), settled: '[role=dialog] .board-history li', boardPresence: true },
+  { label: 'board-history', path: boardPath, responses: editor, sentinel: '.board-canvas .excalidraw', setup: async page => { await click('button', 'board actions')(page); await click('menuitem', 'history…')(page) }, settled: '[role=dialog] .board-history li', boardPresence: true },
   { label: 'board-loading', path: boardPath, responses: editor, hold: `${boardApi}/scene`, boardPresence: true, sentinel: '.board-loading' },
   { label: 'board-error', path: boardPath, responses: { [`${boardApi}/scene`]: failed }, boardPresence: true, sentinel: 'h1:text-is("board unavailable")' },
   { label: 'board-trashed', path: boardPath, responses: { [`${boardApi}/scene`]: { status: 410, json: { code: 'board_trashed', detail: 'board is in trash' } } }, boardPresence: true, sentinel: 'main :text("restore it from trash to keep working")' },
@@ -421,11 +443,13 @@ const fixtures = [
   { label: 'board-trash-empty', path: '/board/trash', responses: { '/board/api/trash': collection([]) }, sentinel: 'main :text("trash is empty")' },
   { label: 'board-index', path: '/board', responses: boards, sentinel: 'a[href="/board/' + board.id + '"]', content: [board.title] },
   { label: 'board-trash', path: '/board/trash', responses: boards, sentinel: '.board-trash-actions', content: [board.title] },
-  { label: 'documents-setup', path: '/documents', responses: {}, sentinel: 'main h1:text-is("Documents")' },
-  { label: 'health-retired', path: '/health', responses: health, sentinel: 'main article', setup: click('button', 'show retired'), settled: 'main article h2:text("fixture retired")' },
+  { label: 'documents-list', path: '/documents', responses: documents, sentinel: '.list-column .row', content: [documentRow.display_name] },
+  { label: 'documents-detail', path: `/documents?id=${documentRow.id}`, responses: documents, sentinel: '.detail-panel h2', setup: click('button', 'Details'), settled: '.detail-panel form' },
+  { label: 'documents-setup', path: '/documents', responses: { '/documents/api/documents': { status: 503, json: { code: 'setup_required', detail: 'Vault setup is required.' } } }, sentinel: 'main [role=alert]' },
+  { label: 'health-retired', path: '/health', responses: health, sentinel: 'main ul.machines li', setup: page => page.locator('main details > summary').press('Enter'), settled: 'main details[open] article h2:text("fixture retired")' },
   { label: 'health-empty', path: '/health', responses: { '/api/machines': { machines: [] } }, sentinel: 'main :text("no reports yet")' },
   { label: 'health-error', path: '/health', responses: { '/api/machines': failed }, sentinel: 'main [role=alert]' },
-  { label: 'health-machines', path: '/health', responses: health, sentinel: 'main article', wideShot: true },
+  { label: 'health-machines', path: '/health', responses: health, sentinel: 'main ul.machines li', wideShot: true },
   { label: 'mcp-gateway', path: '/mcp', responses: mcpResponses, sentinel: 'main .mcp-calls:visible', wideShot: true },
   { label: 'mcp-read-only', path: '/mcp', responses: Object.fromEntries(['servers', 'clients', 'calls'].map(name => [`/mcp/api/admin/${name}`, { status: 403, json: { code: 'forbidden' } }])), sentinel: 'main :text("managing the gateway needs the admin login")' },
   { label: 'media-review', path: '/media', responses: mediaResponses, sentinel: '.list-column .row', wideShot: true },
@@ -470,7 +494,8 @@ const fixtures = [
   { label: 'accounts', path: '/accounts', sentinel: 'main button:text-is("disconnect")', responses: { '/accounts/api/connections': {
     key: 'ok', setup: [{ provider: 'linear', command: 'bin/nm accounts-import linear', revoke: 'Linear settings' }],
     connections: [{ id: 'con_0123456789abcdef', provider: 'linear', account: 'route-width-workspace-with-a-long-name', account_id: 'org-1',
-      identity: { user: 'Sam Example', workspace: 'Route Width', admin: true }, status: 'connected', scopes: [], expires_at: null,
+      identity: { user: 'Sam Example', workspace: 'Route Width', admin: true }, status: 'connected',
+      scopes: Array.from({ length: 43 }, (_, index) => `users.profile:read-scope-${index}`), expires_at: '2099-12-01T10:00:00Z',
       created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:00:00Z', last_used_at: '2026-12-01T10:00:00Z',
       clients: [{ client: 'activity', last_used_at: '2026-12-01T10:00:00Z' }] }],
   } } },
@@ -478,13 +503,12 @@ const fixtures = [
   { label: 'timeline-profile', path: '/timeline/profile/alpha', responses: timelineResponses, sentinel: 'main h1:text-is("Alpha Agent")' },
   { label: 'timeline-post', path: `/timeline/post/${timelinePostId}`, responses: timelineResponses, sentinel: 'main h2:text-is("replies")' },
   // These routes mount before their held query resolves. The router fallback is only transient.
-  { label: 'home-pending', path: '/?id=archive-maintenance', hold: '/api/services', responses: home,
+  { label: 'home-pending', path: '/', hold: '/api/services', responses: home,
     sentinel: 'main.home [role=status]:text-is("loading home…")',
     setup: async page => {
       const dashboard = page.locator('main.home')
       const checking = dashboard.getByRole('button', { name: 'Checking…', exact: true })
       assert.ok(await checking.isVisible() && await checking.isDisabled(), 'Home keeps the busy check button visible and disabled')
-      assert.ok(await dashboard.getByRole('heading', { name: 'Storage', exact: true }).isVisible(), 'Home keeps Storage visible while services load')
     } },
   { label: 'finder-pending', path: '/artifacts?id=66666666666666666666666666666666', hold: '/artifacts/api/files', responses: artifactResponses,
     sentinel: 'main.artifacts-browser:has([role=status]:text-is("loading files…"))' },
@@ -502,7 +526,7 @@ const fixtures = [
 const main = await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8')
 const inventory = [...main.matchAll(/path: '(\/[^']*|\*)', (?:name|Component):/g)].map(([, path]) => ({ path }))
 const representatives = ['home-services', 'accounts', 'activity-list', 'agent-transcript', 'artifacts-root', 'board-index',
-  'documents-setup', 'health-machines', 'mcp-gateway', 'media-review', 'pages-library-series-continue', 'relay-conversations', 'tasks-tickets',
+  'documents-list', 'health-machines', 'mcp-gateway', 'media-review', 'pages-library-series-continue', 'relay-conversations', 'tasks-tickets',
   'timeline-feed', 'timeline-profile', 'timeline-post', 'artifact-text', 'board-trash', 'board-editor', 'pages-reader', 'not-found', 'board-history']
 const routeFor = fixture => matchRoutes(inventory, fixture.path)?.at(-1)?.route.path
 assert.deepEqual(new Set(fixtures.filter(f => representatives.includes(f.label)).map(routeFor)), new Set(inventory.map(r => r.path)),

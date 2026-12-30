@@ -75,7 +75,7 @@ const fixtures = {
 const failures = []
 
 // Write buttons that are busy while their request runs. Each row opens `path`, runs `open` (a menu or dialog), fills
-// `fill` ([label, text]), focuses `button` (or the field labelled `from`, whose Enter submits its form) and presses
+// `fill` ([label, text]), focuses `button` (or the menu `item`) (or the field labelled `from`, whose Enter submits its form) and presses
 // Enter while the request `write` (method and path, plus `match` for its query) is held, then answers it with `reply` (HTTP `status`, default 200). `fail` answers the first matching request with a 503, so the
 // button is a retry. `leaves`: success navigates away, so only the busy state is checked here.
 const now = at(0)
@@ -123,6 +123,12 @@ const press = (name) => (page) => page.getByRole('button', { name, exact: true }
 const menu = (trigger, item) => async (page) => {
   await press(trigger)(page)
   await page.getByRole('menuitem', { name: item, exact: true }).click()
+}
+// Opens a menu from the keyboard, so its item has focus for the keyed write.
+const keyMenu = (trigger) => async (page) => {
+  await page.getByRole('button', { name: trigger, exact: true }).focus()
+  await page.keyboard.press('Enter')
+  await page.getByRole('menu', { name: trigger, exact: true }).waitFor()
 }
 const publish = { name: 'pages publish', path: '/pages', open: async (page) => {
   await press('publish page')(page)
@@ -242,8 +248,9 @@ const writes = [
   { name: 'board create', path: '/board', fill: ['create a board', 'ux board'], button: 'create board', write: 'POST /board/api/boards',
     reply: { id: hex(8), title: 'ux board', revision: 0, updated_at: now }, leaves: true },
   // `next`: the control that must hold focus once the write is done; a second Enter there must not leave the page.
-  { name: 'board list trash', path: '/board', button: 'move ux board to trash', write: `DELETE /board/api/boards/${hex(8)}`,
-    reply: { id: hex(8), title: 'ux board', deleted_at: now, purge_at: future }, next: 'move ux board 2 to trash' },
+  // The row's menu item writes; focus returns to the row's menu trigger, which stays busy until the write ends.
+  { name: 'board list trash', path: '/board', open: keyMenu('ux board actions'), item: 'move to trash', write: `DELETE /board/api/boards/${hex(8)}`,
+    reply: { id: hex(8), title: 'ux board', deleted_at: now, purge_at: future }, next: 'ux board 2 actions' },
   { name: 'board trash purge', path: '/board/trash', open: press('delete ux board permanently'), button: 'delete permanently',
     write: `DELETE /board/api/trash/${hex(8)}`, reply: {} },
   // `after`: the lists the server returns once the write is done. A revoke removes its own opener from the panel.
@@ -299,7 +306,8 @@ async function pressWrite(browser, engine, viewport, row) {
     await page.goto(base + row.path)
     await row.open?.(page)
     if (row.fill) await page.getByLabel(row.fill[0], { exact: true }).fill(row.fill[1])
-    const button = page.getByRole('button', { name: row.button, exact: true })
+    // `item`: the write is an item of the menu `open` opened; once chosen, focus is back on the menu's trigger.
+    const button = row.item ? page.getByRole('menuitem', { name: row.item, exact: true }) : page.getByRole('button', { name: row.button, exact: true })
     if (row.pointer) await (touch ? button.tap() : button.click())
     else {
       await (row.from ? page.getByLabel(row.from, { exact: typeof row.from === 'string' }) : button).focus()
@@ -377,9 +385,6 @@ async function checkPageGoneAndStale(browser, engine, viewport, colorScheme) {
     await slowPage.getByRole('button', { name: 'retry reader', exact: true }).waitFor()
     if (await slowPage.getByRole('link', { name: /open live page/ }).count() !== 1) {
       failures.push(`${label} slow-live: expected open live page while published`)
-    }
-    if (await slowPage.getByText('you can retry the reader or open the live page above.', { exact: true }).count() !== 1) {
-      failures.push(`${label} slow-live: expected live-page hint while published`)
     }
     await menu('page actions', 'replace…')(slowPage)
     await slowPage.locator('input[type=file]').setInputFiles({ name: 'ux.html', mimeType: 'text/html', buffer: Buffer.from('<title>ux</title>') })

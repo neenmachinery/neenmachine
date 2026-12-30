@@ -103,11 +103,11 @@ const pageActions = 'page-actions flex min-w-0 items-center gap-2'
 
 // Place inside the route's main; the route supplies its primary control and owns its behavior.
 // The title's top inset centers its first line on the action target, even when the text wraps.
-export function PageHeader({ title, description, action }: { title: string; description: ReactNode; action?: ReactNode }) {
+export function PageHeader({ title, description, action }: { title: string; description?: ReactNode; action?: ReactNode }) {
   return <header className="flex min-w-0 shrink-0 items-start justify-between gap-x-5 font-mono max-[700px]:gap-x-3">
     <div className={classes('min-w-0', action ? 'pt-[5px] max-[700px]:pt-2.5 pointer-coarse:min-[701px]:pt-[7px]' : undefined)}>
       <h1 tabIndex={-1} className="m-0 font-mono text-title font-normal tracking-[-.01em] wrap-anywhere max-[700px]:text-2xl">{title}</h1>
-      <p className="m-0 text-sm/[17px] text-muted wrap-anywhere">{description}</p>
+      {description && <p className="m-0 text-sm/[17px] text-muted wrap-anywhere">{description}</p>}
     </div>
     {action && <div className="shrink-0">{action}</div>}
   </header>

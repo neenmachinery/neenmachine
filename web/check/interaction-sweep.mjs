@@ -53,7 +53,7 @@ const fixtures = [
     },
   },
   {
-    label: 'home', path: '/', sentinel: (page) => page.getByText('ux-shell-service', { exact: true }),
+    label: 'home', path: '/', sentinel: (page) => page.locator('main.home .rows').getByText('ux-shell-service', { exact: true }),
     responses: {
       '/api/services': {
         checked_at: now, error: null, revision: 'ux-shell-revision',
@@ -76,7 +76,7 @@ const fixtures = [
     },
   },
   {
-    label: 'accounts', path: '/accounts', sentinel: (page) => page.getByRole('button', { name: 'disconnect', exact: true }),
+    label: 'accounts', path: '/accounts', sentinel: (page) => page.getByRole('button', { name: 'disconnect linear ux-workspace', exact: true }),
     responses: {
       '/accounts/api/connections': {
         key: 'ok',
@@ -97,11 +97,22 @@ const fixtures = [
     },
   },
   {
-    label: 'documents', path: '/documents', sentinel: (page) => page.getByRole('heading', { name: 'Documents', exact: true }),
-    responses: {},
+    label: 'documents', path: '/documents', sentinel: (page) => page.getByText('ux route document', { exact: true }),
+    responses: {
+      '/documents/api/documents': {
+        items: [{
+          id: 'doc_'.padEnd(36, '0'), state: 'ready', review_state: 'reviewed', version: 1, source_kind: 'web', mime: 'application/pdf',
+          ciphertext_size: 128, created_at: now, updated_at: now, deleted_at: null, last_error_code: null, has_text: true,
+          display_name: 'ux route document', category: 'other', tags: [], issue_date: null, expiry_date: null, tax_year: null,
+          confirmations: { category: true, issue_date: false, expiry_date: false, tax_year: false }, reminders_enabled: false,
+          needs_review: false, confidence: 0.9, page_count: 1, snippet: null,
+        }],
+        limit: 50, has_more: false, next_cursor: null, candidates_truncated: false,
+      },
+    },
   },
   {
-    label: 'health', path: '/health', sentinel: (page) => page.getByRole('article', { name: 'fixture desktop' }),
+    label: 'health', path: '/health', sentinel: (page) => page.getByRole('list', { name: 'machines' }).getByText('fixture desktop', { exact: true }),
     responses: { '/api/machines': { machines: healthFixture() } },
   },
   {
@@ -251,7 +262,8 @@ async function inspect(page, label, minimum, tabKey) {
     const modal = document.querySelector('.dialog[data-open]')
     const visible = (node) => {
       const style = getComputedStyle(node)
-      return (!modal || modal.contains(node)) && style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0
+      // checkVisibility also hides the content of a closed <details> (content-visibility), which keeps its boxes.
+      return (!modal || modal.contains(node)) && style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0 && node.checkVisibility()
     }
     const failures = []
     const measured = []
@@ -431,6 +443,11 @@ async function assertSidebarFits(page, label) {
 
 const focused = (target) => target.and(target.page().locator(':focus')).waitFor({ timeout: 5000 })
 const button = (scope, name) => scope.getByRole('button', { name, exact: true })
+// The board editor's secondary actions live in its one "board actions" menu.
+const boardAction = async (page, name) => {
+  await button(page, 'board actions').click()
+  await page.getByRole('menuitem', { name, exact: true }).click()
+}
 const modal = (page, name) => page.getByRole('dialog', { name, exact: true })
 const paletteShortcut = (page) => page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k')
 
@@ -1657,7 +1674,7 @@ async function replayBoardRecovery(browser, browserName) {
       assert.equal(fixture.loads['board-a'].scene, 1)
       assert.equal(fixture.loads['board-a'].presence, 1)
 
-      await button(page, 'move to trash').click()
+      await boardAction(page, 'move to trash')
       await page.waitForURL('**/board')
       const undoToast = page.locator('[data-sonner-toast]').filter({ hasText: /moved board alpha to trash\./ })
       await undoToast.waitFor({ state: 'visible' })
@@ -1685,7 +1702,7 @@ async function replayBoardRecovery(browser, browserName) {
         label: 'board list hold for same-route undo',
       })
       try {
-        await button(page, 'move to trash').click()
+        await boardAction(page, 'move to trash')
         await heldBoards.waitForStart()
         await undoToast.waitFor({ state: 'visible' })
         await page.goBack()
@@ -1726,7 +1743,7 @@ async function replayBoardRecovery(browser, browserName) {
 
       await retryBtn.click()
       await saveAlert.waitFor({ state: 'hidden' })
-      await page.locator('.board-title').getByText('revision 2', { exact: true }).waitFor({ state: 'visible' })
+      await page.locator('.board-title[data-revision="2"]').waitFor({ state: 'visible' })
       assert.equal(fixture.applyBodies.length, 2, 'NM-221 chromium save retry: expected initial failed apply plus one retry')
       assert.deepEqual(fixture.applyBodies[1], fixture.applyBodies[0], 'NM-221 chromium save retry: retry must submit the exact same draft')
       assert.deepEqual(fixture.unexpectedRequests, [], 'NM-221 chromium desktop: unexpected board API requests')

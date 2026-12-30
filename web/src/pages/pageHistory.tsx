@@ -1,5 +1,5 @@
 import { type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { Dialog } from '../Dialog'
 import { notice } from '../notice'
 import { actsOnOnePress } from '../onePress'
@@ -17,6 +17,12 @@ const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
 export const restoreFailure = (error: Error, inHistory = false) => error instanceof AlreadyDone ? undefined
   : error instanceof ArtifactRefusal && error.status === 409 && error.message === 'the page changed'
     ? `the page changed since you looked. nothing was restored${inHistory ? '.' : '; check its history again.'}` : sentence(error.message)
+
+// The server keeps each page's newest 20 versions: at that cap, a restore (a new version) deletes the oldest one.
+// The rule, said only when it applies, beside each way to restore: history and the version preview.
+const keptVersions = 20
+export const restorePrunes = (rows: PageVersion[] | undefined) => rows && rows.length >= keptVersions
+  ? `the newest ${keptVersions} versions are kept: restoring deletes version ${Math.min(...rows.map(row => row.version))}.` : undefined
 
 // Restore `version` as the page's newest version. The notice offers undo: restoring the version that was current, only
 // while the page is still at the version this restore made.
@@ -66,20 +72,21 @@ export function PageHistory({ page, onClose, onPreview, onRestored }: {
   const [deleting, setDeleting] = useState<{ version: number; opener: HTMLElement }>()
   const closeButton = useRef<HTMLElement>(null)
   const failure = error && restoreFailure(error, true)
-  return <Dialog open title={`history of ${page.title}`} closeLabel="close"  busy={pending} onOpenChange={onClose} initialFocus="title"
-    description="the newest 20 versions are kept. older ones are deleted on the next replace or restore.">
+  const prunes = restorePrunes(versions.data)
+  const prunesId = useId()
+  return <Dialog open title={`history of ${page.title}`} closeLabel="close"  busy={pending} onOpenChange={onClose} initialFocus="title">
     {(close, complete) => <>
       {failure && <Note tone="danger" role="alert" label="restore failed">{failure}</Note>}
       {versions.isPending ? <p role="status">loading versions…</p>
         : versions.isError ? <Note tone="danger" role="alert" label="could not load the versions"><Button tabIndex={0} busy={versions.isFetching} onClick={() => void versions.refetch()}>retry</Button></Note>
-        : <ol className="my-3 ms-1 list-none border-s border-line-strong p-0">{versions.data.map(row => { const busy = restoring === row.version && restoreBusy; return <li key={row.version} className="relative min-w-0 ps-4 pb-4 last:pb-0 before:absolute before:-start-1 before:top-2 before:size-[7px] before:bg-fg">
+        : <>{prunes && <p id={prunesId} className="mt-3 mb-0 text-xs text-muted">{prunes}</p>}<ol className="my-3 ms-1 list-none border-s border-line-strong p-0">{versions.data.map(row => { const busy = restoring === row.version && restoreBusy; return <li key={row.version} className="relative min-w-0 ps-4 pb-4 last:pb-0 before:absolute before:-start-1 before:top-2 before:size-[7px] before:bg-fg">
           <Version row={row} title={page.title} />
           {!row.current && <div className="actions flex flex-wrap items-center gap-1.5 mt-[8px]">
             <Button tabIndex={0} onClick={() => complete(() => onPreview(row.version))}>preview</Button>
             {/* Stack rest and busy labels in one grid cell so the button keeps one width and siblings never shift. */}
             <Button ref={actsOnOnePress} tabIndex={0}
               className="aria-busy:opacity-100! aria-busy:cursor-progress! aria-busy:bg-selected aria-busy:border-fg forced-colors:aria-busy:text-[ButtonText]!"
-              busy={busy} aria-busy={busy || undefined} failed={!!failure && restoring === row.version}
+              busy={busy} aria-busy={busy || undefined} aria-describedby={prunes && prunesId} failed={!!failure && restoring === row.version}
               disabled={!online || (restoreBusy && restoring !== row.version)}
               onClick={() => restore(page, row.version, () => { setRestored(true); complete(onRestored) })}>
               <span className="inline-grid place-items-center [&>*]:[grid-area:1/1]">
@@ -94,7 +101,7 @@ export function PageHistory({ page, onClose, onPreview, onRestored }: {
             <Button tabIndex={0} className="ghost danger" disabled={!online || restoreBusy} aria-label={`delete version ${row.version}…`}
               onClick={event => setDeleting({ version: row.version, opener: event.currentTarget })}>delete…</Button>
           </div>}
-        </li> })}</ol>}
+        </li> })}</ol></>}
       <div className="actions flex flex-wrap items-center gap-1.5 justify-end" ref={node => { closeButton.current = node?.querySelector('button') ?? null }}>{close}</div>
       {deleting && <DeleteVersion page={page} version={deleting.version} onClose={() => setDeleting(undefined)}
         finalFocus={deleted => deleted ? closeButton.current ?? false : deleting.opener} />}

@@ -202,6 +202,7 @@ def test_expose_preflights_the_webhook_port(
     fake_serve, monkeypatch, capsys, value, message
 ):
     monkeypatch.delenv("NM_CADDY_ADMIN_PORT")
+    monkeypatch.delenv("NM_ACTIVITY_WEBHOOK_PORT")  # its default, 8083
     monkeypatch.setenv("NM_AGENT_WEBHOOK_PORT", value)
     monkeypatch.setattr(
         cli,
@@ -541,9 +542,6 @@ def test_only_the_deploy_checkout_changes_live_state(
     )
     monkeypatch.setattr(
         cli.agent_zeta, "mcp_secret", lambda _data, name, _value: live.append(name)
-    )
-    monkeypatch.setattr(
-        cli.agent_zeta, "github_token", lambda _data, _value: live.append("github")
     )
     monkeypatch.setattr(
         cli.documents_key,
