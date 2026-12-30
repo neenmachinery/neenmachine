@@ -260,7 +260,7 @@ async function tabUntil(page, name, limit = 12) {
   throw new Error(`focus never reached "${name}" (at ${await focusName(page)})`)
 }
 
-const stepGroup = (page) => page.locator('.agent-tool-group').filter({ hasText: 'worked 4.3s · 6 tools · 2 failed · 1 canceled' })
+const stepGroup = (page) => page.locator('.agent-tool-group[data-summary="worked 4.3s · 6 tools · 2 failed · 1 canceled"]')
 // Opens the NM-254 turn: its group and every step (full output directly); then the 256-tool group (its steps closed) and reasoning.
 async function openSteps(page) {
   const group = stepGroup(page)
@@ -271,13 +271,13 @@ async function openSteps(page) {
     await steps.nth(n).locator('summary').first().click()
     await steps.nth(n).locator('pre[tabindex="0"]').first().waitFor()
   }
-  await page.locator('.agent-tool-group').filter({ hasText: '256 tools' }).locator('summary').first().click()
+  await page.locator('.agent-tool-group[data-summary*="256 tools"]').locator('summary').first().click()
   const thought = reasoningGroup(page)
   await thought.locator('summary').first().click()
   await thought.locator('.agent-step').first().locator('summary').first().click()
   await thought.getByRole('region', { name: 'reasoning' }).getByText(/done\.$/).waitFor()
 }
-const reasoningGroup = (page) => page.locator('.agent-tool-group').filter({ hasText: 'worked 0.5s · 1 tool · 2 reasoning' })
+const reasoningGroup = (page) => page.locator('.agent-tool-group[data-summary="worked 0.5s · 1 tool · 2 reasoning"]')
 
 async function open(browser, viewport, colorScheme, origin) {
   const mobile = viewport.width < 700
@@ -290,7 +290,8 @@ async function open(browser, viewport, colorScheme, origin) {
   await page.goto(origin + route)
   await page.getByRole('heading', { name: 'main agent', level: 1 }).waitFor()
   await page.getByText('final answer').waitFor()
-  await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent === 'ready')
+  // Ready: the composer takes input and the thread shows no problem (a ready thread has no status line).
+  await page.waitForFunction(() => document.querySelector('.agent-thread-state')?.textContent === '' && !document.querySelector('.agent-main textarea')?.hasAttribute('aria-disabled'))
   // Markdown renders in a worker: wait for it before measuring or capturing.
   await page.locator('.agent-assistant strong').last().waitFor()
   if (browser.browserType().name() === 'webkit') {
@@ -333,7 +334,7 @@ async function scenarios(browser, origin, viewport) {
   await step('ready: header, no new action, long transcript, queue', async (page) => {
     assert.equal(await page.getByRole('button', { name: /new/i }).count(), 0, 'no "new conversation" action')
     // The newest-200 line describes the search field on the desktop and the phone alike.
-    await page.getByText('showing the newest 200 messages').waitFor()
+    await page.getByText('showing the newest 200 messages').waitFor({ state: 'attached' })
     if (phone) {
       // The summary row names the running turn and the waiting messages above the fold.
       await page.getByRole('button', { name: /running 1 · waiting 2/ }).waitFor()
@@ -344,7 +345,7 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await page.locator('[data-event="e-run"] button').count(), 0, 'no stop on the queue row')
     assert.equal(await page.getByRole('button', { name: 'cancel queued web message 1' }).count(), 1)
     assert.equal(await page.getByRole('button', { name: 'cancel queued imessage message 2' }).count(), 1)
-    assert.equal(await page.getByRole('status').first().getAttribute('aria-live'), 'polite')
+    assert.equal(await page.locator('.agent-thread-state').getAttribute('aria-live'), 'polite')
     // Keyboard path: composer, its stop, then the queue (cancel, cancel).
     await page.getByLabel('message to the main agent').focus()
     const order = []
@@ -555,7 +556,7 @@ async function scenarios(browser, origin, viewport) {
   })
 
   await step('a 256-step turn opens at once', async (page) => {
-    const group = page.locator('.agent-tool-group').filter({ hasText: '256 tools' })
+    const group = page.locator('.agent-tool-group[data-summary*="256 tools"]')
     const started = Date.now()
     await group.locator('summary').first().click()
     await group.locator('.agent-step').nth(255).waitFor()
@@ -647,7 +648,7 @@ async function scenarios(browser, origin, viewport) {
         emit('tool', stepA('running'))
         emit('tool', stepB('running'))
       }
-      const group = page.locator('.agent-tool-group').filter({ has: page.locator('summary', { hasText: /(^|· )2 tools/ }) }).last()
+      const group = page.locator('.agent-tool-group[data-summary*=" 2 tools"]').last()
       await group.waitFor()
       await group.locator('summary').first().click()
       for (const id of ['live-a', 'live-b']) {
@@ -715,7 +716,7 @@ async function scenarios(browser, origin, viewport) {
     fx.liveSteps = { 'live-a': { args: { text: 'echo live-a', truncated: false } }, 'live-b': { args: { text: manyLines, truncated: false } } }
     emit('tool', stepA('running'))
     emit('tool', stepB('running'))
-    const group = page.locator('.agent-tool-group').filter({ has: page.locator('summary', { hasText: /(^|· )2 tools/ }) }).last()
+    const group = page.locator('.agent-tool-group[data-summary*=" 2 tools"]').last()
     await group.waitFor()
     await group.locator('summary').first().click()
     await stepOf(page, 'live-b').waitFor()
@@ -871,7 +872,9 @@ async function scenarios(browser, origin, viewport) {
     for (const call of ['live-1', 'live-2']) fx.messages = [...fx.messages, message(`m-${call}`, 'tool', '', { tool: { call_id: call, name: 'tickets.list', status: 'done' } })]
     await page.reload()
     await page.getByText('final answer').waitFor()
-    assert.match(await group.innerText(), /^2 tools$/)
+    // Closed, a finished group reads "details"; its counts are the first line inside.
+    assert.match(await group.innerText(), /^details$/)
+    assert.equal(await group.getAttribute('data-summary'), '2 tools')
   })
 
   await step('committed assistant message clears a partial from a different key', async (page) => {
@@ -948,8 +951,8 @@ async function scenarios(browser, origin, viewport) {
       const field = page.getByLabel('message to the main agent')
       await field.fill('keep this draft')
       emit('runner_status', { state: 'blocked', cause })
-      const header = page.getByRole('status').first()
-      await page.waitForFunction((text) => document.querySelector('[role=status]')?.textContent === text, expected)
+      const header = page.locator('.agent-thread-state')
+      await page.waitForFunction((text) => document.querySelector('.agent-thread-state')?.textContent === text, expected)
       assert.equal(await page.getByText(cause).count(), 0, 'no raw cause token shown')
       assert.equal(await header.getAttribute('aria-live'), 'polite')
       const off = kind !== 'transport'
@@ -968,8 +971,9 @@ async function scenarios(browser, origin, viewport) {
       // The composer consequence has the block's tone: danger only for configuration, on the desktop and the phone alike.
       const tone = await hint.evaluate((el) => el.closest('.text-danger, .text-orange')?.classList.contains('text-danger') ? 'danger' : 'warn')
       assert.equal(tone, kind === 'configuration' ? 'danger' : 'warn', 'composer consequence tone')
-      // The block reason is stated once, in the header badge; the composer states only the consequence.
-      const statements = await page.getByText(expected).filter({ visible: true }).count()
+      // The block reason is stated once, in the composer's badge, beside the consequence.
+      // The visually hidden live status (for screen readers) does not count as a visible statement.
+      const statements = await page.getByText(expected).filter({ visible: true }).evaluateAll((els) => els.filter((el) => !el.closest('.sr-only')).length)
       assert.equal(statements, 1, `${statements} statements of the block reason`)
       if (phone) {
         const height = await transcriptHeight(page)
@@ -1031,14 +1035,14 @@ async function scenarios(browser, origin, viewport) {
     await focusIs(page, /^textarea/, 'unmounting focused stop moves focus to composer')
   })
 
-  if (phone) await step('empty thread: quiet idle summary holds the slot so the composer does not shift', async (page) => {
+  if (phone) await step('empty thread: an empty idle slot holds the composer in place, with no queue text', async (page) => {
     fx.messages = []
     fx.active = null
     fx.queue = []
     await page.reload()
     await page.getByText('no messages yet').waitFor()
     assert.equal(await page.locator('aside[aria-label="queue"] button[aria-expanded]').count(), 0, 'no show/hide toggle with nothing to show')
-    await page.locator('aside[aria-label="queue"]').getByText('queue · idle', { exact: true }).waitFor()
+    assert.equal((await page.locator('aside[aria-label="queue"]').innerText()).trim(), '', 'an idle queue shows no text')
     const composerTop = () => page.locator('form').evaluate((el) => el.getBoundingClientRect().top)
     const idleTop = await composerTop()
     fx.active = item('e-run-phone', 'web', 'running', null, 'start a turn')
@@ -1178,7 +1182,7 @@ async function scenarios(browser, origin, viewport) {
     const search = page.getByRole('searchbox', { name: 'search the main thread' })
     await search.fill('deploy')
     await page.locator('mark', { hasText: 'deploy' }).waitFor()
-    await page.getByText('1 message', { exact: true }).waitFor()
+    await page.getByText('1 message', { exact: true }).waitFor({ state: 'attached' })
     const clear = page.getByRole('button', { name: 'clear search' })
     const clearBox = await clear.boundingBox()
     assert.ok(clearBox.width >= (phone ? 44 : 40) && clearBox.height >= (phone ? 44 : 40), `clear target ${clearBox.width}x${clearBox.height}`)
@@ -1191,15 +1195,10 @@ async function scenarios(browser, origin, viewport) {
   })
 
   await step('legacy history: read-only list and detail, focus returns', async (page) => {
-    if (phone) {
-      await page.getByRole('button', { name: 'agent panels' }).focus()
-      await page.keyboard.press('Enter')
-      await page.getByRole('menuitem', { name: 'legacy history' }).focus()
-      await page.keyboard.press('Enter')
-    } else {
-      await page.getByRole('link', { name: 'legacy history' }).focus()
-      await page.keyboard.press('Enter')
-    }
+    await page.getByRole('button', { name: 'agent settings' }).focus()
+    await page.keyboard.press('Enter')
+    await page.getByRole('menuitem', { name: 'legacy history' }).focus()
+    await page.keyboard.press('Enter')
     await page.waitForFunction(() => document.activeElement?.id === 'legacy-history-title')
     assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineOffset), '3px', 'the heading ring keeps off its glyphs')
     await page.locator('[data-conversation="old-2"]').getByText('archived', { exact: true }).waitFor()
@@ -1222,43 +1221,41 @@ async function scenarios(browser, origin, viewport) {
     await page.goBack()
     await page.waitForFunction(() => document.activeElement?.getAttribute('data-conversation') === 'old-2')
     await page.getByRole('button', { name: 'back to main agent' }).click()
-    await page.waitForFunction((isPhone) => isPhone
-      ? document.activeElement?.getAttribute('aria-label') === 'agent panels'
-      : document.activeElement?.textContent === 'legacy history', phone)
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'agent settings')
     assert.deepEqual(fx.writes, [])
   })
 
   for (const colorScheme of ['light', 'dark']) {
     await step(`tools panel (/agent?tools, ${colorScheme}): opens via UI, validates panel, focus returns on close`, async (page) => {
       assert.equal(await page.evaluate((scheme) => matchMedia(`(prefers-color-scheme: ${scheme})`).matches, colorScheme), true, `color scheme is ${colorScheme}`)
-      if (phone) {
-        await page.getByRole('button', { name: 'agent panels' }).focus()
-        await page.keyboard.press('Enter')
-        await page.getByRole('menuitem', { name: 'tools' }).focus()
-        await page.keyboard.press('Enter')
-      } else {
-        await page.getByRole('link', { name: 'tools' }).focus()
-        await page.keyboard.press('Enter')
-      }
+      await page.getByRole('button', { name: 'agent settings' }).focus()
+      await page.keyboard.press('Enter')
+      await page.getByRole('menuitem', { name: 'tools' }).focus()
+      await page.keyboard.press('Enter')
       await page.waitForFunction(() => document.activeElement?.id === 'agent-tools-title')
       assert.equal(new URL(page.url()).searchParams.has('tools'), true, 'URL reflects /agent?tools')
       assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineOffset), '3px', 'tools heading ring keeps off its glyphs')
-      await page.getByRole('heading', { name: /tools\s+mcp servers/, level: 2 }).waitFor()
+      await page.getByRole('heading', { name: 'tools', exact: true, level: 2 }).waitFor()
       await page.getByRole('region', { name: 'mcp servers', exact: true }).waitFor()
-      await page.locator('li[data-server="nm"]').getByText('managed, read-only').waitFor()
+      // A row shows its name and actions; its facts are behind the row's details.
+      const facts = async (server, text) => {
+        const row = page.locator(`li[data-server="${server}"]`)
+        assert.equal(await row.getByText(text).filter({ visible: true }).count(), 0, `${server}: "${text}" is not on the row`)
+        if (!await row.locator('details[open]').count()) await row.locator('summary', { hasText: 'details' }).click()
+        await row.getByText(text).waitFor()
+      }
+      await facts('nm', 'managed, read-only')
       assert.equal(await page.locator('li[data-server="nm"] button').count(), 0, 'nm is read-only with no action buttons')
-      await page.locator('li[data-server="docs"]').getByText('4 tools').waitFor()
-      await page.locator('li[data-server="docs"]').getByText('headers: Authorization').waitFor()
-      await page.locator('li[data-server="linear"]').getByText('oauth').waitFor()
+      await facts('docs', '4 tools')
+      await facts('docs', 'headers: Authorization')
+      await facts('linear', 'oauth')
       assert.deepEqual(await overflow(page), [], `tools panel (${colorScheme}) overflow`)
       assert.deepEqual(await fonts(page), [], `tools panel (${colorScheme}) fonts`)
       const back = page.getByRole('button', { name: 'back to main agent' })
       await back.focus()
       await page.keyboard.press('Enter')
       await page.waitForFunction(() => !new URL(location.href).searchParams.has('tools'))
-      await page.waitForFunction((isPhone) => isPhone
-        ? document.activeElement?.getAttribute('aria-label') === 'agent panels'
-        : document.activeElement?.textContent === 'tools', phone)
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'agent settings')
       assert.deepEqual(fx.writes, [])
     }, undefined, colorScheme)
   }
@@ -1271,9 +1268,9 @@ async function edges(browser, origin) {
     reset({ broken: true })
     const { context, page } = await openBare(browser, { width, height: width < 700 ? 844 : 900 }, origin)
     try {
-      // One wording for the state: the header badge and the body say the same words.
+      // The body states the load error once; the thread has no other status line.
       await page.locator('[role=alert]', { hasText: 'cannot load the main thread. retrying…' }).waitFor()
-      assert.equal(await page.locator('[role=status]').first().textContent(), 'cannot load the main thread. retrying…')
+      assert.equal(await page.locator('.agent-thread-state').textContent(), '')
       await page.getByText('sending is off until the thread loads.').waitFor()
       assert.equal(await page.getByText('loading main thread').count(), 0)
     } finally { await context.close() }
@@ -1284,7 +1281,7 @@ async function edges(browser, origin) {
     const { context, page } = await open(browser, { width, height: 900 }, 'light', origin)
     try {
       emit('runner_status', { state: 'blocked', cause: 'policy_mismatch' })
-      await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent === 'engine unavailable (policy mismatch)')
+      await page.waitForFunction(() => document.querySelector('.agent-thread-state')?.textContent === 'engine unavailable (policy mismatch)')
       const hint = await page.getByText('sending is off until the engine configuration is fixed').filter({ visible: true }).count()
       assert.equal(hint, 1, `${engine} ${width}: consequence shown once in composer hint (${hint})`)
       assert.equal(await page.getByText('policy_mismatch').count(), 0, `${engine} ${width}: no raw cause token`)
@@ -1330,7 +1327,7 @@ try {
       ready: async () => {},
       policy: async (page) => {
         emit('runner_status', { state: 'blocked', cause: 'policy_mismatch' })
-        await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent.startsWith('engine unavailable'))
+        await page.waitForFunction(() => document.querySelector('.agent-thread-state')?.textContent.startsWith('engine unavailable'))
       },
       'send-refused': async (page) => {
         fx.sendPlan = [{ status: 503, body: { code: 'engine_unavailable', retryable: false, detail: 'engine unavailable' } }]
@@ -1394,10 +1391,8 @@ try {
           await openSteps(page)
           assert.deepEqual(await overflow(page), [], `${engine.name()} ${width} ${colorScheme}: open steps overflow`)
           assert.deepEqual(await fonts(page), [], `${engine.name()} ${width} ${colorScheme}: open steps fonts`)
-          if (width < 1240) {
-            await page.getByRole('button', { name: 'agent panels' }).click()
-            await page.getByRole('menuitem', { name: 'legacy history' }).click()
-          } else await page.getByRole('link', { name: 'legacy history' }).click()
+          await page.getByRole('button', { name: 'agent settings' }).click()
+          await page.getByRole('menuitem', { name: 'legacy history' }).click()
           await page.getByRole('link', { name: /backup follow-up/ }).waitFor()
           assert.deepEqual(await overflow(page), [], `${engine.name()} ${width} ${colorScheme}: history overflow`)
           assert.deepEqual(await fonts(page), [], `${engine.name()} ${width} ${colorScheme}: history fonts`)

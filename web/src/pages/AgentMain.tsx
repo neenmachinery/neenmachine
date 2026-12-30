@@ -134,7 +134,7 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
       <div id={hint} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-2 font-mono text-2xs text-muted empty:hidden">
         {/* The one place the thread's state shows, and only when something is wrong: the composer it affects, page and dock alike. */}
         {shown && <span className="[&>span]:leading-(--text-2xs--line-height)!" aria-hidden="true"><StatusBadge tone={shown.tone}>{shown.text}</StatusBadge></span>}
-        <span className="sr-only" role="status" aria-live="polite">{shown?.text}</span>
+        <span className="agent-thread-state sr-only" role="status" aria-live="polite">{shown?.text}</span>
         {line !== undefined && <span className="min-w-0 wrap-anywhere" aria-live="polite">{line}</span>}
         {!outgoing && delivery.error && <span className="min-w-0 text-danger wrap-anywhere" role="alert">{delivery.error}</span>}
         {outgoing?.retryAt && <Button onClick={() => { delivery.stopRetrying(); field.current?.focus() }}>stop retrying</Button>}

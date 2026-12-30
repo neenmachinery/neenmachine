@@ -329,7 +329,7 @@ export function ActivityGroup({ steps, streaming, read, cache, disclosures }: {
   const live = status === 'running'
   const quiet = live ? null : status === 'error' ? `${failed} failed` : status === 'canceled' ? 'stopped' : 'details'
   const summary = [head, ...tail].join(' · ')
-  return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-xs text-muted"><details open={open} onToggle={(event) => disclosures.setGroupOpen(members, event.currentTarget.open)}>
+  return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-xs text-muted" data-summary={summary}><details open={open} onToggle={(event) => disclosures.setGroupOpen(members, event.currentTarget.open)}>
     <summary className={summaryStyle} data-disclosure={disclosureId.group(members)} aria-label={quiet && quiet !== summary ? `${quiet}: ${summary}` : undefined}>
       {(live || status === 'error') && <Mark status={status} />}
       <span className={`min-w-0 wrap-anywhere tabular-nums ${quiet ? '' : 'flex-1'} ${status === 'error' ? 'text-danger' : ''}`}>{quiet ?? <>{head}{since && <span aria-hidden="true"> · <Elapsed since={since} /></span>}{tail.length > 0 && ` · ${tail.join(' · ')}`}</>}</span>

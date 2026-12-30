@@ -88,16 +88,18 @@ try {
             const box = await closeBtn.boundingBox()
             assert.ok(box && box.width >= 44 && box.height >= 44, `phone dock close button is 44px (${box?.width}x${box?.height})`)
           }
-          // Quiet idle summary holds the queue slot in the dock so starting a turn does not shift the composer.
-          await dock.getByText('ready', { exact: true }).waitFor()
-          await dock.locator('aside[aria-label="queue"]').getByText('queue · idle', { exact: true }).waitFor()
+          // An empty idle slot holds the queue's place in the dock so starting a turn does not shift the composer; a ready
+          // thread shows no status and an idle queue no text.
+          await dock.getByText('one change.').waitFor()
+          assert.equal(await dock.locator('.agent-thread-state').textContent(), '')
+          assert.equal((await dock.locator('aside[aria-label="queue"]').innerText()).trim(), '')
           const composerTop = () => dock.locator('form').evaluate((el) => el.getBoundingClientRect().top)
           const idleTop = await composerTop()
           emitQueue({ event_id: 'e-dock-run', channel: 'web', state: 'running', position: null, preview: 'run in dock', sent_at: '2026-12-17T12:00:00Z', abort_requested: false })
           await dock.getByRole('button', { name: 'stop running turn' }).waitFor()
           assert.equal(await composerTop(), idleTop, `dock composer top: idle vs running at ${width}`)
           emitQueue(null)
-          await dock.locator('aside[aria-label="queue"]').getByText('queue · idle', { exact: true }).waitFor()
+          await dock.getByRole('button', { name: 'stop running turn' }).waitFor({ state: 'detached' })
           assert.equal(await composerTop(), idleTop, `dock composer top: idle vs ended at ${width}`)
           // Focus path: no <body> stop after desktop dock; visible ring on first Tab in sheet (WebKit included).
           await composer.fill('')
@@ -120,8 +122,10 @@ try {
           // Steps in the dock: closed by default; opened, a long argument and its full output wrap.
           const group = dock.locator('.agent-tool-group')
           assert.equal(await group.locator('details[open]').count(), 0)
-          assert.match(await group.locator('summary').first().innerText(), /worked 1\.3s · 3 tools · 1 reasoning · 1 failed/)
+          // Closed, a finished turn names only what failed; its time and counts are the first line inside.
+          assert.equal((await group.locator('summary').first().innerText()).trim(), '1 failed')
           await group.locator('summary').first().click()
+          assert.equal(await group.locator('.agent-group-summary').innerText(), 'worked 1.3s · 3 tools · 1 reasoning · 1 failed')
           await group.locator('.agent-step').nth(3).waitFor()
           // Reasoning: closed; opened, shows full text directly whose long unbroken text wraps.
           const thinking = group.locator('.agent-step').first()

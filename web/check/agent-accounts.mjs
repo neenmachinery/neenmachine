@@ -114,29 +114,29 @@ async function verify(browser, name, width, colorScheme) {
   try {
     await page.goto(`${base}/agent`)
     await page.getByRole('heading', { name: 'main agent' }).waitFor()
-    const pill = page.getByRole('button', { name: 'accounts and limits: codex, 22% used' })
+    // The header shows no provider or usage; accounts and limits open from the agent settings menu.
+    const opener = page.getByRole('button', { name: 'agent settings', exact: true })
+    async function openAccounts() {
+      await press(opener)
+      await press(page.getByRole('menuitem', { name: 'accounts and limits…' }))
+    }
     assert.equal(await page.getByText('auto-approve', { exact: true }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: /^accounts and limits/ }).count(), 0, 'no usage pill in the header')
     if (!touch) {
-      await pill.waitFor()
-      const track = await pill.locator('[role=meter]').boundingBox()
-      assert.deepEqual([track.width, track.height], [28, 4])
-      await checkMeter(pill.locator('[role=meter]'), 22)
       await page.screenshot({ path: join(shots, `${stem}-header.png`) })
-      await press(pill)
+      await openAccounts()
       const close = button(dialog, 'Close')
       const [popup, target] = await Promise.all([dialog.boundingBox(), close.boundingBox()])
       assert.ok(target.x + target.width >= popup.x + popup.width - 12 && target.y - popup.y <= 12)
       await press(close)
       await dialog.waitFor({ state: 'hidden' })
-      assert.equal(await pill.evaluate((node) => node === document.activeElement), true)
+      assert.equal(await opener.evaluate((node) => node === document.activeElement), true)
     }
     const message = page.getByRole('textbox', { name: 'message to the main agent', exact: true })
     await message.fill('preserve this draft')
     await press(button(page, 'send message'))
     await page.getByText(/sending is off: the engine is unavailable/).waitFor()
     assert.equal(await message.inputValue(), 'preserve this draft')
-    const opener = page.getByRole('button', { name: /^accounts and limits/ })
-    async function openAccounts() { await press(opener) }
     await openAccounts()
     await dialog.getByRole('button', { name: 'sign in again to work', exact: true }).waitFor()
     await dialog.getByText('7-day usage window', { exact: true }).first().waitFor()
