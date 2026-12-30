@@ -351,6 +351,16 @@ export type LibraryRow = {
   can_remove: boolean
   link_state: LinkState | null
   jellyfin_url: string | null
+  file_count: number
+  total_bytes: number
+  /** The library folder (imported) or the planned one (importing); null on review and waiting rows. */
+  folder: string | null
+  imported_at: string | null
+  /** Importing and imported rows only: their pane-less row lists the files. */
+  files: { kind: CandidateFileKind; name: string }[]
+  files_truncated: boolean
+  /** Each post-import delivery still pending after a failed attempt. */
+  delivery_problems: { kind: OutboxKind; code: string; next_attempt_at: string }[]
 }
 
 type LibrarySection = { items: LibraryRow[]; next_after: string | null }
@@ -384,6 +394,68 @@ export async function fetchLibrary(
     throw new Error('Unexpected library response from media service.')
   }
   return body as LibraryPage
+}
+
+export type MediaStatus = {
+  root: { readiness: 'ready' | 'blocked'; reason: string | null }
+  capacity: { state: 'ready' | 'warning' | 'blocked' | 'unknown'; free_bytes: number | null; reserve_bytes: number | null }
+  jellyfin: {
+    state: 'reachable' | 'unreachable' | 'auth_failed' | 'unconfigured' | 'misconfigured'
+    web_url_state: 'configured' | 'missing' | 'invalid'
+  }
+}
+
+export async function fetchMediaStatus(signal?: AbortSignal): Promise<MediaStatus> {
+  const body = await getJson('/media/api/status', signal)
+  if (!isObject(body) || !isObject(body.root) || !isObject(body.capacity) || !isObject(body.jellyfin)) {
+    throw new Error('Unexpected status response from media service.')
+  }
+  return body as MediaStatus
+}
+
+export type MediaProblem = { tone: 'danger' | 'warn'; text: string }
+
+/** What is wrong with the drive or Jellyfin, worst first; empty when all is well. */
+export function mediaProblems({ root, capacity, jellyfin }: MediaStatus): MediaProblem[] {
+  const problems: MediaProblem[] = []
+  const free = formatBinaryBytes(capacity.free_bytes)
+  const reserve = formatBinaryBytes(capacity.reserve_bytes)
+  const driveBlocked = root.readiness !== 'ready' || capacity.state === 'blocked' || capacity.state === 'unknown'
+  if (root.readiness !== 'ready') {
+    problems.push({
+      tone: 'danger',
+      text: root.reason === 'volume_uuid_mismatch'
+        ? "The connected drive isn't the expected media drive, so imports and uploads are paused. Connect the media drive, then retry."
+        : "The media drive isn't available, so imports and uploads are paused. Connect the drive, then retry.",
+    })
+  } else if (capacity.state === 'blocked') {
+    problems.push({ tone: 'danger', text: `The media drive has ${free} free, below the ${reserve} it keeps free, so imports and uploads are paused. Free up space, then retry.` })
+  } else if (capacity.state === 'unknown') {
+    problems.push({ tone: 'danger', text: "Free space on the media drive can't be read, so imports and uploads are paused." })
+  } else if (capacity.state === 'warning') {
+    problems.push({ tone: 'warn', text: `The media drive is low on space: ${free} free. Imports pause below ${reserve}.` })
+  }
+  // Matching searches Jellyfin, so while it can't answer new files go to Needs review and
+  // stay there (nothing retries them). While the drive is blocked nothing imports at all.
+  if (jellyfin.state !== 'reachable') {
+    const cause = {
+      unreachable: "Jellyfin isn't reachable",
+      auth_failed: 'Jellyfin rejected its API key',
+      unconfigured: 'Jellyfin has no API key set',
+      misconfigured: 'The Jellyfin settings are invalid',
+    }[jellyfin.state]
+    const until = jellyfin.state === 'unreachable' ? 'it is back' : 'that is fixed'
+    problems.push({
+      tone: 'warn',
+      text: driveBlocked
+        ? `${cause}, so library refreshes wait until ${until}.`
+        : `${cause}, so new files go to Needs review to import by hand, and library refreshes wait until ${until}.`,
+    })
+  }
+  if (jellyfin.web_url_state !== 'configured') {
+    problems.push({ tone: 'warn', text: `Jellyfin links are off: its web address is ${jellyfin.web_url_state === 'missing' ? 'not set' : 'invalid'}.` })
+  }
+  return problems
 }
 
 export type LibrarySectionKey = 'review' | 'library'

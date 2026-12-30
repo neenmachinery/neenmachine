@@ -48,6 +48,11 @@ function seedDraft(detail: CandidateDetail): CandidateDraft {
   }
 }
 
+function titleYear(title: string | null, year: number | null): string {
+  if (!title) return year !== null ? String(year) : 'none'
+  return year !== null ? `${title} (${year})` : title
+}
+
 export function MediaItemPane({
   candidateId,
   draftStore,
@@ -464,12 +469,12 @@ export function MediaItemPane({
                 key={`${file.kind}-${file.name}-${index}`}
                 className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 font-mono text-xs odd:bg-stripe"
               >
-                <span className="inline-flex min-w-0 items-center gap-2 wrap-anywhere text-fg">
+                <span className="inline-flex min-w-0 items-center gap-2 text-fg">
                   <StatusBadge tone="neutral">{file.kind}</StatusBadge>
-                  <span>{file.name}</span>
+                  <span className="min-w-0 wrap-anywhere">{file.name}</span>
                 </span>
                 <span className="shrink-0 text-2xs text-muted tabular-nums">
-                  {formatBinaryBytes(file.size)} · {file.capture_phase}
+                  {formatBinaryBytes(file.size)}
                 </span>
               </li>
             ))}
@@ -482,24 +487,17 @@ export function MediaItemPane({
         )}
       </section>
 
-      <details className="mt-5 border-t border-line-soft pt-3">
-        <summary className="cursor-pointer font-mono text-sm text-fg focus-visible:focus-indicator">
-          Metadata, plan and delivery
-        </summary>
-        <Facts
-          className="my-2!"
-          rows={[
-            ['Parsed title', detail.parsed_title ?? <span className="text-muted">none</span>],
-            ['Parsed year', detail.parsed_year !== null ? String(detail.parsed_year) : <span className="text-muted">none</span>],
-            ['Proposed title', detail.proposed_title ?? <span className="text-muted">none</span>],
-            ['Proposed year', detail.proposed_year !== null ? String(detail.proposed_year) : <span className="text-muted">none</span>],
-            ['Library target', detail.proposed_target ? <code className="wrap-anywhere">{detail.proposed_target}</code> : null],
-            ['Plan phase', detail.plan ? detail.plan.phase : null],
-            ['First seen', <Time iso={detail.first_seen_at} />],
-            ['Updated', <Time iso={detail.updated_at} />],
-            ['Imported', detail.import_record ? <Time iso={detail.import_record.imported_at} /> : null],
-          ]}
-        />
+      <Facts
+        className="mt-5! mb-0!"
+        rows={[
+          ['From the file name', titleYear(detail.parsed_title, detail.parsed_year)],
+          ['Proposed', detail.proposed_title || detail.proposed_year !== null ? titleYear(detail.proposed_title, detail.proposed_year) : null],
+          ['Library file', detail.proposed_target ? <code className="wrap-anywhere">{detail.proposed_target}</code> : null],
+          ['First seen', <Time iso={detail.first_seen_at} />],
+          ['Updated', <Time iso={detail.updated_at} />],
+          ['Imported', detail.import_record ? <Time iso={detail.import_record.imported_at} /> : null],
+        ]}
+      />
 
       {detail.deliveries.length > 0 && (
         <section aria-labelledby={`delivery-heading-${candidateId}`} className="mt-3">
@@ -538,7 +536,6 @@ export function MediaItemPane({
           </ul>
         </section>
       )}
-      </details>
     </article>
   )
 }

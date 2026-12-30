@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -499,3 +500,98 @@ def test_a_member_edited_while_another_hashes_leaves_no_intent(
     assert (r.status_code, r.json()["code"]) == (409, "media_changed")
     assert _rows(env, "SELECT * FROM media_removals") == [] and _slots(env) == []
     assert _only(env)["id"] == cid
+
+
+# --- a finished upload C1 has not registered yet ------------------------------------
+
+
+def _uploaded(client, name: str = VIDEO, data: bytes = b"u" * 4096) -> str:
+    """One finished browser upload in `incoming/`, before any C1 pass."""
+    uid = client.post(
+        f"{API}/uploads",
+        json={"client_id": str(uuid.uuid4()), "name": name, "size": len(data)},
+    ).json()["id"]
+    r = client.patch(
+        f"{API}/uploads/{uid}",
+        content=data,
+        headers={
+            "content-type": "application/octet-stream",
+            "upload-offset": "0",
+            "upload-length": str(len(data)),
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert client.post(f"{API}/uploads/{uid}/complete").json()["state"] == "complete"
+    return uid
+
+
+def test_remove_a_waiting_upload(client, env, lock):
+    uid = _uploaded(client)
+    row = _library_row(client, uid)
+    assert row is not None
+    assert (row["state"], row["issue"], row["can_remove"]) == ("waiting", None, True)
+    assert _delete(client, uid, row["version"]).status_code == 204
+    # The file and its receipt are gone: no row, and the upload reads as canceled.
+    assert _library_row(client, uid) is None
+    assert client.get(f"{API}/uploads/{uid}").status_code == 410
+    _all_gone(env, lock, 0)
+    # A repeated confirm is a no-op, not a second removal.
+    assert _delete(client, uid, row["version"]).status_code == 204
+
+
+def test_a_waiting_upload_the_importer_claimed_is_refused(client, env, lock):
+    uid = _uploaded(client)
+    version = _library_row(client, uid)["version"]
+    _reconcile(env, lock, 0)  # C1 registers the file before the confirm arrives
+    cid = _only(env)["id"]
+    r = _delete(client, uid, version)
+    assert (r.status_code, r.json()["code"]) == (409, "import_started")
+    # Nothing changed: the importing row stands in its place and can be removed.
+    assert _tree(env) == [f"incoming/{VIDEO}"]
+    assert _rows(env, "SELECT * FROM media_removals") == [] and _slots(env) == []
+    assert _library_row(client, uid) is None
+    row = _library_row(client, cid)
+    assert (row["state"], row["can_remove"]) == ("importing", True)
+    assert client.get(f"{API}/uploads/{uid}").json()["candidate_id"] == cid
+
+
+def test_a_waiting_upload_changed_on_disk_is_kept(client, env, lock):
+    uid = _uploaded(client)
+    version = _library_row(client, uid)["version"]
+    _replace(env, VIDEO, b"another file")
+    r = _delete(client, uid, version)
+    assert (r.status_code, r.json()["code"]) == (409, "media_changed")
+    assert (env.incoming / VIDEO).read_bytes() == b"another file"
+    assert _rows(env, "SELECT * FROM media_removals") == [] and _slots(env) == []
+
+
+@pytest.mark.parametrize(
+    "patch", [KILL_BEFORE_MOVE, KILL_AFTER_MOVE, KILL_BEFORE_COMMIT]
+)
+def test_kill_while_removing_a_waiting_upload_then_restart_finishes_it(
+    client, env, lock, patch
+):
+    uid = _uploaded(client)
+    script = f"""
+import os, sys, threading
+sys.path.insert(0, {str(TESTS)!r})
+from pathlib import Path
+from media_upload_env import make_env
+from nm_svc_media import removals
+from nm_svc_media.fs import PosixMediaFilesystem
+env = make_env(Path({str(env.tmp)!r}), init=False)
+{patch[0]}
+r = removals.Removals(config_loader=lambda: env.cfg, mount_guard_factory=env.guard,
+                      database=env.db, reconcile=threading.Lock())
+r.remove({uid!r}, removals.UPLOAD_VERSION)
+os._exit(3)
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, timeout=60, check=False
+    )
+    assert proc.returncode == 9, proc.stderr.decode()[-2000:]
+    assert _library_row(client, uid)["issue"] == "removal_pending"
+    # The restarted pass replays the intent before C1 sees the file.
+    _reconcile(env, lock, 0)
+    assert _library_row(client, uid) is None
+    _all_gone(env, lock, 100)

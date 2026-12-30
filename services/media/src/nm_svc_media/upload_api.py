@@ -14,6 +14,7 @@ import asyncio
 import base64
 import json
 import logging
+import posixpath
 import re
 import sqlite3
 import time
@@ -30,10 +31,14 @@ from . import storage
 from .config import MediaConfig
 from .links import item_url
 from .model import (
+    MAX_DETAIL_FILES,
     CandidateDetailRecord,
+    CandidateRecord,
     candidate_display_name,
+    proposed_target,
+    safe_display_name,
 )
-from .removals import removable
+from .removals import UPLOAD_VERSION, removable
 from .uploads import (
     MAX_CHUNK_BYTES,
     WRITE_SLICE_BYTES,
@@ -152,9 +157,15 @@ def _decode_cursor(raw: str | None) -> tuple[str, str] | None:
     return seen, cid
 
 
+def _hold_issue(removal: str | None) -> str | None:
+    if removal is None:
+        return None
+    return "media_changed" if removal == "conflict" else "removal_pending"
+
+
 def _issue(detail: CandidateDetailRecord, removal: str | None) -> str | None:
     if removal is not None:
-        return "media_changed" if removal == "conflict" else "removal_pending"
+        return _hold_issue(removal)
     cand = detail.candidate
     if cand.state == "blocked_space":
         return "space_reserve"
@@ -164,18 +175,53 @@ def _issue(detail: CandidateDetailRecord, removal: str | None) -> str | None:
 
 
 def waiting_row(row: storage.WaitingUpload) -> dict:
-    """A completed upload C1 has not discovered yet: no candidate, no actions here."""
+    """A completed upload C1 has not discovered yet: no candidate; it can be removed."""
     return {
         "id": row.id,
         "title": row.name,
         "year": None,
         "state": "waiting",
-        "issue": None,
-        "version": 0,
-        "can_remove": False,
+        "issue": _hold_issue(row.removal),
+        "version": UPLOAD_VERSION,
+        "can_remove": row.removal != "conflict",
+        "file_count": 1,
+        "total_bytes": row.size,
         "link_state": None,
         "jellyfin_url": None,
+        "folder": None,
+        "imported_at": None,
+        "files": [],
+        "files_truncated": False,
+        "delivery_problems": [],
     }
+
+
+def _delivery_problems(detail: CandidateDetailRecord) -> list[dict]:
+    """Each post-import delivery still pending after a failed attempt, with its next retry."""
+    return [
+        {
+            "kind": item.kind,
+            "code": item.last_error_code,
+            "next_attempt_at": item.next_attempt_at,
+        }
+        for item in detail.deliveries
+        if item.state == "pending" and item.last_error_code is not None
+    ]
+
+
+def _library_folder(detail: CandidateDetailRecord) -> str | None:
+    """`Movies/<folder>`: the directory of the imported or planned video."""
+    target = proposed_target(detail)
+    return None if target is None else posixpath.dirname(target)
+
+
+def _row_files(cand: CandidateRecord) -> list[dict]:
+    """The video first, then subtitles by name, so a row reads the same every poll."""
+    names = sorted(
+        (f.kind != "video", safe_display_name(f.current_relpath), f.kind)
+        for f in cand.files
+    )
+    return [{"kind": kind, "name": name} for _, name, kind in names[:MAX_DETAIL_FILES]]
 
 
 def library_row(
@@ -221,8 +267,16 @@ def library_row(
         "issue": _issue(detail, removal),
         "version": cand.version,
         "can_remove": removal != "conflict" and removable(detail) is not None,
+        "file_count": len(cand.files),
+        "total_bytes": sum(f.size for f in cand.files),
         "link_state": link_state,
         "jellyfin_url": url,
+        # Review rows open their pane, which shows all of this; other rows show it inline.
+        "folder": None if state == "review" else _library_folder(detail),
+        "imported_at": None if imported is None else imported.imported_at,
+        "files": [] if state == "review" else _row_files(cand),
+        "files_truncated": state != "review" and len(cand.files) > MAX_DETAIL_FILES,
+        "delivery_problems": _delivery_problems(detail),
     }
 
 
