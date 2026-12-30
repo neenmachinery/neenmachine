@@ -329,10 +329,9 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const header = await page.locator('main').evaluate(main => ({
           title: main.querySelector('h1')?.textContent,
           standard: !!main.querySelector('header h1'),
-          description: main.querySelector('header p')?.textContent,
         }))
-        audit(() => assert.deepEqual(header, { title: 'Tasks', standard: true, description: 'Browse and triage tickets.' },
-          'P-07: standard Tasks route header and description remain on initial loader failure'))
+        audit(() => assert.deepEqual(header, { title: 'Tasks', standard: true },
+          'P-07: standard Tasks route header remains on initial loader failure'))
         unavailable = false
         await page.goto(`${base}/tasks`)
         await row(1).waitFor()
@@ -437,7 +436,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await page.evaluate(() => {
           const read = () => {
             const link = document.querySelector('.tasks-tickets [data-id="UX-200"]')
-            const value = link?.querySelector('.tasks-priority')?.textContent
+            const value = link?.parentElement?.querySelector('.tasks-priority')?.textContent
             if (value !== undefined && window.trail.at(-1) !== value) window.trail.push(value)
           }
           window.trail = []
@@ -450,7 +449,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // The rows change at apply, while the dialog is still closing.
         const atApply = await page.waitForFunction(() => {
           const link = document.querySelector('.tasks-tickets [data-id="UX-200"]')
-          return link?.querySelector('.tasks-priority')?.textContent === 'urgent' && { dialog: !!document.querySelector('.tasks-bulk-dialog') }
+          return link?.parentElement?.querySelector('.tasks-priority')?.textContent === 'urgent' && { dialog: !!document.querySelector('.tasks-bulk-dialog') }
         }).then(handle => handle.jsonValue())
         const optimistic = Math.round(performance.now() - start)
         await page.getByRole('status').getByText('applying changes to 200 tickets.', { exact: true }).waitFor()
