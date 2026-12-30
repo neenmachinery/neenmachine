@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
+from nm_core import agent_github
 from nm_core.agent import WEBHOOK_HTTPS, mcp_env_path, zeta_environment
 from nm_core.backup import latest_backup
 from nm_core.config import data_dir as service_data_dir
@@ -219,6 +220,27 @@ def _check_agent_storage_encryption(
         )
 
 
+def _check_agent_github_token(
+    data: Path, report: Callable[[str, bool, str, str], None]
+) -> None:
+    """The hosted GitHub token's presence and safety, by name only: never its
+    value, identity, or path. Missing is informational: code proposals stay
+    off until it is set."""
+    problems = agent_github.inspect(data)
+    if problems is None:
+        print(
+            "agent github token: missing (informational; code proposals stay off "
+            "until bin/nm agent-github-token)"
+        )
+        return
+    report(
+        "agent github token",
+        not problems,
+        "present",
+        "; ".join(problems) + "; run bin/nm agent-github-token again",
+    )
+
+
 def _check_service_diagnostics(
     repo: Path,
     manifests: dict[str, Manifest],
@@ -249,6 +271,7 @@ def _check_service_diagnostics(
             )
         except ValueError as exc:
             report("agent mcp.env", False, "", str(exc))
+        _check_agent_github_token(agent_data, report)
         _check_agent_storage_encryption(agent_data, env.get("NM_BACKUP_DIR"), report)
 
     if "media" in manifests:

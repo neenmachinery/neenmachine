@@ -85,11 +85,29 @@ def relay_senders(status):
     return f"{count} ({state if state in ('set', 'refused') else 'unknown'})"
 
 
+def code_flow_state(status):
+    """Informational only. Closed allowlist; never print arbitrary strings."""
+    block = status.get("code_flow")
+    if not isinstance(block, dict) or block.get("state") not in (
+        "ready",
+        "unavailable",
+    ):
+        return "unknown"
+    if block["state"] == "ready":
+        return "ready"
+    engine = block.get("engine")
+    token = block.get("github_token")
+    engine = engine if engine in ("ready", "unavailable") else "unknown"
+    token = token if token in ("present", "missing") else "unknown"
+    return f"unavailable (engine {engine}, github token {token})"
+
+
 def describe(status):
     return (
         f"{_describe_engine(status)}; imessage: {imessage_state(status)}; "
         f"personal capture: {personal_capture_state(status)}; "
-        f"budget: {budget_state(status)}; relay senders: {relay_senders(status)}"
+        f"budget: {budget_state(status)}; relay senders: {relay_senders(status)}; "
+        f"code flow: {code_flow_state(status)}"
     )
 
 

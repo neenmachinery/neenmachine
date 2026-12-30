@@ -1,8 +1,10 @@
 """Native agent configuration shared by the platform and service."""
 
 import re
-import stat
+import shlex
 from pathlib import Path
+
+from . import agent_github
 
 ACCOUNT_PROVIDERS = {"claude": "anthropic", "codex": "codex"}
 
@@ -11,15 +13,52 @@ def socket_path(data):
     return data / "agent" / "s" / "z"
 
 
+# NM-300: the hosted git and gh files beside the token (`agent_github`),
+# written by provisioning (`nm_platform.hosted_github`).
+GITHUB_BIN = "bin"
+GITHUB_GH_CONFIG = "gh"
+GITHUB_GITCONFIG = "gitconfig"
+# Inherited variables the engine launcher drops: launchd gives every job in
+# the GUI domain the operator's ssh-agent socket.
+ZETA_UNSET = ("SSH_AUTH_SOCK",)
+
+
 def zeta_environment(data):
     """The private environment of the hosted zeta: its own home and account
-    store, never the operator's ~/.zeta."""
+    store, never the operator's ~/.zeta.
+
+    git and gh use only the hosted GitHub token: no system git config (the
+    macOS one names the keychain helper), every other credential helper reset
+    in the command scope (it wins over repository config), the ssh transport
+    refused (OpenSSH reads the operator's ~/.ssh from the passwd home, so an
+    ssh remote or `insteadOf` rewrite would push with the operator's key), and
+    the token helper and the `gh` wrapper read the token file only when
+    called. The token itself is never in this environment; the launcher drops
+    `ZETA_UNSET` from what it inherits."""
     bun_bin = str(Path.home() / ".bun" / "bin")
+    github = agent_github.directory(data)
+    helper = github / GITHUB_BIN / "git-credential-nm"
+    git_config = (
+        ("credential.helper", ""),
+        ("credential.helper", f"!{shlex.quote(str(helper))}"),
+        ("credential.useHttpPath", "true"),
+        ("protocol.ssh.allow", "never"),
+    )
     return {
         "ZETA_HOME": str(data / "agent" / "zeta"),
         "ZETA_ACCOUNT_HOME": str(data / "agent" / "accounts"),
         "HOME": str(data / "agent" / "home"),
-        "PATH": f"/opt/homebrew/bin:{bun_bin}:/usr/bin:/bin",
+        "PATH": f"{github / GITHUB_BIN}:/opt/homebrew/bin:{bun_bin}:/usr/bin:/bin",
+        "GH_CONFIG_DIR": str(github / GITHUB_GH_CONFIG),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": str(github / GITHUB_GITCONFIG),
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_COUNT": str(len(git_config)),
+        **{
+            f"GIT_CONFIG_{kind}_{index}": value
+            for index, pair in enumerate(git_config)
+            for kind, value in zip(("KEY", "VALUE"), pair, strict=True)
+        },
     }
 
 
@@ -121,19 +160,8 @@ CODE_FLOW_FEATURES = (
 CODE_AGENT_PROFILES = ("agents/nm-code-worker.md", "agents/nm-code-reviewer.md")
 
 
-def github_credential_path(data):
-    """The hosted GitHub credential for code-flow pushes and PRs. Only its
-    presence is checked here; its content is never read or logged."""
-    return data / "agent" / "github" / "token"
-
-
-def github_credential_present(data) -> bool:
-    """True for an owner-only (no group or other bits) regular file."""
-    try:
-        info = github_credential_path(data).lstat()
-    except OSError:
-        return False
-    return stat.S_ISREG(info.st_mode) and not info.st_mode & 0o077
+# The one repository the hosted GitHub token may push to.
+CODE_REPO = "neenmachinery/neenmachine"
 
 
 # NM-265 S6: the hosted zeta home `AGENTS.md` has two parts. The base is the

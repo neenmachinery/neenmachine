@@ -30,7 +30,7 @@ from nm_core.agent import (
     zeta_environment,
 )
 
-from . import mcp_env
+from . import hosted_github, mcp_env
 from .render import agent_plist
 
 NAME = "agent-zeta"
@@ -257,6 +257,16 @@ def mcp_secret(data, name, value):
         raise ValueError("the agent is not provisioned; run bin/nm up agent first")
     private(agent)
     mcp_env.write(mcp_env_path(data), name, value)
+
+
+def github_token(data, value):
+    """Check and save the hosted GitHub token (GET-only checks first); it
+    applies at the next bin/nm up agent."""
+    agent = data / "agent"
+    if not agent.exists():
+        raise ValueError("the agent is not provisioned; run bin/nm up agent first")
+    private(agent)
+    hosted_github.save(data, value)
 
 
 def relay_enroll(repo, data, machine, gateway):
@@ -678,6 +688,7 @@ def _activate_job(
     try:
         # A shared or malformed secret file fails here, not in a restart loop.
         mcp_env.read(mcp_env_path(data))
+        hosted_github.provision(data, repo / ".venv/bin/python")
         written = prepare_state(args, env, settings, replace)
         content = agent_plist(NAME, [*_loader(repo, data), *args], repo, logs, env)
         jobs.up(NAME, path, state, content)

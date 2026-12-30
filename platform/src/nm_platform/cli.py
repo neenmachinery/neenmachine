@@ -187,25 +187,36 @@ def health(service: Manifest, *, timeout: float = 1) -> str:
         connection.close()
 
 
+# Commands that read a secret: a rejected argument may be one, so their
+# parse errors never echo the arguments.
+_REDACTED_ERRORS = {
+    "documents-key": (
+        "nm: documents-key: invalid arguments; expected one of "
+        "status, init, restore, acknowledge-recovery "
+        "(never pass keys on the command line)\n"
+    ),
+    "agent-github-token": (
+        "nm: agent-github-token: takes no arguments; it reads the token from a "
+        "hidden prompt or stdin (never pass tokens on the command line)\n"
+    ),
+}
+
+
 class _NMArgumentParser(argparse.ArgumentParser):
-    """ArgumentParser that never echoes rejected tokens under `documents-key`."""
+    """ArgumentParser that never echoes rejected tokens of secret commands."""
 
     def parse_args(self, args=None, namespace=None):
         argv = sys.argv[1:] if args is None else list(args)
-        self._redact_documents_key_errors = bool(argv and argv[0] == "documents-key")
+        self._redacted_command = argv[0] if argv else None
         return super().parse_args(args, namespace)
 
     def error(self, message: str) -> NoReturn:
-        if (
-            getattr(self, "_redact_documents_key_errors", False)
-            or "documents-key" in self.prog
-        ):
-            self.exit(
-                2,
-                "nm: documents-key: invalid arguments; expected one of "
-                "status, init, restore, acknowledge-recovery "
-                "(never pass keys on the command line)\n",
-            )
+        for command, text in _REDACTED_ERRORS.items():
+            if (
+                getattr(self, "_redacted_command", None) == command
+                or f" {command} " in f"{self.prog} "
+            ):
+                self.exit(2, text)
         super().error(message)
 
 
@@ -237,6 +248,10 @@ def parser() -> argparse.ArgumentParser:
         "agent-mcp-secret",
         help="set one MCP secret for the agent engine; reads the value from a hidden prompt or stdin",
     ).add_argument("name", help="the variable a server names as ${NAME}")
+    commands.add_parser(
+        "agent-github-token",
+        help="set the agent's GitHub token for code proposals; reads it from a hidden prompt or stdin",
+    )
     commands.add_parser(
         "agent-memory-profile",
         help="switch the stopped agent's memory to the messaging profile",
@@ -378,6 +393,16 @@ def run(args: argparse.Namespace) -> int | None:
         )
         agent_zeta.mcp_secret(local_path(data_dir(), home), args.name, value)
         print(f"agent: saved {args.name}; run bin/nm up agent to load it")
+        return
+
+    if args.command == "agent-github-token":
+        value = (
+            getpass.getpass("GitHub token (hidden): ")
+            if sys.stdin.isatty()
+            else sys.stdin.readline().removesuffix("\n")
+        )
+        agent_zeta.github_token(local_path(data_dir(), home), value)
+        print("agent: saved the GitHub token; run bin/nm up agent to use it")
         return
 
     if args.command == "agent-memory-profile":

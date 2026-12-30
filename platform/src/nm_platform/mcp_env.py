@@ -16,13 +16,24 @@ import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from nm_core.agent import MCP_ENV_NAME
+from nm_core.agent import MCP_ENV_NAME, ZETA_UNSET
 
 MAX_BYTES = 64 * 1024
 MAX_VALUE = 8192
-# The engine's own environment and loader variables stay the launcher's.
-RESERVED = {"HOME", "PATH", "TMPDIR", "SHELL", "USER", "LOGNAME"}
-RESERVED_PREFIXES = ("ZETA_", "NM_", "DYLD_", "LD_", "PYTHON")
+# The engine's own environment and loader variables stay the launcher's, and
+# git and gh keep only the hosted token (NM-300): no git, gh, GitHub token, or
+# ssh-agent variable may come from this file.
+RESERVED = {
+    "HOME",
+    "PATH",
+    "TMPDIR",
+    "SHELL",
+    "USER",
+    "LOGNAME",
+    "GITHUB_TOKEN",
+    *ZETA_UNSET,
+}
+RESERVED_PREFIXES = ("ZETA_", "NM_", "DYLD_", "LD_", "PYTHON", "GIT_", "GH_")
 
 
 def check_name(name):
@@ -109,7 +120,8 @@ def main(argv):
         print(f"agent-zeta: {exc}", file=sys.stderr)
         return 2
     program = argv[2]
-    os.execve(program, [program, *argv[3:]], os.environ | values)
+    inherited = {k: v for k, v in os.environ.items() if k not in ZETA_UNSET}
+    os.execve(program, [program, *argv[3:]], inherited | values)
 
 
 if __name__ == "__main__":
