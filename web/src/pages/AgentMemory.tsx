@@ -7,6 +7,7 @@ import { Dialog, openDialog } from '../Dialog'
 import { Ago } from '../Time'
 import { Button, focusLanding, Glyph, Meter, SearchField, Segmented, StateMessage } from '../ui'
 import { useUrlParams } from '../urlParams'
+import { ReadFailed } from './agentOutage'
 import { AgentDetails } from './AgentDetails'
 import { useRead } from './AgentHistory'
 import { AgentCompactions } from './AgentCompactions'
@@ -198,8 +199,7 @@ function ReadFailure({ error, what, retry, focus }: { error: unknown; what: stri
   const message = unsupported
     ? 'memory review is not available on this agent engine.'
     : failure(error, `cannot load ${what} right now. try again in a moment.`)
-  return <StateMessage role="alert" message={message}
-    action={unsupported ? undefined : <Button onClick={() => { focus(); retry() }}>retry</Button>} />
+  return unsupported ? <StateMessage role="alert" message={message} /> : <ReadFailed text={message} retry={() => { focus(); retry() }} />
 }
 
 function Sources({ sources, emptyText = 'saved manually (no conversation source).' }: { sources: MemorySource[]; emptyText?: string }) {
@@ -1062,8 +1062,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
     body = <AgentPeople onOpenSavedGroup={openSavedGroup} onBusyChange={setPeopleBusy} home={home} />
   } else if (error && !overview) {
     const info = overviewErrorText(cause)
-    body = <StateMessage role="alert" message={info.message}
-      action={info.retryable ? <Button onClick={() => { home(); retry() }}>retry</Button> : undefined} />
+    body = info.retryable ? <ReadFailed text={info.message} retry={() => { home(); retry() }} /> : <StateMessage role="alert" message={info.message} />
   } else if (!overview) {
     body = <StateMessage message="loading memory…" />
   } else if (view === 'pipeline') {
@@ -1173,11 +1172,9 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
         {`${matched} of ${total} ${total === 1 ? 'entry' : 'entries'}`}
       </span>}
     </div>
-    {overviewReadError && <p role="alert"
-      className="m-0 flex min-h-target-pointer shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line-soft bg-stripe px-gutter py-1.5 font-mono text-sm text-danger">
-      <span className="min-w-0 wrap-anywhere">{overviewReadError.message}</span>
-      {overviewReadError.retryable && <Button className={actionButtonStyle} onClick={reread}>retry</Button>}
-    </p>}
+    {overviewReadError && (overviewReadError.retryable ? <ReadFailed compact text={overviewReadError.message} retry={reread}>
+      <p className="m-0 shrink-0 border-b border-line-soft bg-stripe px-gutter py-1.5 font-mono text-sm text-danger wrap-anywhere">{overviewReadError.message}</p>
+    </ReadFailed> : <p role="alert" className="m-0 shrink-0 border-b border-line-soft bg-stripe px-gutter py-1.5 font-mono text-sm text-danger wrap-anywhere">{overviewReadError.message}</p>)}
     {view !== 'people' && status && <p ref={statusRef} tabIndex={-1} role={status.tone === 'danger' ? 'alert' : 'status'}
       className={`m-0 flex min-h-target-pointer shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line-soft bg-stripe px-gutter py-1.5 font-mono text-sm outline-none focus:focus-indicator focus:-outline-offset-2 ${
         status.tone === 'danger' ? 'text-danger' : status.tone === 'warn' ? 'text-orange' : 'text-fg'}`}>

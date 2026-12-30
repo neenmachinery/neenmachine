@@ -1,5 +1,6 @@
 // NM-260: watchers, the agent's stored filters over the activity stream. A hit is handed to the main agent as an event;
 // the agent decides whether to text. Every operator write is a compare-and-set on the version this view read.
+import { ReadFailed } from './agentOutage'
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { kindLabel } from '../activityKinds'
@@ -301,8 +302,7 @@ function Hits({ id, name, version, attempt }: { id: number; name: string; versio
   }
   const title = <h4 ref={heading} tabIndex={-1} className="m-0 bg-toolbar px-gutter py-1.5 font-mono text-sm font-medium outline-none focus-visible:focus-indicator focus-visible:outline-offset-[-2px]">
     hits <span className="font-normal text-muted">newest first</span></h4>
-  if (error) return <>{title}<StateMessage role="alert" message="cannot load the hits." action={<Button aria-label={`retry the hits of ${name}`}
-    onClick={() => { heading.current?.focus({ preventScroll: true }); retry() }}>retry</Button>} /></>
+  if (error) return <>{title}<ReadFailed text="cannot load the hits." retry={() => { heading.current?.focus({ preventScroll: true }); retry() }} /></>
   const shown = value ?? latest
   if (!shown) return <>{title}<p className="m-0 px-gutter py-2 text-xs text-muted">loading hits…</p></>
   const hits = [shown.hits, ...pages].flat()
@@ -344,8 +344,7 @@ function Detail({ id, onBack }: { id: number; onBack: (notice?: string) => void 
     <h3 ref={heading} tabIndex={-1} className="m-0 min-w-0 flex-1 font-mono text-base/[21px] font-normal wrap-anywhere outline-none focus-visible:focus-indicator focus-visible:outline-offset-3 max-[700px]:order-last max-[700px]:basis-full">
       {watcher?.name ?? 'watcher'}</h3>
   </div>
-  if (error) return <>{bar}<StateMessage role="alert" message="cannot load this watcher. it may be deleted."
-    action={<Button onClick={() => { home(); retry() }}>retry</Button>} /></>
+  if (error) return <>{bar}<ReadFailed text="cannot load this watcher. it may be deleted." retry={() => { home(); retry() }} /></>
   if (!watcher) return <>{bar}<StateMessage message="loading the watcher…" /></>
   const toggle = () => void write.run(() => pauseWatcher(watcher.id, watcher.version, watcher.enabled).then(setShown),
     watcher.enabled ? 'paused. it skips new events until you resume it.' : 'resumed. it reads new events again.')
@@ -403,7 +402,7 @@ function WatcherList({ source, kind, attempt, returnTo, home }: {
     {scope && <p className="m-0 flex flex-wrap items-center gap-x-3 px-gutter py-2 font-mono text-xs text-muted">
       <span className="wrap-anywhere">watchers for {scope}</span>
       <Link to={panel()} replace className={`${linkButton} ghost`} onClick={() => requestAnimationFrame(home)}>show all</Link></p>}
-    {error ? <StateMessage role="alert" message="cannot load watchers." action={<Button onClick={() => { home(); retry() }}>retry</Button>} />
+    {error ? <ReadFailed text="cannot load watchers." retry={() => { home(); retry() }} />
       : !shown ? <StateMessage message="loading watchers…" />
       : !shown.length ? <StateMessage message={scope ? `no watcher reads ${scope} yet.` : 'no watchers yet. create one, or ask the agent to watch something.'} />
       : <ol className="m-0 list-none p-0">{shown.map((row) => <li key={row.id} className="odd:bg-stripe">

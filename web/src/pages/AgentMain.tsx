@@ -8,6 +8,7 @@ import { actsOnOnePress } from '../onePress'
 import { useUrlParams } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { AgentMemoryHeader } from './AgentMemoryHeader'
+import { OutageSurface, useInlineError, useOutage } from './agentOutage'
 import { hostPanels, loadPanels, type Panel, PanelLanding, panelOf, panels } from './agentPanels'
 import { type BlockKind, readReasoning, readStep, type SearchHit, searchMain } from './agentMainApi'
 import { MainQueue } from './MainQueue'
@@ -92,6 +93,7 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
   // Kept while a query is active, so the field does not move under the typing.
   const showOlderDesc = !compact && thread.hasOlder
   const shown = problem(thread)
+  const errorRole = useInlineError(outgoing ? undefined : delivery.error)
   // The live region holds only this text; the error alert and the stop-retrying control sit beside it.
   const line = outgoing?.retrying ? <span className="text-orange">sending, retrying (attempt {outgoing.attempt + 1})</span>
     : outgoing ? 'sending…'
@@ -137,7 +139,7 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
         {shown && <span className="[&>span]:leading-(--text-2xs--line-height)!" aria-hidden="true"><StatusBadge tone={shown.tone}>{shown.text}</StatusBadge></span>}
         <span className="agent-thread-state sr-only" role="status" aria-live="polite">{shown?.text}</span>
         {line !== undefined && <span className="min-w-0 wrap-anywhere" aria-live="polite">{line}</span>}
-        {!outgoing && delivery.error && <span className="min-w-0 text-danger wrap-anywhere" role="alert">{delivery.error}</span>}
+        {!outgoing && delivery.error && <span className="min-w-0 text-danger wrap-anywhere" role={errorRole}>{delivery.error}</span>}
         {outgoing?.retryAt && <Button onClick={() => { delivery.stopRetrying(); field.current?.focus() }}>stop retrying</Button>}
       </div>
     </form>
@@ -151,8 +153,14 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
 
 // Empty, loading, error, and search states: one placement, in the transcript's centered column.
 const stateColumn = 'mx-auto box-border w-full max-w-[46rem] [&_.page-state]:max-w-none [&_.page-state_p]:leading-(--text-base--line-height)!'
-function ThreadState({ message, alert }: { message: string; alert?: boolean }) {
-  return <div className={stateColumn}><StateMessage role={alert ? 'alert' : undefined} message={message} /></div>
+function ThreadState({ message }: { message: string }) {
+  return <div className={stateColumn}><StateMessage message={message} /></div>
+}
+
+// A read of the thread that failed (it reads again by itself): the surface's outage line when this one shows it.
+function ThreadOutage({ message }: { message: string }) {
+  const { line } = useOutage({ text: message, outage: true })
+  return line ? <div className={`${stateColumn} px-gutter pt-7`}>{line}</div> : <ThreadState message={message} />
 }
 
 // A host event's hit shows its human line, never its stored JSON: the query's words are marked where the line has them
@@ -175,7 +183,7 @@ function Search({ query }: { query: string }) {
   // The transcript's column and gutter, so results keep the composer's edges.
   return <div className="@container flex min-h-0 flex-1 flex-col"><div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]" role="region" aria-label="search results" tabIndex={0}>
     <div className={`${scrollColumn} [&_.page-state]:max-w-none [&_.page-state]:px-0 [&_.page-state_p]:leading-(--text-base--line-height)!`}>
-      {current?.error ? <StateMessage role="alert" message="cannot search the main thread." />
+      {current?.error ? <ThreadOutage message="cannot search the main thread." />
         : !current?.hits ? <StateMessage message="searching…" />
         : !current.hits.length ? <StateMessage message="no matching messages." />
         : <>
@@ -290,9 +298,10 @@ export function AgentMain({ dockControls, fieldRef, onLeave }: { dockControls?: 
       <button type="button" aria-haspopup="dialog" onClick={() => { panelMenu.current?.focus(); setAccountsOpen(true) }}>accounts and limits…</button>
       {panels.map(({ panel, label }) => <button key={panel} type="button" onClick={() => { navigate(`/agent?${panel}`); onLeave?.() }}>{label}</button>)}
     </Menu>
-    <AgentAccounts thread={thread} open={accountsOpen} onOpenChange={setAccountsOpen} returnFocus={() => panelMenu.current} />
+    {/* A modal of its own: its outage is announced inside it. */}
+    <OutageSurface><AgentAccounts thread={thread} open={accountsOpen} onOpenChange={setAccountsOpen} returnFocus={() => panelMenu.current} /></OutageSurface>
   </>
-  return <Surface onKeyDownCapture={ignoreHeldKeys} className={`agent-main mx-auto box-border flex min-h-0 h-full w-full max-w-data flex-col ${compact ? '' : 'px-12 pt-6 max-[900px]:px-5 max-[700px]:px-0 max-[700px]:pt-2 max-[700px]:[&_button]:min-h-target-coarse'}`}>
+  return <OutageSurface><Surface onKeyDownCapture={ignoreHeldKeys} className={`agent-main mx-auto box-border flex min-h-0 h-full w-full max-w-data flex-col ${compact ? '' : 'px-12 pt-6 max-[900px]:px-5 max-[700px]:px-0 max-[700px]:pt-2 max-[700px]:[&_button]:min-h-target-coarse'}`}>
     {compact ? <header className="flex min-w-0 items-center gap-2 bg-toolbar px-gutter">
       <span className="me-auto font-mono text-base font-normal">main agent</span>
       {settings}
@@ -305,7 +314,7 @@ export function AgentMain({ dockControls, fieldRef, onLeave }: { dockControls?: 
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto_auto] [main_&]:min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(16rem,22rem)] [main_&]:min-[1100px]:grid-rows-[minmax(0,1fr)_auto]">
         <div className="flex min-h-0 min-w-0 flex-col">
           {q ? <Search query={q} /> : thread.loadError && !conversation
-            ? <ThreadState alert message={loadErrorText} />
+            ? <ThreadOutage message={loadErrorText} />
             : !conversation ? <ThreadState message={loadingText} />
             : empty ? <ThreadState message="no messages yet. write below or text the agent." />
             : <AgentTranscript view={{ messages: thread.messages, live: thread.live, partial: thread.partial, running: !!active,
@@ -327,5 +336,5 @@ export function AgentMain({ dockControls, fieldRef, onLeave }: { dockControls?: 
         </aside>
       </div>
     </>}
-  </Surface>
+  </Surface></OutageSurface>
 }

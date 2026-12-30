@@ -1,4 +1,5 @@
 // Shared presentational rows, banners, and commitment completion helper for PeopleOverview and PersonDetail (NM-267 S4).
+import { ReadFailed, useOutage } from './agentOutage'
 import { useCallback, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { openDialog } from '../Dialog'
@@ -65,11 +66,9 @@ export function commitmentSavedMessage(updated: CommitmentRecord, action: 'edit'
 }
 
 export function StaleBanner({ what, detail, onRetry }: { what: string; detail: string; onRetry: () => void }) {
-  return <div role="alert"
-    className="mx-gutter my-2 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border border-orange bg-stripe px-3 py-2 font-mono text-xs text-orange">
-    <span className="min-w-0 flex-1 wrap-anywhere">showing last loaded {what} — {detail}</span>
-    <Button className={peopleActionStyle} onClick={onRetry}>retry</Button>
-  </div>
+  return <ReadFailed compact text={`showing last loaded ${what} — ${detail}`} retry={onRetry}>
+    <p className="mx-gutter my-2 border border-orange bg-stripe px-3 py-2 font-mono text-xs text-orange wrap-anywhere">showing last loaded {what} — {detail}</p>
+  </ReadFailed>
 }
 
 export function StoreSeparationBar({ onOpenSavedGroup, compact = false }: {
@@ -113,11 +112,13 @@ export function LoadMoreRow({
   onLoadMore: () => void
 }) {
   const loading = moreState === 'loading'
+  // A failed page read is the surface's outage; the button reads it again.
+  const { line } = useOutage(moreError ? { text: moreError, outage: true, retry: onLoadMore } : undefined)
   return <div className="flex flex-wrap items-center gap-2 px-gutter py-3">
     <Button className={peopleActionStyle} busy={loading} failed={moreState === 'failed'} onClick={onLoadMore}>
       {loading ? 'loading more…' : `load more ${label} (${loadedCount} of ${total})`}
     </Button>
-    {moreError && <span role="alert" className="font-mono text-xs text-danger wrap-anywhere">{moreError}</span>}
+    {line ?? (moreError && <span className="font-mono text-xs text-danger wrap-anywhere">{moreError}</span>)}
   </div>
 }
 

@@ -22,6 +22,7 @@ import {
   personalErrorText,
   sourceChannelLabel,
 } from './agentPeopleLogic'
+import { ReadFailed } from './agentOutage'
 import { CommitmentForm, type DeleteRecordTarget, peopleActionStyle, PersonForm } from './AgentPeopleForms'
 import {
   CommitmentRow,
@@ -177,8 +178,7 @@ function PersonCommitmentsSection({
     </div>
 
     {commitments.error && !commitments.shown
-      ? <StateMessage role="alert" message={errorText}
-        action={<Button className={peopleActionStyle} onClick={commitments.retry}>retry</Button>} />
+      ? <ReadFailed text={errorText} retry={commitments.retry} />
       : !commitments.shown ? <StateMessage message="loading commitments…" />
       : <>
         {commitments.staleError && <StaleBanner what="commitments" detail={errorText} onRetry={commitments.retry} />}
@@ -384,8 +384,7 @@ export function PersonDetail({
     {detailState.notFound ? <StateMessage role="alert"
       message="this person record was not found. it may have been deleted."
       action={<Button className={peopleActionStyle} onClick={onBack}>back to people</Button>} />
-      : detailState.error && !person ? <StateMessage role="alert" message={detailState.error}
-        action={<Button className={peopleActionStyle} onClick={onRefresh}>retry</Button>} />
+      : detailState.error && !person ? <ReadFailed text={detailState.error} retry={onRefresh} />
       : !person ? <StateMessage message="loading person record…" />
       : <>
         {detailState.error && <StaleBanner what="person record" detail={detailState.error} onRetry={onRefresh} />}

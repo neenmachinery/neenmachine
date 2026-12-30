@@ -269,7 +269,8 @@ async function verify(browser, name, width, colorScheme) {
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'hidden' })
     await openAccounts()
-    await dialog.getByText('the agent engine is unavailable: cannot read accounts or check the codex sign-in.').waitFor()
+    // One line holds both failed reads, in the order they failed.
+    await dialog.getByRole('alert').filter({ hasText: 'cannot read accounts' }).filter({ hasText: 'cannot check the codex sign-in' }).waitFor()
     assert.equal(await dialog.getByRole('alert').count(), 1, 'one outage line for both reads')
     await field.waitFor()
     assert.equal(await button(dialog, 'refresh usage').count(), 0, 'no account write while the list is unknown')

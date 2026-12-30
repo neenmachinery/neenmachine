@@ -16,19 +16,22 @@ function stepOf(message: Message): Step | undefined {
     clipped: !!fields?.clipped, live: false } }
 }
 
-// Whether `message` opens a new turn after `turn`. A host event (a wake, a reminder, a watcher hit) is a boundary before
-// and after it. An operator input joins a run of inputs with nothing between them: the server projects a joined or
-// steered text right after its head, and no committed field tells it apart from a turn that did nothing. Steps,
-// replies, and notices belong to the turn they follow.
+// Whether `message` (not a notice) opens a new turn after `turn`. A notice ends its turn, so any row after it opens the
+// next one. A host event (a wake, a reminder, a watcher hit) is a boundary before and after it. An operator input
+// joins a run of inputs with nothing between them: the server projects a joined or steered text right after its head,
+// and no committed field tells it apart from a turn that did nothing. Otherwise steps and replies belong to the turn
+// they follow.
 function opens(turn: Turn, message: Message) {
+  if (turn.ended) return true
   if (message.role !== 'user') return false
-  return hostLine(message.text) !== null || turn.host || !turn.user || !!turn.steps.length || !!turn.replies.length || !!turn.ended
+  return hostLine(message.text) !== null || turn.host || !turn.user || !!turn.steps.length || !!turn.replies.length
 }
 
 // Message rows, each turn's details row after its last message. A turn is keyed by its input, else (the window starts
 // inside a turn, a wake replied without one, or its input is not committed yet) by its first step or reply. Live steps
 // belong to the running turn: the last one, unless it already ended with a reply or notice (the running turn's message
-// commits with its steps at the end). The live reply (`partial`) streams above the last turn's details.
+// commits with its steps at the end). The live reply (`partial`) streams above the running turn's details; after a
+// notice it opens the next turn, keyed by itself.
 export function groupTurns(messages: Message[], live: Step[] = [], partial?: Message) {
   const shown: Message[] = []
   const turns: { turn: Turn; after: number }[] = []
@@ -52,6 +55,7 @@ export function groupTurns(messages: Message[], live: Step[] = [], partial?: Mes
   const tail = messages.at(-1)
   if (live.length && (!turn || tail?.role === 'assistant' || tail?.role === 'notice')) turn = begin(live[0].id)
   for (const step of live) turn!.steps.push(step)
+  if (partial && (!turn || turn.ended)) turn = begin(partial.id)
   if (partial) shown.push(partial)
   const last = turns.at(-1)
   if (last) last.after = shown.length

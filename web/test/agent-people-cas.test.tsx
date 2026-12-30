@@ -19,6 +19,7 @@ import {
 import { AgentMemory } from '../src/pages/AgentMemory'
 import { CommitmentForm, PersonForm, SnoozeForm } from '../src/pages/AgentPeopleForms'
 import { replaceGlobals } from './globals'
+import { OutageSurface } from '../src/pages/agentOutage'
 
 // Minimal DOM harness (matching agent-improvements-pagination.test.tsx) so React 19 mounts real forms
 // and views for risky write reconciliation and CAS without mock.module.
@@ -760,7 +761,7 @@ test('initial people retry focuses the loaded people region', async () => {
     throw new Error(`unexpected ${init?.method ?? 'GET'} ${url.pathname}`)
   })
   const router = createMemoryRouter(
-    [{ path: '/agent', element: createElement(AgentMemory) }],
+    [{ path: '/agent', element: createElement(OutageSurface, null, createElement(AgentMemory)) }],
     { initialEntries: ['/agent?memory&view=people'] },
   )
 
@@ -810,7 +811,7 @@ test('completing a stale commitment sends its displayed version and reloads the 
   })
 
   const router = createMemoryRouter(
-    [{ path: '/agent', element: createElement(AgentMemory) }],
+    [{ path: '/agent', element: createElement(OutageSurface, null, createElement(AgentMemory)) }],
     { initialEntries: ['/agent?memory&view=people'] },
   )
 

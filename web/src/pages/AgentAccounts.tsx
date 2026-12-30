@@ -2,8 +2,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Dialog } from '../Dialog'
 import { Button, Facts, Glyph, Icon, Meter, StatusBadge } from '../ui'
 import { type Account, type Accounts, AgentRefusal, changeAccount, type EngineDetails, holdAccounts, readEngine } from './agentApi'
-import { useAgentLogin, AgentLogin, urlRefused } from './AgentLogin'
-import { PendingStatusError } from './usePendingStatus'
+import { useAgentLogin, AgentLogin } from './AgentLogin'
+import { useInlineError, useOutage } from './agentOutage'
 import type { MainThread } from './useMainThread'
 
 const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
@@ -78,9 +78,10 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
   const confirmationHeading = useId()
   const accountsHeading = useRef<HTMLHeadingElement>(null)
   const login = useAgentLogin(open, checkAccounts)
-  // The accounts read failed while the pending sign-in has its own line (a failed status read, an unconfirmed write, or a
-  // refused paste): one line and one retry for both.
-  const outage = accountsError && (login.status.unavailable || !!login.status.unconfirmed || !!login.status.refused)
+  // A failed read is the dialog's outage: with a failed sign-in status read it is one line and one retry for both.
+  const readFailure = useOutage(open && accountsError ? { text: `cannot read accounts${engine === 'ready' ? '' : ': the agent engine is unavailable'}.`,
+    outage: true, retry: checkAccounts } : undefined)
+  const faultRole = useInlineError(fault)
   // Set before the read below runs: effects run in order.
   const accountsRead = useRef<ReturnType<typeof holdAccounts>>(undefined)
   useEffect(() => {
@@ -138,9 +139,7 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
         <section className="border-t border-line-soft py-[12px] [&_p]:my-[6px]">
           <div className="flex items-baseline justify-between gap-[8px]"><h3 className="mx-0 mt-0 mb-[6px] text-(length:--text-xs)" ref={accountsHeading} tabIndex={-1}>accounts</h3>{!!accounts?.accounts.length && <Button disabled={locked || !!confirmation} busy={busy && !confirmation} onClick={() => void change('usage/refresh')}>refresh usage</Button>}</div>
           {/* A failed read is one error and one read-only retry: no sign-in or refresh until the list is known. */}
-          {accountsError ? <PendingStatusError retry={() => { checkAccounts(); login.status.retry() }}>{[login.status.unavailable
-            ? `the agent engine is unavailable: cannot read accounts or check the ${login.pending} sign-in.`
-            : `cannot read accounts${engine === 'ready' ? '' : ': the agent engine is unavailable'}.`, outage && login.status.unconfirmed, outage && login.status.refused && urlRefused].filter(Boolean).join(' ')}</PendingStatusError>
+          {accountsError ? readFailure.line
             : !accounts ? <p role="status">loading accounts…</p> : !accounts.accounts.length && <p>no accounts. sign in below.</p>}
           {locked && !!accounts?.accounts.length && <p className="text-2xs/normal text-muted">wait for the main thread to be idle to switch, remove, or refresh accounts.</p>}
           {accounts?.accounts.map((account) => {
@@ -170,14 +169,14 @@ export function AgentAccounts({ thread, open, onOpenChange, returnFocus }: {
                 <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><Button ref={safe} onClick={back} disabled={busy}>back</Button>
                   <Button type="submit" className={confirmation.action === 'logout' ? 'danger' : 'primary'} disabled={locked} busy={busy} failed={!!fault}>
                     {confirmation.action === 'switch' ? 'confirm switch' : 'confirm removal'}</Button></div>
-                {fault && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
+                {fault && <p role={faultRole} className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
               </form>}
             </div>
           })}
-          {!confirmation && fault && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
+          {!confirmation && fault && <p role={faultRole} className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
           {notice && <p role="status">{notice}</p>}
         </section>
-        {(accounts || login.attempt) && <AgentLogin login={login} canPaste={accounts || login.pending ? canPaste : undefined} outage={outage}
+        {(accounts || login.attempt) && <AgentLogin login={login} canPaste={accounts || login.pending ? canPaste : undefined}
           providers={accounts?.providers.map((item) => item.id) ?? []} enabled={engine === 'ready' && !confirmation} />}
         <EngineFacts details={details} engine={engine} />
       </>}

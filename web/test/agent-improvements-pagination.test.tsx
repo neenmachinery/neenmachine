@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { AgentImprovements } from '../src/pages/AgentImprovements'
 import { replaceGlobals } from './globals'
+import { OutageSurface } from '../src/pages/agentOutage'
 
 // Minimal DOM harness so React 19 createRoot mounts and dispatches delegated click events on real AgentImprovements.
 class FakeNode extends EventTarget {
@@ -262,7 +263,7 @@ test('delayed load-older response from previous filter does not contaminate newl
   })
 
   const router = createMemoryRouter(
-    [{ path: '/agent', element: createElement(AgentImprovements, { onClose: () => {} }) }],
+    [{ path: '/agent', element: createElement(OutageSurface, null, createElement(AgentImprovements, { onClose: () => {} })) }],
     { initialEntries: ['/agent?improvements=&state=pending'] },
   )
   const root = createRoot(container as unknown as Element)
@@ -361,7 +362,7 @@ function mountImprovements(
     fetch: (input: string, init?: RequestInit) => responder(new URL(input, 'http://localhost'), init),
   })
   const router = createMemoryRouter(
-    [{ path: '/agent', element: createElement(AgentImprovements, { onClose: () => {} }) }],
+    [{ path: '/agent', element: createElement(OutageSurface, null, createElement(AgentImprovements, { onClose: () => {} })) }],
     { initialEntries: [initialEntry] },
   )
   const root = createRoot(container as unknown as Element)

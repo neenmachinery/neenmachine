@@ -7,6 +7,7 @@ import { Ago } from '../Time'
 import { Button, Glyph, Note, StateMessage, StatusBadge, buttonStyle, focusLanding } from '../ui'
 import { useUrlParams } from '../urlParams'
 import { useCopy } from '../useCopy'
+import { ReadFailed } from './agentOutage'
 import { useRead } from './AgentHistory'
 import { useResidentThread } from './MainThreadOwner'
 import { usePaginatedRead } from './usePaginatedRead'
@@ -149,10 +150,9 @@ function sendRefusalText(cause: unknown): string {
 }
 
 function StaleBanner({ what, onRetry }: { what: string; onRetry: () => void }) {
-  return <div role="alert" className="mx-gutter my-2 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border border-orange bg-stripe px-3 py-2 font-mono text-xs text-orange">
-    <span className="min-w-0 flex-1 wrap-anywhere">showing last loaded {what} — refresh failed.</span>
-    <Button onClick={onRetry}>retry</Button>
-  </div>
+  return <ReadFailed compact text={`showing last loaded ${what} — refresh failed.`} retry={onRetry}>
+    <p className="mx-gutter my-2 border border-orange bg-stripe px-3 py-2 font-mono text-xs text-orange wrap-anywhere">showing last loaded {what} — refresh failed.</p>
+  </ReadFailed>
 }
 
 // Each line hangs: a wrapped continuation indents past the +/- column, so long diff lines never overflow horizontally.
@@ -441,11 +441,8 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
   if (error && !shown) {
     return <>
       {bar}
-      <StateMessage role="alert"
-        message={notFound ? `proposal ${id} was not found.` : failure(cause, 'cannot load this proposal.')}
-        action={notFound
-          ? <Button onClick={onBack}>back to improvements</Button>
-          : <Button onClick={() => { home(); retry() }}>retry</Button>} />
+      {notFound ? <StateMessage role="alert" message={`proposal ${id} was not found.`} action={<Button onClick={onBack}>back to improvements</Button>} />
+        : <ReadFailed text={failure(cause, 'cannot load this proposal.')} retry={() => { home(); retry() }} />}
     </>
   }
 
@@ -725,8 +722,7 @@ function ProposalsTab({ filter, attempt, onFilterChange, onOpenProposal, detailU
     {list.staleError && <StaleBanner what="proposals" onRetry={() => { home(); list.retry() }} />}
 
     {list.error && !list.shown
-      ? <StateMessage role="alert" message={failure(list.cause, 'cannot load improvement proposals.')}
-        action={<Button onClick={() => { home(); list.retry() }}>retry</Button>} />
+      ? <ReadFailed text={failure(list.cause, 'cannot load improvement proposals.')} retry={() => { home(); list.retry() }} />
       : !list.shown ? <StateMessage message="loading improvement proposals…" />
       : !list.items.length ? <StateMessage
         message={filter === 'all'
@@ -790,8 +786,7 @@ function BatchesTab({ attempt, onOpenProposal, detailUrl, returnTo, home }: {
   return <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-busy={list.busy} aria-label="improvement batches" tabIndex={0}>
     {list.staleError && <StaleBanner what="batches" onRetry={() => { home(); list.retry() }} />}
     {list.error && !list.shown
-      ? <StateMessage role="alert" message={failure(list.cause, 'cannot load improvement batches.')}
-        action={<Button onClick={() => { home(); list.retry() }}>retry</Button>} />
+      ? <ReadFailed text={failure(list.cause, 'cannot load improvement batches.')} retry={() => { home(); list.retry() }} />
       : !list.shown ? <StateMessage message="loading improvement batches…" />
       : !list.items.length ? <StateMessage message="no improvement review batches yet." />
       : <div className={list.refreshing ? 'opacity-60' : undefined}>
@@ -892,8 +887,7 @@ function CorrectionsTab({ filter, attempt, onFilterChange, onOpenProposal, detai
     {list.staleError && <StaleBanner what="corrections" onRetry={() => { home(); list.retry() }} />}
 
     {list.error && !list.shown
-      ? <StateMessage role="alert" message={failure(list.cause, 'cannot load recorded corrections.')}
-        action={<Button onClick={() => { home(); list.retry() }}>retry</Button>} />
+      ? <ReadFailed text={failure(list.cause, 'cannot load recorded corrections.')} retry={() => { home(); list.retry() }} />
       : !list.shown ? <StateMessage message="loading recorded corrections…" />
       : !list.items.length ? <StateMessage
         message={filter === 'all' ? 'no recorded corrections yet.' : `no ${filter} corrections.`}

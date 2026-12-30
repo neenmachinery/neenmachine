@@ -6,6 +6,7 @@ import { addMcp, enableMcp, logoutMcp, type McpAdd, type McpList, type McpRestar
   testMcp } from './agentMainApi'
 import { type SignIn, SignInPanel, useMcpSignIn } from './AgentToolsSignIn'
 import { AgentDetails } from './AgentDetails'
+import { useInlineError, useOutage } from './agentOutage'
 import { usePanelLanding } from './agentPanels'
 
 const errorText = 'm-0 wrap-anywhere text-(length:--text-2xs) text-danger'
@@ -120,6 +121,7 @@ function AddForm({ servers, locked, busy, onAdd, onStart, onCancel, onReload }: 
     formAlert.current?.scrollIntoView({ block: 'nearest' })
   }, [error])
   const show = (refusal: FormRefusal) => setError({ ...refusal })
+  const errorRole = useInlineError(error?.text)
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy || locked) return
@@ -153,7 +155,7 @@ function AddForm({ servers, locked, busy, onAdd, onStart, onCancel, onReload }: 
   const errorId = (name: Field) => `${id}-${name}-error`
   const invalid = (name: Field) => error?.field === name || undefined
   const described = (name: Field, extra?: string) => [extra, error?.field === name && errorId(name)].filter(Boolean).join(' ') || undefined
-  const fieldError = (name: Field) => error?.field === name ? <span ref={fieldAlert} id={errorId(name)} role="alert" className={errorText}>{error.text}</span> : null
+  const fieldError = (name: Field) => error?.field === name ? <span ref={fieldAlert} id={errorId(name)} role={errorRole} className={errorText}>{error.text}</span> : null
   const tokens = kind === 'command' ? tokenArgs(args) : []
   return <form ref={form} className="grid gap-3 border-b border-line-soft px-gutter py-3" aria-label="add an mcp server" onSubmit={(event) => void submit(event)}
     onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); onCancel() } }}>
@@ -198,7 +200,7 @@ function AddForm({ servers, locked, busy, onAdd, onStart, onCancel, onReload }: 
     </div>
     <p className="m-0 font-mono text-2xs text-muted wrap-anywhere">secret values never go in this form, and no tokens in arguments or the url. set a secret on the host with <code>bin/nm agent-mcp-secret NAME</code>, then name it here as <code>{'${NAME}'}</code>.</p>
     <div className={checkRow}><Checkbox checked={enabled} onCheckedChange={setEnabled} label="enabled" /></div>
-    {error && !error.field && <div ref={formAlert} role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1">
+    {error && !error.field && <div ref={formAlert} role={errorRole} className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <p className={error.stale ? 'm-0 wrap-anywhere text-(length:--text-2xs) text-orange' : errorText}>{error.text}</p>
       {error.stale && <Button ref={reloadButton} onClick={() => { setError(undefined); onReload() }}>reload list</Button>}
     </div>}
@@ -374,6 +376,10 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
   const locked = Boolean(writing)
   // A finished sign-in changes the row's auth: read the list again where it is, without moving focus.
   const signIn = useMcpSignIn(() => setAttempt((n) => n + 1))
+  // A failed list read is the panel's outage; its retry only reads the list again.
+  const listOutage = useOutage(readFailed ? { text: list ? 'cannot reload the mcp servers. the list below may be out of date.' : 'cannot load the mcp servers.',
+    outage: true, retry: () => setAttempt((n) => n + 1) } : undefined)
+  const outcomeRole = useInlineError(outcome?.tone === 'danger' ? `${outcome.about}: ${outcome.text}` : undefined)
   return <section ref={section} className="flex min-h-0 flex-1 flex-col" aria-labelledby="agent-tools-title">
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-gutter py-2">
       <h2 id="agent-tools-title" ref={heading} tabIndex={-1} className="m-0 font-mono text-base/[21px] font-normal outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
@@ -386,9 +392,9 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
       </div>
     </div>
     <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-label="mcp servers" tabIndex={0}>
-      {readFailed && list && <p role="alert" className={`${errorText} px-gutter pb-2`}>cannot reload the mcp servers. the list below may be out of date.</p>}
+      {readFailed && list && listOutage.line && <div className="px-gutter pb-2">{listOutage.line}</div>}
       {adding && list && <AddForm servers={list.servers} locked={locked && writing?.target !== 'add'} busy={writing?.target === 'add'} onAdd={add} onStart={() => setOutcome(undefined)} onCancel={closeForm} onReload={reload} />}
-      {readFailed && !list ? <StateMessage role="alert" message="cannot load the mcp servers." action={<Button onClick={reload}>retry</Button>} />
+      {readFailed && !list ? (listOutage.line ? <div className="px-gutter py-2">{listOutage.line}</div> : <StateMessage message="cannot load the mcp servers." />)
         : !list ? <StateMessage message="loading mcp servers…" />
         : !list.servers.length ? <StateMessage message="no mcp servers." />
         : <ol className="m-0 list-none p-0">{list.servers.map((server) => <Row key={server.name} server={server} busy={writing?.target === server.name}
@@ -406,7 +412,7 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
       {signIn.active && <span id={signInLockId} hidden>another sign-in is in progress.</span>}
     </div>
     {/* Below the list, so a report never moves the rows; it clears when the next change starts. */}
-    <p ref={line} tabIndex={-1} role={outcome?.tone === 'danger' ? 'alert' : 'status'}
+    <p ref={line} tabIndex={-1} role={outcome?.tone === 'danger' ? outcomeRole : 'status'}
       className={`m-0 flex min-h-target-pointer flex-wrap items-center gap-x-3 gap-y-1 border-t border-line-soft px-gutter py-1 font-mono text-xs outline-none focus-visible:focus-indicator empty:hidden ${
         outcome?.tone === 'danger' ? 'text-danger' : outcome?.tone === 'warn' ? 'text-orange' : 'text-muted'}`}>
       {writing ? <span id={lockId} className="min-w-0 wrap-anywhere">{writing.about}: saving… other changes wait until it ends.</span>

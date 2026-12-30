@@ -2,6 +2,7 @@
 import { useId, useRef, useState } from 'react'
 import { Ago } from '../Time'
 import { Button, focusLanding, StateMessage } from '../ui'
+import { ReadFailed } from './agentOutage'
 import { AgentDetails } from './AgentDetails'
 import { useRead } from './AgentHistory'
 import { MainRefusal, type MemoryCompaction, type MemoryCompactions, readMemoryCompactions } from './agentMainApi'
@@ -52,9 +53,7 @@ export function AgentCompactions() {
         refresh
       </Button>
     </div>
-    {error ? <StateMessage role="alert"
-      message={failure(cause, 'cannot load compactions right now. try again in a moment.')}
-      action={<Button className="max-[700px]:min-h-target-coarse" onClick={() => { focusHeading(); retry() }}>retry</Button>} />
+    {error ? <ReadFailed text={failure(cause, 'cannot load compactions right now. try again in a moment.')} retry={() => { focusHeading(); retry() }} />
       : !data ? <StateMessage message="loading compactions…" />
       : !data.items.length ? <StateMessage message="no compactions recorded yet." />
       : <>

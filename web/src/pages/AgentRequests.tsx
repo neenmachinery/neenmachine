@@ -1,5 +1,6 @@
 // NM-260 E2: read-only view of the hosted agent's relay inbox items and open attention items.
 // Origin and authority labels come from zeta serve and are shown as data; message bodies are rendered as plain text.
+import { ReadFailed } from './agentOutage'
 import { type ReactNode, useId, useRef, useState } from 'react'
 import { Ago } from '../Time'
 import { Button, StateMessage, StatusBadge } from '../ui'
@@ -20,17 +21,15 @@ const statusTone: Record<InboxStatus, 'warn' | 'neutral' | 'good'> = { new: 'war
 const authorityLabel = (authority: InboxAuthority) =>
   authority === 'trusted_assignment' ? 'authority: trusted assignment' : 'authority: information'
 
-function ReadFailure({ error, what, retry, focus, retryLabel }: {
-  error: unknown; what: string; retry: () => void; focus: () => void; retryLabel?: string
-}) {
+function ReadFailure({ error, what, retry, focus }: { error: unknown; what: string; retry: () => void; focus: () => void }) {
   const unsupported = code(error) === 'requests_unsupported'
-  return <StateMessage role="alert" message={failure(error, `cannot load ${what}.`)}
-    action={unsupported ? undefined : <Button aria-label={retryLabel} onClick={() => { focus(); retry() }}>retry</Button>} />
+  return unsupported ? <StateMessage role="alert" message={failure(error, `cannot load ${what}.`)} />
+    : <ReadFailed text={failure(error, `cannot load ${what}.`)} retry={() => { focus(); retry() }} />
 }
 
-function InboxDetail({ id, about, focus }: { id: string; about: string; focus: () => void }) {
+function InboxDetail({ id, focus }: { id: string; focus: () => void }) {
   const { value, error, retry, cause } = useRead<RequestInboxDetail>((signal) => readRequestInboxDetail(id, signal), id)
-  if (error) return <ReadFailure error={cause} what="this message" retry={retry} focus={focus} retryLabel={`retry message for ${about}`} />
+  if (error) return <ReadFailure error={cause} what="this message" retry={retry} focus={focus} />
   if (!value) return <p className="m-0 text-2xs text-muted">loading message…</p>
   return <div className="grid gap-1 border-s border-line-soft ps-3">
     <pre className="m-0 whitespace-pre-wrap bg-stripe p-2 font-mono text-xs/[18px] wrap-anywhere [font-variant-ligatures:none]">{value.body || '(empty message)'}</pre>
@@ -57,7 +56,7 @@ function InboxRow({ item }: { item: RequestInboxItem }) {
         aria-label={`${open ? 'hide message' : 'show message'} for ${about}`}
         onClick={() => setOpen((shown) => !shown)}>{open ? 'hide message' : 'show message'}</Button>
     </div>}
-    {open && <div id={detail}><InboxDetail id={item.id} about={about} focus={() => toggle.current?.focus()} /></div>}
+    {open && <div id={detail}><InboxDetail id={item.id} focus={() => toggle.current?.focus()} /></div>}
     <AgentDetails>
       <span>{authorityLabel(item.authority)}</span>
       <span>status: {item.status} · kind: {label(item.kind)} · origin: {item.origin}</span>
@@ -98,7 +97,7 @@ export function AgentRequests({ onClose }: { onClose: () => void }) {
   const unsupported = error && code(cause) === 'requests_unsupported'
   const total = overview ? overview.inbox.length + overview.attention.length : 0
   let body: ReactNode
-  if (error) body = <ReadFailure error={cause} what="requests" retry={retry} focus={home} retryLabel="retry loading requests" />
+  if (error) body = <ReadFailure error={cause} what="requests" retry={retry} focus={home} />
   else if (!overview) body = <StateMessage message="loading requests…" />
   else if (!total) body = <StateMessage message="no relay requests or open attention items." />
   // A group with no items is left out; the empty state above covers both.

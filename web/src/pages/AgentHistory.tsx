@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Ago } from '../Time'
 import { Button, StateMessage } from '../ui'
 import { useUrlParams } from '../urlParams'
+import { ReadFailed } from './agentOutage'
 import { plainPreview } from './agentApi'
 import { type LegacyRow, type LegacySnapshot, readHistory, readLegacy } from './agentMainApi'
 import { AgentTranscript } from './AgentTranscript'
@@ -40,7 +41,7 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
       </h3>
       <span className="ms-auto font-mono text-2xs text-muted">read-only</span>
     </div>
-    {error ? <StateMessage role="alert" message="cannot load this conversation." action={<Button onClick={retry}>retry</Button>} />
+    {error ? <ReadFailed text="cannot load this conversation." retry={retry} />
       : <AgentTranscript view={{ messages: value?.messages ?? [], live: [], running: false, loaded: !!value }}
         sending={false} />}
   </section>
@@ -68,7 +69,7 @@ export function AgentHistory({ onClose }: { onClose: () => void }) {
     </div>
     {open ? <Detail key={open} id={open} onBack={() => navigate('/agent?history', { replace: true })} />
       : <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-label="legacy conversations" tabIndex={0}>
-        {error ? <StateMessage role="alert" message="cannot load legacy history." action={<Button onClick={retry}>retry</Button>} />
+        {error ? <ReadFailed text="cannot load legacy history." retry={retry} />
           : !rows ? <StateMessage message="loading legacy history…" />
           : !rows.length ? <StateMessage message="no legacy conversations." />
           : <ol className="m-0 list-none p-0" ref={list}>{rows.map((row) => <li key={row.id} className="odd:bg-stripe">

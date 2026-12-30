@@ -6,7 +6,7 @@ import { AgentRefusal, cancelLogin, type LoginState, type Provider, readLogin, s
 type Attempt = { provider: Provider; state: LoginState; submitted?: boolean }
 
 // The attempt's line announces a refused paste; its reason stays at the field.
-export const urlRefused = 'the sign-in URL was refused.'
+const urlRefused = 'the sign-in URL was refused.'
 
 const expired = 'this sign-in expired or is no longer pending. start sign-in again.'
 
@@ -116,10 +116,9 @@ export function useAgentLogin(open: boolean, refresh: () => void) {
   } }
 }
 
-// `outage`: the dialog already shows the attempt's one status line with its own read failure, so this section adds none.
 // The section's one live region is the status line: the attempt's state while it is pending, else how it ended.
-export function AgentLogin({ login, canPaste, providers, enabled, outage }: {
-  login: ReturnType<typeof useAgentLogin>; canPaste?: boolean; providers: Provider[]; enabled: boolean; outage?: boolean
+export function AgentLogin({ login, canPaste, providers, enabled }: {
+  login: ReturnType<typeof useAgentLogin>; canPaste?: boolean; providers: Provider[]; enabled: boolean
 }) {
   const { attempt, pending, status, error, busy, start, callback, cancel } = login
   const reason = useId()
@@ -130,7 +129,7 @@ export function AgentLogin({ login, canPaste, providers, enabled, outage }: {
     {canPaste === true && !pending && <p className="text-2xs/normal text-muted">open sign-in, then paste the URL your browser shows.</p>}
     {pending ? <>
       {!status.unavailable && <p role="status">{attempt?.submitted ? `finishing ${pending} sign-in…` : `waiting for ${pending} sign-in…`}</p>}
-      {!outage && <PendingStatusLine status={status} outage={`cannot check the ${pending} sign-in: the agent engine is unavailable.`} refused={urlRefused} />}
+      <PendingStatusLine status={status} outage={`cannot check the ${pending} sign-in: the agent engine is unavailable.`} refused={urlRefused} />
       {canPaste && !attempt?.submitted && <form className="my-[8px] grid justify-items-start gap-[6px]" autoComplete="off" onSubmit={callback}>
         <label className="w-full">after sign-in, paste the full URL from your browser’s address bar, even if the page did not load.
           <Input className="mt-[4px] w-full" aria-label="sign-in callback URL" type="password" inputMode="url" autoComplete="off" spellCheck={false} maxLength={4096} required readOnly={busy}

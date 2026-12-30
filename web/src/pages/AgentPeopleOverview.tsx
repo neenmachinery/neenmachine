@@ -24,6 +24,7 @@ import {
   personalErrorText,
   sourceChannelLabel,
 } from './agentPeopleLogic'
+import { ReadFailed } from './agentOutage'
 import { type DeleteRecordTarget, peopleActionStyle, PersonForm } from './AgentPeopleForms'
 import {
   CommitmentRow,
@@ -176,7 +177,7 @@ function DueSoonSection({
       </span>
     </div>
     {due.error && !due.data
-      ? <StateMessage role="alert" message={due.error} action={<Button className={peopleActionStyle} onClick={due.retry}>retry</Button>} />
+      ? <ReadFailed text={due.error} retry={due.retry} />
       : <>
         {due.error && <StaleBanner what="due soon items" detail={due.error} onRetry={due.retry} />}
         {dueAlerts.length > 0 && <ul className="m-0 list-none p-0">
@@ -273,14 +274,13 @@ function PeopleListSection({
       </span>
     </div>
 
-    {people.error && !people.shown ? <StateMessage role="alert"
-      message={errorText}
-      action={committedQuery
-        ? <Button className={peopleActionStyle} onClick={onClearSearch}>clear search</Button>
-        : <Button className={peopleActionStyle} onClick={() => {
-          retryFocusRef.current = refreshTick
-          people.retry()
-        }}>retry</Button>} />
+    {people.error && !people.shown ? <>
+      <ReadFailed text={errorText} retry={() => {
+        retryFocusRef.current = refreshTick
+        people.retry()
+      }} />
+      {committedQuery && <div className="px-gutter"><Button className={peopleActionStyle} onClick={onClearSearch}>clear search</Button></div>}
+    </>
       : !people.shown ? <StateMessage message="loading people…" />
       : <>
         {people.staleError && <StaleBanner what="people" detail={errorText} onRetry={people.retry} />}
@@ -372,8 +372,7 @@ function CommitmentsListSection({
     </div>
 
     {commitments.error && !commitments.shown
-      ? <StateMessage role="alert" message={errorText}
-        action={<Button className={peopleActionStyle} onClick={commitments.retry}>retry</Button>} />
+      ? <ReadFailed text={errorText} retry={commitments.retry} />
       : !commitments.shown ? <StateMessage message="loading commitments…" />
       : <>
         {commitments.staleError && <StaleBanner what="commitments" detail={errorText} onRetry={commitments.retry} />}
