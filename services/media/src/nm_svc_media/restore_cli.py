@@ -377,6 +377,9 @@ def run_settle(
         args = parser.parse_args(argv)
     except SystemExit:
         return 3
+    if args.db is not None and not args.db.is_file():
+        print("error: media database missing", file=out)
+        return 3
     try:
         holds = read_holds(database=args.db)
         with storage._tx(args.db) as db:

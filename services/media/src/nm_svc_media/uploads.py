@@ -9,7 +9,9 @@ tombstone ── fstatat same state → unlinkat → open file has no name left 
 ```
 
 A tombstoned partial is never a drop wherever it moves; only a positive event ends the
-tombstone (our verified unlink, or a scan seeing that inode with another size or mtime).
+tombstone (our verified unlink, or a scan seeing that inode with another size or mtime
+than every recorded one). A tombstone that knows only the inode (a hold the offline
+restore carried forward) matches every state of it and is never superseded.
 
 Ownership: `UploadAuthority` is the one owner of every journal decision. Each intent
 (`create`, `chunk`, `seal`, `handoff`, `cancel`) and the reconcile pass take their locks
@@ -265,8 +267,8 @@ def _read_by_client(client_id: str, *, database: Path | None) -> UploadRow | Non
 
 
 def read_holds(*, database: Path | None) -> Holds:
-    """Files owned by unresolved upload intents and the exact states of aborted
-    partials, read in one transaction (raises on an unreadable DB)."""
+    """Files owned by unresolved upload intents and the recorded states of aborted or
+    carried-forward upload files, read in one transaction (raises on an unreadable DB)."""
     with storage._tx(database) as db:
         rows = db.execute(
             "SELECT volume_dev, stage_ino FROM web_uploads "
