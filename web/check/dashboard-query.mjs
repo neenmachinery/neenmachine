@@ -38,7 +38,7 @@ try {
     try {
       for (const width of [390, 1440]) for (const colorScheme of ['light', 'dark']) {
         await check(browser, { viewport: { width, height: 844 }, colorScheme })
-        console.log(`PASS ${engine.name()} ${width} ${colorScheme}: shared cache, delayed success, errors/offline, focus/visibility, navigation abort`)
+        console.log(`PASS ${engine.name()} ${width} ${colorScheme}: shared cache, delayed success, errors/offline, focus/visibility, navigation abort, service deep link`)
       }
     } finally {
       await browser.close()
@@ -157,6 +157,25 @@ async function check(browser, options) {
     await row(a, 'fourth').waitFor()
     await refresh(a).waitFor()
     assert.equal(await alert(a).count(), 0, 'cancellation must not surface as a cache error')
+
+    // `/?id=<service>` opens details and lands on that service; plain `/` and an unknown id keep details closed.
+    const details = (page) => page.locator('main details').evaluate((node) => node.open)
+    const landed = (page, name) => page.waitForFunction((name) => {
+      const section = document.activeElement
+      const box = section?.getBoundingClientRect()
+      return section?.matches('main details[open] section') && section.querySelector('h3')?.textContent === name &&
+        box.top >= 0 && box.top < innerHeight
+    }, name)
+    assert.equal(await details(a), false, 'plain / keeps details closed')
+    await a.goto(`${base}/?id=${encodeURIComponent('fourth service')}`)
+    await landed(a, 'fourth service')
+    await row(a, 'fourth').click()
+    await a.getByRole('heading', { name: 'pages' }).waitFor()
+    await a.goBack()
+    await landed(a, 'fourth service')
+    await a.goto(`${base}/?id=missing`)
+    await row(a, 'fourth').waitFor()
+    assert.equal(await details(a), false, 'an unknown id behaves like /')
   } finally {
     held?.destroy()
     await context.close()

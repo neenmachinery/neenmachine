@@ -1,7 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
-import { Link } from 'react-router'
+import { useEffect, useRef } from 'react'
+import { Link, useLocation } from 'react-router'
 import { Time } from '../Time'
 import { size } from '../size'
+import { useUrlParams } from '../urlParams'
 import { focusStyle, Button, PageHeader, Glyph, Facts, ListRow, Meter, StatGrid } from '../ui'
 import { dashboardQuery, type Job, type Service, type Storage } from './dashboardQuery'
 
@@ -25,7 +27,8 @@ function Problems({ service, retry }: { service: Service; retry: () => void }) {
   const bad = schedule.filter(failed)
   const lost = schedule.some(unreadable)
   if (health.state !== 'down' && !bad.length && !lost) return null
-  return <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 font-mono text-2xs/[15px] text-danger">
+  // On a phone the problems take their own line under the name; wider, they wrap below only when they do not fit beside it.
+  return <span className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 font-mono max-[700px]:ml-0 max-[700px]:basis-full max-[700px]:justify-start max-[700px]:pb-2 max-[700px]:pl-[44px] text-2xs/[15px] text-danger">
     {health.state === 'down' && <span>down{health.detail && ` · ${health.detail}`}</span>}
     {bad.map((job) => <Link key={job.name} className={problemLink} to="/activity?kind=operational"
       aria-label={`${job.name} ${job.status} — view operational issues`}>{job.name} {job.status}</Link>)}
@@ -44,8 +47,21 @@ function JobLine({ job }: { job: Job }) {
 }
 
 // Inspection, not content: storage, the deployed revision, and each service's probe, route, and schedule.
+// `/?id=<service>` (a saved inspection link) opens it on that service's section; any other home URL closes it.
 function Details({ services, storage, checkedAt, revision }: { services: Service[]; storage: Storage; checkedAt: string; revision: string }) {
-  return <details className="group mt-6 font-mono">
+  const params = useUrlParams()
+  const { key } = useLocation()
+  const target = services.find(({ name }) => name === params.get('id'))?.name
+  const root = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    const details = root.current!
+    details.open = !!target
+    const section = target && [...details.querySelectorAll('section')].find((node) => node.dataset.service === target)
+    if (!section) return
+    section.scrollIntoView({ block: 'start' })
+    section.focus({ preventScroll: true })
+  }, [key, target])
+  return <details ref={root} className="group mt-6 font-mono">
     <summary className="flex min-h-row w-fit cursor-pointer list-none items-center gap-2 px-4 text-2xs text-muted [&::-webkit-details-marker]:hidden">
       <span className="shrink-0 group-open:rotate-90"><Glyph name="chevron" /></span>details
     </summary>
@@ -59,7 +75,7 @@ function Details({ services, storage, checkedAt, revision }: { services: Service
         : <p className="m-0 text-sm text-muted">storage unavailable</p>}
       <p className="mb-0 mt-2 text-2xs/[15px] text-muted">checked {checkedAt ? <Time iso={checkedAt} /> : 'unavailable'}</p>
       <Facts className="mb-0! mt-4!" rows={[['deployed', revision ? <code>{revision}</code> : null]]} />
-      {services.map(({ name, route, health, schedule }) => <section key={name}>
+      {services.map(({ name, route, health, schedule }) => <section key={name} data-service={name} tabIndex={-1} className="scroll-mt-6 outline-none">
         <h3 className={detailHeading}>{name}</h3>
         <Facts className="my-0!" rows={[
           ['health', <>{health.state}{health.latency_ms != null && <span className="text-muted"> · answered in {health.latency_ms} ms</span>}
@@ -90,8 +106,8 @@ export function Component() {
       <section className="mt-2 [@media(max-width:700px)]:mt-1" aria-labelledby="home-services">
         <h2 className={groupHeading} id="home-services">Services</h2>
         {data ? services.length ? <ul className="rows m-0 list-none p-0">
-          {services.map((service) => <li key={service.name} className="row flex min-h-[54px] items-center gap-3 pr-3 odd:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover">
-            <ListRow className="flex min-h-[54px] min-w-0 flex-1 items-center gap-3 px-4 font-mono text-sm font-semibold text-fg no-underline" to={service.route} end aria-current={false} viewTransition>
+          {services.map((service) => <li key={service.name} className="row flex min-h-[54px] flex-wrap items-center gap-x-3 pr-3 odd:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover">
+            <ListRow className="flex min-h-[54px] min-w-0 flex-auto items-center max-[700px]:basis-full gap-3 px-4 font-mono text-sm font-semibold text-fg no-underline" to={service.route} end aria-current={false} viewTransition>
               <Glyph name={serviceGlyph[service.name] ?? 'terminal'} /><span className="row-title min-w-0 wrap-anywhere">{service.name}</span>
             </ListRow>
             <Problems service={service} retry={retry} />
