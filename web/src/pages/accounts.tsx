@@ -18,13 +18,15 @@ type Connection = {
   last_used_at: string | null
   clients: { client: string; last_used_at: string }[]
   // Google only: the Calendar push channels accounts keeps for the account.
-  push?: { state: 'ok' | 'failed' | 'pending'; error: string | null; calendars: number; renew_at: string | null }
+  push?: { state: 'ok' | 'failed' | 'pending'; error: string | null; calendars: number; poll_only?: string[]; renew_at: string | null }
+  // Google only, status missing_scopes: the scopes the consent left out.
+  missing_scopes?: string[]
 }
 type Setup = { provider: string; command: string; revoke: string }
 type Google = { client: boolean; redirect_uri: string | null }
 type Snapshot = { key: 'ok' | 'key_unavailable'; connections: Connection[]; setup: Setup[]; google?: Google }
 
-const statusTone: Record<string, 'good' | 'warn' | 'bad' | 'neutral'> = { connected: 'good', revoked: 'bad', refresh_failed: 'bad', needs_admin: 'warn' }
+const statusTone: Record<string, 'good' | 'warn' | 'bad' | 'neutral'> = { connected: 'good', revoked: 'bad', refresh_failed: 'bad', needs_admin: 'warn', missing_scopes: 'warn' }
 const valid = (body: any) => Array.isArray(body?.connections) && Array.isArray(body?.setup) && ['ok', 'key_unavailable'].includes(body?.key)
 
 async function readAccounts(signal: AbortSignal): Promise<Snapshot> {
@@ -80,7 +82,18 @@ function Webhooks({ connection }: { connection: Connection }) {
   const calendars = `${push.calendars} ${push.calendars === 1 ? 'calendar' : 'calendars'}`
   if (push.state === 'failed') return <div><span className="text-danger">push refused</span>
     <div className="text-2xs text-muted">{push.error ?? 'error'}; {calendars} read every 60 s</div></div>
-  return <div>{calendars}{push.renew_at && <div className="text-2xs text-muted">renew <Until iso={push.renew_at} /></div>}</div>
+  const polled = push.poll_only?.length ?? 0
+  return <div>{calendars}{polled > 0 && <div className="text-2xs text-muted">{polled} without push, read every 60 s</div>}
+    {push.renew_at && <div className="text-2xs text-muted">renew <Until iso={push.renew_at} /></div>}</div>
+}
+
+// The short name of a Google scope URL: `https://www.googleapis.com/auth/calendar` -> `calendar`.
+const scopeName = (scope: string) => scope === 'https://mail.google.com/' ? 'gmail' : scope.split('/').pop()
+
+function Status({ connection, subdued }: { connection: Connection; subdued: boolean }) {
+  const badge = <StatusBadge subdued={subdued} tone={statusTone[connection.status] ?? 'neutral'}>{connection.status.replaceAll('_', ' ')}</StatusBadge>
+  if (!connection.missing_scopes?.length) return badge
+  return <div>{badge}<div className="text-2xs text-muted">not granted: {connection.missing_scopes.map(scopeName).join(', ')}. press connect google again and allow every box.</div></div>
 }
 
 function Row({ connection, subdued, busy, onDisconnect }: {
@@ -91,7 +104,7 @@ function Row({ connection, subdued, busy, onDisconnect }: {
   return <tr className="max-[700px]:block max-[700px]:border-b max-[700px]:border-line-soft max-[700px]:py-2">
     <td className={short} data-label={provider}>{connection.provider}</td>
     <td className={wide} data-label={account}><div className="min-w-0"><div>{connection.account}</div>{user && <div className="text-2xs text-muted">as {user}</div>}</div></td>
-    <td className={short} data-label={status}><StatusBadge subdued={subdued} tone={statusTone[connection.status] ?? 'neutral'}>{connection.status.replaceAll('_', ' ')}</StatusBadge></td>
+    <td className={short} data-label={status}><Status connection={connection} subdued={subdued} /></td>
     <td className={wide} data-label={scopes}><Scopes scopes={connection.scopes} /></td>
     <td className={short} data-label={expires}><Expires iso={connection.expires_at} /></td>
     <td className={short} data-label={used}><div>{connection.last_used_at ? <Ago iso={connection.last_used_at} /> : <span className="text-muted">not yet</span>}

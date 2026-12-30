@@ -421,7 +421,8 @@ def test_consent_without_every_scope_is_saved_as_missing_scopes(stand_in):
     with TestClient(accounts_app.app) as client:
         assert _import_client()[0] == 0
         query, _, value = _start(client)
-        _callback(client, query["state"][0], value)
+        answer = _callback(client, query["state"][0], value)
+        assert answer.headers["location"] == "/accounts?error=google_missing_scopes"
         [listed] = client.get("/accounts/api/connections").json()["connections"]
         assert listed["status"] == "missing_scopes"
         assert listed["missing_scopes"] == [

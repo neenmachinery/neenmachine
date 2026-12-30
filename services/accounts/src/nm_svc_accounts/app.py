@@ -126,6 +126,8 @@ async def google_callback(
             request.cookies.get(google.COOKIE),
             None if error else code,
         )
+        if saved["status"] == google.MISSING_SCOPES:
+            raise google.OAuthFailed(google.MISSING_SCOPES)
         task = asyncio.create_task(to_thread(google.reconcile, key, saved["id"]))
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)

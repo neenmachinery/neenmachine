@@ -266,3 +266,55 @@ def test_calendar_reads_from_its_sync_token_and_starts_over_on_410(
         ).fetchone()[0]
     assert json.loads(cursor) == {"primary": "s1"}
     assert state["seen"][-2:] == ["s2", None]
+
+
+def test_one_calendar_google_refuses_is_skipped_and_keeps_its_token(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    store.initialize()
+    account = "sam@example.invalid"
+
+    def send(method, url, headers, body):
+        parts = urlsplit(url)
+        if parts.path.endswith("/calendarList"):
+            return 200, b'{"items": [{"id": "broken"}, {"id": "primary"}]}'
+        if "/calendars/broken/" in parts.path:
+            return 403, b'{"error": {"code": 403}}'
+        item = {"id": "ev1", "updated": "2026-12-30T10:00:00.000Z", "summary": "x"}
+        return 200, json.dumps({"items": [item], "nextSyncToken": "p2"}).encode()
+
+    monkeypatch.setattr(google_api, "send", send)
+    monkeypatch.setattr(calendar, "_token", lambda account: "cal-token")
+    row = f"calendar:{account}"
+    runner._ensure_source_row(row)
+    with closing(connect("activity")) as db, db:
+        cursor = json.dumps({"broken": "b1", "primary": "p1"})
+        db.execute("UPDATE source_state SET cursor = ? WHERE name = ?", (cursor, row))
+    runner.run_poll(row, calendar.sync(account, None))
+    with closing(connect("activity")) as db:
+        state = db.execute(
+            "SELECT cursor, status FROM source_state WHERE name = ?", (row,)
+        ).fetchone()
+    assert state[1] == "ok"
+    assert json.loads(state[0]) == {"broken": "b1", "primary": "p2"}
+    assert [external for _, external, _ in _rows()] == [
+        f"gcal:{account}:primary:ev1:2026-12-30T10:00:00.000Z"
+    ]
+
+
+def test_poll_only_calendars_are_read_every_minute_while_push_works():
+    account = runner._Account("sam@example.invalid", "con_1", True, frozenset({"hol"}))
+    due: dict = {}
+    assert runner._calendars_due(account, None, due, 0.0) == (True, None)
+    assert runner._calendars_due(account, None, due, 30.0) == (False, set())
+    assert runner._calendars_due(account, {"primary"}, due, 30.0) == (
+        True,
+        {"primary"},
+    )
+    assert runner._calendars_due(account, None, due, 61.0) == (True, {"hol"})
+    assert runner._calendars_due(account, None, due, 301.0) == (True, None)
+    refused = runner._Account("sam@example.invalid", "con_1", False, frozenset())
+    due = {}
+    runner._calendars_due(refused, None, due, 0.0)
+    assert runner._calendars_due(refused, None, due, 61.0) == (True, None)

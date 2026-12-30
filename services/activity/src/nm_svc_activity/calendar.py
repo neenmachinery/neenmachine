@@ -108,62 +108,73 @@ def _event(account: str, calendar: str, item: dict) -> Event | None:
     )
 
 
+def _changes(account: str, calendar: str, payload: dict) -> list[Event]:
+    items = payload.get("items") or []
+    found = (
+        _event(account, calendar, item) for item in items if isinstance(item, dict)
+    )
+    return [event for event in found if event]
+
+
 def _sync_calendar(
     token: str, account: str, calendar: str, sync_token: str | None
-) -> tuple[list[Event], str | None]:
-    """Changes since `sync_token` and the next token; without one, only the token."""
+) -> tuple[list[Event], str | None] | None:
+    """Changes since `sync_token` and the next token; without one, only the token.
+    None when Google refuses this calendar's read: its token stays for the next."""
     events: list[Event] = []
-    page: str | None = None
-    baseline = sync_token is None
+    query: dict = {"maxResults": 250 if sync_token else 2500}
+    if sync_token:
+        query["syncToken"] = sync_token
+    path = f"/calendars/{quote(calendar, safe='')}/events"
     while True:
-        query: dict = {"maxResults": 2500 if baseline else 250}
-        if sync_token:
-            query["syncToken"] = sync_token
-        if page:
-            query["pageToken"] = page
-        status, payload = _get(
-            token, f"/calendars/{quote(calendar, safe='')}/events", query
-        )
+        status, payload = _get(token, path, query)
         if status == 410:  # the token expired: read again for a new one
             return _sync_calendar(token, account, calendar, None)
         if status == 404:
             return [], None  # the calendar is gone or no longer shared
         if status != 200:
-            raise CalendarRefused()
-        if not baseline:
-            for item in payload.get("items") or []:
-                if isinstance(item, dict) and (
-                    event := _event(account, calendar, item)
-                ):
-                    events.append(event)
+            return None
+        if sync_token:
+            events += _changes(account, calendar, payload)
         page = payload.get("nextPageToken")
         if isinstance(page, str) and page:
+            query["pageToken"] = page
             continue
         next_token = payload.get("nextSyncToken")
         return events, next_token if isinstance(next_token, str) else None
+
+
+def _targets(
+    token: str, tokens: dict, calendars: set[str] | None
+) -> tuple[set[str], dict]:
+    """The calendars to read and the tokens kept: a list change (or None) reads
+    every listed calendar and forgets the tokens of calendars no longer listed."""
+    if calendars is not None and LIST not in calendars:
+        return calendars, tokens
+    listed = calendar_ids(token)
+    if listed is None:
+        raise CalendarRefused()
+    return set(listed), {cal: tokens[cal] for cal in listed if cal in tokens}
 
 
 def sync(
     account: str, calendars: set[str] | None
 ) -> Callable[[str | None], tuple[list[Event], str | None]]:
     """The read of some calendars (all when None); the cursor is a JSON object of
-    calendar id -> sync token."""
+    calendar id -> sync token. One calendar Google refuses is skipped, not the
+    account."""
 
     def run(cursor: str | None) -> tuple[list[Event], str | None]:
-        tokens = json.loads(cursor) if cursor else {}
         token = _token(account)
-        targets = calendars
-        if targets is None or LIST in targets:  # a calendar list change: all
-            listed = calendar_ids(token)
-            if listed is None:
-                raise CalendarRefused()
-            tokens = {cal: tokens[cal] for cal in listed if cal in tokens}
-            targets = set(listed)
+        targets, tokens = _targets(
+            token, json.loads(cursor) if cursor else {}, calendars
+        )
         events: list[Event] = []
         for calendar in sorted(targets):
-            found, next_token = _sync_calendar(
-                token, account, calendar, tokens.get(calendar)
-            )
+            result = _sync_calendar(token, account, calendar, tokens.get(calendar))
+            if result is None:
+                continue
+            found, next_token = result
             events += found
             if next_token:
                 tokens[calendar] = next_token

@@ -135,56 +135,75 @@ def _ref(item) -> tuple[str, str | None] | None:
     return message["id"], thread if isinstance(thread, str) else None
 
 
-def _history(token: str, account: str, start: str) -> tuple[list[Event], str] | None:
-    """Changes since `start`; None when Gmail no longer has that history id."""
-    added: list[str] = []
-    labels: dict[tuple[str, str], dict] = {}
-    page: str | None = None
+class _Refs:
+    """The message and label references a history read collects, in order."""
+
+    def __init__(self) -> None:
+        self.added: list[str] = []
+        self.labels: dict[tuple[str, str], dict] = {}
+
+    def record(self, record: dict) -> None:
+        for item in record.get("messagesAdded") or []:
+            ref = _ref(item)
+            if ref and ref[0] not in self.added:
+                self.added.append(ref[0])
+        for field, side in (("labelsAdded", "added"), ("labelsRemoved", "removed")):
+            for item in record.get(field) or []:
+                ref = _ref(item)
+                if ref is None:
+                    continue
+                change = self.labels.setdefault(
+                    (record["id"], ref[0]),
+                    {"id": ref[0], "thread": ref[1], "added": [], "removed": []},
+                )
+                change[side] += [
+                    label
+                    for label in item.get("labelIds") or []
+                    if isinstance(label, str)
+                ]
+
+
+def _collect(token: str, account: str, start: str) -> tuple[_Refs, str] | None:
+    """Every history record since `start` and the latest history id; None when
+    Gmail no longer has that history id."""
+    refs = _Refs()
     latest = start
+    query = {
+        "startHistoryId": start,
+        "historyTypes": ["messageAdded", "labelAdded", "labelRemoved"],
+        "maxResults": HISTORY_PAGE,
+    }
     while True:
-        query = {
-            "startHistoryId": start,
-            "historyTypes": ["messageAdded", "labelAdded", "labelRemoved"],
-            "maxResults": HISTORY_PAGE,
-        }
-        if page:
-            query["pageToken"] = page
         status, payload = _get(token, account, "/history", query)
         if status == 404:
             return None
         if status != 200:
             raise GmailRefused()
         for record in payload.get("history") or []:
-            if not isinstance(record, dict) or not isinstance(record.get("id"), str):
-                continue
-            for item in record.get("messagesAdded") or []:
-                ref = _ref(item)
-                if ref and ref[0] not in added:
-                    added.append(ref[0])
-            for field, side in (("labelsAdded", "added"), ("labelsRemoved", "removed")):
-                for item in record.get(field) or []:
-                    ref = _ref(item)
-                    if ref is None:
-                        continue
-                    change = labels.setdefault(
-                        (record["id"], ref[0]),
-                        {"id": ref[0], "thread": ref[1], "added": [], "removed": []},
-                    )
-                    change[side] += [
-                        label
-                        for label in item.get("labelIds") or []
-                        if isinstance(label, str)
-                    ]
+            if isinstance(record, dict) and isinstance(record.get("id"), str):
+                refs.record(record)
         if isinstance(payload.get("historyId"), str):
             latest = payload["historyId"]
         page = payload.get("nextPageToken")
         if not isinstance(page, str) or not page:
-            break
-    events = [event for mid in added if (event := _message(token, account, mid))]
-    events += [
-        _label_event(account, hid, change) for (hid, _), change in labels.items()
+            return refs, latest
+        query["pageToken"] = page
+
+
+def _materialize(token: str, account: str, refs: _Refs) -> list[Event]:
+    events = [event for mid in refs.added if (event := _message(token, account, mid))]
+    return events + [
+        _label_event(account, hid, change) for (hid, _), change in refs.labels.items()
     ]
-    return events, latest
+
+
+def _history(token: str, account: str, start: str) -> tuple[list[Event], str] | None:
+    """Changes since `start`; None when Gmail no longer has that history id."""
+    collected = _collect(token, account, start)
+    if collected is None:
+        return None
+    refs, latest = collected
+    return _materialize(token, account, refs), latest
 
 
 def _full_sync(token: str, account: str) -> tuple[list[Event], str]:

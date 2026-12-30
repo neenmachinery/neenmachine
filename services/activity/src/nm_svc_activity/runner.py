@@ -4,6 +4,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from nm_core import accounts
@@ -217,7 +218,8 @@ def start_feeds() -> Callable[[], None]:
 # Google (NM-305 S13): one thread reads every connected Google account. Gmail push
 # needs Pub/Sub, so Gmail is read every 15 s; Calendar is read when a channel
 # notification wakes the loop (debounced), with a backstop every 5 minutes while
-# push works and every 60 s while Google refuses the push address.
+# push works and every 60 s while Google refuses the push address. Calendars whose
+# own watch Google refuses (`poll_only`) are read every 60 s either way.
 GMAIL_SECONDS = 15.0
 CALENDAR_PUSH_SECONDS = 300.0
 CALENDAR_POLL_SECONDS = 60.0
@@ -225,6 +227,31 @@ STARTING_SECONDS = 60.0
 CHANNELS_SECONDS = 60.0
 DEBOUNCE_SECONDS = 1.0
 _GOOGLE_SOURCES = (gmail.SOURCE, calendar.SOURCE)
+
+
+@dataclass(frozen=True)
+class _Account:
+    email: str
+    connection: str  # the id: logs name it, never the email
+    pushed: bool  # push works for the account
+    poll_only: frozenset[str]
+
+
+def _account(item: dict) -> _Account | None:
+    if (
+        item.get("provider") != "google"
+        or item.get("status") != "connected"
+        or not isinstance(item.get("account"), str)
+    ):
+        return None
+    push = item.get("push") or {}
+    poll_only = push.get("poll_only") or []
+    return _Account(
+        item["account"],
+        str(item["id"]),
+        push.get("state") == "ok",
+        frozenset(cal for cal in poll_only if isinstance(cal, str)),
+    )
 
 
 def _ensure_source_row(name: str) -> None:
@@ -281,32 +308,27 @@ class GoogleLoop:
             return  # keep the channels it has; the next refresh tries again
         self.channels.replace(rows)
 
-    def _accounts(self) -> list[tuple[str, str | None]] | None:
+    def _accounts(self) -> list[_Account] | None:
         try:
             listed = accounts.connections(gmail.CLIENT)["connections"]
-            return [
-                (item["account"], (item.get("push") or {}).get("state"))
-                for item in listed
-                if item.get("provider") == "google"
-                and item.get("status") == "connected"
-                and isinstance(item.get("account"), str)
-            ]
+            found = [_account(item) for item in listed]
         except accounts.AccountsError, KeyError, TypeError, AttributeError:
             return None
+        return [item for item in found if item]
 
-    def _poll(self, row: str, poll) -> bool:
+    def _poll(self, row: str, label: str, poll) -> bool:
+        """`label` names the read in logs (kind and connection id, never the email)."""
         _ensure_source_row(row)
         try:
             run_poll(row, poll)
-        except Exception as exc:  # noqa: BLE001 - one account never stops the others
+        except Exception:  # noqa: BLE001 - one account never stops the others
             if row not in self._failing:
                 self._failing.add(row)
-                message = str(exc) if isinstance(exc, SafeError) else f"{row} failed"
-                _LOG.warning("google read failed: %s", message)
+                _LOG.warning("google %s read failed", label)
             return False
         if row in self._failing:
             self._failing.discard(row)
-            _LOG.info("google read recovered")
+            _LOG.info("google %s read recovered", label)
         return True
 
     def tick(self, due: dict[tuple[str, str], float], now: float) -> None:
@@ -314,38 +336,15 @@ class GoogleLoop:
         with self._guard:
             pending, self._pending = self._pending, {}
         listed = self._accounts()
-        if listed is None:
-            for source in _GOOGLE_SOURCES:
-                _mark(source, "failed", "accounts broker unavailable")
-            return
         if not listed:
+            status = "not_configured" if listed == [] else "failed"
+            error = None if listed == [] else "accounts broker unavailable"
             for source in _GOOGLE_SOURCES:
-                _mark(source, "not_configured", None)
+                _mark(source, status, error)
             return
         results: dict[str, list[bool]] = {source: [] for source in _GOOGLE_SOURCES}
-        for account, push in listed:
-            if now >= due.get(("gmail", account), 0):
-                due[("gmail", account)] = now + GMAIL_SECONDS
-                results[gmail.SOURCE].append(
-                    self._poll(f"email:{account}", gmail.poll(account))
-                )
-            woken = pending.get(account)
-            backstop = now >= due.get(("calendar", account), 0)
-            if backstop or woken:
-                if backstop:
-                    period = (
-                        CALENDAR_PUSH_SECONDS if push == "ok" else CALENDAR_POLL_SECONDS
-                    )
-                    due[("calendar", account)] = now + period
-                calendars = None if backstop else woken
-                results[calendar.SOURCE].append(
-                    self._poll(f"calendar:{account}", calendar.sync(account, calendars))
-                )
-                if woken and calendar.LIST in woken:
-                    self._reconcile(account)
-            if now >= due.get(("starting", account), 0):
-                due[("starting", account)] = now + STARTING_SECONDS
-                self._poll(f"calendar:{account}:starting", calendar.starting(account))
+        for account in listed:
+            self._read(account, pending.get(account.email), due, now, results)
         for source, outcomes in results.items():
             if outcomes:
                 ok = all(outcomes)
@@ -354,6 +353,39 @@ class GoogleLoop:
                     "ok" if ok else "failed",
                     None if ok else f"{source} read failed",
                 )
+
+    def _read(
+        self,
+        account: _Account,
+        woken: set[str] | None,
+        due: dict[tuple[str, str], float],
+        now: float,
+        results: dict[str, list[bool]],
+    ) -> None:
+        email, label = account.email, account.connection
+        if now >= due.get(("gmail", email), 0):
+            due[("gmail", email)] = now + GMAIL_SECONDS
+            results[gmail.SOURCE].append(
+                self._poll(f"email:{email}", f"gmail {label}", gmail.poll(email))
+            )
+        read, calendars = _calendars_due(account, woken, due, now)
+        if read:
+            results[calendar.SOURCE].append(
+                self._poll(
+                    f"calendar:{email}",
+                    f"calendar {label}",
+                    calendar.sync(email, calendars),
+                )
+            )
+            if woken and calendar.LIST in woken:
+                self._reconcile(email)
+        if now >= due.get(("starting", email), 0):
+            due[("starting", email)] = now + STARTING_SECONDS
+            self._poll(
+                f"calendar:{email}:starting",
+                f"calendar starting {label}",
+                calendar.starting(email),
+            )
 
     def _reconcile(self, account: str) -> None:
         """The calendar list changed: accounts makes the channels of new calendars."""
@@ -378,6 +410,28 @@ class GoogleLoop:
             if self.wakeup.wait(max(0.05, wait - time.monotonic())):
                 self.wakeup.clear()
                 stop.wait(DEBOUNCE_SECONDS)  # a burst of notifications: one read
+
+
+def _calendars_due(
+    account: _Account,
+    woken: set[str] | None,
+    due: dict[tuple[str, str], float],
+    now: float,
+) -> tuple[bool, set[str] | None]:
+    """Whether to read the account's calendars now, and which (None: all): every
+    calendar at the backstop, the poll-only ones every 60 s, and the woken ones."""
+    email = account.email
+    if now >= due.get(("calendar", email), 0):
+        period = CALENDAR_PUSH_SECONDS if account.pushed else CALENDAR_POLL_SECONDS
+        due[("calendar", email)] = now + period
+        due[("poll_only", email)] = now + CALENDAR_POLL_SECONDS
+        return True, None
+    targets = set(woken or ())
+    poll_only_due = now >= due.get(("poll_only", email), 0)
+    if account.pushed and account.poll_only and poll_only_due:
+        due[("poll_only", email)] = now + CALENDAR_POLL_SECONDS
+        targets |= account.poll_only
+    return bool(targets), targets
 
 
 GOOGLE = GoogleLoop()
