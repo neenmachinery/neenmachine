@@ -6,7 +6,7 @@ const labels: ReadonlyMap<string, string> = new Map(Object.entries({
   comment: 'comment', push: 'push', create: 'branch or tag created', release: 'release', deploy: 'deploy',
   run_failed: 'run failed', service_down: 'service down', service_up: 'service recovered', disk_low: 'low disk space',
   doctor_failed: 'doctor failed', doctor_ok: 'doctor passes', backup_stale: 'backup stale', backup_ok: 'backup current',
-  ci_failed: 'CI failed', ci_fixed: 'CI fixed',
+  ci_failed: 'CI failed', ci_fixed: 'CI fixed', ci_completed: 'CI finished',
   artifact_uploaded: 'artifact uploaded',
   ticket_created: 'ticket created', ticket_status_changed: 'ticket status changed',
   ticket_commented: 'ticket comment', project_deleted: 'project deleted',

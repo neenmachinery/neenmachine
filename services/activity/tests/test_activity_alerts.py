@@ -155,6 +155,8 @@ def ci(tmp_path, monkeypatch):
     sent: list[str] = []
 
     def get(endpoint, accept=None, environ=None, *, deadline=None):
+        if endpoint.startswith(f"repos/{_REPO}/actions/runs?status=completed"):
+            return {"workflow_runs": []}, {}  # ci_completed: test_activity_github.py
         sent.append(endpoint)
         assert endpoint.startswith(f"repos/{_REPO}/actions/runs?branch=main")
         if isinstance(runs, Exception):
@@ -187,7 +189,12 @@ def test_ci_fires_once_per_workflow_color_change(ci):
     assert poll() == ["ci_fixed", "ci_failed"], "same runs polled again"
     assert poll(_run(8, "docs", "failure")) == ["ci_fixed", "ci_failed"]
     assert poll(_run(9, "new-workflow", "failure")) == ["ci_fixed", "ci_failed"]
-    assert _stored("github")[-1][1] == {"workflow": "docs", "run_id": 7}
+    assert _stored("github")[-1][1] == {
+        "workflow": "docs",
+        "run_id": 7,
+        "head_sha": "1" * 40,
+        "branch": "main",
+    }
     assert len(sent) == 9, "one GET of the newest page per repo per poll"
 
 

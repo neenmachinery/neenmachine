@@ -163,7 +163,7 @@ def _stamp(date):
     return date.isoformat().replace("+00:00", "Z")
 
 
-def _event(issue, kind, action, record, actor, external_id):
+def _event(issue, kind, action, record, actor, external_id, extra=None):
     url = record["url"] if kind == "comment" else issue["url"]
     return Event(
         source="linear",
@@ -174,7 +174,7 @@ def _event(issue, kind, action, record, actor, external_id):
         actor=(actor or {}).get("displayName"),
         occurred_at=utc_timestamp(_date(record["createdAt"])),
         external_id=external_id,
-        extra={},
+        extra={"identifier": issue["identifier"], **(extra or {})},
     )
 
 
@@ -183,6 +183,13 @@ def _assignment_action(assignee_id, assignee):
         return "unassigned"
     name = (assignee or {}).get("displayName")
     return f"assigned to {name}" if name else "assigned"
+
+
+def _assignee_extra(issue, assignee):
+    return {
+        "team": issue["team"]["key"],
+        "assignee": (assignee or {}).get("displayName"),
+    }
 
 
 def _change_events(issue, change, viewer, assignee_id, initial):
@@ -194,7 +201,13 @@ def _change_events(issue, change, viewer, assignee_id, initial):
     ):
         action = _assignment_action(new, change["toAssignee"])
         yield _event(
-            issue, "issue_assigned", action, change, actor, f"assignee:{change['id']}"
+            issue,
+            "issue_assigned",
+            action,
+            change,
+            actor,
+            f"assignee:{change['id']}",
+            _assignee_extra(issue, change["toAssignee"] if new else None),
         )
     if change["toStateId"] and viewer in (
         creator_id,
@@ -211,7 +224,13 @@ def _change_events(issue, change, viewer, assignee_id, initial):
             if closed
             else f"changed state to {state.get('name', 'unknown')} on"
         )
-        yield _event(issue, kind, action, change, actor, f"state:{change['id']}")
+        extra = {
+            "team": issue["team"]["key"],
+            "state": state.get("name"),
+            "state_type": state.get("type"),
+            "issue_id": issue["id"],
+        }
+        yield _event(issue, kind, action, change, actor, f"state:{change['id']}", extra)
 
 
 def _creation_events(issue, viewer, assignee_id, assignee, has_initial_history):
@@ -219,12 +238,24 @@ def _creation_events(issue, viewer, assignee_id, assignee, has_initial_history):
     created = creator.get("id") == viewer
     if created:
         yield _event(
-            issue, "issue_created", "created", issue, creator, f"created:{issue['id']}"
+            issue,
+            "issue_created",
+            "created",
+            issue,
+            creator,
+            f"created:{issue['id']}",
+            {"team": issue["team"]["key"]},
         )
     if not has_initial_history and assignee_id and (assignee_id == viewer or created):
         action = _assignment_action(assignee_id, assignee)
         yield _event(
-            issue, "issue_assigned", action, issue, creator, f"initial:{issue['id']}"
+            issue,
+            "issue_assigned",
+            action,
+            issue,
+            creator,
+            f"initial:{issue['id']}",
+            _assignee_extra(issue, assignee),
         )
 
 
@@ -320,6 +351,7 @@ def _poll(cursor, query):
                         comment,
                         comment["user"],
                         f"comment:{comment['id']}",
+                        {"comment_id": comment["id"]},
                     )
                 )
     except _PollLimit as limit:

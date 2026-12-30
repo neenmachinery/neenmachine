@@ -355,6 +355,8 @@ def test_project_crud_archive_search_counts_and_retired_key(client, database):
         "project_key": "NM",
         "author": {"name": "local", "login": None},
         "occurred_at": event["occurred_at"],
+        "before_status": None,
+        "after_status": None,
     }
     assert (
         result(client.get(EVENTS))["events"][-1] == event
@@ -1289,7 +1291,13 @@ def test_event_context_status_and_legacy_defaults(client, database):
             db.execute(f"ALTER TABLE events DROP COLUMN {column}")
     storage.initialize()
     storage.initialize()
-    assert result(client.get(EVENTS)) == feed
+    assert result(client.get(EVENTS)) == {
+        **feed,
+        "events": [
+            {**event, "before_status": None, "after_status": None}
+            for event in feed["events"]
+        ],
+    }
     legacy = result(client.get(url))
     assert (legacy["before_status"], legacy["after_status"], legacy["comment_id"]) == (
         None,

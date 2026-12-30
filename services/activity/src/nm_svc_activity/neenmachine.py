@@ -327,8 +327,12 @@ def _task_page(body: dict, route: str, after: int) -> tuple[list[Event], int]:
             row["occurred_at"],
             author["name"],
         )
+        before, after_status = row.get("before_status"), row.get("after_status")
         if (
-            not isinstance(title, str)
+            any(
+                v is not None and not isinstance(v, str) for v in (before, after_status)
+            )
+            or not isinstance(title, str)
             or not title.strip()
             or not isinstance(actor, str)
             or not actor
@@ -350,7 +354,12 @@ def _task_page(body: dict, route: str, after: int) -> tuple[list[Event], int]:
                 actor,
                 at,
                 f"task_event:{seq}",
-                {},
+                {
+                    "ticket": ticket,
+                    "project": project,
+                    "from_status": before,
+                    "to_status": after_status,
+                },
             )
         )
         last = seq

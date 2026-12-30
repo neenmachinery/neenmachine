@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 from nm_core.db import connect, transaction
 
-from .model import KINDS, Event, utc_timestamp
+from .model import EXTRA_KEYS, KINDS, Event, utc_timestamp
 
 # Ids are an insertion sequence a watcher cursors through: AUTOINCREMENT never
 # reuses the id of a deleted newest row. `received_at` is the ingest time (NULL for
@@ -410,4 +410,8 @@ def list_sources() -> dict:
         rows = db.execute(
             "SELECT name, status, last_polled_at, last_success_at, error FROM source_state ORDER BY name"
         ).fetchall()
-    return {"sources": [dict(row) for row in rows], "kinds": KINDS}
+    return {
+        "sources": [dict(row) for row in rows],
+        "kinds": KINDS,
+        "extra_keys": EXTRA_KEYS,
+    }

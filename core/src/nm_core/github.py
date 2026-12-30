@@ -67,6 +67,21 @@ class WorkflowRun:
 
 
 @dataclass(frozen=True)
+class CompletedRun:
+    """One finished Actions run attempt on any branch."""
+
+    id: int
+    attempt: int
+    name: str
+    head_sha: str
+    branch: str | None
+    event: str
+    conclusion: str | None
+    pr: int | None  # the first associated PR in this repo; forks list none
+    updated_at: str
+
+
+@dataclass(frozen=True)
 class RepositoryEvent:
     id: str
     type: str
@@ -496,6 +511,34 @@ class GitHub:
                 )
             if newest_only:
                 break
+        return runs
+
+    def completed_runs(self, repo: str) -> list[CompletedRun]:
+        """The newest 100 completed runs of every branch and trigger, newest first."""
+        repo = self._repo(repo)
+        payload, _ = _get(
+            f"repos/{repo}/actions/runs?"
+            + urlencode({"status": "completed", "per_page": 100}),
+            environ=self._env,
+        )
+        runs = []
+        for run in _field(payload, "workflow_runs", list):
+            _check_repo(_field(run, "repository", dict), "full_name", repo)
+            pulls = _field(run, "pull_requests", list)
+            first = pulls[0] if pulls else None
+            runs.append(
+                CompletedRun(
+                    id=_field(run, "id", int),
+                    attempt=_field(run, "run_attempt", int),
+                    name=_field(run, "name", str),
+                    head_sha=_field(run, "head_sha", str),
+                    branch=_nullable(run, "head_branch", str),
+                    event=_field(run, "event", str),
+                    conclusion=_nullable(run, "conclusion", str),
+                    pr=None if first is None else _field(first, "number", int),
+                    updated_at=_field(run, "updated_at", str),
+                )
+            )
         return runs
 
     def poll_events(self, repo: str, cursor: str | None = None) -> EventPoll:
