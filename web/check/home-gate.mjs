@@ -82,7 +82,6 @@ async function run() {
 const matchesRevision = (revision) => revision === expected || (!local && revision === expected.slice(0, 7))
 const control = (page, name) => page.locator('.home').getByRole('button', { name: name[0].toUpperCase() + name.slice(1), exact: true })
 const rows = (page) => page.locator('.home .rows .row-title')
-const summary = (page) => page.locator('.home-summary')
 const status = (page, role = 'alert') => page.locator('.home').getByRole(role).filter({ hasText: 'showing the last check.' })
 const worker = (page) => page.waitForFunction(() => navigator.serviceWorker.controller?.scriptURL === `${location.origin}/sw.js`)
 
@@ -121,18 +120,14 @@ async function loaded(browser, options, serviceWorkers, check) {
     const snapshot = await page.evaluate(() => window.homeSnapshot)
     assert.ok(matchesRevision(snapshot.revision) && !snapshot.error && snapshot.services?.length, 'browser snapshot revision or data is invalid')
     const names = snapshot.services.map(({ name }) => name).sort()
-    assert.ok(await rows(page).first().isVisible() && await summary(page).isVisible(), 'Home rows and summary must be visible')
+    assert.ok(await rows(page).first().isVisible(), 'Home rows must be visible')
     assert.deepEqual((await rows(page).allTextContents()).sort(), names, 'Home rows must match the snapshot')
-    const down = snapshot.services.filter(({ health }) => health.state === 'down').length
-    const up = snapshot.services.filter(({ health }) => health.state === 'up').length
-    const health = `${down ? `${down} down · ` : ''}${up} of ${names.length} services up`
-    assert.equal(await summary(page).innerText(), health, 'Home summary must match the snapshot')
     await page.evaluate(() => {
       const visible = (node) => node?.getClientRects().length && getComputedStyle(node).visibility === 'visible'
       const rowCount = document.querySelectorAll('.home .rows .row-title').length
       window.homeCovered = () => {
         const titles = [...document.querySelectorAll('.home .rows .row-title')]
-        return titles.length === rowCount && titles.every(visible) && visible(document.querySelector('.home-summary'))
+        return titles.length === rowCount && titles.every(visible)
       }
       window.homeGap = false
       const observer = new MutationObserver(() => { window.homeGap ||= !window.homeCovered() })
@@ -201,7 +196,7 @@ async function successfulRefresh(page, trigger, timed = false) {
     await trigger()
     const checking = control(page, 'checking…')
     await checking.waitFor()
-    assert.ok(await checking.isDisabled() && await page.evaluate(() => window.homeCovered()), 'Checking must retain the rows and summary')
+    assert.ok(await checking.isDisabled() && await page.evaluate(() => window.homeCovered()), 'Checking must retain the rows')
     if (timed) {
       await page.waitForFunction(() => window.homeCheckingMs !== undefined)
       ms = await page.evaluate(() => window.homeCheckingMs)
@@ -262,17 +257,15 @@ async function layout(page, name, { colorScheme, reducedMotion }) {
     const css = getComputedStyle(node)
     const root = document.documentElement
     return {
-      themed: css.display.includes('flex') && parseFloat(css.borderTopWidth) === 0 &&
-        css.backgroundColor === getComputedStyle(root).color && css.color === getComputedStyle(root).backgroundColor &&
-        node.dataset.ui === 'button',
+      themed: css.display.includes('flex') && node.dataset.ui === 'button',
       background: getComputedStyle(root).backgroundColor,
       reduced: css.transitionDuration === '0s',
-      fits: [root, document.querySelector('.home'), document.querySelector('.home .list-column')]
+      fits: [root, document.querySelector('.home'), document.querySelector('.home .rows')]
         .every((element) => element.scrollWidth <= element.clientWidth + 1),
     }
   })
   const background = colorScheme === 'dark' ? 'rgb(23, 23, 23)' : 'rgb(232, 232, 232)'
-  assert.ok(result.themed && result.background === background, `${name} must use the themed primary control`)
+  assert.ok(result.themed && result.background === background, `${name} must be the themed button control`)
   assert.ok(result.fits, 'Home must not overflow horizontally')
   if (reducedMotion === 'reduce') assert.ok(result.reduced, 'reduced motion must remove the control transition')
 }

@@ -128,7 +128,7 @@ const escapeRoutes = [
   { path: '/tasks', trigger: 'agent dock', name: 'agent', phone: true },
   { path: '/activity?id=1', trigger: 'view ux image.png larger', name: image.name, initial: ['button', 'close viewer'] },
   { path: '/activity?id=2', trigger: 'open larger', name: video.name, initial: ['button', 'close viewer'] },
-  { path: '/health', trigger: 'retire machine', pointer: true, initial: ['button', 'cancel'], opener: page => button(page.getByRole('article', { name: 'fixture desktop' }), 'retire machine'), name: 'retire machine?' },
+  { path: '/health', setup: page => page.locator('main details > summary').click(), trigger: 'retire machine', pointer: true, initial: ['button', 'cancel'], opener: page => button(page.getByRole('article', { name: 'fixture desktop' }), 'retire machine'), name: 'retire machine?' },
   { path: '/activity', trigger: 'keyboard shortcuts', name: 'keyboard shortcuts', keyboard: true },
   { path: '/activity', trigger: 'open menu', name: 'main', phone: true },
   { path: '/artifacts', trigger: 'new folder', name: 'new folder' },
