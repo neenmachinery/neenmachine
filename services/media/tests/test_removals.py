@@ -1173,10 +1173,6 @@ _RESTORE_ROWS = [
                 "UPDATE candidate_files SET current_relpath = 'Movies/else/v.mkv'"
                 " WHERE capture_phase = 'source'"
             ),
-            "source_member_relabeled_review": (
-                "UPDATE candidate_files SET current_relpath = 'review/else/v.mkv',"
-                " source_relpath = 'review/else/v.mkv' WHERE capture_phase = 'source'"
-            ),
         }.items()
     ),
     (
@@ -1350,6 +1346,34 @@ def test_restore_table(
     assert tree(env.root / "Movies") == movies
     assert tree(_private(env)) == slots
     assert tree(held_dir) == {name: before[name] for name in moved}
+
+
+def test_restore_refuses_a_source_member_relabeled_outside_its_source(
+    env, lock, tmp_path
+):
+    """The uncaptured video of an interrupted C2 group gets both recorded paths moved
+    to `review/` outside its candidate's folder: not a source the importer accepts.
+    Restore refuses it with every flag before any change. (The live code is not asked
+    to detect a hand-made edit that forms another self-consistent state.)"""
+    _c2(
+        _current_edit(
+            "UPDATE candidate_files SET current_relpath = 'review/else/v.mkv',"
+            " source_relpath = 'review/else/v.mkv' WHERE capture_phase = 'source'"
+        )
+    )(env, lock, tmp_path)
+    working = tmp_path / "working.db"
+    db_before, intake_before = working.read_bytes(), sorted(os.listdir(env.incoming))
+    out = io.StringIO()
+    code = restore_cli.run_cli(
+        ["--working", str(working), "--current", str(env.db), "--apply"]
+        + ["--retire-unsettled-imports", QUARANTINE, DROP_ROWS],
+        config_loader=lambda: env.cfg,
+        guard_factory=env.guard,
+        stdout=out,
+    )
+    assert code == 2 and INVALID_RECORD in out.getvalue(), out.getvalue()
+    assert working.read_bytes() == db_before
+    assert sorted(os.listdir(env.incoming)) == intake_before
 
 
 @pytest.mark.parametrize("case", ["current_unreadable", "video_touched"])

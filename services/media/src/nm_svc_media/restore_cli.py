@@ -74,14 +74,17 @@ from .model import ValidationError
 from .mount import MountGuard, VerifiedMount
 from .removals import PRIVATE_DIR as REMOVAL_DIR
 from .removals import (
+    SOURCE_AREAS,
     TREE_AREAS,
     MalformedIntent,
     mark_library_dirty,
+    member_areas,
     read_intents,
     recorded_identity,
     recorded_relpath,
+    settled_area,
 )
-from .storage import utc_now
+from .storage import _row_to_file, utc_now
 
 HELD_DIR = ".restore-held"
 _O_DIR = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
@@ -165,10 +168,6 @@ class _Invalid(Exception):
     """A DB path, identity, or removal intent that fails validation."""
 
 
-# The tree areas a source path may name (current paths: any of `TREE_AREAS`).
-_SOURCE_AREAS = frozenset({"incoming", "review"})
-
-
 def _path(relpath: object, areas: frozenset[str]) -> list[str]:
     """The one path gate (`removals.recorded_relpath`) as a restore record check:
     every path read from either DB passes it before any lookup or change."""
@@ -202,17 +201,6 @@ def _identity_of(dev: object, ino: object, size: object, mtime: object) -> Ident
         return recorded_identity(dev, ino, size, mtime)
     except ValidationError:
         raise _Invalid from None
-
-
-def _settled_parent(state: object, location: object, phase: object) -> str | None:
-    """The tree area a settled file must be in, or None for an unsettled row."""
-    if phase != "captured":
-        return None
-    if (state, location) == ("imported", "movies"):
-        return "Movies"
-    if (state, location) == ("review", "review"):
-        return "review"
-    return None
 
 
 def _settled_place(parent: str, relpath: object) -> tuple[str, str]:
@@ -250,32 +238,33 @@ def read_evidence(db: sqlite3.Connection) -> Evidence:
     typed member rows, decoded by the live reader (`removals.read_intents`)."""
     ev = Evidence(invalid=constraint_violations(db) or 0)
     invalid_groups: set[str] = set()
-    for (
-        cid,
-        state,
-        location,
-        phase,
-        dev,
-        ino,
-        size,
-        mtime,
-        current,
-        source,
-    ) in db.execute(
-        "SELECT c.id, c.state, c.location, f.capture_phase, f.source_dev,"
-        " f.source_ino, f.size, f.mtime_ns, f.current_relpath, f.source_relpath"
-        " FROM candidate_files f JOIN candidates c ON c.id = f.candidate_id"
-        " ORDER BY c.id"
-    ).fetchall():
-        # `source_relpath` is the only path the schema lets be absent.
-        paths = [(current, TREE_AREAS)]
-        if source is not None:
-            paths.append((source, _SOURCE_AREAS))
-        parent = _settled_parent(state, location, phase)
+    db.row_factory = sqlite3.Row
+    try:
+        rows = db.execute(
+            "SELECT f.*, c.state AS cand_state, c.location AS cand_location"
+            " FROM candidate_files f JOIN candidates c ON c.id = f.candidate_id"
+            " ORDER BY c.id"
+        ).fetchall()
+    finally:
+        db.row_factory = None
+    for row in rows:
+        f = _row_to_file(row)
+        cid, state, location = f.candidate_id, row["cand_state"], row["cand_location"]
+        parent = settled_area(state, location, f.capture_phase)
         try:
-            ident = _identity_of(dev, ino, size, mtime)
+            ident = _identity_of(f.source_dev, f.source_ino, f.size, f.mtime_ns)
+            try:
+                areas = member_areas(f, state, location)
+            except ValidationError:
+                raise _Invalid from None
+            # `source_relpath` is the only path the schema lets be absent.
+            paths = [(f.current_relpath, areas)]
+            if f.source_relpath is not None:
+                paths.append((f.source_relpath, SOURCE_AREAS))
             names = {n for n in (_intake_name(*p) for p in paths) if n is not None}
-            place = None if parent is None else _settled_place(parent, current)
+            place = (
+                None if parent is None else _settled_place(parent, f.current_relpath)
+            )
         except _Invalid:
             ev.invalid += 1
             invalid_groups.add(str(cid))
@@ -331,6 +320,22 @@ def _invalid_import_paths(db: sqlite3.Connection) -> int:
     return bad
 
 
+def _lossless(db: sqlite3.Connection) -> sqlite3.Connection:
+    """Read text without loss: bytes that are not UTF-8 reach the path gate (which
+    refuses them as an invalid record) instead of failing the read."""
+    db.text_factory = lambda b: b.decode("utf-8", "surrogateescape")
+    return db
+
+
+def _evidence(db: sqlite3.Connection) -> Evidence:
+    """`read_evidence` of a readable media DB. A read that fails part way is an
+    invalid record (exit 2 with every flag), never absent evidence."""
+    try:
+        return read_evidence(db)
+    except sqlite3.Error:
+        return Evidence(invalid=1)
+
+
 def _read_current(current: Path | None) -> Evidence | None:
     """Evidence of the preserved current DB, read on a private copy (WAL included);
     None if it is unreadable or not a media DB."""
@@ -342,12 +347,12 @@ def _read_current(current: Path | None) -> Evidence | None:
                 src = Path(f"{current}{suffix}")
                 if src.exists():
                     shutil.copy2(src, Path(tmp) / f"current.db{suffix}")
-            db = sqlite3.connect(Path(tmp) / "current.db")
+            db = _lossless(sqlite3.connect(Path(tmp) / "current.db"))
             try:
-                if constraint_violations(db) is None:
+                # A damaged, empty, or unrelated SQLite file is not evidence.
+                if constraint_violations(db) is None or not is_media_db(db):
                     return None
-                # An empty or unrelated SQLite file is not evidence of "nothing".
-                return read_evidence(db) if is_media_db(db) else None
+                return _evidence(db)
             finally:
                 db.close()
         except OSError, sqlite3.Error:
@@ -580,7 +585,7 @@ def _removal_slots(mount: VerifiedMount) -> int:
 def take_inventory(
     mount: VerifiedMount, working: sqlite3.Connection, current: Path | None
 ) -> Inventory:
-    backup = read_evidence(working)
+    backup = _evidence(working)
     now = _read_current(current)
     held = backup.held + (now.held if now is not None else [])
     return Inventory(
@@ -759,7 +764,7 @@ def run_cli(
     if not result.ok or mount is None:
         print(f"error: media root not verified ({result.reason})", file=out)
         return 3
-    working = sqlite3.connect(args.working)
+    working = _lossless(sqlite3.connect(args.working))
     try:
         working.execute("PRAGMA foreign_keys = ON")
         # Validate the working copy before any intake move or row change.

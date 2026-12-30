@@ -32,6 +32,7 @@ import os
 import sqlite3
 import stat
 import threading
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -41,9 +42,11 @@ from . import storage
 from .config import MediaConfig
 from .discovery import Holds
 from .fs import MediaFilesystem, PosixMediaFilesystem
+from .importer import _source_entry
 from .jellyfin import JellyfinClient
 from .model import (
     CandidateDetailRecord,
+    CandidateFileRecord,
     ConflictError,
     MediaError,
     NotFoundError,
@@ -137,24 +140,78 @@ class Source:
     published: bool
 
 
+def settled_area(state: object, location: object, capture_phase: object) -> str | None:
+    """The one settled-member rule: the tree area of a captured member of a published
+    import (`Movies`) or a placed review group (`review`); None for any other row."""
+    if capture_phase != "captured":
+        return None
+    if (state, location) == ("imported", "movies"):
+        return "Movies"
+    if (state, location) == ("review", "review"):
+        return "review"
+    return None
+
+
+_LOCATION_AREAS = {"incoming": "incoming", "review": "review", "movies": "Movies"}
+# The tree areas a recorded source path may name.
+SOURCE_AREAS = frozenset({"incoming", "review"})
+
+
+def member_areas(
+    file: CandidateFileRecord, state: object, location: object
+) -> frozenset[str]:
+    """The tree areas a candidate file's current path may name, from its durable
+    state alone (capture phase, the candidate's state and location, its recorded
+    source), never from where it is on disk: a crash between a rename and its commit
+    leaves the recorded path, which stays valid.
+
+    A settled member is in its settled area. Any other captured member is in owned
+    staging, or still in the area of the location a failed publish or review
+    verification left (`movies`, `review`). An uncaptured member is in its source
+    area: `incoming/<name>` or `review/<candidate>/<name>` (the importer's source
+    rule), or, before a plan records a source, the candidate's location. Raises
+    `ValidationError` (an invalid record) for anything else."""
+    settled = settled_area(state, location, file.capture_phase)
+    if settled is not None:
+        return frozenset({settled})
+    if file.capture_phase == "captured":
+        if location in ("review", "movies"):
+            return frozenset({".staging", _LOCATION_AREAS[location]})  # type: ignore[index]
+        return frozenset({".staging"})
+    if file.capture_phase == "source":
+        if file.source_relpath is None:
+            if location in ("incoming", "review"):
+                return frozenset({_LOCATION_AREAS[location]})  # type: ignore[index]
+        else:
+            recorded_relpath(file.source_relpath, SOURCE_AREAS)
+            entry = _source_entry(file, file.candidate_id)
+            if entry is not None:
+                return frozenset({entry[0]})
+    raise ValidationError("invalid_relpath", "Recorded path is outside its area.")
+
+
 def removable(detail: CandidateDetailRecord) -> Source | None:
     """DB-only eligibility: a settled published import or a placed review group.
 
-    Published groups use the settled import and its published plan (their rows are
-    inactive); review groups use their placed members. Every member must sit directly
-    in one flat directory with a recorded identity and SHA-256.
+    Every member is settled in one area (`settled_area`). Published groups also need
+    the settled import and its published plan (their rows are inactive); review
+    groups have no plan. Every member must sit directly in one flat directory with a
+    recorded identity and SHA-256.
     """
     cand = detail.candidate
-    if cand.state == "imported" and cand.location == "movies":
-        plan = detail.plan
+    areas = {
+        settled_area(cand.state, cand.location, f.capture_phase) for f in cand.files
+    }
+    if len(areas) != 1 or None in areas:
+        return None
+    (parent,) = areas
+    assert parent is not None
+    published = parent == "Movies"
+    plan = detail.plan
+    if published:
         if detail.import_record is None or plan is None or plan.phase != "published":
             return None
-        parent, published = "Movies", True
-    elif cand.state == "review" and cand.location == "review" and detail.plan is None:
-        parent, published = "review", False
-    else:
-        return None
-    if not cand.files:
+    elif plan is not None:
         return None
     leaf: str | None = None
     members: list[Member] = []
@@ -167,7 +224,6 @@ def removable(detail: CandidateDetailRecord) -> Source | None:
         if (
             len(parts) != 3
             or f.sha256 is None
-            or f.capture_phase != "captured"
             or (leaf is not None and parts[1] != leaf)
         ):
             return None
@@ -177,6 +233,17 @@ def removable(detail: CandidateDetailRecord) -> Source | None:
     if not published and leaf != cand.id:
         return None
     return Source(parent, leaf, tuple(members), published)
+
+
+def settled_roster(db: sqlite3.Connection, candidate_id: str) -> Source | None:
+    """One candidate's settled roster read on `db` (rows as `sqlite3.Row`): `removable`
+    over its current rows, or None when it is not a settled group. Claim and the
+    shared intent reader (live holds, replay, and restore) read it the same way.
+    Raises ValueError or TypeError on a row the record loaders cannot read."""
+    cand = storage._load_candidate_with_files(db, candidate_id)
+    if cand is None:
+        return None
+    return removable(storage._load_candidate_detail_in_tx(db, cand))
 
 
 # --- journal -----------------------------------------------------------------------
@@ -211,11 +278,15 @@ TREE_AREAS = frozenset({"incoming", "review", "Movies", ".staging"})
 
 def recorded_relpath(value: object, areas: Collection[str]) -> list[str]:
     """The one check for a path read from any media DB: a normalized root-relative
-    path (no `..`, `.`, empty segment, control character, or backslash) inside one
+    UTF-8 path (no `..`, `.`, empty segment, control character, or backslash) inside one
     of the tree `areas` (subsets of `TREE_AREAS`) its column allows, below the area
     itself. Returns its segments; raises `ValidationError` (an invalid record)."""
     if not isinstance(value, str):
         raise ValidationError("invalid_relpath", "Recorded path is invalid.")
+    try:
+        value.encode("utf-8")  # a lossless read keeps bytes that are not UTF-8
+    except UnicodeEncodeError:
+        raise ValidationError("invalid_relpath", "Recorded path is invalid.") from None
     parts = validate_relpath(value).split("/")
     if len(parts) < 2 or parts[0] not in areas:
         raise ValidationError("invalid_relpath", "Recorded path is outside its area.")
@@ -305,26 +376,15 @@ def _intent(db: sqlite3.Connection, r: sqlite3.Row) -> Intent:
 
 def _roster(db: sqlite3.Connection, intent: Intent, count: int, digest: object) -> None:
     """One roster per removal. The member rows must be exactly the set the intent
-    froze at claim (its count and digest), and, while the candidate still exists, its
-    settled files (validated path, identity, and hash), row for row. A lost, added,
-    or changed row on either side is MalformedIntent: the reader fails closed."""
+    froze at claim (its count and digest), and, while the candidate still exists, the
+    settled roster it records now (`settled_roster`: same kind, leaf, and members). A
+    lost, added, or changed row on either side, or a candidate that no longer records
+    a settled group, is MalformedIntent: the reader fails closed."""
     try:
-        recorded = {
-            (
-                "/".join(
-                    recorded_relpath(
-                        f"{intent.parent}/{intent.source_leaf}/{m.name}",
-                        (intent.parent,),
-                    )
-                ),
-                m.dev,
-                m.ino,
-                m.size,
-                m.mtime_ns,
-                m.sha256,
+        for m in intent.members:
+            recorded_relpath(
+                f"{intent.parent}/{intent.source_leaf}/{m.name}", (intent.parent,)
             )
-            for m in intent.members
-        }
     except ValidationError:
         raise MalformedIntent from None
     if count != len(intent.members) or digest != roster_digest(
@@ -338,23 +398,15 @@ def _roster(db: sqlite3.Connection, intent: Intent, count: int, digest: object) 
         is None
     ):
         return
-    files = db.execute(
-        "SELECT current_relpath, source_dev, source_ino, size, mtime_ns, sha256"
-        " FROM candidate_files WHERE candidate_id = ?",
-        (intent.candidate_id,),
-    ).fetchall()
     try:
-        settled = [
-            (
-                "/".join(recorded_relpath(f[0], (intent.parent,))),
-                *recorded_identity(f[1], f[2], f[3], f[4]),
-                f[5],
-            )
-            for f in files
-        ]
-    except ValidationError:
+        source = settled_roster(db, intent.candidate_id)
+    except ValueError, TypeError:
         raise MalformedIntent from None
-    if len(settled) != len(recorded) or set(settled) != recorded:
+    if (
+        source is None
+        or (source.published, source.leaf) != (intent.published, intent.source_leaf)
+        or Counter(source.members) != Counter(intent.members)
+    ):
         raise MalformedIntent
 
 
@@ -582,22 +634,23 @@ class Removals:
                     dir_ino=dir_ino,
                     members=source.members,
                 )
-                self._claim(intent, detail, now)
+                self._claim(intent, source, now)
                 self._run(intent, mount, private_fd, fresh=True)
             finally:
                 os.close(private_fd)
         logger.info("media: removed published=%d", int(source.published))
 
-    def _claim(self, intent: Intent, detail: CandidateDetailRecord, now: str) -> None:
+    def _claim(self, intent: Intent, source: Source, now: str) -> None:
         try:
             with storage._tx(self._db, write=True) as db:
                 cur = db.execute(
-                    "SELECT version, state FROM candidates WHERE id = ?",
+                    "SELECT version FROM candidates WHERE id = ?",
                     (intent.candidate_id,),
                 ).fetchone()
-                if cur is None or (cur["version"], cur["state"]) != (
-                    intent.confirmed_version,
-                    detail.candidate.state,
+                if (
+                    cur is None
+                    or cur["version"] != intent.confirmed_version
+                    or settled_roster(db, intent.candidate_id) != source
                 ):
                     raise ConflictError("version_conflict", "This item changed.")
                 if _upload_publishing(db, intent.members):
@@ -629,6 +682,8 @@ class Removals:
                 _insert_members(db, intent)
         except sqlite3.IntegrityError:
             raise _busy() from None
+        except ValueError, TypeError:
+            raise _unavailable() from None  # a row the record loaders cannot read
         except sqlite3.Error:
             # Commit outcome unknown: a later DELETE or reconcile pass settles it.
             raise _pending() from None
