@@ -83,6 +83,8 @@ async function connectGoogle() {
   window.location.assign(body.authorize_url)
 }
 
+const noticeTone = { ok: 'text-muted', warn: 'text-warning', bad: 'text-deleted' } as const
+
 // Each callback error code the server sends: what happened, then the one step that fixes it.
 const keyNotice = (provider: string) => `${provider} did not connect: the token store key cannot be read. unlock the login keychain, then run bin/nm up accounts from deploy.`
 const originNotice = (provider: string) => `${provider} did not connect: NM_PAGES_ORIGIN is not set, so there is no redirect address. set it in the deploy .env, then run bin/nm up accounts.`
@@ -93,7 +95,7 @@ const googleNotice: Record<string, string> = {
   missing_scopes: 'Google connected, but some boxes were left unchecked. press reconnect on its row and allow every box.',
   exchange: 'Google did not accept the sign-in. press connect google again.',
   identity: 'Google did not say which account signed in. press connect google again.',
-  no_refresh_token: 'Google gave no lasting access. remove neenmachine in Google Account > Security > Your connections to third-party apps, then press connect google.',
+  no_refresh_token: "Google gave no lasting access. remove this app's access in Google Account > Security > third-party connections, then press connect google.",
   no_client: 'no Google client is stored. from the deploy checkout run bin/nm accounts-import google-client.',
   no_origin: originNotice('Google'),
   key_unavailable: keyNotice('Google'),
@@ -106,7 +108,6 @@ const slackNotice: Record<string, string> = {
   denied: 'Slack consent was cancelled. press connect to try again.',
   wrong_workspace: 'Slack connected a different workspace. press connect on the row of the workspace you approved.',
   invalid_code: 'Slack did not accept the sign-in. press connect again.',
-  no_app: 'the Slack app is not ready yet. press connect once its row says app ready.',
   disconnected: 'the Slack workspace was disconnected during sign-in. from the deploy checkout run bin/nm accounts-import slack-config again.',
   no_origin: originNotice('Slack'),
   key_unavailable: keyNotice('Slack'),
@@ -116,17 +117,19 @@ const providers = { google_: { notices: googleNotice, other: 'Google did not con
 
 // What the OAuth callback put in the address: a short code, never a token. Only known codes show their own text; any
 // other code gets its provider's general line, never the code itself.
-const callbackNotice = (params: URLSearchParams) => {
-  if (params.get('connected') === 'google') return { ok: true, text: 'Google connected. its calendars and mail start arriving in activity within a minute.' }
-  if (params.get('connected') === 'slack') return { ok: true, text: 'Slack workspace connected.' }
+// A Google consent with boxes left unchecked still connected, so it is a warning, not a failure.
+const callbackNotice = (params: URLSearchParams): { tone: 'ok' | 'warn' | 'bad'; text: string } | undefined => {
+  if (params.get('connected') === 'google') return { tone: 'ok', text: 'Google connected. its calendars and mail start arriving in activity within a minute.' }
+  if (params.get('connected') === 'slack') return { tone: 'ok', text: 'Slack workspace connected.' }
   const error = params.get('error') ?? ''
   const prefix = (['google_', 'slack_'] as const).find((item) => error.startsWith(item))
   if (!prefix) return undefined
   const code = error.slice(prefix.length)
   const { notices, other } = providers[prefix]
   // Slack names an admin-approval refusal in several ways; the row then says needs admin approval.
-  if (prefix === 'slack_' && /approval|restricted|admin/.test(code)) return { ok: false, text: 'a Slack workspace admin must approve the app. press connect once they have.' }
-  return { ok: false, text: Object.hasOwn(notices, code) ? notices[code] : other }
+  if (prefix === 'slack_' && /approval|restricted|admin/.test(code)) return { tone: 'bad', text: 'a Slack workspace admin must approve the app. press connect once they have.' }
+  if (prefix === 'google_' && code === 'missing_scopes') return { tone: 'warn', text: googleNotice.missing_scopes }
+  return { tone: 'bad', text: Object.hasOwn(notices, code) ? notices[code] : other }
 }
 
 // What the operator must still do after a disconnect (a Slack app Slack did not delete), or nothing.
@@ -194,18 +197,22 @@ function WebhookState({ hooks, lastDelivery, subdued }: { hooks: Webhooks; lastD
     <div className="text-2xs text-muted">import a full-access key of a workspace admin</div></div>
   if (hooks.state === 'unauthorized' || hooks.state === 'error') return <span className={subdued ? 'text-muted' : 'text-danger'}>reconcile failed</span>
   const sso = hooks.sso_required?.length ?? 0
-  const teams = hooks.teams?.length ?? 0
-  const covered = hooks.teams !== undefined
-    ? hooks.public ? `public${teams ? ` + ${plural(teams, 'private team')}` : ' teams'}` : plural(teams, 'private team')
-    : `${plural(hooks.orgs?.length ?? 0, 'org')}, ${plural(hooks.repos?.length ?? 0, 'repo')}`
   const polled = hooks.poll?.length ?? 0
   // What the hooks cover, then their health on a line of its own, so no count reads as part of the other.
   return <div>
-    <div>{covered}</div>
+    <div>{covered(hooks)}</div>
     <div className={`whitespace-nowrap ${hooks.failing && !subdued ? 'text-danger' : 'text-muted'}`}>hooks: {hooks.ok} ok{hooks.failing ? `, ${hooks.failing} failing` : ''}</div>
     <div className="text-2xs text-muted">last delivery {lastDelivery ? <Ago iso={lastDelivery} /> : 'none yet'}
       {polled > 0 && `, ${polled} polled`}{sso > 0 && `, ${sso} need sso`}</div>
   </div>
+}
+
+// What the hooks cover: Linear names teams, GitHub orgs and repos.
+function covered(hooks: Webhooks) {
+  if (hooks.teams === undefined) return `${plural(hooks.orgs?.length ?? 0, 'org')}, ${plural(hooks.repos?.length ?? 0, 'repo')}`
+  const teams = hooks.teams.length
+  if (!hooks.public) return plural(teams, 'private team')
+  return teams ? `public + ${plural(teams, 'private team')}` : 'public teams'
 }
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
@@ -222,6 +229,23 @@ function Push({ push, subdued }: { push: NonNullable<Connection['push']>; subdue
 
 // The short name of a Google scope URL: `https://www.googleapis.com/auth/calendar` -> `calendar`.
 const scopeName = (scope: string) => scope === 'https://mail.google.com/' ? 'gmail' : scope.split('/').pop()
+
+// What a disconnect does at the provider. Without the key nothing can be read, so nothing is revoked or deleted there.
+function DisconnectCopy({ connection, keyOk, revoke }: { connection: Connection; keyOk: boolean; revoke?: string }) {
+  const name = <strong>{connection.provider} {label(connection)}</strong>
+  if (connection.provider === 'google') return keyOk
+    ? <>this stops the calendar channels of <strong>{connection.account}</strong>, revokes its grant at Google, and deletes its stored tokens; callers stop getting a token at once.</>
+    : <>this deletes {name} and its stored tokens; callers stop getting a token at once. the key cannot be read, so nothing is revoked at Google: remove this app's access in Google Account &gt; Security &gt; third-party connections.</>
+  if (connection.provider === 'slack') return !keyOk
+    ? <>this deletes {name}; callers stop getting a token at once. the key cannot be read, so nothing is revoked at Slack and the Slack app stays: delete it at api.slack.com/apps.</>
+    : connection.status === 'connected'
+    ? <>this revokes the token, deletes the Slack app, and deletes {name}; callers stop getting a token at once.</>
+    : <>this deletes the Slack app and {name}.</>
+  const settings = revoke ?? 'the provider settings'
+  return keyOk
+    ? <>this deletes the webhooks it made, then {name} and its stored key; callers stop getting a token at once. the key itself stays valid: revoke it in {settings}.</>
+    : <>this deletes {name} and its stored key; callers stop getting a token at once. the key cannot be read, so its webhooks stay at {connection.provider}; the key itself stays valid: revoke it in {settings}.</>
+}
 
 // The status with everything about the key's health under it: expiry, missing scopes, and how updates arrive.
 function Status({ connection, subdued, expired, linearVerified }: { connection: Connection; subdued: boolean; expired: boolean; linearVerified: string | null }) {
@@ -334,7 +358,7 @@ export function Component() {
         {slackConnect.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">cannot open Slack. reload and try again.</p>}
         {remove.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">disconnect failed. reload and try again.</p>}
         {done && <p role="status" className="my-2 mx-0 font-mono text-2xs text-muted">{done}</p>}
-        {notice && <p role={notice.ok ? 'status' : 'alert'} className={`my-2 mx-0 font-mono text-2xs ${notice.ok ? 'text-muted' : 'text-deleted'}`}>{notice.text}</p>}
+        {notice && <p role={notice.tone === 'bad' ? 'alert' : 'status'} className={`my-2 mx-0 font-mono text-2xs ${noticeTone[notice.tone]}`}>{notice.text}</p>}
         {googleConnect.isError && <p role="alert" className="my-2 mx-0 font-mono text-2xs text-deleted">could not start Google sign-in. reload and try again.</p>}
         {connections.length > 0 ? <div className="@container mt-4">
           <table className="w-full table-fixed border-collapse font-mono text-sm tabular-nums @max-[56rem]:block [&_time]:text-[length:inherit]">
@@ -373,12 +397,7 @@ export function Component() {
     </div>
     <Dialog open={!!confirm} onOpenChange={(open) => { if (!open) setConfirm(undefined) }} title={`disconnect ${confirm?.provider ?? ''} ${confirm ? label(confirm) : ''}?`} intent="danger" initialFocus="cancel"
       finalFocus={(opener) => (opener?.isConnected ? opener : heading.current) ?? false}
-      description={confirm?.provider === 'google'
-        ? <>this stops the calendar channels of <strong>{confirm.account}</strong>, revokes its grant at Google, and deletes its stored tokens; callers stop getting a token at once.</>
-        : confirm?.provider === 'slack'
-        ? <>this revokes the token, deletes the Slack app, and deletes <strong>{label(confirm)}</strong>; callers stop getting a token at once.</>
-        : <>this deletes <strong>{confirm?.provider} {confirm ? label(confirm) : ''}</strong> and its stored key; callers stop getting a token at once.
-          the key itself stays valid: revoke it in {revoke ?? 'the provider settings'}.</>}>
+      description={confirm && <DisconnectCopy connection={confirm} keyOk={keyState === 'ok'} revoke={revoke} />}>
       {(cancel, complete) => <div className="actions flex flex-wrap items-center gap-1.5 dialog-actions mt-2.5">{cancel}
         <Button className="danger" onClick={() => {
           if (confirm) complete(() => {
