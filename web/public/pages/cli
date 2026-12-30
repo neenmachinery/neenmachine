@@ -97,7 +97,9 @@ KIT_PREFIX = "/_kit/"
 HOUSE_KIT = KIT_PREFIX + "v2/"
 HOUSE_STYLES = {KIT_PREFIX + version + "/nm-page.css" for version in ("v1", "v2")}
 KATEX = KIT_PREFIX + "v1/katex-0.19.1/"
-MERMAID = HOUSE_KIT + "mermaid-11.12.2/mermaid.min.js"
+# Every vendored Mermaid stays served: published pages link the version they were made with.
+MERMAID_VERSIONS = ("11.12.2", "11.17.2")
+MERMAID_BUILDS = {f"{HOUSE_KIT}mermaid-{v}/mermaid.min.js" for v in MERMAID_VERSIONS}
 KIT_FILES = frozenset(
     HOUSE_STYLES
     | {
@@ -109,9 +111,9 @@ KIT_FILES = frozenset(
         f"{KATEX}contrib/auto-render.min.js",
         f"{HOUSE_KIT}highlight-11.11.1/highlight.min.js",
         f"{HOUSE_KIT}highlight-11.11.1/LICENSE",
-        MERMAID,
-        f"{HOUSE_KIT}mermaid-11.12.2/LICENSE",
     }
+    | MERMAID_BUILDS
+    | {f"{HOUSE_KIT}mermaid-{v}/LICENSE" for v in MERMAID_VERSIONS}
     | {
         f"{HOUSE_KIT}fonts/{name}"
         for name in (
@@ -1885,7 +1887,7 @@ def preview_handler(root, policy):
 
     class Handler(BaseHTTPRequestHandler):
         def kit(self, path):
-            limit = 3 * MAX_KIT_BYTES if path == MERMAID else MAX_KIT_BYTES
+            limit = 4 * MAX_KIT_BYTES if path in MERMAID_BUILDS else MAX_KIT_BYTES
             try:
                 origin = kit_origin()
             except Failure as exc:
@@ -3036,6 +3038,9 @@ Mermaid: put escaped source text in pre.mermaid. The kit loads Mermaid locally,
 uses strict mode (no clickable Mermaid nodes), and re-renders when the system
 scheme changes. Keep a caption and a short label. Use .wide-diagram with
 .diagram on the same panel when you need an internal horizontal scroller.
+Labels are SVG text: break a line with &lt;br/&gt; in the escaped source. A
+diagram that fails shows "diagram failed: <message>" above its source; check
+every diagram in nm-pages preview.
 
   <figure>
     <div class="panel diagram">

@@ -200,6 +200,7 @@ pre, .terminal { background: var(--c-bg); color: var(--c-fg); border: 1px solid 
 .wide-diagram svg { min-width: 36rem; }
 .diagram svg { overflow: hidden; }
 .diagram .error { font: 13.5px/1.5 var(--structure-font, var(--sans)); color: var(--bad); }
+.diagram-error { margin: 0 0 0.5rem; font: 13.5px/1.5 var(--structure-font, var(--sans)); color: var(--bad); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* code with a file bar; colors come from code.css */
 .codeblock { margin: 0 0 1.1rem; border: 1px solid var(--c-line); }
