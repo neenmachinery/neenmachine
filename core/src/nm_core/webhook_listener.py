@@ -11,7 +11,9 @@ everything (its head check or verify returns "unauthorized"); `unconfigured`
 makes such a route for a path whose handling a later release adds.
 
 Every outcome is a short constant response from OUTCOMES, counted by reason and
-never logged one by one (internet noise); a response never echoes input.
+never logged one by one (internet noise); a response never echoes input, except
+an `Answer` a route's `handle` returns after its `verify` passed (Slack's signed
+`url_verification` challenge), which is bounded printable ASCII.
 """
 
 import asyncio
@@ -54,6 +56,7 @@ _PHRASES = {
 # Each outcome: its status and constant body. The key is also the count name.
 OUTCOMES = {
     "accepted": (200, "ok"),
+    "answered": (200, "ok"),  # the count of `Answer` replies; the body is the answer
     "replayed": (200, "ok"),
     "ignored": (200, "ok"),
     "bad_request": (400, "bad request"),
@@ -70,6 +73,15 @@ OUTCOMES = {
 }
 
 Headers = Mapping[str, str]  # lower-cased names, first value of each
+_ANSWER = re.compile(r"[\x21-\x7e]{1,256}")
+
+
+@dataclass(frozen=True)
+class Answer:
+    """A 200 whose body a verified `handle` chose (for example a provider's
+    challenge). Anything but 1 to 256 visible ASCII characters is a bad request."""
+
+    text: str
 
 
 @dataclass(frozen=True)
@@ -83,7 +95,7 @@ class Route:
     path: str
     max_body: int
     verify: Callable[[Headers, bytes], bool | str]
-    handle: Callable[[Headers, bytes], Awaitable[str]]
+    handle: Callable[[Headers, bytes], Awaitable[str | Answer]]
     check_head: Callable[[Headers], bool | str] | None = None
     single_headers: frozenset[str] = frozenset()
 
@@ -145,10 +157,16 @@ class Listener:
                 else:
                     async with self._slots:
                         outcome = await self._request(reader)
+                answer = None
+                if isinstance(outcome, Answer):
+                    valid = _ANSWER.fullmatch(outcome.text) is not None
+                    answer = outcome.text if valid else None
+                    outcome = "answered" if valid else "bad_request"
                 if outcome not in OUTCOMES:
                     outcome = "error"
                 self._counts[outcome] += 1
                 status, text = OUTCOMES[outcome]
+                text = answer or text
                 if status is not None:
                     writer.write(_response(status, text))
                     await asyncio.wait_for(writer.drain(), READ_SECONDS)
@@ -161,7 +179,7 @@ class Listener:
                 writer.close()
                 await asyncio.wait_for(writer.wait_closed(), READ_SECONDS)
 
-    async def _request(self, reader) -> str:
+    async def _request(self, reader) -> str | Answer:
         try:
             head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), READ_SECONDS)
         except TimeoutError:

@@ -46,8 +46,8 @@ const fixtures = {
   [`/board/api/boards/${board}/presence`]: { presence_id: 'focus', cursor: 0, presence },
   [`/board/api/boards/${board}/presence/focus`]: {},
   '/activity/api/sources': {
-    sources: ['github', 'linear', 'neenmachine'].map((name) => ({ name, status: 'ok', last_polled_at: null })),
-    kinds: { github: [], linear: [], neenmachine: ['artifact_uploaded'] },
+    sources: ['github', 'linear', 'neenmachine', 'slack', 'email', 'calendar'].map((name) => ({ name, status: 'ok', last_polled_at: null })),
+    kinds: { github: [], linear: [], neenmachine: ['artifact_uploaded'], slack: [], email: [], calendar: [] },
   },
   '/activity/api/events': { events: events(5), next: null },
   '/tasks/api/projects': { items: [project], total: 1, limit: 50, offset: 0 },

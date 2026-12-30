@@ -10,6 +10,7 @@ which the broker calls for a granted token.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -21,7 +22,7 @@ from pathlib import Path
 
 from nm_core.config import data_dir
 from nm_core.db import connect, transaction
-from nm_core.sealed import Sealed, open_sealed, seal
+from nm_core.sealed import Sealed, SealedOpenError, open_sealed, seal
 
 SERVICE = "accounts"
 KEY_VERSION = 1
@@ -68,6 +69,15 @@ CREATE TABLE IF NOT EXISTS grants (
     peer_pid INTEGER,
     executable TEXT,
     fingerprint TEXT
+);
+CREATE TABLE IF NOT EXISTS oauth_states (
+    state_hash TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    cookie_hash TEXT NOT NULL,
+    nonce BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    key_version INTEGER NOT NULL,
+    expires_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS hooks (
     connection_id TEXT NOT NULL REFERENCES connections (id) ON DELETE CASCADE,
@@ -122,6 +132,9 @@ class Connection:
     id: str
     provider: str
     account: str
+    account_id: str
+    identity: dict
+    status: str
     scopes: tuple[str, ...]
     expires_at: str | None
 
@@ -152,6 +165,7 @@ def save_connection(
     scopes: list[str],
     secrets_by_kind: dict[str, str],
     expires_at: str | None = None,
+    status: str = "connected",
 ) -> dict:
     """Insert or replace the connection for (provider, account id) and seal its
     secrets (kind -> value); `expires_at` is the access credential's expiry."""
@@ -166,10 +180,10 @@ def save_connection(
             """
             INSERT INTO connections (id, provider, account, account_id, identity, scopes,
                 status, expires_at, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'connected', ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (id) DO UPDATE SET account = excluded.account,
                 identity = excluded.identity, scopes = excluded.scopes,
-                status = 'connected', expires_at = excluded.expires_at,
+                status = excluded.status, expires_at = excluded.expires_at,
                 updated_at = excluded.updated_at
             """,
             (
@@ -179,6 +193,7 @@ def save_connection(
                 account_id,
                 json.dumps(identity),
                 json.dumps(scopes),
+                status,
                 expires_at,
                 stamp,
                 stamp,
@@ -305,28 +320,60 @@ def webhook_secrets(key: bytes, provider: str) -> list[dict]:
     return [entry for entry in found.values() if "current" in entry]
 
 
-def update_secrets(
-    key: bytes,
-    connection: Connection,
-    secrets_by_kind: dict[str, str],
-    expires_at: str | None,
-) -> None:
-    """Replace some sealed secrets of a connection and its expiry (a token refresh)."""
+_UNSET = object()
+
+
+def update_connection(
+    key: bytes | None,
+    connection_id: str,
+    *,
+    account: str | None = None,
+    identity: dict | None = None,
+    scopes: list[str] | None = None,
+    status: str | None = None,
+    expires_at=_UNSET,
+    secrets_by_kind: dict[str, str] | None = None,
+    drop_kinds: tuple[str, ...] = (),
+) -> dict | None:
+    """Change some fields and secrets of one connection in one transaction; None
+    when it is gone (disconnected meanwhile). `identity` is merged into the stored one."""
     stamp = now()
     with closing(connect(SERVICE)) as db, transaction(db, write=True):
-        for kind, value in secrets_by_kind.items():
-            _put_secret(db, key, connection.provider, connection.id, kind, value, stamp)
+        row = db.execute(
+            "SELECT * FROM connections WHERE id = ?", (connection_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        merged = json.loads(row["identity"]) | (identity or {})
         db.execute(
-            "UPDATE connections SET expires_at = ?, updated_at = ? WHERE id = ?",
-            (expires_at, stamp, connection.id),
+            """
+            UPDATE connections SET account = ?, identity = ?, scopes = ?, status = ?,
+                expires_at = ?, updated_at = ? WHERE id = ?
+            """,
+            (
+                account if account is not None else row["account"],
+                json.dumps(merged),
+                json.dumps(scopes) if scopes is not None else row["scopes"],
+                status if status is not None else row["status"],
+                row["expires_at"] if expires_at is _UNSET else expires_at,
+                stamp,
+                connection_id,
+            ),
         )
-
-
-def set_status(connection_id: str, status: str) -> None:
-    with closing(connect(SERVICE)) as db, transaction(db, write=True):
-        db.execute(
-            "UPDATE connections SET status = ?, updated_at = ? WHERE id = ?",
-            (status, now(), connection_id),
+        if secrets_by_kind:
+            if key is None:
+                raise ValueError("sealing needs the key")
+            for kind, value in secrets_by_kind.items():
+                _put_secret(db, key, row["provider"], connection_id, kind, value, stamp)
+        for kind in drop_kinds:
+            db.execute(
+                "DELETE FROM secrets WHERE connection_id = ? AND kind = ?",
+                (connection_id, kind),
+            )
+        return _metadata(
+            db.execute(
+                "SELECT * FROM connections WHERE id = ?", (connection_id,)
+            ).fetchone()
         )
 
 
@@ -339,14 +386,35 @@ def get_connection(connection_id: str) -> Connection | None:
 
 
 def connections_of(provider: str) -> list[Connection]:
-    """Every connected connection of a provider."""
+    """Every connection of a provider, whatever its status."""
     with closing(connect(SERVICE)) as db:
         rows = db.execute(
-            "SELECT * FROM connections WHERE provider = ? AND status = 'connected'"
-            " ORDER BY id",
-            (provider,),
+            "SELECT * FROM connections WHERE provider = ? ORDER BY id", (provider,)
         ).fetchall()
     return [_connection(row) for row in rows]
+
+
+def read_secrets(key: bytes, connection_id: str) -> dict[str, tuple[str, str]]:
+    """Every secret of one connection: kind -> (value, sealed at). Callers keep
+    the values in memory only."""
+    with closing(connect(SERVICE)) as db:
+        row = db.execute(
+            "SELECT provider FROM connections WHERE id = ?", (connection_id,)
+        ).fetchone()
+        if row is None:
+            return {}
+        rows = db.execute(
+            "SELECT kind, nonce, ciphertext, key_version, created_at FROM secrets"
+            " WHERE connection_id = ?",
+            (connection_id,),
+        ).fetchall()
+    return {
+        item["kind"]: (
+            _open_row(key, row["provider"], connection_id, item["kind"], item),
+            item["created_at"],
+        )
+        for item in rows
+    }
 
 
 def hooks(connection_id: str) -> list[dict]:
@@ -417,9 +485,92 @@ def _connection(row: sqlite3.Row) -> Connection:
         row["id"],
         row["provider"],
         row["account"],
+        row["account_id"],
+        json.loads(row["identity"]),
+        row["status"],
         tuple(json.loads(row["scopes"])),
         row["expires_at"],
     )
+
+
+class OAuthStateRefused(Exception):
+    """A callback state that is unknown, used, foreign, or bound to another
+    cookie (`code` "state"), or expired (`code` "expired")."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _hash(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _stamp(value: datetime) -> str:
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _state_context(provider: str, state_hash: str) -> str:
+    return json.dumps(
+        [provider, "oauth_state", state_hash, KEY_VERSION], separators=(",", ":")
+    )
+
+
+def put_oauth_state(
+    key: bytes, provider: str, value: str, ttl: timedelta
+) -> tuple[str, str]:
+    """A new one-use OAuth state that carries `value` sealed, and the cookie value
+    that binds it to the browser that started it: (state, cookie)."""
+    state, cookie = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    state_hash = _hash(state)
+    sealed = seal(key, value.encode(), _state_context(provider, state_hash))
+    moment = datetime.now(UTC)
+    with closing(connect(SERVICE)) as db, transaction(db, write=True):
+        db.execute("DELETE FROM oauth_states WHERE expires_at < ?", (_stamp(moment),))
+        db.execute(
+            """
+            INSERT INTO oauth_states (state_hash, provider, cookie_hash, nonce,
+                ciphertext, key_version, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                state_hash,
+                provider,
+                _hash(cookie),
+                sealed.nonce,
+                sealed.ciphertext,
+                KEY_VERSION,
+                _stamp(moment + ttl),
+            ),
+        )
+    return state, cookie
+
+
+def take_oauth_state(
+    key: bytes, provider: str, state: str | None, cookie: str | None
+) -> str:
+    """The value of a state; the state is used up by this call, matched or not."""
+    if not state or not cookie or len(state) > 256 or len(cookie) > 256:
+        raise OAuthStateRefused("state")
+    state_hash = _hash(state)
+    with closing(connect(SERVICE)) as db, transaction(db, write=True):
+        row = db.execute(
+            "SELECT * FROM oauth_states WHERE state_hash = ? AND provider = ?",
+            (state_hash, provider),
+        ).fetchone()
+        db.execute("DELETE FROM oauth_states WHERE state_hash = ?", (state_hash,))
+    if row is None or not hmac.compare_digest(row["cookie_hash"], _hash(cookie)):
+        raise OAuthStateRefused("state")
+    if datetime.fromisoformat(row["expires_at"]) <= datetime.now(UTC):
+        raise OAuthStateRefused("expired")
+    try:
+        return open_sealed(
+            key,
+            Sealed(row["nonce"], row["ciphertext"]),
+            _state_context(provider, state_hash),
+        ).decode()
+    except SealedOpenError:
+        raise OAuthStateRefused("state") from None
 
 
 def list_connections() -> list[dict]:

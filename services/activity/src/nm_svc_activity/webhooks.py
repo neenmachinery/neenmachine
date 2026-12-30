@@ -2,8 +2,9 @@
 
 It serves the activity rows of `nm_core.webhooks.PUBLIC_WEBHOOKS`, so the Funnel
 mappings that `bin/nm expose` makes and doctor checks always have a target. Paths
-without a handler yet answer 401 to everything; `/webhooks/google` checks Calendar
-channel notifications (`calendar.Channels`).
+without a handler yet answer 401 to everything; `/webhooks/slack` is served by
+`slack.ROUTE`, and `/webhooks/google` checks Calendar channel notifications
+(`calendar.Channels`).
 
 `/webhooks/github` (NM-304 S10): `X-Hub-Signature-256` is HMAC-SHA256 over the raw
 body with the connection's webhook secret (current, or previous for 24 h after a
@@ -33,7 +34,7 @@ from nm_core.manifest import LOOPBACK
 from nm_core.webhook_listener import Headers, Listener, Route, unconfigured
 from nm_core.webhooks import ACTIVITY_LISTENER, owned_paths
 
-from . import calendar, github, runner, store
+from . import calendar, github, runner, slack, store
 from .model import utc_timestamp
 
 GITHUB_PATH = "/webhooks/github"
@@ -172,8 +173,8 @@ class GitHubRoute:
 
 
 class Ingress:
-    """The activity listener: the GitHub and Google routes, an unconfigured route
-    for each other activity path, and the status `/activity/api/webhooks` shows."""
+    """The activity listener: the GitHub, Slack, and Google routes, an unconfigured
+    route for each other activity path, and the status `/activity/api/webhooks` shows."""
 
     def __init__(
         self,
@@ -182,8 +183,10 @@ class Ingress:
     ):
         self.github = github_route or GitHubRoute()
         self.channels = channels or runner.GOOGLE.channels
+        self.slack = slack.ROUTE
         routes = {path: unconfigured(path) for path in owned_paths("activity")}
         routes[GITHUB_PATH] = self.github.route()
+        routes[slack.PATH] = self.slack.route()
         routes[calendar.PATH] = self.channels.route()
         self.listener = Listener("activity", routes.values())
 
@@ -200,6 +203,8 @@ class Ingress:
     def _path_status(self, path: str) -> dict:
         if path == GITHUB_PATH:
             secret, verified = self.github.secret, self.github.last_verified_at
+        elif path == slack.PATH:
+            secret, verified = self.slack.secret, self.slack.last_verified_at
         elif path == calendar.PATH:
             secret, verified = self.channels.secret, self.channels.last_verified_at
         else:

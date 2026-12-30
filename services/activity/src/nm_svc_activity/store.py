@@ -97,7 +97,7 @@ def initialize() -> None:
             db.executemany(
                 "INSERT INTO source_state (name, status) VALUES (?, ?) ON CONFLICT(name) DO NOTHING",
                 [
-                    (name, "not_configured" if name == "linear" else "never")
+                    (name, "not_configured" if name in ("linear", "slack") else "never")
                     for name in KINDS
                 ],
             )
