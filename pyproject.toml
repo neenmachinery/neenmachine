@@ -11,6 +11,7 @@ dependencies = [
     "neenmachine-service-artifacts",
     "neenmachine-service-board",
     "neenmachine-service-documents",
+    "neenmachine-service-mcp",
     "neenmachine-service-media",
     "neenmachine-service-relay",
     "neenmachine-service-tasks",
@@ -43,6 +44,7 @@ neenmachine-service-documents = { workspace = true }
 neenmachine-service-timeline = { workspace = true }
 neenmachine-service-media = { workspace = true }
 neenmachine-service-accounts = { workspace = true }
+neenmachine-service-mcp = { workspace = true }
 
 [tool.uv.workspace]
 members = ["core", "platform", "services/*"]

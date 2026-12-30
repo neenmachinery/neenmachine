@@ -1,7 +1,6 @@
 """HTTP validation and authentication for the relay."""
 
 import asyncio
-import os
 import re
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
@@ -9,7 +8,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from nm_core.db import DatabaseBusy
-from nm_core.web import install_guard
+from nm_core.web import install_guard, is_admin
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from .store import CAPABILITIES, RelayError, Store, digest
@@ -156,8 +155,7 @@ AckBody = Annotated[Ack, Depends(body(Ack))]
 
 
 def admin_identity(request: Request):
-    login = os.getenv("NM_RELAY_ADMIN_LOGIN")
-    if not login or request.headers.getlist("tailscale-user-login") != [login]:
+    if not is_admin(request):
         raise RelayError(403, "forbidden")
 
 

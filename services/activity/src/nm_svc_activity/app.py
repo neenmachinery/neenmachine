@@ -15,7 +15,7 @@ from nm_core.scheduler import scheduled
 from nm_core.web import REPO_ROOT, install_guard
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from . import detail, image, store
+from . import detail, image, runner, store
 from .model import INGEST_KINDS, KINDS, Event, utc_timestamp
 
 KNOWN_KINDS = frozenset(
@@ -30,8 +30,13 @@ manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await to_thread(store.initialize)
-    async with scheduled(manifest):
-        yield
+    await to_thread(runner.initialize_feeds)
+    stop_feeds = runner.start_feeds()
+    try:
+        async with scheduled(manifest):
+            yield
+    finally:
+        await to_thread(stop_feeds)
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None)

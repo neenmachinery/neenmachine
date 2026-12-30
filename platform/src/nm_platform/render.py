@@ -163,6 +163,14 @@ def caddyfile(
                         "\t\t\t}",
                     ]
                     if service.name == "artifacts"
+                    # The mcp service refuses loopback-only keys on requests that
+                    # carry this header; Caddy overwrites any client-sent value.
+                    else [
+                        f"\t\t\treverse_proxy {LOOPBACK}:{service.port} {{",
+                        "\t\t\t\theader_up X-NM-Gateway 1",
+                        "\t\t\t}",
+                    ]
+                    if service.name == "mcp"
                     else [
                         f"\t\t\treverse_proxy {LOOPBACK}:{service.port}",
                     ]
