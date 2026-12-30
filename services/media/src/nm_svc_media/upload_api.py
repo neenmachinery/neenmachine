@@ -308,18 +308,21 @@ def build_upload_router(
         r_after = _decode_cursor(review_after)
         l_after = _decode_cursor(library_after)
         cfg = await to_thread(config_loader)
+        root = None if cfg.root is None else str(cfg.root)
 
         def _read():
             review = storage.list_library_section(
                 storage.REVIEW_SECTION_STATES,
                 after=r_after,
                 limit=limit,
+                link_root=root,
                 database=database,
             )
             lib = storage.list_library_section(
                 storage.LIBRARY_SECTION_STATES,
                 after=l_after,
                 limit=limit,
+                link_root=root,
                 uploads_at=uploads.now_iso(),
                 database=database,
             )

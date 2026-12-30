@@ -279,6 +279,7 @@ CREATE INDEX IF NOT EXISTS web_uploads_expiry_idx ON web_uploads(expires_at)
     """
 CREATE TABLE IF NOT EXISTS media_links (
   import_id TEXT PRIMARY KEY REFERENCES imports(id) ON DELETE CASCADE,
+  media_root TEXT NOT NULL CHECK (substr(media_root, 1, 1) = '/'),
   video_relpath TEXT NOT NULL
     CHECK (length(video_relpath) > 0 AND substr(video_relpath, 1, 1) != '/'),
   item_id TEXT CHECK (item_id IS NULL OR (length(item_id) = 32 AND item_id NOT GLOB '*[^0-9a-f]*')),
@@ -2452,6 +2453,7 @@ def list_library_section(
     *,
     after: tuple[str, str] | None,
     limit: int,
+    link_root: str | None,
     uploads_at: str | None = None,
     database: Path | None = None,
 ) -> tuple[
@@ -2461,7 +2463,8 @@ def list_library_section(
     """Keyset page (newest first by immutable first-seen time, then id) with link item ids.
 
     Returns `(rows, next_after)`; each candidate row carries the cached native Jellyfin
-    item id (or None). `uploads_at` (an ISO time) merges completed uploads still waiting
+    item id found under the media root `link_root` (None for a link cached under
+    another root, or none at all). `uploads_at` (an ISO time) merges completed uploads still waiting
     for C1 at that time into the same keyset (by their completion time). `next_after` is `(time, id)` of the last
     row when more exist.
     """
@@ -2498,8 +2501,9 @@ def list_library_section(
             item_id = None
             if detail.import_record is not None:
                 link = db.execute(
-                    "SELECT item_id FROM media_links WHERE import_id = ?",
-                    (detail.import_record.id,),
+                    "SELECT item_id FROM media_links"
+                    " WHERE import_id = ? AND media_root = ?",
+                    (detail.import_record.id, link_root),
                 ).fetchone()
                 item_id = None if link is None else link["item_id"]
             rows.append((detail, item_id))
