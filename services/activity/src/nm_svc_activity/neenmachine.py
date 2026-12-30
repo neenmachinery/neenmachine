@@ -11,6 +11,7 @@ from pathlib import Path
 from unicodedata import category
 
 from nm_core.config import data_dir
+from nm_core.errors import SafeError
 from nm_core.manifest import LOOPBACK, load_manifest
 
 from . import store
@@ -47,6 +48,10 @@ _ARTIFACT_PAGE, _ARTIFACT_BOUND = 200, 1000
 _PRUNE_LIMIT = 500
 # The same limit as `bin/nm doctor`'s backup check.
 _BACKUP_STALE = timedelta(hours=36)
+
+
+class FeedUnavailable(SafeError):
+    """A local feed could not be read; its cursor stays where it was."""
 
 
 def _dashboard(path: str) -> dict:
@@ -212,9 +217,12 @@ def _poll_artifacts() -> list[Event]:
         with closing(
             http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=5)
         ) as conn:
-            files = f"{manifest.route}/api/files?limit={limit}"
+            # The poll stops on a short page or a known item; it doesn't need a total.
+            files = f"{manifest.route}/api/files?limit={limit}&include_total=0"
             # Synced scratch files would flood the feed and push real uploads past the bound.
-            conn.request("GET", f"{manifest.route}/api/files?folder=&limit=1")
+            conn.request(
+                "GET", f"{manifest.route}/api/files?folder=&limit=1&include_total=0"
+            )
             response = conn.getresponse()
             if response.status != 200:
                 raise ValueError("artifacts is unavailable")
@@ -237,8 +245,9 @@ def _poll_artifacts() -> list[Event]:
                     break
     except OSError, http.client.HTTPException, TypeError, ValueError:
         # A partial burst would hide its older pages behind the newer ones next poll.
-        _LOG.warning("skipping artifacts activity: could not read artifacts listing")
-        return []
+        raise FeedUnavailable(
+            "skipping artifacts activity: could not read artifacts listing"
+        ) from None
     # Pruning removes these; inserting them again would repeat them with new ids.
     cutoff = store.retention_cutoff()
     return [event for event in events if event.occurred_at >= cutoff]
@@ -391,8 +400,9 @@ def _poll_tasks(after: int) -> tuple[list[Event], int]:
         OverflowError,
         RecursionError,
     ):
-        _LOG.warning("skipping tasks activity: could not read tasks events")
-        return [], after
+        raise FeedUnavailable(
+            "skipping tasks activity: could not read tasks events"
+        ) from None
 
 
 def reject_json_constant(token: str) -> None:
@@ -717,8 +727,7 @@ def _poll_producer_feed(
     warning_message: str,
 ) -> tuple[list[Event], int]:
     if type(after) is not int or not 0 <= after <= MAX_INT64:
-        _LOG.warning(warning_message)
-        return [], after
+        raise FeedUnavailable(warning_message)
     collected: list[Event] = []
     current = after
     try:
@@ -756,8 +765,7 @@ def _poll_producer_feed(
         OverflowError,
         RecursionError,
     ):
-        _LOG.warning(warning_message)
-        return [], after
+        raise FeedUnavailable(warning_message) from None
 
 
 def _poll_pages(after: int) -> tuple[list[Event], int]:
@@ -890,18 +898,44 @@ def poll(cursor: str | None) -> tuple[list[Event], str | None]:
     next_cursor |= {
         key: value for key, value in check_state.items() if value is not None
     }
-    events += _poll_artifacts()
+    # Uploads are read by the fast feed loop; pruning makes many requests, so it
+    # stays on this schedule.
     _prune_artifacts()
-    task_events, next_cursor["tasks_after"] = _poll_tasks(
-        previous.get("tasks_after", 0) if previous else 0
-    )
-    page_events, next_cursor["pages_after"] = _poll_pages(
-        previous.get("pages_after", 0) if previous else 0
-    )
-    board_events, next_cursor["boards_after"] = _poll_boards(
-        previous.get("boards_after", 0) if previous else 0
-    )
-    return (
-        events + task_events + page_events + board_events,
-        json.dumps(next_cursor, separators=(",", ":")),
-    )
+    return events, json.dumps(next_cursor, separators=(",", ":"))
+
+
+def _sequence_feed(
+    read: Callable[[int], tuple[list[Event], int]], cursor: str | None
+) -> tuple[list[Event], str]:
+    events, after = read(int(cursor) if cursor else 0)
+    return events, str(after)
+
+
+def poll_tasks(cursor: str | None) -> tuple[list[Event], str]:
+    return _sequence_feed(_poll_tasks, cursor)
+
+
+def poll_pages(cursor: str | None) -> tuple[list[Event], str]:
+    return _sequence_feed(_poll_pages, cursor)
+
+
+def poll_boards(cursor: str | None) -> tuple[list[Event], str]:
+    return _sequence_feed(_poll_boards, cursor)
+
+
+def poll_uploads(cursor: str | None) -> tuple[list[Event], None]:
+    """Upload rows dedupe on their stored external ids; there is no cursor."""
+    return _poll_artifacts(), None
+
+
+# Local feeds the runner reads every few seconds, each under its own cursor row:
+# name -> (poll, the feed's key in the combined neenmachine cursor it replaced,
+# which the runner takes over once).
+FEEDS: dict[
+    str, tuple[Callable[[str | None], tuple[list[Event], str | None]], str | None]
+] = {
+    "tasks": (poll_tasks, "tasks_after"),
+    "pages": (poll_pages, "pages_after"),
+    "boards": (poll_boards, "boards_after"),
+    "artifacts": (poll_uploads, None),
+}
