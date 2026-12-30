@@ -9,6 +9,7 @@ from io import BytesIO
 from pathlib import Path
 from stat import S_IFLNK
 from struct import pack_into
+from threading import Event
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import pytest
@@ -32,6 +33,11 @@ from nm_svc_artifacts.storage import (
 def store(tmp_path):
     with closing(sqlite3.connect(tmp_path / "artifacts.db")) as db:
         yield Storage(db, tmp_path / "blobs")
+
+
+def recover(store):
+    stop = Event()
+    store.recover(store.scan_recovery(stop), stop)
 
 
 def html(data=b"<h1>hello</h1>"):
@@ -251,24 +257,22 @@ def test_commit_failure_preserves_existing_records_and_bytes(store):
     assert store.db.execute("SELECT count(*) FROM page_snapshots").fetchone()[0] == 2
 
 
-def test_recovery_does_not_stat_reference_paths(store, monkeypatch):
+def test_recovery_does_not_stat_references_seen_in_scan(store, monkeypatch):
     kept = artifact(store, "kept.txt", b"shared")
     artifact(store, "duplicate.txt", b"shared")
     missing = artifact(store, "missing.txt", b"lost")
-    paths = {store.blob_path(row["sha256"]) for row in (kept, missing)}
+    kept_path = store.blob_path(kept["sha256"])
     store.blob_path(missing["sha256"]).unlink()
     stat = os.stat
 
     def no_reference_stat(path, *args, **kwargs):
         if not isinstance(path, int):
-            assert Path(os.fsdecode(path)) not in paths, (
-                "recovery must not stat a reference path"
-            )
+            assert Path(os.fsdecode(path)) != kept_path
         return stat(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(os, "stat", no_reference_stat)
-        store.recover()
+        recover(store)
 
 
 @pytest.mark.parametrize("linked_shard", [False, True])
@@ -297,7 +301,7 @@ def test_recovery_keeps_symlinks_and_counts_readable_targets(
     upload_link = store.root / ".upload-abcdefgh"
     upload_link.symlink_to(kept_path)
 
-    store.recover()
+    recover(store)
 
     assert kept_path.read_bytes() == b"shared"
     assert orphan.is_file()
@@ -320,7 +324,7 @@ def test_recovery_does_not_delete_case_variants(store, caplog):
         else [f"Missing blob {kept['sha256']} for artifact {kept['id']}"]
     )
 
-    store.recover()
+    recover(store)
 
     assert variant.read_bytes() == b"shared"
     assert [record.message for record in caplog.records] == expected
@@ -334,7 +338,7 @@ def test_recovery_reports_missing_page_asset_once(store, caplog):
     sha = sha256(data).hexdigest()
     store.blob_path(sha).unlink()
 
-    store.recover()
+    recover(store)
 
     assert [record.message for record in caplog.records] == [
         f"Missing blob {sha} for page snapshot {min(first.id, second.id)}"
@@ -389,14 +393,14 @@ def test_recovery_mid_scan_failure_deletes_nothing(store, monkeypatch, fail_at):
     with monkeypatch.context() as patch:
         patch.setattr(os, "scandir", flaky_scandir)
         with pytest.raises(OSError, match=f"simulated {fail_at} scan failure"):
-            store.recover()
+            recover(store)
 
     assert orphan.read_bytes() == b"orphan"
     assert upload.read_bytes() == b"partial"
     assert kept_path.read_bytes() == b"shared"
 
     # Confirm both candidates are real deletions when the scan completes.
-    store.recover()
+    recover(store)
     assert not orphan.exists()
     assert not upload.exists()
     assert kept_path.read_bytes() == b"shared"
@@ -411,7 +415,7 @@ def test_shared_bytes_survive_recovery_source_deletion_and_active_reader(store):
     first = publisher.create_snapshot(FolderSource(root))
     second = publisher.create_snapshot(ArtifactSource(index["id"]))
     store.purge(store.trash_folder(root)["id"])
-    store.recover()
+    recover(store)
     assert read(publisher, first.token, "assets/app.mjs") == (
         "text/javascript",
         b"export {}",
@@ -420,7 +424,7 @@ def test_shared_bytes_survive_recovery_source_deletion_and_active_reader(store):
     with publisher.open_snapshot(second.token) as (_, path, _):
         assert publisher.delete_snapshot(second.id)
         assert read(publisher, second.token) is None
-        store.recover()
+        recover(store)
         assert path.read_bytes() == b"same"
     assert not path.exists()
 

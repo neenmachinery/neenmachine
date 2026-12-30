@@ -88,12 +88,35 @@ manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 def open_publisher(root: Path):
     with closing(connect("artifacts")) as db:
         storage = Storage(db, root)
-        storage.recover()
         publisher = PagePublisher(storage)
         publisher.backfill_artifact_previews()
         publisher.reconcile_versions()
         publisher.sync_page_text()
         yield publisher
+
+
+@asynccontextmanager
+async def background_recovery(storage: Storage, run_storage):
+    stop = Event()
+
+    async def recover():
+        try:
+            with ThreadPoolExecutor(max_workers=1) as scanner:
+                scan = await get_running_loop().run_in_executor(
+                    scanner, storage.scan_recovery, stop
+                )
+            if not stop.is_set():
+                await run_storage(storage.recover, scan, stop)
+        except Exception:  # noqa: BLE001 - maintenance failure must not stop serving
+            _LOG.exception("Artifact blob recovery failed")
+
+    task = create_task(recover())
+    try:
+        yield
+    finally:
+        # Stop the walk and wait before lifespan closes storage.
+        stop.set()
+        await task
 
 
 @asynccontextmanager
@@ -118,7 +141,7 @@ async def lifespan(app: FastAPI):
             app.state.pages_origin, app.state.app_origin = origins
             app.state.max_bytes = max_bytes
             # Jobs use the storage worker, so the scheduler stops before it closes.
-            async with scheduled(manifest):
+            async with scheduled(manifest), background_recovery(publisher.storage, run):
                 yield
         finally:
             await run(stack.close)

@@ -167,7 +167,7 @@ from deploy, restore only the affected database:
 2. run `bin/nm down <name>` and confirm the service is stopped. move its old database and any `-wal`, `-shm`, or `-journal` files aside together so no old SQLite journal can be replayed against the restored database.
 3. copy the verified snapshot to `$NM_DATA_DIR/<name>/<name>.db` (default data root `~/.neenmachine/data`). run `bin/nm up <name>`, then verify health with `bin/nm status`.
 
-a restored `artifacts.db` can list page versions whose blobs were deleted after the backup; restoring such a version returns 409 and `bin/nm logs artifacts` names the missing blobs.
+a restored `artifacts.db` can list page versions whose blobs were deleted after the backup; restoring such a version returns 409 and the background startup scan reports missing blobs in `bin/nm logs artifacts`. `/artifacts/healthz` does not wait for the scan.
 
 after restoring `artifacts.db`, reader notes written after the backup are gone and new note ids can repeat ids agents already saw. tell agents to reset their notes cursor to 0; a cursor above every issued id already gets `reset_required` (see notes under publish pages).
 
