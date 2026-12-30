@@ -585,8 +585,13 @@ export function Component() {
     <main
       className={`media mx-auto box-border flex min-h-full w-full max-w-data flex-col px-12 pt-6 pb-12 max-[900px]:px-5 max-[700px]:pt-3 ${dragging ? 'outline outline-1 -outline-offset-8 outline-fg' : ''}`}
       onDragOver={(event) => {
-        if (paused || !event.dataTransfer.types.includes('Files')) return
+        if (!event.dataTransfer.types.includes('Files')) return
+        // always cancel a file drag: otherwise the browser opens the dropped file in the tab
         event.preventDefault()
+        if (paused) {
+          event.dataTransfer.dropEffect = 'none'
+          return
+        }
         setDragging(true)
       }}
       onDragLeave={(event) => {

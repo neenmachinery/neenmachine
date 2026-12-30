@@ -94,8 +94,10 @@ function popupTrigger(node: Element | null) {
       return !!target && popup!.contains(target)
     })
     if (!trigger) return null
-    popup = trigger.closest('.choice-popup')
-    if (!popup) return trigger
+    const next = trigger.closest('.choice-popup')
+    if (!next) return trigger
+    if (next === popup) return null
+    popup = next
   }
   return null
 }
