@@ -474,7 +474,7 @@ async function assertPrimitiveIdentity(page) {
 
 // BEGIN computed control contract (also used by the scratch route capture).
 const actionable = 'button, a[href], input:not([type=hidden], [type=range], [type=file], [type=color]), select, textarea, [role=button], [role=combobox], [role=checkbox], [role=radio], [role=switch], [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio], [role=option], [role=tab]'
-const excluded = '.sidebar, .site-menu, .tasks-views, .row > a, .list-select-row, .finder-row, [data-ui="list-row"], .board-canvas .excalidraw, .board-zoom, .board-peers, .viewer-button'
+const excluded = '.sidebar, .site-menu, .tasks-views, .row > a, .list-select-row, .finder-row, [data-ui="list-row"], .board-canvas .excalidraw, .board-zoom, .viewer-button'
 const surfaces = 'main, .dialog, .choice-popup, .agent-sheet, .detail-panel, .notices .notice, .chat-bubble, .agent-user-text, .markdown, pre'
 function controlContract(elements, { actionable, excluded, surfaces, sweep = false, overlay = false }) {
   const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })

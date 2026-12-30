@@ -36,9 +36,9 @@ function usePaging<T extends { id: string }>(first: Page<T> | null, path: string
   return { ...state, more, loadMore }
 }
 
-// `left` is the count still to load, or null when the list has more but does not count them.
-function More({ left, more, loadMore }: { left: number | null; more: string; loadMore: () => void }) {
-  return <ListMore more={left !== null && left <= 0 ? 'done' : more} label={left === null ? 'show more' : `show more (${left} left)`} onLoad={loadMore} />
+// `left` (the count still to load) is filter feedback: pass it only while a search or filter is active.
+function More({ hasMore, left, more, loadMore }: { hasMore: boolean; left?: number; more: string; loadMore: () => void }) {
+  return <ListMore more={hasMore ? more : 'done'} label={left === undefined ? 'show more' : `show more (${left} left)`} onLoad={loadMore} />
 }
 
 function Cell({ iso }: { iso: string }) {
@@ -62,7 +62,7 @@ export function Projects({ data, path, q, filterControl, backFocus, onCreated, o
   const rows = useMemo(() => paging.items.map((project) => ({ id: project.key, project })), [paging.items])
   return (
     <ListDetail items={rows} backLabel="back to projects" backFocus={backFocus}
-      renderGroupHeader={(_, rows) => <GroupBar name="Projects" count={rows.length} controls={filterControl} />}
+      renderGroupHeader={(_, rows) => <GroupBar name="Projects" count={q ? rows.length : undefined} controls={filterControl} />}
       title={({ project }) => <><span className="tasks-key font-mono text-2xs shrink-0 text-muted font-normal">{project.key}</span><span className="row-title min-w-0 py-2 font-mono text-sm/[1.45] whitespace-normal wrap-anywhere">{project.name}</span></>}
       meta={({ project }) => <>
         {project.archived && <span className="cell mr-2"><StatusBadge>archived</StatusBadge></span>}
@@ -74,7 +74,7 @@ export function Projects({ data, path, q, filterControl, backFocus, onCreated, o
         ? <ProjectForm onSaved={onCreated} />
         : <ProjectPanel key={id} projectKey={id} item={row?.project} onChanged={onChanged} onDeleted={onDeleted} />}>
       {rows.length === 0 && <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted">{q ? 'no projects match.' : 'no projects yet. choose new project to start one.'}</p>}
-      <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
+      <More hasMore={paging.items.length < paging.total} left={q ? paging.total - paging.items.length : undefined} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )
 }
@@ -102,7 +102,7 @@ export function Tickets({ path, filters, projects, arcs, anchor, filterControl, 
     [@container(max-width:600px)]:[&_.row>[data-id]]:grid-cols-[auto_minmax(0,1fr)] [@container(max-width:600px)]:[&_.row>[data-id]]:gap-y-1 [@container(max-width:600px)]:[&_.row>[data-id]]:px-[11px] [@container(max-width:600px)]:[&_.row>[data-id]>span[aria-hidden=true]:first-child]:w-[11px]`}>
     <ListDetail items={rows} busy={paging.stale} backLabel="back to tickets" backFocus={backFocus} group={({ ticket }) => statusName(ticket.queueStatus)}
       renderGroupHeader={(name, rows, first) => <>
-        <GroupBar name={name || (filters.view === 'history' ? 'History' : filters.view === 'active' ? 'Active' : 'Tickets')} count={hideCount ? undefined : rows.length} controls={first && filterControl} />
+        <GroupBar name={name || (filters.view === 'history' ? 'History' : filters.view === 'active' ? 'Active' : 'Tickets')} count={hideCount || !filtered ? undefined : rows.length} controls={first && filterControl} />
         {first && rows.length > 0 && <div aria-hidden="true" className="grid h-[41px] grid-cols-[104px_minmax(0,1fr)_108px] items-center gap-x-[16px] border-b border-line-strong px-[16px] font-mono text-2xs/[15px] text-muted [@container(max-width:600px)]:hidden">
           <span>Key</span><span>Title</span><span>Priority</span>
         </div>}
@@ -111,14 +111,14 @@ export function Tickets({ path, filters, projects, arcs, anchor, filterControl, 
       title={({ ticket }) => <>
         <span className="tasks-key font-mono text-(length:--text-2xs) text-muted tabular-nums">{ticket.key}</span>
         <span className="row-title min-w-0 font-mono text-sm/[1.45] whitespace-normal wrap-anywhere [@container(max-width:600px)]:col-span-full [@container(max-width:600px)]:row-start-2">{ticket.title}{ticket.status !== ticket.queueStatus && <span className="ml-2 font-mono text-2xs/[15px] text-muted"><StatusBadge>{statusName(ticket.status)}</StatusBadge></span>}</span>
-        <span aria-hidden="true" className="flex items-center">
+        {/* One priority label inside the focus target, so focus reads it ("high priority"). */}
+        <span className="flex items-center">
           <StatusBadge tone={ticket.priority === 'urgent' ? 'bad' : ticket.priority === 'high' ? 'warn' : 'neutral'}>
-            <span className="tasks-priority">{ticket.priority === 'none' ? 'no priority' : ticket.priority}</span>
+            <span className="tasks-priority">{ticket.priority === 'none' ? 'no priority' : ticket.priority}</span>{ticket.priority !== 'none' && <span className="sr-only"> priority</span>}
           </StatusBadge>
         </span>
       </>}
-      // Priority is visually inside the grid hit target, but remains row metadata, not part of the link name.
-      meta={({ ticket }) => <span className="sr-only">{ticket.priority === 'none' ? 'no priority' : `${ticket.priority} priority`}</span>}
+      meta={() => null}
       href={() => null}
       panel={(id) => id === NEW
         ? <TicketForm key={JSON.stringify([filters.project, filters.arc])} projects={projects} project={filters.project} arcs={arcs} arc={filters.arc} onSaved={onCreated} />
@@ -133,7 +133,7 @@ export function Tickets({ path, filters, projects, arcs, anchor, filterControl, 
             <p>no projects yet. create a project first, then add tickets to it.</p>
             <span className="empty-actions flex flex-wrap gap-2"><Link data-primitive="" className={`${buttonStyle} button  h-control`} data-panel-opener="empty-tickets" to={`/tasks?view=projects&id=${NEW}`}>new project</Link></span>
           </div>)}
-      <More left={paging.hasMore ? null : 0} more={paging.more} loadMore={() => void paging.loadMore()} />
+      <More hasMore={paging.hasMore} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   </div>)
 }
@@ -234,7 +234,7 @@ export function Docs({ data, path, filters, project, missing, filterControl, bac
   const paging = usePaging(data, path, isDoc)
   return (
     <ListDetail items={paging.items} backLabel="back to docs" backFocus={backFocus}
-      renderGroupHeader={(_, rows) => <GroupBar name="Docs" count={rows.length} controls={filterControl} />}
+      renderGroupHeader={(_, rows) => <GroupBar name="Docs" count={filters.q ? rows.length : undefined} controls={filterControl} />}
       title={(doc) => <><Glyph name="text" /><span className="row-title min-w-0 py-2 font-mono text-sm/[1.45] whitespace-normal wrap-anywhere">{doc.title}</span></>}
       meta={(doc) => <Cell iso={doc.updated_at} />}
       href={() => null}
@@ -244,7 +244,7 @@ export function Docs({ data, path, filters, project, missing, filterControl, bac
       {!filters.project ? <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted">docs belong to a project. choose one above or <Link to="/tasks?view=projects">browse projects</Link>.</p>
         : missing ? <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted"><InTrashOrWrongLink what={`project ${filters.project}`} q={filters.project} />.</p>
         : paging.items.length === 0 && <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}
-      <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
+      <More hasMore={paging.items.length < paging.total} left={filters.q ? paging.total - paging.items.length : undefined} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )
 }

@@ -71,7 +71,13 @@ const imageNotice = 'images are not supported on this board'
 const linkNotice = 'links are not supported on this board'
 const elbowNotice = 'elbow arrows cannot be created or reshaped on this board'
 const canvas = page => page.locator('.excalidraw canvas.interactive').first()
-const revision = (page, n) => page.locator('.board-title').getByText(`revision ${n}`, { exact: true }).waitFor()
+const revision = (page, n) => page.locator(`.board-title[data-revision="${n}"]`).waitFor()
+// The editor's secondary actions (history, image, trash) live in its one "board actions" menu.
+const actions = page => page.getByRole('button', { name: 'board actions', exact: true })
+const boardAction = async (page, name) => {
+  await actions(page).click()
+  await page.getByRole('menuitem', { name, exact: true }).click()
+}
 const feedback = (page, text) => page.getByRole('alert').getByText(text, { exact: true })
 const dismiss = page => page.getByRole('button', { name: 'dismiss', exact: true }).click()
 const pixels = page => page.locator('.board-canvas canvas.static').evaluateAll(nodes => nodes.map(c => c.toDataURL()))
@@ -118,7 +124,9 @@ async function readOnlyBoard(browser, origin, denial) {
     await page.locator(denial === 'forbidden' ? '.board-connection.resync' : '.board-connection.reconnecting').waitFor({ timeout })
     await rendered(page)
     assert.equal(await page.getByText('read only', { exact: true }).isVisible(), true)
-    assert.equal(await page.getByRole('button', { name: 'move to trash' }).isEnabled(), false)
+    await actions(page).click()
+    assert.equal(await page.getByRole('menuitem', { name: 'move to trash' }).isDisabled(), true)
+    await page.keyboard.press('Escape')
   } finally {
     await page.close()
   }
@@ -137,7 +145,7 @@ async function boardLifecycle(browser, origin) {
     await page.locator('.board-connection.live').waitFor()
     await revision(page, 0)
     const url = page.url()
-    await page.getByRole('button', { name: 'move to trash', exact: true }).click()
+    await boardAction(page, 'move to trash')
     await page.waitForURL(`${origin}/board`)
     await page.getByRole('link', { name: 'trash', exact: true }).click()
     await page.getByRole('button', { name: `restore ${title}`, exact: true }).click()
@@ -238,7 +246,7 @@ async function namedControls(page, state) {
 }
 
 async function imageSurface(page) {
-  await page.getByRole('button', { name: 'view board image', exact: true }).click()
+  await boardAction(page, 'view board image…')
   const dialog = page.getByRole('dialog', { name: 'board image', exact: true })
   await dialog.waitFor()
   const popup = await dialog.elementHandle()
@@ -248,7 +256,7 @@ async function imageSurface(page) {
   await namedControls(page, 'board image ready')
   await page.keyboard.press('Escape')
   await settledExit(page, popup)
-  await page.getByRole('button', { name: 'view board image', exact: true }).and(page.locator(':focus')).waitFor()
+  await actions(page).and(page.locator(':focus')).waitFor()
 }
 
 async function menuMatrix(page, { stored }) {
@@ -710,11 +718,11 @@ async function blockedMatrix(page, { stored }) {
 }
 
 async function feedbackNoSteal(page, { stored }) {
-  const focus = page.getByRole('button', { name: 'history', exact: true })
+  const focus = actions(page)
   await canvasFocus(page)
   await unchanged(page, stored, () => page.keyboard.press('9'), imageNotice, () => focus.focus())
   assert(await focus.evaluate(node => node === document.activeElement))
-  console.log('  feedback timeout: intentionally moved focus stays on history')
+  console.log('  feedback timeout: intentionally moved focus stays on board actions')
 }
 
 async function elbowConversion(page, { stored }, mobile) {
@@ -815,7 +823,7 @@ async function selectiveUndo(page, { id, apply, stored }) {
 
   await update({ ...peer, y: 160 }, 3)
   await revision(page, 6)
-  await page.getByRole('button', { name: 'history', exact: true }).click()
+  await boardAction(page, 'history…')
   const target = page.locator('.board-history > li').filter({ has: page.getByText('revision 6', { exact: true }) })
   await target.waitFor()
   await namedControls(page, 'board history')
@@ -861,7 +869,7 @@ async function selectiveUndo(page, { id, apply, stored }) {
   await settledOpen(page, popup)
   await page.keyboard.press('Escape')
   await settledExit(page, popup)
-  await page.getByRole('button', { name: 'history', exact: true }).and(page.locator(':focus')).waitFor()
+  await actions(page).and(page.locator(':focus')).waitFor()
   await revision(page, 7)
   assert.deepEqual(await stored(), beforeUndo)
   console.log(`  ${id}: draft retained and recoverable; peer revision 7, real HTTP 409, exact feedback, unchanged durable scene, history recovery`)
@@ -953,7 +961,7 @@ async function capture(browser, origin, engine, board, viewport, theme) {
       theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
       shell: getComputedStyle(document.documentElement).getPropertyValue('--color-canvas').trim(),
       zoom: document.querySelector('.board-zoom').textContent,
-      peers: document.querySelectorAll('.board-peers, .excalidraw .collaborator').length,
+      peers: document.querySelectorAll('.excalidraw .collaborator').length,
       canvas: document.querySelector('.board-canvas canvas.static').toDataURL(),
     }))
     await page.evaluate(() => document.fonts.ready.then(() => {}))

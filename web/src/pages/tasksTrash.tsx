@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
-import { Input, Button, Note, PageHeader, StatusBadge, buttonStyle } from '../ui'
+import { Input, Button, Note, PageHeader, buttonStyle } from '../ui'
 import { Ago } from '../Time'
 import { useUrlSearch } from '../urlParams'
 import { failure, type TrashEntry } from './tasksApi'
@@ -53,7 +53,7 @@ function TrashRow({ batch, result, restore, openProject }: {
   return <li className="grid grid-cols-[minmax(0,1fr)_minmax(0,13rem)] gap-x-[16px] min-h-[47px] gap-y-[8px] px-4 py-[10px] odd:bg-stripe [&_:is(h4,p)]:m-0 [&_:is(h4,p)]:mb-[4px] [@media(max-width:550px)]:grid-cols-1" data-batch={batch.id}>
     <div className="min-w-0">
       <h4 className="font-mono text-sm/[1.45] wrap-anywhere" tabIndex={-1} data-trash-batch-heading="">{name}</h4>
-      <p className="text-muted"><StatusBadge>{batch.root_type}</StatusBadge> {batch.project.name} ({batch.project.key})</p>
+      <p className="text-muted">{batch.project.name} ({batch.project.key})</p>
       {batch.root_type === 'project' && <p className="text-muted">
         {plural(batch.counts.arcs, 'arc')} · {plural(batch.counts.tickets, 'ticket')} · {plural(batch.counts.docs, 'doc')}
       </p>}
@@ -64,7 +64,7 @@ function TrashRow({ batch, result, restore, openProject }: {
     <div className="grid justify-items-start content-start gap-[6px] [&_[role=status]:empty]:hidden [&_.button]:whitespace-normal [&_.button]:text-left [&_[aria-disabled=true]]:opacity-65 [&_[aria-disabled=true]]:cursor-wait">
       <div role="status">
         {result?.kind === 'missing' && <span ref={next} tabIndex={-1}>this batch is no longer in Trash.</span>}
-        {result?.kind === 'restored' && <span>restored{result.message && ` · ${result.message}`}</span>}
+        {result?.kind === 'restored' && (result.message ? <span>restored · {result.message}</span> : <span className="sr-only">restored</span>)}
         {(result?.kind === 'blocked' || result?.kind === 'error') && <span>{result.message}</span>}
         {result?.kind === 'blocked' && projectError && <p>{projectError}</p>}
       </div>
@@ -123,7 +123,7 @@ export function TasksTrash({ filters }: { filters: Filters }) {
   else content = [...projects].map(([id, rows]) => <section key={id} aria-labelledby={`trash-${id}`}>
     <h2 className="m-0 mt-6 bg-toolbar px-4 py-3 font-mono text-sm font-semibold wrap-anywhere" id={`trash-${id}`}>{rows[0].project.name} <span className="text-muted">{rows[0].project.key}</span></h2>
     {[...groupBy(rows, row => row.root_type)].map(([type, batches]) => <section key={type} aria-labelledby={`trash-${id}-${type}`}>
-      <h3 className="m-0 px-4 py-2 font-mono text-2xs/[15px] text-muted" id={`trash-${id}-${type}`}>{plural(batches.length, type)}</h3>
+      <h3 className="m-0 px-4 py-2 font-mono text-2xs/[15px] text-muted" id={`trash-${id}-${type}`}>{type}s</h3>
       <ul>{batches.map(batch => <TrashRow key={batch.id} batch={batch} result={results[batch.id]}
         restore={() => void restore(batch)} openProject={() => openProject(batch)} />)}</ul>
     </section>)}
@@ -131,7 +131,7 @@ export function TasksTrash({ filters }: { filters: Filters }) {
 
   return <main ref={main} className="tasks tasks-trash mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-6 max-[900px]:px-[20px] max-[700px]:pt-3 [@media(max-width:700px)]:[&_:is(button,input)]:min-h-target-coarse">
     <title>trash · tasks · neenmachine</title>
-    <PageHeader title="Tasks" description="Browse and triage tickets." action={<Button type="button" className="primary" onClick={() => void (location.state?.fromTaskSwitcher ? navigate(-1) : navigate('/tasks', { replace: true }))}>close Trash</Button>} />
+    <PageHeader title="Tasks" description={null} action={<Button type="button" className="primary" onClick={() => void (location.state?.fromTaskSwitcher ? navigate(-1) : navigate('/tasks', { replace: true }))}>close Trash</Button>} />
     <div className="tasks-trash-body mt-2 min-h-0 overflow-auto pb-8 [@media(max-width:700px)]:mt-1">
       <div className="flex min-h-12 items-center justify-between bg-toolbar px-4 font-mono"><h2 className="m-0 font-mono text-sm font-semibold">Trash</h2><nav aria-label="views"><TaskViewSwitcher filters={filters} /></nav></div>
       <div className="mt-3 flex flex-wrap gap-[8px] max-w-[40rem] [&_.input]:flex-[1_1_14rem] [&_.input]:w-full" role="search" aria-label="Trash">
