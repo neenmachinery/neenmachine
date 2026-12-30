@@ -6,7 +6,7 @@ import { CodeBlock, codeSurface } from '../Markdown'
 import { Ago, Time } from '../Time'
 import { Button, Checkbox, focusLanding, Input, Note, PageHeader, RadioGroup, Select, StatusBadge } from '../ui'
 import { CopyButton, shellQuote } from './artifactCommands'
-import { ALL, type Access, type Call, type Client, type Code, clientName, definitions, forbidden, type Grants, grantable, grantSummary, isDefault, Refusal, said, type Server, short, transient, useMcp } from './mcpApi'
+import { ALL, type Access, type Call, type Client, type Code, clientName, definitions, forbidden, type Grants, grantable, grantSummary, Refusal, said, type Server, short, transient, useMcp } from './mcpApi'
 
 type Mcp = ReturnType<typeof useMcp>
 type Action = { kind: 'create' } | { kind: 'revoke'; client: Client } | { kind: 'grants'; client: Client }
@@ -46,7 +46,7 @@ function Section({ title, meta, action, children }: { title: string; meta?: Reac
     <div className="mb-2 flex min-h-[50px] items-center justify-between gap-x-4 bg-toolbar px-4 py-1">
       <div className="min-w-0 flex-1"><h2 id={id} data-section={title} tabIndex={-1} className="m-0 font-mono text-sm font-semibold">{title}</h2>
         {/* The meta keeps its height while it loads (two lines on phones), so the list below does not jump when it arrives. */}
-        <p className="m-0 font-mono text-2xs text-muted max-[700px]:min-h-[2lh]">{meta || '\u00a0'}</p></div>
+        {meta !== undefined && <p className="m-0 font-mono text-2xs text-muted max-[700px]:min-h-[2lh]">{meta || '\u00a0'}</p>}</div>
       {action}
     </div>
     {children}
@@ -73,9 +73,10 @@ function Servers({ mcp, down }: { mcp: Mcp; down: boolean }) {
   const servers = Object.entries(data ?? {})
   const ready = servers.filter(([, s]) => s.valid && s.state === 'ready').length
   const { refresh } = mcp
-  // Two unbroken parts: a narrow header breaks at the separator, never inside "rebuilt every 6 h".
-  return <Section title="servers" meta={data && <><span className="whitespace-nowrap">{ready} of {count(servers.length, 'server')} ready</span>{' '}
-    <span className="whitespace-nowrap">· rebuilt every 6 h</span></>}
+  // The meta wraps like prose (keeping "6 h" together), so no part of it runs under the button at narrow widths.
+  // The ready count shows only when a server is not ready; each such row says why.
+  return <Section title="servers" meta={data ? <><span>{ready < servers.length ? `${ready} of ${count(servers.length, 'server')} ready` : count(servers.length, 'server')}</span>{' '}
+    <span>· rebuilt every 6&nbsp;h</span></> : ''}
     action={<Button className={data ? undefined : 'invisible'} busy={refresh.isPending} onClick={event => { event.currentTarget.focus({ preventScroll: true }); refresh.mutate() }}>
       {refresh.isPending ? 'refreshing…' : 'refresh catalog'}</Button>}>
     {!down && refresh.error && <p role="alert" className="my-2 mx-0 px-4 font-mono text-2xs text-danger">refresh failed: {said(refresh.error)} try again.</p>}
@@ -88,7 +89,7 @@ function Servers({ mcp, down }: { mcp: Mcp; down: boolean }) {
         const origin = [server.definition && server.definition !== name && server.definition, server.account && `account ${server.account}`].filter(Boolean).join(' · ')
         return <li key={name} className={rowStyle}>
           <span className="min-w-[8ch] text-md">{name}{origin && <span className="text-2xs text-muted"> {origin}</span>}</span>
-          <StatusBadge tone={state.tone}>{state.label}</StatusBadge>
+          {state.tone !== 'good' && <StatusBadge tone={state.tone}>{state.label}</StatusBadge>}
           <span className="text-xs tabular-nums text-muted">{count(server.tools, 'tool')}{state.tone !== 'good' && server.tools > 0 ? ' (last good)' : ''}</span>
           {server.built_at && <span className="text-2xs text-muted">built <Ago iso={server.built_at} /></span>}
           {state.error && <span className="text-2xs text-orange">last error <code>{state.error}</code></span>}
@@ -114,7 +115,7 @@ function ClientRow({ client, mcp, names, onAction, onGone, opener }: {
   return <li className="grid gap-1.5 px-4 py-3 odd:bg-stripe">
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <h3 id={heading} tabIndex={-1} className="m-0 font-mono text-md font-normal wrap-anywhere">{client.name}</h3>
-      <StatusBadge tone={client.enrolled ? 'good' : 'neutral'}>{client.enrolled ? 'enrolled' : 'waiting for enrollment'}</StatusBadge>
+      {!client.enrolled && <StatusBadge>waiting for enrollment</StatusBadge>}
       {client.loopback && <StatusBadge>loopback</StatusBadge>}
     </div>
     <p className="m-0 flex flex-wrap gap-x-[1.5ch] font-mono text-2xs text-muted">
@@ -122,7 +123,7 @@ function ClientRow({ client, mcp, names, onAction, onGone, opener }: {
       <span>last used {client.last_used_at ? <Ago iso={client.last_used_at} /> : 'never'}</span>
     </p>
     <p className="m-0 font-mono text-xs"><span className="text-muted">access </span>
-      {grantSummary(client.grants, names)}{!isDefault(client.grants, names) && <span className="text-muted"> (narrowed)</span>}</p>
+      {grantSummary(client.grants, names)}</p>
     <div className="-ml-[10px] flex flex-wrap items-center gap-1">
       <Button className="ghost" busy={issuing} aria-describedby={heading} onClick={event => {
         event.currentTarget.focus({ preventScroll: true })
@@ -156,7 +157,7 @@ function Clients({ mcp, down, onAction, opener }: { mcp: Mcp; down: boolean; onA
   }
   const act = (action: Action) => { setMissing(undefined); onAction(action) }
   const gap = missing && <li><p role="alert" className="m-0 px-4 py-2 font-mono text-2xs text-danger">{missing.text}</p></li>
-  return <Section title="clients" meta={clients && `${count(clients.length, 'client')} · a new client gets all servers, read+write`}>
+  return <Section title="clients" meta={clients ? count(clients.length, 'client') : ''}>
     {!!mcp.clients.error && !(down && clients) && <LoadError what="clients" query={mcp.clients} section="clients" stale={!!clients} />}
     {!clients ? !mcp.clients.error && loading('clients')
       : <ul className="m-0 list-none p-0">
@@ -223,21 +224,24 @@ function Recipe({ label, text }: { label: string; text: string }) {
 const enrollCommand = (origin: string, name: string, code: string) =>
   `curl -fsS --json ${shellQuote(JSON.stringify({ code, name }))} ${origin}/mcp/api/enroll`
 
-function Connect() {
+// The recipes stay for every new machine. The numbered steps show until a first machine has enrolled, and the hosted
+// agent's loopback steps until a loopback client has enrolled; without the admin login (no client list) both show.
+// While the client list loads neither shows, so they do not flash in and out.
+function Connect({ clients, pending }: { clients?: Client[]; pending: boolean }) {
   const origin = location.origin
   const url = `${origin}/mcp/api/mcp`
-  return <Section title="connect a machine" meta="one entry per machine; every upstream server comes through it">
-    <ol className="m-0 grid gap-1 px-4 pl-9 font-mono text-xs">
+  return <Section title="connect a machine">
+    {!pending && !clients?.some(client => client.enrolled) && <ol className="m-0 grid gap-1 px-4 pl-9 font-mono text-xs">
       <li>an admin adds a client on this page and gets a one-time enrollment code (5 minutes).</li>
       <li>on the machine, over the tailnet, exchange the code for a key. the reply holds the key once; this page never sees it. save it as <code>HUB_KEY</code> in the machine's environment.</li>
       <li>add the hub to the machine's MCP client with the URL and header below.</li>
-    </ol>
+    </ol>}
     <div className="px-4">
       <Recipe label="enroll command" text={enrollCommand(origin, '<name>', '<code>')} />
       <Recipe label="hub URL" text={url} />
       <Recipe label="header" text={'Authorization: Bearer ${HUB_KEY}'} />
       <Recipe label="zeta command" text={`zeta mcp add hub --url ${url} --header 'Authorization=Bearer \${HUB_KEY}'`} />
-      <p className="mt-4 mb-0 font-mono text-2xs text-muted [&_code]:[font:inherit]">the hosted agent uses a loopback client: enroll on this host at <code>{LOOPBACK}/mcp/api/enroll</code>, set the key with <code>bin/nm agent-mcp-secret HUB_KEY</code>, add <code>hub</code> with URL <code>{LOOPBACK}/mcp/api/mcp</code> in agent tools, then run <code>bin/nm up agent</code>.</p>
+      {!pending && !clients?.some(client => client.loopback && client.enrolled) && <p className="mt-4 mb-0 font-mono text-2xs text-muted [&_code]:[font:inherit]">the hosted agent uses a loopback client: enroll on this host at <code>{LOOPBACK}/mcp/api/enroll</code>, set the key with <code>bin/nm agent-mcp-secret HUB_KEY</code>, add <code>hub</code> with URL <code>{LOOPBACK}/mcp/api/mcp</code> in agent tools, then run <code>bin/nm up agent</code>.</p>}
     </div>
   </Section>
 }
@@ -441,7 +445,7 @@ export function Component() {
       <Clients mcp={mcp} down={down} onAction={setAction} opener={opener} />
       <Calls mcp={mcp} down={down} />
     </>}
-    <Connect />
+    <Connect clients={mcp.clients.data} pending={mcp.admin && mcp.clients.isPending} />
     {action && <ActionDialog key={action.kind + ('client' in action ? action.client.id : '')} mcp={mcp} action={action} close={() => setAction(undefined)}
       onCreated={created => { opener.current = null; setCode(created) }}
       onRevoked={client => setCode(current => current?.client === client.id ? undefined : current)} />}
