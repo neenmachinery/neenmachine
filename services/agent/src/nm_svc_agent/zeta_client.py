@@ -40,6 +40,7 @@ from . import (
     watch_tools,
 )
 from ._main_replay import (
+    child_completions,
     completed_turns,
     cursor_group_end,
     plan_stop,
@@ -1297,6 +1298,10 @@ class MainThreadRunner:
         finished = code_flow.completions(rows)
         if finished and await asyncio.to_thread(code_flow.capture, finished):
             self.code_kick.set()
+        # A board-only child completion no longer wakes the root model: queue
+        # one host event per history row (deduped) before the cursor moves.
+        for dedupe_key, payload in child_completions(rows):
+            await self.thread.enqueue_host_event("child_completed", payload, dedupe_key)
         active = await self.thread.active()
         steers = await self.thread.steers_for_head(active.id) if active else ()
         replay = completed_turns(

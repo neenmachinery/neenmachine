@@ -262,6 +262,49 @@ def _fleet_notes(rows):
     return tuple(notes)
 
 
+# A root's finished child (zeta epoch 34 `child_disposition: board_only`) no
+# longer wakes the root model; the host wakes it with a `child_completed` host
+# event instead. Failed, blocked, and lost completions still wake by
+# themselves; canceled ones need no report.
+CHILD_SUMMARY_LIMIT = 300
+
+
+def child_completions(rows):
+    """(dedupe key, payload) of each board-only `completed` child completion.
+
+    The key is the history row id, stable across live, replay, and restart.
+    The payload holds ids and the bounded summary as data, never instructions.
+    """
+    found = []
+    for row in rows:
+        data = row.get("notification") if isinstance(row, dict) else None
+        if (
+            not isinstance(data, dict)
+            or data.get("kind", "agent_completion") != "agent_completion"
+            or data.get("child_disposition") != "board_only"
+            or data.get("child_category") != "completed"
+            or not _bounded(row.get("id"), 200)
+            or not _bounded(data.get("child_instance_id"), 200)
+        ):
+            continue
+        payload = {"child_instance_id": data["child_instance_id"]}
+        for field, limit in (
+            ("status", 32),
+            ("report_status", 32),
+            ("verdict", 32),
+            ("head_sha", 64),
+            ("description", 120),
+        ):
+            value = data.get(field)
+            if isinstance(value, str) and value:
+                payload[field] = _clip(value, limit)
+        summary = data.get("summary", data.get("text"))
+        if isinstance(summary, str) and summary.strip():
+            payload["summary"] = _clip(" ".join(summary.split()), CHILD_SUMMARY_LIMIT)
+        found.append((f"child_completed:{row['id']}", payload))
+    return tuple(found)
+
+
 def _approval_carrier(row, carriers, seen):
     """Whether `row` is zeta's re-carry of calls that await approval.
 
