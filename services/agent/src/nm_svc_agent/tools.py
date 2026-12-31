@@ -7,7 +7,14 @@ import secrets
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
-from . import improvement_tools, message_tool, personal_tools, tapback, watch_tools
+from . import (
+    fleet,
+    improvement_tools,
+    message_tool,
+    personal_tools,
+    tapback,
+    watch_tools,
+)
 from .registry import (
     ALLOWLIST,
     MAX_BODY,
@@ -26,12 +33,13 @@ VISIBLE_RESPONSE = "io.github.hwang2409.zeta/visible_response"
 # The nm_query resources and nm_write actions this process answers itself, by
 # name: each query has `run`, `DESCRIPTION`, and `SCHEMA`; each action has
 # `prepare`, `DESCRIPTION`, and `SCHEMA`.
-HOST_QUERIES = {**personal_tools.QUERIES}
+HOST_QUERIES = {**personal_tools.QUERIES, **fleet.QUERIES}
 HOST_ACTIONS = {
     tapback.REACT: tapback,
     **watch_tools.ACTIONS,
     **personal_tools.ACTIONS,
     **improvement_tools.ACTIONS,
+    **fleet.ACTIONS,
 }
 
 
@@ -185,6 +193,16 @@ def failure(code, name=None, *, issues=(), read_after=None, detail=None):
             "content_blank": "Memory text cannot be blank.",
             "content_too_long": "Memory text exceeds the maximum allowed size.",
             "engine_unavailable": "The agent engine is unavailable.",
+            "fleet_unavailable": "The operator's zeta serve is not reachable as a fleet; see detail.",
+            "fleet_send_unavailable": "The zeta fleet can be read but not sent to; see detail.",
+            "fleet_target_offline": "That fleet root is not live now; list the fleet again.",
+            "fleet_remote_root": "The root is on another machine: reach it through relay.",
+            "fleet_operation_conflict": "This operation id was already used for another send.",
+            "fleet_spool_full": "The root's fleet inbox is full; try again later.",
+            "fleet_refused": "zeta serve refused the fleet call; see detail.",
+            "session_not_found": "No such fleet root; list the fleet again.",
+            "session_out_of_scope": "That root is not visible to this connection.",
+            "timeout": "zeta serve did not answer in time.",
         }.get(code, code.replace("_", " ").capitalize() + "."),
     }
     if kind:

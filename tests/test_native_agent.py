@@ -89,13 +89,15 @@ def test_generic_mcp_tools_describe_and_fail_closed(mcp, monkeypatch):
         ]
         message, *generic = definitions
         size = len(json.dumps(generic))
-        assert size < 3300 and (size + 3) // 4 <= 825
+        assert size < 3400 and (size + 3) // 4 <= 850
         assert len(json.dumps(message)) < 1200
         query, write, describe = [
             entry["inputSchema"]["properties"] for entry in generic
         ]
         reads, writes = query["resource"]["enum"], write["action"]["enum"]
-        assert len(reads) == 37 and len(writes) == 30
+        assert len(reads) == 39 and len(writes) == 31
+        assert {"fleet.list", "fleet.brief"} <= set(reads)
+        assert "fleet.send" in writes
         assert {"improvement.review", "improvement.prompt"} <= set(reads)
         assert {
             "reply.react",
@@ -749,15 +751,18 @@ def test_provisioned_rules_explain_image_generation():
     assert rendered.index("\n# Images\n") < rendered.index("\n# Relay front door\n")
 
 
-def test_provisioned_rules_reach_other_sessions_by_relay_only():
+def test_provisioned_rules_reach_other_sessions_by_fleet_or_relay_only():
     # NM-310: the agent drove other sessions with `tmux send-keys` and read them
-    # with `capture-pane` on the default server, with no provenance.
+    # with `capture-pane` on the default server, with no provenance. NM-316:
+    # same-host sessions go through the fleet tools, other machines through relay.
     rendered = provision.settings(8107)["AGENTS.md"]
     front = rendered.split("\n# Relay front door\n", 1)[1].split("\n# ", 1)[0]
     rules = [line for line in front.splitlines() if "tmux" in line]
     assert len(rules) == 1, "relay front door has no tmux rule"
     rule = rules[0]
-    assert "`relay send`" in rule
+    for tool in ("`fleet.list`", "`fleet.brief`", "`fleet.send`", "`relay send`"):
+        assert tool in rule
+    assert "`fleet_remote_root`" in rule
     for banned in ("`send-keys`", "`capture-pane`", "`attach`", "default tmux server"):
         assert banned in rule
     assert "`tmux -L <name>`" in rule

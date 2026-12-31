@@ -4,6 +4,7 @@ import json
 import os
 import plistlib
 import re
+import socket
 import stat
 import subprocess
 from collections.abc import Callable
@@ -33,7 +34,13 @@ from . import (
     mcp_status,
     media_doctor,
 )
-from .ports import GATEWAY_HTTPS, PAGES_HTTPS, gateway_port, listener_ports
+from .ports import (
+    GATEWAY_HTTPS,
+    PAGES_HTTPS,
+    ZETA_WEB_HTTPS,
+    gateway_port,
+    listener_ports,
+)
 from .render import service_args
 from .serve import ServeMapping, ServePlan, serve_command, serve_plan, webhook_name
 
@@ -53,9 +60,9 @@ def _loopback(address: str) -> bool:
 # Tailscale Serve terminates HTTPS in its root-owned network extension, which
 # netstat names `io.tailscale.ipn` (process names are cut at 16 characters).
 # Allow its Serve and Funnel HTTPS listeners on reserved ports; check mappings
-# separately.
+# separately. ZETA_WEB_HTTPS is reserved only when NM_ZETA_WEB_PORT is set.
 SERVE_PROCESS = "io.tailscale.ipn"
-SERVE_HTTPS = {GATEWAY_HTTPS, PAGES_HTTPS, WEBHOOK_HTTPS}
+SERVE_HTTPS = {GATEWAY_HTTPS, PAGES_HTTPS, WEBHOOK_HTTPS, ZETA_WEB_HTTPS}
 # One macOS `netstat -anv -p tcp` LISTEN row: local `<host>.<port>`, then the
 # `process:pid` column when present (an unparsed process is still checked).
 _LISTEN_ROW = re.compile(
@@ -94,6 +101,15 @@ def exposed_listeners(table: str, ports: set[int]) -> list[str]:
         host = f"[{host}]" if ":" in host else host
         offenders.append(f"not loopback: pid {pid} {command} {host}:{port}")
     return offenders
+
+
+def _loopback_listening(port: int) -> bool:
+    """Whether a process accepts TCP connections on the loopback port."""
+    try:
+        with socket.create_connection((LOOPBACK, port), timeout=1):
+            return True
+    except OSError:
+        return False
 
 
 def _caddy_loopback(config: dict) -> bool:
@@ -509,6 +525,13 @@ def doctor(
                 f"unexpected: {', '.join(extra)}; run bin/nm expose to restore the expected mappings",
             )
 
+    if plan is not None and plan.zeta_web is not None:
+        # Zeta owns the process; a stopped client is not a neenmachine problem.
+        upstream = (
+            "listening" if _loopback_listening(plan.zeta_web) else "not listening"
+        )
+        print(f"zeta web upstream: {upstream} (informational)")
+
     _check_service_diagnostics(repo, manifests, env, report)
 
     try:
@@ -528,6 +551,7 @@ def doctor(
             report("agent-zeta job", False, "", "could not inspect the auxiliary job")
         engine = agent_status.read(manifests["agent"].port)
         print(f"agent imessage: {agent_status.imessage_state(engine)} (informational)")
+        print(f"agent fleet: {agent_status.fleet_state(engine)} (informational)")
         try:
             pin = (repo / "zeta.rev").read_text().strip()
         except OSError:

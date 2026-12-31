@@ -25,6 +25,8 @@ def _isolated_state(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("NM_HOME", str(state))
     monkeypatch.setenv("NM_LOG_DIR", str(state / "logs"))
     monkeypatch.setenv("NM_DATA_DIR", str(state / "data"))
+    # The agent's fleet client must never reach the operator's own zeta serve.
+    monkeypatch.setenv("NM_AGENT_FLEET_SOCKET", str(state / "no-fleet.sock"))
     # Lifespans bind the webhook listeners: never the live default ports, which a
     # test run during a deploy could otherwise take from the live services.
     for name in ("NM_AGENT_WEBHOOK_PORT", "NM_ACTIVITY_WEBHOOK_PORT"):
