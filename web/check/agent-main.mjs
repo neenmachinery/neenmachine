@@ -234,8 +234,12 @@ const focusName = (page) => page.evaluate(() => {
   return `${el?.localName} ${el?.getAttribute('aria-label') ?? el?.textContent?.trim().slice(0, 40) ?? ''}`
 })
 
-// NM-251: Ioskeley Mono is the only font. Every element that shows its own text, and every native control that shows text, uses it.
+// NM-312: two fonts. Community Sans for prose and controls; Ioskeley Mono for code, kbd, pre, samp, tables, times and
+// tabular numbers (and every digit, by the face's unicode-range). Every element that shows its own text, and every native
+// control that shows text, uses one of them: Ioskeley Mono when it is one of those elements, Community Sans when no such
+// element holds it. Inside one (a th or a link in a table) either is right.
 const fonts = (page) => page.evaluate(() => {
+  const code = 'code, kbd, pre, samp, table, time, .tabular-nums'
   const found = new Set()
   for (const el of document.querySelectorAll('body *')) {
     if (!el.getClientRects().length || el.closest('svg')) continue
@@ -243,7 +247,10 @@ const fonts = (page) => page.evaluate(() => {
     // A native control sets its own UA font; one that shows no text (an icon button) shows no font either.
     if (!own && !el.matches('input, textarea, select') && !(el.matches('button, summary') && el.textContent.trim())) continue
     const family = getComputedStyle(el).fontFamily
-    if (!/^"?Ioskeley Mono/.test(family)) found.add(`${el.localName}.${[...el.classList].slice(0, 2).join('.')} "${(el.getAttribute('aria-label') ?? el.textContent).trim().slice(0, 30)}": ${family.split(',')[0]}`)
+    const expected = el.matches(code) ? /^"?Ioskeley Mono"?,/
+      : el.closest(code) ? /^"?(Ioskeley Mono|Community Sans)"?,/
+      : /^"?Community Sans"?, "?Ioskeley Mono"?,/
+    if (!expected.test(family)) found.add(`${el.localName}.${[...el.classList].slice(0, 2).join('.')} "${(el.getAttribute('aria-label') ?? el.textContent).trim().slice(0, 30)}": ${family}`)
   }
   return [...found]
 })
@@ -339,7 +346,7 @@ async function scenarios(browser, origin, viewport) {
     try {
       await run(page)
       assert.deepEqual(await overflow(page), [], `${label(name)}: horizontal overflow`)
-      assert.deepEqual(await fonts(page), [], `${label(name)}: a font other than Ioskeley Mono`)
+      assert.deepEqual(await fonts(page), [], `${label(name)}: a font other than Community Sans (UI) and Ioskeley Mono (code)`)
       assert.deepEqual(errors, [], `${label(name)}: page errors`)
       console.log(`  pass ${label(name)}`)
     } finally { await context.close() }
