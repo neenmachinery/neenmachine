@@ -74,7 +74,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           check(`${engine} ${width} PageHeader`, () => {
             const size = width === 390 ? 21 : 26
             const target = width === 390 ? 44 : 40
-            assert.match(type[0], /Ioskeley Mono/)
+            assert.match(type[0], /^"?Community Sans"?, "?Ioskeley Mono"?,/)
             assert.equal(type[1], size)
             assert.equal(type[2], width === 390 ? 23 : 28)
             assert.ok(Math.abs(type[3] + size * 0.01) < 0.001, `tracking is ${type[3]}px`)

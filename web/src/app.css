@@ -1,4 +1,4 @@
-@layer theme, base, vendor, vendor-overrides, utilities;
+@layer theme, base, vendor, vendor-overrides, utilities, code;
 
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
@@ -47,6 +47,20 @@
   unicode-range: U+0250-02BA, U+02BD-02C5, U+02C7-02D9, U+02DB, U+02DD-0384, U+0386-058F, U+0E3F, U+10FB, U+1AB0-1AEB, U+1C80-1C8A, U+1D00-1DFF, U+1F00-1FC0, U+1FC2-1FEC, U+1FEE-1FFE, U+2070-2071, U+2075-20AB, U+20AD-2121, U+2124-218B, U+2300-2317, U+2319-2324, U+2326-232A, U+232D-238A, U+238D-23CC, U+23CF-24FF, U+2580-259F, U+2600-26F6, U+2718-2BFF, U+2C60-2C7F, U+2DE0-2E5C, U+3248-325F, U+32B1-32BF, U+4DC0-4DFF, U+A640-A69F, U+A700-A7FF, U+A92E, U+AB30-AB6B, U+E0A0-E0BF, U+EE00-EE0B, U+F880-F89F, U+FB00-FB06, U+FB29, U+FEFF, U+FFFC-FFFD, U+10780-107BA, U+1CC00-1CEB3, U+1D110-1D133, U+1D18C-1D191, U+1D300-1D378, U+1D400-1D49B, U+1D504-1D7FF, U+1DF01-1DF1E, U+1E030-1E06D, U+1E08F, U+1F0A0-1F1AD, U+1F311-1F318, U+1F377, U+1F514, U+1F547-1F567, U+1F5A4-1F5C0, U+1F610, U+1F636-1F643, U+1F780-1F7BF, U+1F800-1F887, U+1F8B0-1F8D8, U+1F907-1F90D, U+1FB00-1FBF9;
 }
 
+/* Community Sans, the 2026-12-31 published build from https://communitysans.com (name table: Version 0.1),
+   SIL OFL 1.1 (CommunitySans-OFL.txt). Replace it with the v1.0 release.
+   SHA-256: 355e939dd2b8a9a849d23ef1ee5d5ec442a66b3017e341dd95f4429c4efb2d72
+   One weight (OS/2 usWeightClass 500), 284 characters. The range is the font's own cmap without the digits
+   (U+0030-0039), so every number falls back to Ioskeley Mono and stays tabular and aligned. */
+@font-face {
+  font-family: 'Community Sans';
+  src: url('./assets/fonts/CommunitySans-Regular-2026-12-31.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  unicode-range: U+0020-002F, U+003A-007E, U+00A0-00A1, U+00A3, U+00A6, U+00AB-00AC, U+00B7, U+00BB, U+00BF-00D6, U+00D8-00F6, U+00F8-0109, U+010C-0113, U+0116-011D, U+0122-0125, U+012A-012B, U+012E-012F, U+0134-0137, U+0139-013E, U+0141-0148, U+0150-0155, U+0158-015D, U+0160-0161, U+0164-0165, U+016A-0173, U+0178-017E, U+0218-021B, U+2009, U+2013-2014, U+2018-201A, U+201C-201E, U+2026, U+202F, U+2039-203A, U+20AC, U+221E, U+2602-2604, U+2606, U+2620, U+262E, U+263A, U+265B, U+265E, U+2661, U+266B, U+2702, U+2708, U+1D11E;
+}
+
 @theme static {
   --container-data: 100rem;
   --container-reading: 75ch;
@@ -55,7 +69,11 @@
   --text-*: initial;
   --radius-*: initial;
   --shadow-*: initial;
-  --font-mono: 'Ioskeley Mono', monospace;
+  /* The one font switch. --font-ui sets prose and controls; the font-mono utility is UI text in this app, so it
+     follows --font-ui. --font-code (the font-code utility) sets code, kbd, pre, samp, tables, times and ids. */
+  --font-ui: 'Community Sans', 'Ioskeley Mono', monospace;
+  --font-code: 'Ioskeley Mono', monospace;
+  --font-mono: var(--font-ui);
   /* The one type scale: size and default line height. 11px is the floor. Phone and coarse-pointer fields stay at
      16px so iOS does not zoom on focus. */
   --text-2xs: 11px;
@@ -155,7 +173,7 @@
     --layer-dialog: 24;
     --layer-popup: 30;
     --layer-notice: 40;
-    font: 100%/var(--text-base--line-height) var(--font-mono);
+    font: 100%/var(--text-base--line-height) var(--font-ui);
     color: var(--color-fg);
     background: var(--color-canvas);
     -webkit-font-smoothing: antialiased;
@@ -225,10 +243,11 @@
   :focus-visible:not([data-ui], [data-primitive]) { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
   a { color: inherit; text-underline-offset: .2em; }
   p, li { text-wrap: pretty; }
-  code, kbd { font: var(--text-xs)/var(--text-xs--line-height) var(--font-mono); font-variant-numeric: tabular-nums; }
+  code, kbd { font: var(--text-xs)/var(--text-xs--line-height) var(--font-code); font-variant-numeric: tabular-nums; }
   kbd { background: var(--color-stripe); border: 1px solid var(--color-line-strong); border-bottom-width: 2px; padding: .05em .35em; }
-  label, legend, th { font: var(--text-2xs)/var(--text-2xs--line-height) var(--font-mono); }
-  time { font: var(--text-2xs)/var(--text-2xs--line-height) var(--font-mono); font-variant-numeric: tabular-nums; }
+  label, legend { font: var(--text-2xs)/var(--text-2xs--line-height) var(--font-ui); }
+  th { font: var(--text-2xs)/var(--text-2xs--line-height) var(--font-code); }
+  time { font: var(--text-2xs)/var(--text-2xs--line-height) var(--font-code); font-variant-numeric: tabular-nums; }
   h1, h2, h3, h4, h5, h6 { font-weight: 400; }
   h1, h2 { text-wrap: balance; }
   h1 { margin: 0 0 .35rem; font-size: var(--text-xl); line-height: var(--text-xl--line-height); letter-spacing: -.01em; }
@@ -324,4 +343,10 @@
 @utility focus-indicator {
   outline: var(--focus-ring-width) solid var(--focus-ring-color);
   outline-offset: var(--focus-ring-offset);
+}
+
+/* Above utilities, so a font-mono utility on code, a table, or a time does not take it back to the UI font. Digits
+   elsewhere already show in Ioskeley Mono through its unicode-range. */
+@layer code {
+  code, kbd, pre, samp, table, time { font-family: var(--font-code); }
 }

@@ -434,7 +434,7 @@ export function PersonForm({
       <h3 id={titleId} className="m-0 font-mono text-sm font-medium text-fg">
         {mode === 'create' ? 'add person' : `edit ${basePerson?.display_name ?? 'person'}`}
       </h3>
-      {mode === 'edit' && basePerson && <span className="font-mono text-2xs text-muted tabular-nums">v{basePerson.version}</span>}
+      {mode === 'edit' && basePerson && <span className="font-code text-2xs text-muted tabular-nums">v{basePerson.version}</span>}
     </div>
 
     {createCheck.state && <CreateCheckBanner state={createCheck.state} alertRef={alertRef}
@@ -678,7 +678,7 @@ export function CommitmentForm({
       <h4 id={titleId} className="m-0 font-mono text-sm font-medium text-fg">
         {mode === 'create' ? `add commitment for ${personName}` : 'edit commitment'}
       </h4>
-      {mode === 'edit' && baseCommitment && <span className="font-mono text-2xs text-muted tabular-nums">v{baseCommitment.version}</span>}
+      {mode === 'edit' && baseCommitment && <span className="font-code text-2xs text-muted tabular-nums">v{baseCommitment.version}</span>}
     </div>
 
     {createCheck.state && <CreateCheckBanner state={createCheck.state} alertRef={alertRef}

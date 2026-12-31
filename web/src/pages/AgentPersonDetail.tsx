@@ -375,7 +375,7 @@ export function PersonDetail({
           className="m-0 min-w-0 font-mono text-base/[22px] font-medium text-fg outline-none wrap-anywhere focus-visible:focus-indicator">
           {person ? person.display_name : 'person record'}
         </h2>
-        {person && <span className="font-mono text-2xs text-muted tabular-nums">v{person.version}</span>}
+        {person && <span className="font-code text-2xs text-muted tabular-nums">v{person.version}</span>}
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2">
         <Button className={peopleActionStyle} disabled={detailState.loading} onClick={onRefresh}>refresh</Button>

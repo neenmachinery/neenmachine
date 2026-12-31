@@ -63,7 +63,7 @@ export function Projects({ data, path, q, filterControl, backFocus, onCreated, o
   return (
     <ListDetail items={rows} backLabel="back to projects" backFocus={backFocus}
       renderGroupHeader={(_, rows) => <GroupBar name="Projects" count={q ? rows.length : undefined} controls={filterControl} />}
-      title={({ project }) => <><span className="tasks-key font-mono text-2xs shrink-0 text-muted font-normal">{project.key}</span><span className="row-title min-w-0 py-2 font-mono text-sm/[1.45] whitespace-normal wrap-anywhere">{project.name}</span></>}
+      title={({ project }) => <><span className="tasks-key font-code text-2xs shrink-0 text-muted font-normal">{project.key}</span><span className="row-title min-w-0 py-2 font-mono text-sm/[1.45] whitespace-normal wrap-anywhere">{project.name}</span></>}
       meta={({ project }) => <>
         {project.archived && <span className="cell mr-2"><StatusBadge>archived</StatusBadge></span>}
         <span className="cell wrap-anywhere text-end text-(length:--text-2xs) text-muted tasks-count w-[4.5rem] [@container(max-width:360px)]:w-auto [@container(max-width:360px)]:pr-(--spacing-gutter) [@container(max-width:360px)]:[&+.time]:hidden">{project.open_ticket_count} open</span>
@@ -109,7 +109,7 @@ export function Tickets({ path, filters, projects, arcs, anchor, filterControl, 
       </>}
       selectionMode="multiple" openOnClick bulkActions={(keys) => <TicketBulk keys={keys} rows={paging.items} />}
       title={({ ticket }) => <>
-        <span className="tasks-key font-mono text-(length:--text-2xs) text-muted tabular-nums">{ticket.key}</span>
+        <span className="tasks-key font-code text-(length:--text-2xs) text-muted tabular-nums">{ticket.key}</span>
         <span className="row-title min-w-0 font-mono text-sm/[1.45] whitespace-normal wrap-anywhere [@container(max-width:600px)]:col-span-full [@container(max-width:600px)]:row-start-2">{ticket.title}{ticket.status !== ticket.queueStatus && <span className="ml-2 font-mono text-2xs/[15px] text-muted"><StatusBadge>{statusName(ticket.status)}</StatusBadge></span>}</span>
         {/* One priority label inside the focus target, so focus reads it ("high priority"). */}
         <span className="flex items-center">

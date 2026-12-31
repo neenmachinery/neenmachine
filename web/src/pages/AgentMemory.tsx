@@ -213,7 +213,7 @@ function Sources({ sources, emptyText = 'saved manually (no conversation source)
           conversation, {range}
           {source.observed_at && <span className="text-muted"> · seen <Ago iso={source.observed_at} /></span>}
         </span>
-        <span className="font-mono text-xs text-muted wrap-anywhere">{source.session_id}</span>
+        <span className="font-code text-xs text-muted wrap-anywhere">{source.session_id}</span>
       </li>
     })}
   </ul>
@@ -531,7 +531,7 @@ function VersionRow({ version, entriesById, pending, onRequestUndo, onDiffLoaded
     </button>
     {/* Its id and undo stay on the row; opening it reads its source and raw diff. */}
     <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-gutter pb-2 ps-[calc(var(--spacing-gutter)+24px)] font-mono text-2xs text-muted">
-      <span>change {version.version.slice(0, 8)}</span>
+      <span>change <span className="font-code">{version.version.slice(0, 8)}</span></span>
       <Button className={`danger ${actionButtonStyle}`} aria-haspopup="dialog" disabled={pending}
         aria-label={`undo ${headline}`}
         onClick={(event) => openDialog(event, () => onRequestUndo(version))}>
@@ -588,7 +588,7 @@ function PromptBody({ value, showBlock, onToggleBlock, blockId, refresh }: {
         {refresh}
       </div>
       {showBlock && <div id={blockId} className="grid gap-1.5">
-        <p className="m-0 font-mono text-xs text-muted wrap-anywhere">session {value.session_id}</p>
+        <p className="m-0 font-mono text-xs text-muted wrap-anywhere">session <span className="font-code">{value.session_id}</span></p>
         <pre className="m-0 whitespace-pre-wrap border border-line-soft bg-stripe p-3 font-mono text-xs/[18px] wrap-anywhere [font-variant-ligatures:none]">{value.block}</pre>
       </div>}
     </>}
