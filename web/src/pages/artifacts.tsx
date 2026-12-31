@@ -482,12 +482,12 @@ function Browser() {
               {data.everywhere && <span className="row-where wrap-anywhere hidden text-muted text-(length:--text-2xs) font-normal [@container(max-width:680px)]:block">{where(row.file)}</span>}</span></>}
           meta={(row) => row.folder ? <>
             {data.everywhere && <span className="cell wrap-anywhere text-end font-mono text-2xs text-muted where w-[12rem] pr-[12px] text-right [@media(max-width:700px)]:hidden [@container(max-width:680px)]:hidden" title={where(row.folder)}>{where(row.folder)}</span>}
-            <span className={`${artifactKind} invisible`} /><span className="cell wrap-anywhere text-end font-mono text-2xs text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:empty:hidden" /><When iso={row.folder.created_at} />
+            <span className={`${artifactKind} invisible`} /><span className="cell wrap-anywhere text-end font-code text-2xs text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:empty:hidden" /><When iso={row.folder.created_at} />
           </> : <>
             {/* Cut from the start, so the nearest folder stays in view. */}
             {data.everywhere && <span className="cell wrap-anywhere text-end font-mono text-2xs text-muted where w-[12rem] pr-[12px] text-right [@media(max-width:700px)]:hidden [@container(max-width:680px)]:hidden" title={where(row.file)}>{where(row.file)}</span>}
             <span className={artifactKind}>{kindLabel(row.file)}</span>
-            <span className="cell wrap-anywhere text-end font-mono text-2xs text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:pl-2 [@media(max-width:700px)]:empty:hidden">{size(row.file.size)}</span>
+            <span className="cell wrap-anywhere text-end font-code text-2xs text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:pl-2 [@media(max-width:700px)]:empty:hidden">{size(row.file.size)}</span>
             <When iso={row.file.created_at} />
           </>}
           href={(row) => (row.folder ? folderUrl(row.folder.id) : `/artifacts/${row.file.id}`)}

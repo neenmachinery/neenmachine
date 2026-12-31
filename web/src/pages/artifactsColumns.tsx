@@ -542,7 +542,7 @@ function Column({ folder, name, current, revision, selected, focused, last, more
             className={`finder-row flex items-center gap-[10px] min-h-[47px] px-3 py-2 font-mono text-md/[1.35] cursor-default select-none [&>.glyph]:flex-none [&>.glyph]:text-muted [&>*]:pointer-events-none ${over === row.id ? 'drop bg-[color-mix(in_srgb,var(--color-fg)_24%,transparent)]' : 'aria-selected:bg-selected odd:[&:not([aria-selected=true])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&:not([aria-selected=true])]:hover:bg-hover'}${index === shown && index !== active ? ' focused' : ''}`} {...rowProps(row)}>
             <Glyph name={row.folder ? 'folder' : row.file.kind} />
             <span className="finder-name flex-1 min-w-0 wrap-anywhere">{name}</span>
-            {row.folder ? <Glyph name="chevron" /> : <span className="finder-size flex-none font-mono font-normal text-2xs text-muted">{size(row.file.size)}</span>}
+            {row.folder ? <Glyph name="chevron" /> : <span className="finder-size flex-none font-code font-normal text-2xs text-muted">{size(row.file.size)}</span>}
           </div>
         })}
         {more}

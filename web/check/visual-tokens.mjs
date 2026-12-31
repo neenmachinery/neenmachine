@@ -580,7 +580,8 @@ async function marker(locator, expected) {
     }))
   assert.equal(result.length, 1)
   assert.equal(result[0][0], expected)
-  assert.match(result[0][1], /^"?Community Sans"?,/)
+  // NM-312: markers keep their shape in the code font (`[ ]` and `( )` collapse in Community Sans).
+  assert.match(result[0][1], /^"?Ioskeley Mono"?,/)
   assert.deepEqual(result[0].slice(2), ['0px', 'none'])
   return result[0]
 }
