@@ -809,15 +809,16 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
           document.body.prepend(fixture)
         }, { html: probes, primary })
         const loaded = await page.evaluate(async () => {
-          const faces = ['500 15px "Community Sans"', '400 15px "Ioskeley Mono"', '500 15px "Ioskeley Mono"']
+          // Community Sans v1.0 is one variable file: every UI weight and the slant come from a real face (400 700).
+          const faces = ['400 15px "Community Sans"', '700 15px "Community Sans"', 'italic 400 15px "Community Sans"', '400 15px "Ioskeley Mono"', '500 15px "Ioskeley Mono"']
           const matches = await Promise.all(faces.map(face => document.fonts.load(face, 'Neenmachine 123')))
           await document.fonts.ready
-          return matches.map(([face]) => face?.status === 'loaded')
+          return matches.map(([face]) => face?.status === 'loaded' && (face.family !== 'Community Sans' || face.weight === '400 700'))
         })
-        assert.deepEqual(loaded, [true, true, true])
+        assert.deepEqual(loaded, [true, true, true, true, true])
         const fontResponses = [...fonts].sort()
         assert.deepEqual(fontResponses.map(path => path.replace(/-[\w-]{8}\.woff2$/, '')),
-          ['/assets/CommunitySans-Regular-2026-12-31', '/assets/IoskeleyMono-Medium-ui', '/assets/IoskeleyMono-Regular-ui'],
+          ['/assets/CommunitySans-1.0', '/assets/IoskeleyMono-Medium-ui', '/assets/IoskeleyMono-Regular-ui'],
           'the hashed local UI font and the two first-use code subset responses')
         for (const url of lazySheets) await page.addStyleTag({ url })
         const minimum = await check(page, colorScheme, phone)

@@ -341,6 +341,14 @@ export function StateMessage({ role, message, action }: { role?: 'alert' | 'stat
 
 // Shared layout for read-only metadata. Callers own their context-specific adjustments.
 export const metaStyle = 'meta flex flex-wrap gap-x-[1.5ch] text-muted'
+
+// A host:port (with its scheme, when it has one) inside a sentence shows in the code font, like every other id.
+// The host is localhost, an IPv4 or bracketed IPv6 address, or a dotted name ending in a letter label, so times
+// (12:45) and ratios (16:9) stay prose.
+const hostPort = /((?:[a-z][a-z0-9+.-]*:\/\/)?(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\]|(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*):\d{1,5})(?!\d|[.:]\d)/gi
+export function HostPorts({ text }: { text: string }) {
+  return text.split(hostPort).map((part, index) => index % 2 ? <span key={index} className="font-code">{part}</span> : part)
+}
 // Reading markers are visual, not part of the accessible heading name.
 export function ReadingHeading({ as: Heading = 'h2', children, className = '', ...props }: ComponentProps<'h2'> & { as?: 'h2' | 'h3' | 'h4' | 'h5' | 'h6' }) {
   return <Heading {...props} className={`mt-5 mb-1.5 max-w-reading wrap-anywhere font-mono text-[1.1rem]/[1.4] font-medium ${className}`}><span aria-hidden="true" className="text-muted">{'## '}</span>{children}</Heading>
