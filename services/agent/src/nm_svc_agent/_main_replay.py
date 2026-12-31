@@ -272,7 +272,10 @@ CHILD_SUMMARY_LIMIT = 300
 def child_completions(rows):
     """(dedupe key, payload) of each board-only `completed` child completion.
 
-    The key is the history row id, stable across live, replay, and restart.
+    The key is the child instance id, so live, replay, restart, and a second
+    row for the same child (a recovery upgrade) give one event. A
+    `display_only` row is zeta's mirror of a nested child's completion (a
+    lead's worker), not a child of the root: it never wakes the root.
     The payload holds ids and the bounded summary as data, never instructions.
     """
     found = []
@@ -283,6 +286,7 @@ def child_completions(rows):
             or data.get("kind", "agent_completion") != "agent_completion"
             or data.get("child_disposition") != "board_only"
             or data.get("child_category") != "completed"
+            or data.get("display_only") is True
             or not _bounded(row.get("id"), 200)
             or not _bounded(data.get("child_instance_id"), 200)
         ):
@@ -301,7 +305,7 @@ def child_completions(rows):
         summary = data.get("summary", data.get("text"))
         if isinstance(summary, str) and summary.strip():
             payload["summary"] = _clip(" ".join(summary.split()), CHILD_SUMMARY_LIMIT)
-        found.append((f"child_completed:{row['id']}", payload))
+        found.append((f"child_completed:{data['child_instance_id']}", payload))
     return tuple(found)
 
 

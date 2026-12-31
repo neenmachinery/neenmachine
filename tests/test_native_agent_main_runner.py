@@ -979,31 +979,37 @@ def test_main_runner_replays_after_live_terminal(tmp_path):
     run_peer(tmp_path, test, MainPeer)
 
 
-def completion_row(id, category, *, board_only=True):
+def completion_row(id, category, *, board_only=True, child=None, **extra):
     data = {
         "kind": "agent_completion",
-        "child_instance_id": f"child-{id}",
+        "child_instance_id": child or f"child-{id}",
         "status": "completed",
         "report_status": "done",
         "summary": "the  report\nsummary",
         "child_category": category,
+        **extra,
     }
     if board_only:
         data["child_disposition"] = "board_only"
     return {"id": id, "role": "system", "content": [], "notification": data}
 
 
-def test_board_only_child_completion_queues_one_host_event(tmp_path):
+@pytest.mark.parametrize("case", ["direct", "display_only"])
+def test_board_only_child_completion_queues_one_host_event(tmp_path, case):
     """zeta epoch 34 stops waking the root for a finished child: the host
-    queues one `child_completed` event per completion row, once across live,
-    replay, and restart; canceled and self-waking completions get none."""
+    queues one `child_completed` event per child, once across live, replay,
+    restart, and a second row for the same child; canceled and self-waking
+    completions get none, and a display-only mirror of a nested child's
+    completion (not the root's child) gets none."""
+    mirror = {"display_only": True} if case == "display_only" else {}
 
     async def test(peer, path):
         main = await MainThread.open()
         await open_root(peer, path, main)
         peer.history.extend(
             [
-                completion_row("c1", "completed"),
+                completion_row("c1", "completed", **mirror),
+                completion_row("c1b", "completed", child="child-c1", **mirror),
                 completion_row("c2", "canceled"),
                 completion_row("c3", "failed", board_only=False),
             ]
@@ -1014,7 +1020,13 @@ def test_board_only_child_completion_queues_one_host_event(tmp_path):
             """SELECT external_message_id,context FROM main_thread_events
                WHERE channel='host'"""
         )
-        assert [e["external_message_id"] for e in events] == ["child_completed:c1"]
+        if case == "display_only":
+            assert events == []
+            assert peer.sends == []
+            return
+        assert [e["external_message_id"] for e in events] == [
+            "child_completed:child-c1"
+        ]
         assert json.loads(events[0]["context"]) == {
             "kind": "child_completed",
             "payload": {

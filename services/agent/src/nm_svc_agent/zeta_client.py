@@ -1299,7 +1299,7 @@ class MainThreadRunner:
         if finished and await asyncio.to_thread(code_flow.capture, finished):
             self.code_kick.set()
         # A board-only child completion no longer wakes the root model: queue
-        # one host event per history row (deduped) before the cursor moves.
+        # one host event per child (deduped) before the cursor moves.
         for dedupe_key, payload in child_completions(rows):
             await self.thread.enqueue_host_event("child_completed", payload, dedupe_key)
         active = await self.thread.active()
