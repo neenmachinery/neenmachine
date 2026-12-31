@@ -25,7 +25,7 @@ function auditEntryLayer(file, rules, order) {
   assert.equal(rules[0].nodes, undefined)
   for (const node of rules.slice(1)) {
     assert(node.type === 'atrule' && (['import', 'font-face', 'theme', 'source'].includes(node.name) ||
-      node.name === 'layer' && ['base', 'vendor-overrides'].includes(node.params) || node.name === 'utility' && node.params === 'focus-indicator'), `${file}: unexpected ${node}`)
+      node.name === 'layer' && ['base', 'vendor-overrides', 'code'].includes(node.params) || node.name === 'utility' && node.params === 'focus-indicator'), `${file}: unexpected ${node}`)
   }
 }
 
@@ -46,7 +46,8 @@ function auditStylesheets() {
     'app.css': ['"tailwindcss/theme.css" layer(theme)', '"tailwindcss/utilities.css" layer(utilities) source(none)'],
     'pages/board.css': ['"@excalidraw/excalidraw/index.css" layer(vendor)'],
   }
-  const order = 'theme, base, vendor, vendor-overrides, utilities'
+  // NM-312: the code layer sits above utilities so code, tables and times keep Ioskeley Mono.
+  const order = 'theme, base, vendor, vendor-overrides, utilities, code'
   const files = readdirSync(new URL('src/', web), { recursive: true }).filter(path => path.endsWith('.css')).sort()
   assert.deepEqual(files, ['app.css', 'pages/board.css'])
   for (const file of files) {
