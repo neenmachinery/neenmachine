@@ -70,7 +70,7 @@
   --radius-*: initial;
   --shadow-*: initial;
   /* The one font switch. --font-ui sets prose and controls; the font-mono utility is UI text in this app, so it
-     follows --font-ui. --font-code sets code, kbd, pre, samp, tables, times and tabular-nums. */
+     follows --font-ui. --font-code (the font-code utility) sets code, kbd, pre, samp, tables, times and ids. */
   --font-ui: 'Community Sans', 'Ioskeley Mono', monospace;
   --font-code: 'Ioskeley Mono', monospace;
   --font-mono: var(--font-ui);
@@ -245,7 +245,8 @@
   p, li { text-wrap: pretty; }
   code, kbd { font: var(--text-xs)/var(--text-xs--line-height) var(--font-code); font-variant-numeric: tabular-nums; }
   kbd { background: var(--color-stripe); border: 1px solid var(--color-line-strong); border-bottom-width: 2px; padding: .05em .35em; }
-  label, legend, th { font: var(--text-2xs)/var(--text-2xs--line-height) var(--font-mono); }
+  label, legend { font: var(--text-2xs)/var(--text-2xs--line-height) var(--font-ui); }
+  th { font: var(--text-2xs)/var(--text-2xs--line-height) var(--font-code); }
   time { font: var(--text-2xs)/var(--text-2xs--line-height) var(--font-code); font-variant-numeric: tabular-nums; }
   h1, h2, h3, h4, h5, h6 { font-weight: 400; }
   h1, h2 { text-wrap: balance; }
@@ -344,7 +345,8 @@
   outline-offset: var(--focus-ring-offset);
 }
 
-/* Above utilities, so a font-mono utility on code, a table, or a number does not take it back to the UI font. */
+/* Above utilities, so a font-mono utility on code, a table, or a time does not take it back to the UI font. Digits
+   elsewhere already show in Ioskeley Mono through its unicode-range. */
 @layer code {
-  code, kbd, pre, samp, table, time, .tabular-nums { font-family: var(--font-code); }
+  code, kbd, pre, samp, table, time { font-family: var(--font-code); }
 }

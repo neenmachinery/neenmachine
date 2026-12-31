@@ -613,7 +613,7 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
             const section = document.getElementById(`${id}-file-${n}`)
             section?.scrollIntoView({ block: 'start' })
             section?.focus({ preventScroll: true })
-          }}><span className="min-w-0 flex-1 wrap-anywhere text-left font-mono text-2xs">{file.filename ?? 'unnamed file'}</span><Counts file={file} /></a>
+          }}><span className="min-w-0 flex-1 wrap-anywhere text-left font-code text-2xs">{file.filename ?? 'unnamed file'}</span><Counts file={file} /></a>
         </li>)}</ul>}
         <FullBleed>{detail.files.map((file, n) => <section key={n} id={`${id}-file-${n}`} tabIndex={-1} className="diff-file mt-5 focus-visible:focus-indicator focus-visible:-outline-offset-2">
           <h3 className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 border-y border-line-strong bg-toolbar px-4 py-2 font-mono text-2xs font-normal">

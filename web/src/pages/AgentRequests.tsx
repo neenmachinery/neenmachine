@@ -69,7 +69,7 @@ function AttentionRow({ item }: { item: RequestAttentionItem }) {
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
       {item.requires_action && <StatusBadge tone="warn">action needed</StatusBadge>}
       <span>{label(item.kind)}</span>
-      {item.session_id && <span className="min-w-0 wrap-anywhere">session {item.session_id}</span>}
+      {item.session_id && <span className="min-w-0 wrap-anywhere">session <span className="font-code">{item.session_id}</span></span>}
       {item.created_at && <Ago iso={item.created_at} />}
     </div>
   </li>

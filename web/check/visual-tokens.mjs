@@ -219,12 +219,13 @@ async function check(page, colorScheme, phone) {
   await addProbe('#visual :is(.input, .choice-input)', ['Community Sans', phone ? '16px' : '14px', phone ? '24px' : '22px'])
   for (const [selector, size, leading] of [['#visual > h1', 19, 25], ['#visual > h2', 17, 23], ['#visual .content-header h1', 19, 25]])
     await addProbe(selector, ['Community Sans', `${size}px`, `${leading}px`])
-  // NM-312: Community Sans for prose and controls (the font-mono utility included); Ioskeley Mono for code and times.
-  for (const [selector, size, leading] of [['.sidebar nav a', 12, 18], ['#visual .button', 12, 18], ['#visual label, #visual th', 11, 17], ['.revision, #visual-key', 11, 17]])
+  // NM-312: Community Sans for prose and controls (the font-mono utility included); Ioskeley Mono for code, table
+  // headers and times.
+  for (const [selector, size, leading] of [['.sidebar nav a', 12, 18], ['#visual .button', 12, 18], ['#visual label', 11, 17], ['.revision, #visual-key', 11, 17]])
     await addProbe(selector, ['Community Sans', `${size}px`, `${leading}px`])
-  for (const [selector, size, leading] of [['#visual code', 12, 18], ['#visual time', 11, 17]])
+  for (const [selector, size, leading] of [['#visual code', 12, 18], ['#visual th, #visual time', 11, 17]])
     await addProbe(selector, ['Ioskeley Mono', `${size}px`, `${leading}px`])
-  const codeFamilies = await page.locator('#visual :is(pre, code, kbd, samp, table, time, .tabular-nums)').evaluateAll(els => els.map(el => getComputedStyle(el).fontFamily))
+  const codeFamilies = await page.locator('#visual :is(pre, code, kbd, samp, table, th, time, .font-code)').evaluateAll(els => els.map(el => getComputedStyle(el).fontFamily))
   assert(codeFamilies.length >= 4 && codeFamilies.every(family => /^"?Ioskeley Mono"?,/.test(family)), `code, tables and times use Ioskeley Mono: ${codeFamilies}`)
   const numerals = await page.locator('.revision, #visual :is(time, code, #visual-key)').evaluateAll(els => els.map(el => getComputedStyle(el).fontVariantNumeric))
   assert(numerals.every(value => value === 'tabular-nums'), 'tabular numerals in keys and metadata')

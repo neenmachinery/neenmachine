@@ -19,7 +19,7 @@ function CompactionRow({ row }: { row: MemoryCompaction }) {
       {row.outcome && row.outcome !== 'committed' && <span className="text-xs text-muted">{outcomes[row.outcome]}</span>}
       {how && <span className="text-xs text-muted">{how}</span>}
     </span>
-    <span className="min-w-0 font-mono text-2xs text-muted wrap-anywhere">session {row.session_id}</span>
+    <span className="min-w-0 font-mono text-2xs text-muted wrap-anywhere">session <span className="font-code">{row.session_id}</span></span>
   </li>
 }
 
