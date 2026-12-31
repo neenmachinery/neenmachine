@@ -171,7 +171,7 @@ function length({ duration_sec: seconds, reading_time_min: minutes }: PublishedP
 function PageFacts({ page, series, online }: { page: PublishedPage; series?: { parts: PublishedPage[]; at: number; title: string }; online: boolean }) {
   return <section className="page-facts grid gap-[2px] text-(length:--text-2xs) text-muted tabular-nums wrap-anywhere [&_time]:whitespace-nowrap" aria-label="page facts">
     {series && <p className="m-0">part {series.at + 1} of {series.parts.length} · {series.parts.filter(part => part.done_at).length} done · <span className="text-fg">{series.title}</span></p>}
-    <p className="m-0 select-all text-fg" title={page.url}>{page.url}</p>
+    <p className="m-0 select-all font-code text-fg" title={page.url}>{page.url}</p>
     <p className="m-0">updated <Time iso={page.updated_at} />{length(page) && ` · ${length(page)}`} · version {page.version} · {page.file_count} {page.file_count === 1 ? 'file' : 'files'} · {size(page.size)}{page.done_at && ' · done'}</p>
     {!online && <p className="m-0" role="status">offline. reconnect to mark done, write notes, restore, replace, or revoke this page.</p>}
   </section>
