@@ -240,8 +240,8 @@ def test_mcp_personal_tool_counts_schemas_and_descriptions_match_s2_contract():
         assert "improvement.propose" in writes
         assert "improvement.approve" in writes
         assert "improvement.rollback" in writes
-        assert len(reads) == 37
-        assert len(writes) == 30
+        assert len(reads) == 39
+        assert len(writes) == 31
         assert set(personal_tools.QUERIES) <= set(reads)
         assert set(personal_tools.ACTIONS) <= set(writes)
         assert len(personal_tools.QUERIES) == 4 and len(personal_tools.ACTIONS) == 7

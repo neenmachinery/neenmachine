@@ -23,7 +23,7 @@ from nm_core.config import data_dir
 from nm_core.db import DatabaseBusy
 from nm_core.storage_encryption import provisioned_personal_capture_state
 
-from . import accounts, code_flow, context
+from . import accounts, code_flow, context, fleet
 from .conversations import (
     _MESSAGES,
     EVENT_BLOCK,
@@ -497,6 +497,7 @@ class MainThreadService:
             "code_flow": await asyncio.to_thread(
                 _code_flow_status, self.runner.code_flow_ready
             ),
+            "fleet": await asyncio.to_thread(fleet.status),
             "resident": {
                 "controllers": int(connected) + int(second),
                 "controller_limit": 2,
