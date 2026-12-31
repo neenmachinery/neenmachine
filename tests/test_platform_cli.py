@@ -218,6 +218,73 @@ def test_expose_preflights_the_webhook_port(
     fake_serve.assert_not_called()
 
 
+def test_expose_adds_the_zeta_web_mapping_only_when_configured(
+    fake_serve, monkeypatch, capsys
+):
+    monkeypatch.delenv("NM_ZETA_WEB_PORT", raising=False)
+    exe = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+    base = [
+        call([exe, "serve", "reset"], check=True),
+        call(
+            [exe, "serve", "--bg", "--https=443", "http://127.0.0.1:8080"], check=True
+        ),
+        call(
+            [exe, "serve", "--bg", "--https=10000", "http://127.0.0.1:8081"], check=True
+        ),
+    ]
+    assert cli.main() == 0
+    assert fake_serve.call_args_list == base
+    assert "zeta web" not in capsys.readouterr().out
+
+    fake_serve.reset_mock()
+    monkeypatch.setenv("NM_ZETA_WEB_PORT", "8790")
+    assert cli.main() == 0
+    # Tailnet only: `serve`, never `funnel`.
+    assert fake_serve.call_args_list == [
+        *base,
+        call(
+            [exe, "serve", "--bg", "--https=9443", "http://127.0.0.1:8790"], check=True
+        ),
+    ]
+    assert "zeta web (9443)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("8080", "NM_ZETA_WEB_PORT conflicts with NM_GATEWAY_PORT"),
+        ("8081", "NM_ZETA_WEB_PORT conflicts with NM_PAGES_PORT"),
+        ("2019", "NM_ZETA_WEB_PORT conflicts with NM_CADDY_ADMIN_PORT"),
+        ("443", "NM_ZETA_WEB_PORT conflicts with Serve gateway HTTPS"),
+        ("10000", "NM_ZETA_WEB_PORT conflicts with Serve pages HTTPS"),
+        ("9443", "NM_ZETA_WEB_PORT conflicts with Serve zeta web HTTPS"),
+        ("8443", "NM_ZETA_WEB_PORT conflicts with Serve webhook Funnel HTTPS"),
+        ("8082", "NM_AGENT_WEBHOOK_PORT conflicts with NM_ZETA_WEB_PORT"),
+        ("8102", "artifacts service port conflicts with NM_ZETA_WEB_PORT"),
+        ("0", "NM_ZETA_WEB_PORT must be a port number"),
+        ("65536", "NM_ZETA_WEB_PORT must be a port number"),
+        ("web", "NM_ZETA_WEB_PORT must be a port number"),
+    ],
+)
+def test_expose_preflights_the_zeta_web_port(
+    fake_serve, monkeypatch, capsys, value, message
+):
+    monkeypatch.delenv("NM_CADDY_ADMIN_PORT", raising=False)
+    monkeypatch.delenv("NM_AGENT_WEBHOOK_PORT", raising=False)
+    monkeypatch.setenv("NM_ZETA_WEB_PORT", value)
+    monkeypatch.setattr(
+        cli,
+        "discover",
+        lambda repo: [
+            Manifest("agent", "/agent", 8107, repo),
+            Manifest("artifacts", "/artifacts", 8102, repo),
+        ],
+    )
+    assert cli.main() == 1
+    assert message in capsys.readouterr().err
+    fake_serve.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("key", "value", "message"),
     [

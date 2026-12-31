@@ -588,6 +588,92 @@ def test_doctor_checks_serve_and_launch_agreement(
         assert "Serve HTTPS 10000 (pages): missing or unexpected" in output
 
 
+@pytest.mark.parametrize(
+    ("configured", "drift", "listening", "diagnostics"),
+    [
+        (
+            True,
+            None,
+            True,
+            (
+                "Serve HTTPS 9443 (zeta web): exact target",
+                "Serve entries: expected mappings only",
+                "zeta web upstream: listening (informational)",
+            ),
+        ),
+        (True, None, False, ("zeta web upstream: not listening (informational)",)),
+        (
+            True,
+            "missing",
+            True,
+            ("Serve HTTPS 9443 (zeta web): missing or unexpected",),
+        ),
+        (True, "target", True, ("Serve HTTPS 9443 (zeta web): missing or unexpected",)),
+        (True, "funnel", True, ("Serve status: Funnel enabled",)),
+        (False, None, True, ("Serve entries: unexpected: TCP 9443, Web 9443",)),
+        (False, "missing", True, ("Serve entries: expected mappings only",)),
+    ],
+)
+def test_doctor_checks_the_optional_zeta_web_mapping(
+    configured, drift, listening, diagnostics, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.delenv("NM_ZETA_WEB_PORT", raising=False)
+    env = tmp_path / ".env"
+    env.write_text(serve_env(monkeypatch) + ("NM_ZETA_WEB_PORT=8790\n" * configured))
+    env.chmod(0o600)
+    artifacts = artifacts_fixture(tmp_path)
+    config = tmp_path / "Caddyfile"
+    args = ["caddy", "run", "--config", str(config), "--adapter", "caddyfile"]
+    (tmp_path / "caddy.plist").write_bytes(plistlib.dumps({"ProgramArguments": args}))
+    (tmp_path / "artifacts.plist").write_bytes(
+        plistlib.dumps({"ProgramArguments": service_args(tmp_path, artifacts)})
+    )
+    status = serve_status()
+    if drift != "missing":
+        target = "http://127.0.0.1:" + ("8080" if drift == "target" else "8790")
+        status["TCP"]["9443"] = {"HTTPS": True}
+        status["Web"][f"{HOST}:9443"] = {"Handlers": {"/": {"Proxy": target}}}
+    if drift == "funnel":
+        status["AllowFunnel"] = {f"{HOST}:9443": True}
+    # Tailscale serves 9443 on the tailnet; zeta listens on loopback only.
+    table = NETSTAT_HEADER + "\n".join(
+        (
+            netstat_row("tcp4", "127.0.0.1.8080", "caddy:1"),
+            netstat_row("tcp6", "*.9443", "io.tailscale.ipn:2498"),
+            netstat_row("tcp4", "127.0.0.1.8790", "zeta:5"),
+        )
+    )
+    monkeypatch.setattr("nm_platform.doctor._listen_table", lambda: table)
+    monkeypatch.setattr(
+        "nm_platform.doctor._read_json",
+        lambda *args: adapted_caddy() if args[0] == "caddy" else status,
+    )
+    probed = []
+    monkeypatch.setattr(
+        "nm_platform.doctor._loopback_listening",
+        lambda port: probed.append(port) or listening,
+    )
+    monkeypatch.setattr(
+        "nm_platform.doctor.latest_backup",
+        lambda *_: datetime.now(UTC) - timedelta(hours=1),
+    )
+    result = cli.doctor(
+        tmp_path,
+        tmp_path,
+        {"artifacts": artifacts},
+        config,
+        lambda: lambda name: (tmp_path / f"{name}.plist", "running"),
+    )
+    output = capsys.readouterr().out
+    for diagnostic in diagnostics:
+        assert diagnostic in output
+    # A stopped zeta web client never fails doctor; only the mapping does.
+    assert result == (0 if (drift is None) == configured else 1), output
+    assert probed == ([8790] if configured else [])
+    if not configured:
+        assert "zeta web" not in output
+
+
 def test_agent_doctor_requires_main_features_and_two_controller_cap():
     from nm_core.agent import FEATURES, MAIN_FEATURES
     from nm_platform import agent_status

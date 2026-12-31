@@ -8,6 +8,10 @@ from nm_core.webhooks import WEBHOOK_HTTPS, public_webhooks, webhook_listeners
 
 GATEWAY_HTTPS = 443
 PAGES_HTTPS = 10000
+# The optional tailnet-only Serve mapping for the zeta web client (NM-317):
+# HTTPS 9443 to NM_ZETA_WEB_PORT on loopback. Zeta owns that process;
+# neenmachine only maps it.
+ZETA_WEB_HTTPS = 9443
 
 
 def _port(name: str, value: str) -> int:
@@ -37,6 +41,8 @@ def admin_port(env: Mapping[str, str]) -> int | None:
 class ListenerPorts:
     admin: int | None
     pages: int | None
+    # The zeta web client's loopback port when NM_ZETA_WEB_PORT is set.
+    zeta_web: int | None
     # Each public webhook path whose owner exists, with its listener's port.
     webhooks: tuple[tuple[str, int], ...]
     reserved: set[int]
@@ -52,6 +58,11 @@ def listener_ports(
         if "artifacts" in services
         else None
     )
+    zeta_web = (
+        _port("NM_ZETA_WEB_PORT", env["NM_ZETA_WEB_PORT"])
+        if env.get("NM_ZETA_WEB_PORT")
+        else None
+    )
     listeners = {
         listener: listener.port(env) for listener in webhook_listeners(services)
     }
@@ -64,10 +75,13 @@ def listener_ports(
     }
     if webhooks:
         owners[WEBHOOK_HTTPS] = "Serve webhook Funnel HTTPS"
+    if zeta_web is not None:
+        owners[ZETA_WEB_HTTPS] = "Serve zeta web HTTPS"
     for name, port in [
         ("NM_GATEWAY_PORT", gateway),
         ("NM_CADDY_ADMIN_PORT", admin),
         ("NM_PAGES_PORT", pages),
+        ("NM_ZETA_WEB_PORT", zeta_web),
         *((listener.port_env, port) for listener, port in listeners.items()),
         *((f"{name} service port", port) for name, port in services.items()),
     ]:
@@ -76,4 +90,4 @@ def listener_ports(
         if port in owners:
             raise ValueError(f"{name} conflicts with {owners[port]} ({port})")
         owners[port] = name
-    return ListenerPorts(admin, pages, webhooks, set(owners))
+    return ListenerPorts(admin, pages, zeta_web, webhooks, set(owners))
