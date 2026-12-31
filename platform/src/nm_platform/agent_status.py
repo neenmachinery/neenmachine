@@ -102,12 +102,29 @@ def code_flow_state(status):
     return f"unavailable (engine {engine}, github {github})"
 
 
+def fleet_state(status):
+    """Informational only: the operator's own zeta serve is outside neenmachine.
+    Closed allowlist; the reason is printed only when it is a short plain line."""
+    block = status.get("fleet")
+    state = block.get("state") if isinstance(block, dict) else None
+    if state not in ("ready", "read_only", "unavailable"):
+        return "unknown"
+    reason = block.get("reason")
+    if (
+        state != "ready"
+        and isinstance(reason, str)
+        and re.fullmatch(r"[a-z0-9_ .()'-]{1,120}", reason)
+    ):
+        return f"{state} ({reason})"
+    return state
+
+
 def describe(status):
     return (
         f"{_describe_engine(status)}; imessage: {imessage_state(status)}; "
         f"personal capture: {personal_capture_state(status)}; "
         f"budget: {budget_state(status)}; relay senders: {relay_senders(status)}; "
-        f"code flow: {code_flow_state(status)}"
+        f"code flow: {code_flow_state(status)}; fleet: {fleet_state(status)}"
     )
 
 

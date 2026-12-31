@@ -528,6 +528,7 @@ def doctor(
             report("agent-zeta job", False, "", "could not inspect the auxiliary job")
         engine = agent_status.read(manifests["agent"].port)
         print(f"agent imessage: {agent_status.imessage_state(engine)} (informational)")
+        print(f"agent fleet: {agent_status.fleet_state(engine)} (informational)")
         try:
             pin = (repo / "zeta.rev").read_text().strip()
         except OSError:

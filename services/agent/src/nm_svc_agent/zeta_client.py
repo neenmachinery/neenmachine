@@ -31,6 +31,7 @@ from . import (
     automations,
     code_flow,
     context,
+    fleet,
     improvement_tools,
     improvements,
     media,
@@ -700,6 +701,10 @@ class MainThreadRunner:
                 validated.run,
                 source_channel=channel,
                 source_event_id=event_id,
+            )
+        elif isinstance(validated, fleet.FleetWrite):
+            effect = partial(
+                asyncio.to_thread, validated.run, active.id if active else None
             )
         elif isinstance(validated, improvement_tools.ImprovementWrite):
             effect = partial(asyncio.to_thread, validated.run, active)
