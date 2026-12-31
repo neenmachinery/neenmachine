@@ -369,6 +369,72 @@ def test_each_projected_row_is_marked_with_its_engine_turn():
     asyncio.run(check())
 
 
+def test_fleet_message_wake_shows_its_provenance_as_a_notice():
+    """A zeta `fleet_message` (another local client wrote to the root) is an
+    information notice before the wake's reply; other or malformed
+    notifications show nothing, and the row is replay-stable."""
+    from nm_svc_agent import _main_replay
+
+    def note(id, fleet, kind="fleet_message"):
+        data = {"kind": kind, "event_id": "e", "operation_id": "o", "fleet": fleet}
+        return {"id": id, "role": "system", "content": [], "notification": data}
+
+    fleet = {
+        "origin": "fleet",
+        "author": "external",
+        "authority": "information",
+        "from": "fleet_controller",
+        "text": "please check CI",
+        "on_behalf_of": {"label": "orchestrator"},
+    }
+    history = [
+        note("n1", fleet),
+        note("n2", fleet | {"authority": "assignment"}),  # never shown
+        note("n3", fleet | {"from": "local_tui", "on_behalf_of": None}),
+        note("n4", fleet, kind="agent_completion"),
+        {"id": "n5", "role": "system", "notification": "junk"},
+        {
+            "id": "start-w",
+            "role": "system",
+            "event": "turn_start",
+            "data": {"turn": 1, "turn_id": "w", "cause": None},
+        },
+        {"id": "r", "role": "assistant", "content": [{"type": "text", "text": "ok"}]},
+        {
+            "id": "end-w",
+            "role": "system",
+            "event": "served_turn_end",
+            "data": {"turn_id": "w", "reason": "completed"},
+        },
+    ]
+    replay = _main_replay.completed_turns(history, None, None, True)
+    (turn,) = [comp.turn for comp in replay.turns]
+    claimed = 'a fleet client on behalf of "orchestrator" (unverified)'
+    assert turn.notes == (
+        ("n1", f"fleet message from {claimed}, information only:\nplease check CI"),
+        (
+            "n3",
+            "fleet message from a local zeta session, information only:\nplease check CI",
+        ),
+    )
+
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+        for cursor in (None, "end-w"):  # a replay of the same rows adds nothing
+            await main.project("root", cursor, [turn], "end-w")
+        assert [
+            (row["role"], row["text"])
+            for row in rows("SELECT role,text FROM messages ORDER BY rowid")
+        ] == [
+            ("notice", turn.notes[0][1]),
+            ("notice", turn.notes[1][1]),
+            ("assistant", "ok"),
+        ]
+
+    asyncio.run(check())
+
+
 def test_status_identity_migration_preserves_existing_block():
     async def check():
         main = await MainThread.open()

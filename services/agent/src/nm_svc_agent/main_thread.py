@@ -178,6 +178,9 @@ class ReplayTurn:
     # Top-level tool calls and nonblank thinking parts, in history order.
     steps: tuple[Call | Reasoning, ...] = ()
     usage_limit: UsageLimit | None = None
+    # (history row id, text) of each fleet message the turn's rows hold: shown
+    # on the web as an information notice before the turn's replies.
+    notes: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2607,8 +2610,16 @@ def _project_turn(db, conversation, session, turn):
     )
 
 
+def _project_notes(db, conversation, session, turn):
+    for row_id, text in turn.notes:
+        id = key("main-fleet", session, row_id)
+        _project_message(db, conversation, message(id, "notice", text))
+
+
 def _project_turn_rows(db, conversation, session, turn):
     event = None
+    if not turn.delivery_id:
+        _project_notes(db, conversation, session, turn)
     if turn.delivery_id:
         event = db.execute(
             """SELECT e.id,e.state,e.text,e.channel,e.delivery_id,r.delivery_id AS retry
@@ -2645,6 +2656,7 @@ def _project_turn_rows(db, conversation, session, turn):
             _project_message(
                 db, conversation, message(id, "user", text, delivery_id=delivery)
             )
+        _project_notes(db, conversation, session, turn)
         if (limit := turn.usage_limit) and not turn.replies:
             # A limit that hits after the turn already replied falls through:
             # no retry; the replies stay on the web and the end of the turn

@@ -215,6 +215,53 @@ def _transcript(rows):
     return replies, _steps(rows)
 
 
+# A fleet message (zeta `fleet_message`): another local zeta client wrote to
+# this root. It is information with typed provenance, never an instruction.
+FLEET_NOTE_LIMIT = 4000
+
+
+def _clip(text, limit):
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _fleet_notes(rows):
+    """(row id, notice text) of each well-formed fleet message in `rows`.
+
+    Shown on /agent as information: the sender kind and the unverified
+    on-behalf-of label, then the bounded text. Any other shape is skipped.
+    """
+    notes = []
+    for row in rows:
+        data = row.get("notification")
+        if not isinstance(data, dict) or data.get("kind") != "fleet_message":
+            continue
+        fleet = data.get("fleet")
+        if (
+            row.get("role") != "system"
+            or not isinstance(row.get("id"), str)
+            or not isinstance(fleet, dict)
+            or fleet.get("authority") != "information"
+            or fleet.get("from") not in ("fleet_controller", "local_tui")
+            or not isinstance(fleet.get("text"), str)
+        ):
+            continue
+        source = (
+            "a local zeta session" if fleet["from"] == "local_tui" else "a fleet client"
+        )
+        claim = fleet.get("on_behalf_of")
+        label = claim.get("label") if isinstance(claim, dict) else None
+        if isinstance(label, str) and label.strip():
+            source += f' on behalf of "{_clip(label.strip(), 120)}" (unverified)'
+        notes.append(
+            (
+                row["id"],
+                f"fleet message from {source}, information only:\n"
+                + _clip(fleet["text"], FLEET_NOTE_LIMIT),
+            )
+        )
+    return tuple(notes)
+
+
 def _approval_carrier(row, carriers, seen):
     """Whether `row` is zeta's re-carry of calls that await approval.
 
@@ -662,6 +709,7 @@ def _build_single_turn(
             owner.delivery_id,
             owner.replies,
             steps=owner.steps,
+            notes=_fleet_notes(part),
         )
         cursor_after = part[-1]["id"]
     else:
@@ -671,6 +719,7 @@ def _build_single_turn(
             owner.delivery_id,
             owner.replies,
             owner.steps,
+            notes=_fleet_notes(part),
         )
         cursor_after = end["id"]
     return (
@@ -717,6 +766,7 @@ def _coalesce_chain(
                 pred_owner.delivery_id,
                 replies,
                 steps=steps,
+                notes=_fleet_notes(combined_rows),
             ),
             rows=tuple(combined_rows),
             delivered_steers=delivered,
