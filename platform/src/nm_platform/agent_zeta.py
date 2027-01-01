@@ -145,7 +145,7 @@ def _service(repo, step, value, *, timeout):
 
 
 # Storage writer epoch for zeta.rev. A pin that changes it must review rollout.
-STORAGE_EPOCH = 36
+STORAGE_EPOCH = 38
 # The oldest home epoch the pin advances in one offline step (20->STORAGE_EPOCH in one publish).
 ADVANCE_FROM = 20
 _STORAGE_HINT = "keep agent stopped and inspect or restore the complete zeta home"
