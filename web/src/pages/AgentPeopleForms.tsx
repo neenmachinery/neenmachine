@@ -865,7 +865,7 @@ export function SnoozeForm({
     onSubmit={(event) => { event.preventDefault(); void submit() }}>
     <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-2">
       <label htmlFor={fieldId} className={fieldLabelStyle}>snooze review (days)</label>
-      <span className="font-code text-2xs text-muted tabular-nums">v{base.version}</span>
+      <span className="font-mono text-2xs text-muted tabular-nums">v{base.version}</span>
     </div>
 
     <RecordConflictBanner

@@ -8,7 +8,7 @@ import { StatusGlyph } from './tasksFilters'
 export const by = ({ name, login }: Author) => (login && login !== name ? `${name} (${login})` : name)
 
 export function TicketIdentity({ ticket, project }: { ticket: Pick<Ticket, 'key' | 'status'>; project: ReactNode }) {
-  return <p className="mx-0 mt-0 mb-[8px] flex items-center gap-[8px] font-mono text-2xs font-medium text-muted [.tasks-panel_&]:flex-wrap [.tasks-panel_&>a]:text-inherit pointer-coarse:[.tasks-panel_&>a]:inline-flex pointer-coarse:[.tasks-panel_&>a]:min-w-(--spacing-target-coarse) pointer-coarse:[.tasks-panel_&>a]:min-h-(--spacing-target-coarse) pointer-coarse:[.tasks-panel_&>a]:items-center [.tasks-panel_&>a]:focus-visible:outline-offset-[-2px]"><StatusGlyph status={ticket.status} /><span className="font-code text-2xs shrink-0 text-muted font-normal">{ticket.key}</span>{project}</p>
+  return <p className="mx-0 mt-0 mb-[8px] flex items-center gap-[8px] font-mono text-2xs font-medium text-muted [.tasks-panel_&]:flex-wrap [.tasks-panel_&>a]:text-inherit pointer-coarse:[.tasks-panel_&>a]:inline-flex pointer-coarse:[.tasks-panel_&>a]:min-w-(--spacing-target-coarse) pointer-coarse:[.tasks-panel_&>a]:min-h-(--spacing-target-coarse) pointer-coarse:[.tasks-panel_&>a]:items-center [.tasks-panel_&>a]:focus-visible:outline-offset-[-2px]"><StatusGlyph status={ticket.status} /><span className="font-mono text-2xs shrink-0 text-muted font-normal">{ticket.key}</span>{project}</p>
 }
 
 export function TicketDescription({ body }: { body: string }) {

@@ -4,7 +4,7 @@ import { Link, useLocation } from 'react-router'
 import { Ago, Until } from '../Time'
 import { size } from '../size'
 import { useUrlParams } from '../urlParams'
-import { focusStyle, Button, PageHeader, Glyph, HostPorts, ListRow } from '../ui'
+import { focusStyle, Button, PageHeader, Glyph, ListRow } from '../ui'
 import { dashboardQuery, type Job, type Service, type Storage } from './dashboardQuery'
 
 const failed = (job: Job) => job.last_run_at !== null && job.status !== 'ok'
@@ -72,7 +72,7 @@ function ServiceRow({ service, retry }: { service: Service; retry: () => void })
       <Glyph name={serviceGlyph[name] ?? 'terminal'} /><span className="row-title min-w-0 wrap-anywhere">{name}</span>
     </ListRow>
     <span className={`flex min-h-[54px] min-w-0 flex-wrap items-center gap-x-3 font-mono text-2xs/[15px] wrap-anywhere ${down ? 'text-danger' : 'text-muted'} max-[900px]:justify-end max-[700px]:min-h-0 max-[700px]:justify-start max-[700px]:pb-3 max-[700px]:pl-[44px]`}>
-      <span>{health.state}{health.detail && <> · <HostPorts text={health.detail} /></>}</span>
+      <span>{health.state}{health.detail && ` · ${health.detail}`}</span>
       {down && <Button className="ghost" aria-label={`retry ${name}`} onClick={retry}>retry</Button>}
     </span>
     {schedule.length > 0 && <ul className="m-0 flex min-w-0 list-none flex-col justify-center gap-1 p-0 py-[19.5px] font-mono text-2xs/[15px] text-muted max-[900px]:col-span-full max-[900px]:pt-0 max-[900px]:pb-3 max-[900px]:pl-[44px]">
