@@ -513,11 +513,46 @@ def test_held_usage_limit_is_aborted_with_one_notice(tmp_path, negotiated, recor
     run_peer(tmp_path, check, HoldPeer)
 
 
-def test_root_failover_keeps_the_turn(tmp_path, monkeypatch):
-    """zeta moved the held root to another account with room: the limit is
-    no hold. The turn is not aborted and completes with its reply, and the
-    operator gets no usage notice."""
-    monkeypatch.setattr(zeta_client, "FAILOVER_GRACE_SECONDS", 1.0, raising=False)
+def failover_frame(agent=None):
+    """zeta's `account_failover`: the root's (no `agent_instance_id`) or a
+    child's, whose move says nothing about the root's hold."""
+    return {
+        **({"agent_instance_id": agent} if agent else {}),
+        "data": {
+            "cause": "usage_limit",
+            "class": None,
+            "from_account": "anthropic:default",
+            "to_account": "anthropic:work2",
+            "from_model": "claude-opus-5",
+            "to_model": "claude-opus-5",
+        },
+    }
+
+
+def progress(text):
+    return {"kind": "assistant", "delta": text}
+
+
+# The grace these tests use, and when the hold ends inside it.
+GRACE = 1.0
+INSIDE_GRACE = 0.3
+
+
+@pytest.mark.parametrize(
+    "ends",
+    [
+        [("account_failover", failover_frame())],
+        [("message_start", {}), ("assistant_delta", progress("back"))],
+    ],
+    ids=["root-failover", "same-account"],
+)
+def test_hold_that_ends_in_the_grace_keeps_the_turn(tmp_path, monkeypatch, ends):
+    """The limit is no hold when it ends inside the grace: zeta moved the root
+    to another account with room, or the provider answered again on the same
+    account (a reset passed, a re-login, or zeta's `resumed` failover, which
+    sends no frame). The turn goes on past the grace, is not aborted, and
+    completes with its reply; the operator gets no usage notice."""
+    monkeypatch.setattr(zeta_client, "FAILOVER_GRACE_SECONDS", GRACE, raising=False)
 
     async def check(peer, path):
         peer.optional = [ABORT_EXPECTED]
@@ -533,20 +568,15 @@ def test_root_failover_keeps_the_turn(tmp_path, monkeypatch):
             await within(peer.joined.wait())
             for event, fields in hold_frames(item.delivery_id):
                 await peer.push(event, **fields)
-            await peer.push(
-                "account_failover",
-                data={
-                    "cause": "usage_limit",
-                    "class": None,
-                    "from_account": "anthropic:default",
-                    "to_account": "anthropic:work2",
-                    "from_model": "claude-opus-5",
-                    "to_model": "claude-opus-5",
-                },
-            )
-            # Past the grace: the failover, not the timing, keeps the turn.
-            await asyncio.sleep(1.5)
-            assert aborts(peer) == [], "zeta moved accounts: no hold to stop"
+            await asyncio.sleep(INSIDE_GRACE)
+            assert aborts(peer) == [], "a limit is no hold before the grace ends"
+            for event, fields in ends:
+                await peer.push(event, **fields)
+            # Past the grace, the turn is still running: more output comes.
+            await asyncio.sleep(GRACE)
+            await peer.push("assistant_delta", **progress("more"))
+            await asyncio.sleep(0.2)
+            assert aborts(peer) == [], "the hold ended: nothing to stop"
             peer.history.extend(ended_turn(turn, "completed", "answer"))
             peer.running_turn = False
             await peer.push("agent_end")
@@ -564,6 +594,45 @@ def test_root_failover_keeps_the_turn(tmp_path, monkeypatch):
             )
         ] == ["answer"]
         assert outbound() == []
+
+    run_peer(tmp_path, check, HoldPeer)
+
+
+def test_child_failover_keeps_the_root_hold(tmp_path, monkeypatch):
+    """A child's failover (it names its `agent_instance_id`) inside the grace
+    does not end the root's hold: once the grace ends the runner stops the
+    held turn and texts the usage notice once."""
+    monkeypatch.setattr(zeta_client, "FAILOVER_GRACE_SECONDS", GRACE, raising=False)
+
+    async def check(peer, path):
+        peer.optional = [ABORT_EXPECTED]
+        peer.account = "anthropic:default"
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("held", channel="imessage"))
+        peer.on_abort = lambda: peer.history.extend(
+            ended_turn(f"delivery-{peer.sends[-1]}", "user_stop")
+        )
+        runner = runner_for(await MainThread.open(), path)
+        task = asyncio.create_task(runner.run(until_idle()))
+        try:
+            await within(peer.sent.wait())
+            await within(peer.joined.wait())
+            for event, fields in hold_frames(item.delivery_id):
+                await peer.push(event, **fields)
+            await asyncio.sleep(INSIDE_GRACE)
+            await peer.push("account_failover", **failover_frame("child-1"))
+            await within(task)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert len(aborts(peer)) == 1
+        out = await main.next_outbound("imessage")
+        assert owner(out) == item.id
+        assert out.payload == "out of usage until dec 21 01:00 est"
+        await main.ack_outbound("imessage", out.id)
+        assert await main.next_outbound("imessage") is None
+        assert (await main.ended(item.id))["reason"] == "account_limit"
 
     run_peer(tmp_path, check, HoldPeer)
 

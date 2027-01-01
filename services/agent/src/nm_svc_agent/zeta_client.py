@@ -317,6 +317,19 @@ HISTORY_RETRY_DELAYS = (0.5, 1, 2)
 # `account_failover`. A limit with no failover within this many seconds is a
 # true hold (every account spent): the runner stops that turn.
 FAILOVER_GRACE_SECONDS = 30.0
+# zeta ends a hold on the same account (a reset passed, a re-login, or its
+# failover `resumed` outcome, which sends no frame) when the provider answers:
+# the turn's next output is one of these root frames.
+RUNNING_AGAIN = frozenset(
+    {
+        "message_start",
+        "assistant_delta",
+        "assistant_message",
+        "tool_start",
+        "tool_output",
+        "tool_end",
+    }
+)
 
 
 def _history_gap(exc):
@@ -1037,13 +1050,15 @@ class MainThreadRunner:
             # Wake the runner when the grace ends: no frame comes during a hold.
             self._grace_timer = loop.call_later(FAILOVER_GRACE_SECONDS, self.wake.set)
         elif (
-            event == "account_failover"
-            and self._live_turn
-            and isinstance(data, dict)
-            and frame.get("agent_instance_id") is None
-            and data.get("agent_instance_id") is None
-        ):
-            # The root moved to another account: the turn goes on there.
+            event == "account_failover" or (event in RUNNING_AGAIN and not self._held())
+        ) and self._live_turn in self._hold_after:
+            if frame.get("agent_instance_id") is not None or (
+                isinstance(data, dict) and data.get("agent_instance_id") is not None
+            ):
+                return  # a child's frame says nothing about the root's hold
+            # The root moved to another account, or its hold ended on the same
+            # one within the grace: the turn goes on. Output after the grace
+            # is too late: the runner has stopped the hold and owes its notice.
             self._usage_limits.pop(self._live_turn, None)
             self._hold_after.pop(self._live_turn, None)
             if self._grace_timer is not None:
@@ -1884,8 +1899,6 @@ class MainThreadRunner:
                     target = owner.owner_delivery_ids[0]
         if target in self._aborts_sent:
             return
-        # Per delivery: a usage retry keeps the event with a new delivery, and
-        # a retry that holds again needs its own abort.
         self._aborts_sent.add(target)
         condition = {"expected_delivery_id": target} if self._conditional_abort else {}
         result = await client.call("abort", scope="foreground", **condition)
