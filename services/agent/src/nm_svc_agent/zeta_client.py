@@ -312,6 +312,11 @@ class Client:
 
 # Seconds between joins after a retryable state_unavailable, before a block.
 HISTORY_RETRY_DELAYS = (0.5, 1, 2)
+# zeta (account_failover_v1) fails a held root over to another account by
+# itself: `account_limit` comes first, then, once zeta has moved, one root
+# `account_failover`. A limit with no failover within this many seconds is a
+# true hold (every account spent): the runner stops that turn.
+FAILOVER_GRACE_SECONDS = 30.0
 
 
 def _history_gap(exc):
@@ -522,6 +527,9 @@ class MainThreadRunner:
         # (delivery id, turn id) of the last proven foreground delivery turn.
         self._delivery_turn = None
         self._usage_limits = {}
+        # Turn id -> loop time its limit becomes a hold, unless zeta fails over.
+        self._hold_after = {}
+        self._grace_timer = None
         self.steps = ObservedSteps()
         self.reasoning = LiveReasoning()
         # A restricted new root retires its operation id once per process, so
@@ -1020,17 +1028,24 @@ class MainThreadRunner:
                 )
             self._live_turn = None
         elif event == "account_limit" and self._live_turn and isinstance(data, dict):
-            alternative = data.get("alternative")
-            if (
-                not isinstance(alternative, str)
-                or not re.fullmatch(accounts.ACCOUNT_ID, alternative)
-                or alternative == data.get("account")
-                or data.get("action") == "none"
-            ):
-                alternative = None
-            self._usage_limits[self._live_turn] = UsageLimit(
-                accounts.limit_notice(data), alternative
-            )
+            turn = self._live_turn
+            self._usage_limits[turn] = UsageLimit(accounts.limit_notice(data))
+            loop = asyncio.get_running_loop()
+            self._hold_after[turn] = loop.time() + FAILOVER_GRACE_SECONDS
+            if self._grace_timer is not None:
+                self._grace_timer.cancel()
+            # Wake the runner when the grace ends: no frame comes during a hold.
+            self._grace_timer = loop.call_later(FAILOVER_GRACE_SECONDS, self.wake.set)
+        elif (
+            event == "account_failover"
+            and self._live_turn
+            and isinstance(data, dict)
+            and frame.get("agent_instance_id") is None
+            and data.get("agent_instance_id") is None
+        ):
+            # The root moved to another account: the turn goes on there.
+            self._usage_limits.pop(self._live_turn, None)
+            self._hold_after.pop(self._live_turn, None)
 
     async def _create_or_resume(self, client):
         checkpoint = await self.thread.checkpoint()
@@ -1414,6 +1429,7 @@ class MainThreadRunner:
         await self.thread.project(session, cursor, turns, replay.next_cursor)
         for tid in pop_limits:
             self._usage_limits.pop(tid, None)
+            self._hold_after.pop(tid, None)
         for turn in turns:
             self.steps.committed(
                 step_id(session, c.call_id) for c in turn.steps if isinstance(c, Call)
@@ -1477,8 +1493,6 @@ class MainThreadRunner:
             raise ThreadInvariant("new delivery already exists")
         if await self.thread.abort_requested(event.id):
             await self.thread.transition(event.id, "cancelled", "cancelled_before_send")
-        elif event.alternative and not await self._switch_retry(client, session, event):
-            return True  # Recheck idle: a notification turn may have started.
         elif not event.text:
             await self.thread.transition(event.id, "failed", "invalid_delivery_text")
         else:
@@ -1510,23 +1524,6 @@ class MainThreadRunner:
             return False
         loop = asyncio.get_running_loop()
         self._hold_timer = loop.call_later(delay, self.wake.set)
-        return True
-
-    async def _switch_retry(self, client, session, event):
-        try:
-            result = await client.call(
-                "account_switch", session_id=session, account=event.alternative
-            )
-        except Rejected as exc:
-            if exc.code == -32004:
-                return False
-            await self.thread.refuse_usage_retry(event)
-            return False
-        if (
-            result.get("account") != event.alternative
-            or result.get("replay") is not False
-        ):
-            raise ThreadInvariant("invalid account switch result")
         return True
 
     async def _send(self, client, session, event, envelope):
@@ -1728,11 +1725,18 @@ class MainThreadRunner:
         """True while the live delivery turn holds on a subscription limit.
 
         zeta holds a delivery's limited turn until the reset instead of ending
-        it (a wake turn ends by itself and is never tracked here), and an
-        account switch needs an idle session: the runner stops the turn like
-        a requested stop, then replay retries once or sends the notice.
+        it (a wake turn ends by itself and is never tracked here), unless it
+        fails the root over to another account with room first: a limit counts
+        as a hold only when no root `account_failover` came within
+        FAILOVER_GRACE_SECONDS. The runner then stops the turn like a
+        requested stop, and replay sends the usage notice.
         """
-        return self._live_turn is not None and self._live_turn in self._usage_limits
+        turn = self._live_turn
+        return (
+            turn is not None
+            and turn in self._usage_limits
+            and self._hold_after.get(turn, 0) <= asyncio.get_running_loop().time()
+        )
 
     async def _steer_if_proven(self, client, session, active):
         """Reserve and steer consecutive same-chat texts into a proven running
@@ -2013,7 +2017,7 @@ class MainThreadRunner:
                 self._uncertain_stop and event in ("user_message", "turn_start")
             ):
                 return
-            if (proven or event == "account_limit") and drained:
+            if (proven or self._held()) and drained:
                 await self._abort_if_proven(client, active)
                 if self._need_replay:
                     return

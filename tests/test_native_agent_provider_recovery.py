@@ -7,6 +7,7 @@ from contextlib import closing
 import pytest
 from nm_core.agent import ABORT_EXPECTED
 from nm_core.db import connect
+from nm_svc_agent import zeta_client
 from nm_svc_agent.main_thread import MainThread
 from test_native_agent_main_api import mounted
 from test_native_agent_main_runner import (
@@ -23,6 +24,12 @@ from test_native_agent_main_runner import (
     within,
 )
 from test_native_agent_main_thread import inbound, rows
+
+
+@pytest.fixture(autouse=True)
+def short_failover_grace(monkeypatch):
+    """A true hold stops the turn once zeta's failover grace ends; keep it short."""
+    monkeypatch.setattr(zeta_client, "FAILOVER_GRACE_SECONDS", 0.2, raising=False)
 
 
 def outbound():
@@ -52,7 +59,7 @@ class AccountPeer(MainPeer):
         self.model = "gpt-5.6-luna"
         self.login = True
         self.account = "codex:default"
-        self.limits = []
+        self.limited = False  # the next send holds at a subscription limit
         self.limit_text = None
         self.limit_fields = {"reset_known": True}
         self.limited_frames = []
@@ -103,8 +110,8 @@ class AccountPeer(MainPeer):
         if method == "account_list":
             return {"result": {"revision": "0" * 64, "data": {"accounts": []}}}
         result = super().apply(method, params)
-        if method == "send" and self.limits:
-            alternative = self.limits.pop(0)
+        if method == "send" and self.limited:
+            self.limited = False
             turn = self.history[-1]["data"]["turn_id"]
             self.history[-1]["data"]["reason"] = "error"
             # A rejected request writes no text; `limit_text` is a reply from
@@ -132,8 +139,6 @@ class AccountPeer(MainPeer):
                     "account_limit",
                     {
                         "account": self.account,
-                        "alternative": alternative,
-                        "action": "switch" if alternative else "accounts",
                         "reset_local": "dec 22 09:30 pst",
                         **self.limit_fields,
                     },
@@ -193,38 +198,22 @@ def test_provider_sync_on_resume(tmp_path, monkeypatch, model, login):
     run_peer(tmp_path, check, AccountPeer)
 
 
-@pytest.mark.parametrize(
-    ("limits", "notice"),
-    [
-        (["codex:other"], False),
-        ([None], True),
-        (["codex:other", "codex:third"], True),
-    ],
-)
-def test_usage_limit_recovers_with_one_origin_reply(tmp_path, limits, notice):
+def test_usage_limit_sends_one_notice_then_the_next_event(tmp_path):
+    """A limit with no account to move to: one notice, no retry, and the
+    queued event runs next."""
+
     async def check(peer, path):
         main = await MainThread.open()
         await open_root(peer, path, main)
         first = await main.enqueue(inbound("first", channel="imessage"))
         second = await main.enqueue(inbound("second", stamp=1))
-        peer.limits = limits.copy()
+        peer.limited = True
         await runner_for(main, path).run(until_idle())
-        switches = [p for method, p in peer.calls if method == "account_switch"]
-        retry = limits[0] is not None
-        assert switches == (
-            [{"session_id": "root", "account": "codex:other"}] if retry else []
-        )
-        assert len(peer.sends) == 2 + retry
-        assert (
-            peer.sends[0] == first.delivery_id and peer.sends[-1] == second.delivery_id
-        )
-        assert len(set(peer.sends)) == len(peer.sends)
-        assert peer.busy_at_switch is None
+        assert not [m for m, _ in peer.calls if m == "account_switch"]
+        assert peer.sends == [first.delivery_id, second.delivery_id]
         out = await main.next_outbound("imessage")
         assert owner(out) == first.id
-        assert out.payload == (
-            "out of usage until dec 22 09:30 pst" if notice else "input first"
-        )
+        assert out.payload == "out of usage until dec 22 09:30 pst"
         await main.ack_outbound("imessage", out.id)
         await runner_for(main, path).run(until_idle())
         assert await main.next_outbound("imessage") is None
@@ -233,21 +222,20 @@ def test_usage_limit_recovers_with_one_origin_reply(tmp_path, limits, notice):
             for r in rows(
                 "SELECT text FROM messages WHERE role='assistant' AND state IS NULL ORDER BY rowid"
             )
-        ] == (["input second"] if notice else ["input first", "input second"])
+        ] == ["input second"]
 
     run_peer(tmp_path, check, AccountPeer)
 
 
-@pytest.mark.parametrize("alternative", [None, "codex:other"])
 @pytest.mark.parametrize("channel", ["imessage", "web"])
-def test_usage_limit_after_a_reply_keeps_that_reply(tmp_path, alternative, channel):
+def test_usage_limit_after_a_reply_keeps_that_reply(tmp_path, channel):
     """A limit in a later request of a turn: its text is the one reply."""
 
     async def check(peer, path):
         main = await MainThread.open()
         await open_root(peer, path, main)
         item = await main.enqueue(inbound("first", channel=channel))
-        peer.limits = [alternative]
+        peer.limited = True
         peer.limit_text = "earlier answer"
         await runner_for(main, path).run(until_idle())
         assert peer.sends == [item.delivery_id], "no retry after a reply"
@@ -308,7 +296,7 @@ def test_usage_limit_notice_names_a_reset_only_when_known(tmp_path, fields, noti
         main = await MainThread.open()
         await open_root(peer, path, main)
         item = await main.enqueue(inbound("first", channel="imessage"))
-        peer.limits = [None]
+        peer.limited = True
         peer.limit_fields = fields
         await runner_for(main, path).run(until_idle())
         assert outbound() == [
@@ -363,7 +351,7 @@ def test_budget_refusal_uses_the_usage_notice(
         main = await MainThread.open()
         await open_root(peer, path, main)
         item = await main.enqueue(inbound("first", channel=channel))
-        peer.limits = [None]
+        peer.limited = True
         peer.budget_data = data
         await runner_for(main, path).run(until_idle())
         assert peer.sends == [item.delivery_id], "no account to retry on"
@@ -413,45 +401,15 @@ def test_web_switch_uses_resident_controller(tmp_path):
     run_peer(tmp_path, check, AccountPeer)
 
 
-def test_usage_retry_survives_lost_send_ack(tmp_path):
-    async def check(peer, path):
-        main = await MainThread.open()
-        await open_root(peer, path, main)
-        first = await main.enqueue(inbound("first", channel="imessage"))
-        peer.limits = ["codex:other"]
-        runner = runner_for(main, path)
-        await runner.run(until_idle())
-        assert len(peer.sends) == 2
-        assert (await main.active()).delivery_id == peer.sends[-1]
-        await runner_for(main, path).run(until_idle())
-        assert len(peer.sends) == 2  # delivery_status proves the retry was accepted
-        assert [p["account"] for m, p in peer.calls if m == "account_switch"] == [
-            "codex:other"
-        ]
-        out = await main.next_outbound("imessage")
-        assert (owner(out), out.payload) == (first.id, "input first")
-        await main.ack_outbound("imessage", out.id)
-        assert await main.next_outbound("imessage") is None
-
-    class LostAckPeer(AccountPeer):
-        def apply(self, method, params):
-            if method == "account_switch":
-                self.fault = ("send", "after")
-            return super().apply(method, params)
-
-    run_peer(tmp_path, check, LostAckPeer)
-
-
 class HoldPeer(StopPeer, AccountPeer):
     """zeta: a subscription limit holds a delivery's turn until its reset.
 
-    The first send holds; a later send (the retry) completes at once unless
-    `hold_all` is set. `joined` is set by each history join after a send.
+    Each send holds its turn open. `joined` is set by each history join
+    after a send.
     """
 
     def __init__(self):
         super().__init__()
-        self.hold_all = False
         self.joined = asyncio.Event()
 
     def apply(self, method, params):
@@ -459,9 +417,6 @@ class HoldPeer(StopPeer, AccountPeer):
             self.joined.clear()
         if method == "session_history_and_subscribe":
             self.joined.set()
-        if method == "send" and self.sends and not self.hold_all:
-            self.texts = True  # the retry completes at once
-            return MainPeer.apply(self, method, params)
         return super().apply(method, params)
 
 
@@ -483,17 +438,36 @@ def held_record(delivery, account):
     }
 
 
+def hold_frames(delivery, account="anthropic:default", reset="dec 21 01:00 est"):
+    """zeta's live frames of a delivery turn held at a subscription limit: the
+    hold notice, then the spent account (account_failover_v1 comes after)."""
+    turn = f"delivery-{delivery}"
+    return [
+        ("user_message", {"delivery_id": delivery, "mode": "send"}),
+        ("turn_start", {"data": {"turn": 1, "cause": None, "turn_id": turn}}),
+        (
+            "retry",
+            {
+                "data": {
+                    "kind": "provider_rate_limit_hold",
+                    "limit": "subscription",
+                    "account": account,
+                    "reset_known": True,
+                }
+            },
+        ),
+        (
+            "account_limit",
+            {"data": {"account": account, "reset_local": reset, "reset_known": True}},
+        ),
+    ]
+
+
 @pytest.mark.parametrize("record", [False, True], ids=["bare", "held-record"])
 @pytest.mark.parametrize("negotiated", [False, True], ids=["pin", "conditional"])
-@pytest.mark.parametrize(
-    ("alternative", "retry_held"),
-    [(None, False), ("anthropic:other", False), ("anthropic:other", True)],
-    ids=["notice", "retry", "retry-held"],
-)
-def test_held_usage_limit_is_aborted_then_recovered(
-    tmp_path, negotiated, alternative, retry_held, record
-):
-    """A held turn never blocks the queue: abort it, then retry or notify once.
+def test_held_usage_limit_is_aborted_with_one_notice(tmp_path, negotiated, record):
+    """A true hold (no failover: every account is spent) never blocks the
+    queue: once the failover grace ends, abort it and text the notice once.
 
     With the held-attempt record the outcome is the same: one text, and the
     record is neither a reply nor a second notice."""
@@ -502,14 +476,9 @@ def test_held_usage_limit_is_aborted_then_recovered(
         if negotiated:
             peer.optional = [ABORT_EXPECTED]
         peer.account = "anthropic:default"
-        peer.hold_all = retry_held
         main = await MainThread.open()
         await open_root(peer, path, main)
         item = await main.enqueue(inbound("held", channel="imessage"))
-        limits = [
-            ("anthropic:default", alternative, "dec 21 01:00 est"),
-            ("anthropic:other", "anthropic:default", "dec 22 02:00 est"),
-        ]
         peer.on_abort = lambda: peer.history.extend(
             [
                 *([held_record(peer.sends[-1], peer.account)] if record else []),
@@ -519,58 +488,82 @@ def test_held_usage_limit_is_aborted_then_recovered(
         runner = runner_for(await MainThread.open(), path)
         task = asyncio.create_task(runner.run(until_idle()))
         try:
-            for attempt in range(1 + retry_held):
-                while len(peer.sends) <= attempt:
-                    await within(peer.sent.wait())
-                    peer.sent.clear()
-                await within(peer.joined.wait())
-                delivery = peer.sends[-1]
-                account, other, reset = limits[attempt]
-                await peer.push("user_message", delivery_id=delivery, mode="send")
-                await peer.push(
-                    "turn_start",
-                    data={
-                        "turn": attempt + 1,
-                        "cause": None,
-                        "turn_id": f"delivery-{delivery}",
-                    },
-                )
-                await peer.push(
-                    "account_limit",
-                    data={
-                        "account": account,
-                        "alternative": other,
-                        "action": "switch" if other else "accounts",
-                        "reset_local": reset,
-                        "reset_known": True,
-                    },
-                )
+            await within(peer.sent.wait())
+            await within(peer.joined.wait())
+            for event, fields in hold_frames(peer.sends[-1]):
+                await peer.push(event, **fields)
             await within(task)
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-        assert [m for m, _ in peer.calls].count("abort") == 1 + retry_held
-        switches = [p["account"] for m, p in peer.calls if m == "account_switch"]
-        assert switches == ([alternative] if alternative else [])
-        assert len(peer.sends) == 1 + bool(alternative)
+        assert [m for m, _ in peer.calls].count("abort") == 1
+        assert not [m for m, _ in peer.calls if m == "account_switch"]
+        assert peer.sends == [item.delivery_id], "no retry"
         out = await main.next_outbound("imessage")
         assert owner(out) == item.id
-        assert out.payload == (
-            "input held"
-            if alternative and not retry_held
-            else f"out of usage until {limits[retry_held][2]}"
-        )
+        assert out.payload == "out of usage until dec 21 01:00 est"
         await main.ack_outbound("imessage", out.id)
         assert await main.next_outbound("imessage") is None
         assert (await main.checkpoint())["block"] is None
+        assert (await main.ended(item.id))["reason"] == "account_limit"
+        assert not rows(
+            "SELECT text FROM messages WHERE role='assistant' AND state IS NULL"
+        ), "the held record is not a reply"
+
+    run_peer(tmp_path, check, HoldPeer)
+
+
+def test_root_failover_keeps_the_turn(tmp_path, monkeypatch):
+    """zeta moved the held root to another account with room: the limit is
+    no hold. The turn is not aborted and completes with its reply, and the
+    operator gets no usage notice."""
+    monkeypatch.setattr(zeta_client, "FAILOVER_GRACE_SECONDS", 1.0, raising=False)
+
+    async def check(peer, path):
+        peer.optional = [ABORT_EXPECTED]
+        peer.account = "anthropic:default"
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("moved"))
+        turn = f"delivery-{item.delivery_id}"
+        runner = runner_for(await MainThread.open(), path)
+        task = asyncio.create_task(runner.run(until_idle()))
+        try:
+            await within(peer.sent.wait())
+            await within(peer.joined.wait())
+            for event, fields in hold_frames(item.delivery_id):
+                await peer.push(event, **fields)
+            await peer.push(
+                "account_failover",
+                data={
+                    "cause": "usage_limit",
+                    "class": None,
+                    "from_account": "anthropic:default",
+                    "to_account": "anthropic:work2",
+                    "from_model": "claude-opus-5",
+                    "to_model": "claude-opus-5",
+                },
+            )
+            # Past the grace: the failover, not the timing, keeps the turn.
+            await asyncio.sleep(1.5)
+            assert aborts(peer) == [], "zeta moved accounts: no hold to stop"
+            peer.history.extend(ended_turn(turn, "completed", "answer"))
+            peer.running_turn = False
+            await peer.push("agent_end")
+            await within(task)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert aborts(peer) == []
+        assert peer.sends == [item.delivery_id]
+        assert (await main.ended(item.id))["reason"] == "completed"
         assert [
             r["text"]
             for r in rows(
                 "SELECT text FROM messages WHERE role='assistant' AND state IS NULL"
             )
-        ] == ([out.payload] if alternative and not retry_held else []), (
-            "the held record is not a reply"
-        )
+        ] == ["answer"]
+        assert outbound() == []
 
     run_peer(tmp_path, check, HoldPeer)
 
@@ -605,8 +598,6 @@ class LimitedWakePeer(HoldPeer):
             "account_limit",
             data={
                 "account": "codex:default",
-                "alternative": "codex:other",
-                "action": "switch",
                 "reset_local": "dec 21 01:00 est",
                 "reset_known": True,
             },
@@ -695,7 +686,6 @@ def test_limited_wake_before_a_running_delivery_aborts_only_its_hold(tmp_path):
                 "account_limit",
                 data={
                     "account": "codex:default",
-                    "action": "accounts",
                     "reset_local": "dec 21 01:00 est",
                     "reset_known": True,
                 },
@@ -751,8 +741,6 @@ def test_requested_stop_of_a_held_turn_wins_over_the_limit(tmp_path, requester):
                 "account_limit",
                 data={
                     "account": "anthropic:default",
-                    "alternative": "anthropic:other",
-                    "action": "switch",
                     "reset_local": "dec 21 01:00 est",
                     "reset_known": True,
                 },
