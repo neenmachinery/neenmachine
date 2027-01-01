@@ -424,7 +424,9 @@ def test_init_writes_exact_settings_rules_and_project(node, monkeypatch, provide
     zeta = node.path("current", ".venv", "bin", "zeta")
     zeta.parent.mkdir(parents=True)
     zeta.touch()
-    node.path("home", "storage-format.json").write_text('{"writer_epoch": 34}')
+    node.path("home", "storage-format.json").write_text(
+        json.dumps({"writer_epoch": agent_zeta.STORAGE_EPOCH})
+    )
     node.replies["zeta project init"] = done(stdout=json.dumps({"project_id": PID}))
     node.replies["launchctl print"] = done()  # GUI session
     node.replies["fdesetup status"] = done(stdout="FileVault is On.\n")
