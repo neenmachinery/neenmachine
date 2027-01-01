@@ -155,6 +155,10 @@ MAIN_FEATURES = (
     "session_tree_budget_v1",
     "session_tree_budget_windows_v1",
     "session_tree_budget_set_v1",
+    # zeta moves a held root to another account by itself (account pool,
+    # storage epoch 38): the root `account_failover` tells the runner the
+    # turn goes on, so only a limit with no failover stops it.
+    "account_failover_v1",
 )
 ABORT_EXPECTED = "abort_expected_delivery"
 # The memory review view (NM-260 R12) asks for these on its own controller

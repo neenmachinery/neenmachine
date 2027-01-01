@@ -149,7 +149,6 @@ class Delivery:
     verbosity: str
     max_chunk_chars: int
     context: str | None  # canonical JSON, byte-identical on every retry
-    alternative: str | None = None
     # (event id, sent_at) of the texts joined to this turn (claim_next), in order.
     joined: tuple[tuple[str, str], ...] = ()
 
@@ -166,7 +165,6 @@ MAX_MESSAGE_CHARS = 4000
 @dataclass(frozen=True, slots=True)
 class UsageLimit:
     notice: str
-    alternative: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +176,9 @@ class ReplayTurn:
     # Top-level tool calls and nonblank thinking parts, in history order.
     steps: tuple[Call | Reasoning, ...] = ()
     usage_limit: UsageLimit | None = None
+    # (history row id, text) of each fleet message the turn's rows hold: shown
+    # on the web as an information notice before the turn's replies.
+    notes: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,10 +318,6 @@ _SCHEMA = (
         context TEXT,
         UNIQUE (channel, external_thread, external_message_id),
         UNIQUE (id, channel)
-    )""",
-    """CREATE TABLE IF NOT EXISTS main_thread_usage_retries (
-        event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id),
-        delivery_id TEXT NOT NULL UNIQUE, alternative TEXT NOT NULL, notice TEXT NOT NULL
     )""",
     """CREATE INDEX IF NOT EXISTS main_thread_queue
         ON main_thread_events(state,sent_at,seq)""",
@@ -1312,23 +1309,6 @@ class MainThread:
 
         return await self._db(read)
 
-    async def refuse_usage_retry(self, event):
-        def write(db):
-            row = db.execute(
-                "SELECT notice FROM main_thread_usage_retries WHERE event_id=?",
-                (event.id,),
-            ).fetchone()
-            _failure_reply(
-                db,
-                self.conversation_id,
-                event.id,
-                event.channel,
-                row[0],
-                "account_limit",
-            )
-
-        await self._db(write, write=True)
-
     async def active(self):
         return await self._db(_active)
 
@@ -2146,10 +2126,7 @@ def _finalize_stopped_head(db, head_id: str, requester: str) -> ReplyRelease | N
 
 def _stop_plan(db, head_id: str) -> StopPlan | None:
     head = db.execute(
-        """SELECT e.id,coalesce(r.delivery_id,e.delivery_id) AS delivery_id,e.state
-        FROM main_thread_events e
-        LEFT JOIN main_thread_usage_retries r ON r.event_id=e.id
-        WHERE e.id=?""",
+        "SELECT id,delivery_id,state FROM main_thread_events WHERE id=?",
         (head_id,),
     ).fetchone()
     if head is None:
@@ -2422,12 +2399,6 @@ def _active(db):
     if row is None:
         return None
     event = Delivery(*row)
-    retry = db.execute(
-        "SELECT delivery_id,alternative FROM main_thread_usage_retries WHERE event_id=?",
-        (event.id,),
-    ).fetchone()
-    if retry:
-        event = replace(event, delivery_id=retry[0], alternative=retry[1])
     joined = _joined(db, event.id)
     if not joined:
         return event
@@ -2594,10 +2565,8 @@ def _project_turn(db, conversation, session, turn):
     event = (
         turn.delivery_id
         and db.execute(
-            """SELECT e.id FROM main_thread_events e
-        LEFT JOIN main_thread_usage_retries r ON r.event_id=e.id
-        WHERE e.delivery_id=? OR r.delivery_id=?""",
-            (turn.delivery_id, turn.delivery_id),
+            "SELECT id FROM main_thread_events WHERE delivery_id=?",
+            (turn.delivery_id,),
         ).fetchone()
     )
     db.execute(
@@ -2607,17 +2576,22 @@ def _project_turn(db, conversation, session, turn):
     )
 
 
+def _project_notes(db, conversation, session, turn):
+    for row_id, text in turn.notes:
+        id = key("main-fleet", session, row_id)
+        _project_message(db, conversation, message(id, "notice", text))
+
+
 def _project_turn_rows(db, conversation, session, turn):
     event = None
+    if not turn.delivery_id:
+        _project_notes(db, conversation, session, turn)
     if turn.delivery_id:
         event = db.execute(
-            """SELECT e.id,e.state,e.text,e.channel,e.delivery_id,r.delivery_id AS retry
-            FROM main_thread_events e LEFT JOIN main_thread_usage_retries r ON r.event_id=e.id
-            WHERE e.delivery_id=? OR r.delivery_id=?""",
-            (turn.delivery_id, turn.delivery_id),
+            """SELECT id,state,text,channel,delivery_id
+            FROM main_thread_events WHERE delivery_id=?""",
+            (turn.delivery_id,),
         ).fetchone()
-        if event and event["retry"] and turn.delivery_id != event["retry"]:
-            return  # A cursor rewind must not publish the superseded attempt.
         if not event or event["state"] not in (
             "running",
             "completed",
@@ -2645,6 +2619,7 @@ def _project_turn_rows(db, conversation, session, turn):
             _project_message(
                 db, conversation, message(id, "user", text, delivery_id=delivery)
             )
+        _project_notes(db, conversation, session, turn)
         if (limit := turn.usage_limit) and not turn.replies:
             # A limit that hits after the turn already replied falls through:
             # no retry; the replies stay on the web and the end of the turn
@@ -2664,27 +2639,15 @@ def _project_turn_rows(db, conversation, session, turn):
                 _transition(db, event["id"], "cancelled", "user_stop")
                 _finalize_composite_projection(db, event["id"])
                 return
-            if limit.alternative and not event["retry"]:
-                # Cursor and successor delivery identity commit together. Neither a
-                # socket loss nor a lost send acknowledgement can create a third attempt.
-                db.execute(
-                    "INSERT INTO main_thread_usage_retries VALUES (?,?,?,?)",
-                    (event["id"], str(uuid4()), limit.alternative, limit.notice),
-                )
-                db.execute(
-                    "UPDATE main_thread_events SET state='dispatching' WHERE id=?",
-                    (event["id"],),
-                )
-            else:
-                _failure_reply(
-                    db,
-                    conversation,
-                    event["id"],
-                    event["channel"],
-                    limit.notice,
-                    "account_limit",
-                )
-                _finalize_composite_projection(db, event["id"])
+            _failure_reply(
+                db,
+                conversation,
+                event["id"],
+                event["channel"],
+                limit.notice,
+                "account_limit",
+            )
+            _finalize_composite_projection(db, event["id"])
             return
     texted = bool(event) and event["channel"] == "imessage"
     # A crash interrupted this text turn, or web stopped it: the sender gets

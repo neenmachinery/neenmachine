@@ -215,6 +215,100 @@ def _transcript(rows):
     return replies, _steps(rows)
 
 
+# A fleet message (zeta `fleet_message`): another local zeta client wrote to
+# this root. It is information with typed provenance, never an instruction.
+FLEET_NOTE_LIMIT = 4000
+
+
+def _clip(text, limit):
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _fleet_notes(rows):
+    """(row id, notice text) of each well-formed fleet message in `rows`.
+
+    Shown on /agent as information: the sender kind and the unverified
+    on-behalf-of label, then the bounded text. Any other shape is skipped.
+    """
+    notes = []
+    for row in rows:
+        data = row.get("notification")
+        if not isinstance(data, dict) or data.get("kind") != "fleet_message":
+            continue
+        fleet = data.get("fleet")
+        if (
+            row.get("role") != "system"
+            or not isinstance(row.get("id"), str)
+            or not isinstance(fleet, dict)
+            or fleet.get("authority") != "information"
+            or fleet.get("from") not in ("fleet_controller", "local_tui")
+            or not isinstance(fleet.get("text"), str)
+        ):
+            continue
+        source = (
+            "a local zeta session" if fleet["from"] == "local_tui" else "a fleet client"
+        )
+        claim = fleet.get("on_behalf_of")
+        label = claim.get("label") if isinstance(claim, dict) else None
+        if isinstance(label, str) and label.strip():
+            source += f' on behalf of "{_clip(label.strip(), 120)}" (unverified)'
+        notes.append(
+            (
+                row["id"],
+                f"fleet message from {source}, information only:\n"
+                + _clip(fleet["text"], FLEET_NOTE_LIMIT),
+            )
+        )
+    return tuple(notes)
+
+
+# A root's finished child (zeta epoch 34 `child_disposition: board_only`) no
+# longer wakes the root model; the host wakes it with a `child_completed` host
+# event instead. Failed, blocked, and lost completions still wake by
+# themselves; canceled ones need no report.
+CHILD_SUMMARY_LIMIT = 300
+
+
+def child_completions(rows):
+    """(dedupe key, payload) of each board-only `completed` child completion.
+
+    The key is the child instance id, so live, replay, restart, and a second
+    row for the same child (a recovery upgrade) give one event. A
+    `display_only` row is zeta's mirror of a nested child's completion (a
+    lead's worker), not a child of the root: it never wakes the root.
+    The payload holds ids and the bounded summary as data, never instructions.
+    """
+    found = []
+    for row in rows:
+        data = row.get("notification") if isinstance(row, dict) else None
+        if (
+            not isinstance(data, dict)
+            or data.get("kind", "agent_completion") != "agent_completion"
+            or data.get("child_disposition") != "board_only"
+            or data.get("child_category") != "completed"
+            or data.get("display_only") is True
+            or not _bounded(row.get("id"), 200)
+            or not _bounded(data.get("child_instance_id"), 200)
+        ):
+            continue
+        payload = {"child_instance_id": data["child_instance_id"]}
+        for field, limit in (
+            ("status", 32),
+            ("report_status", 32),
+            ("verdict", 32),
+            ("head_sha", 64),
+            ("description", 120),
+        ):
+            value = data.get(field)
+            if isinstance(value, str) and value:
+                payload[field] = _clip(value, limit)
+        summary = data.get("summary", data.get("text"))
+        if isinstance(summary, str) and summary.strip():
+            payload["summary"] = _clip(" ".join(summary.split()), CHILD_SUMMARY_LIMIT)
+        found.append((f"child_completed:{data['child_instance_id']}", payload))
+    return tuple(found)
+
+
 def _approval_carrier(row, carriers, seen):
     """Whether `row` is zeta's re-carry of calls that await approval.
 
@@ -662,6 +756,7 @@ def _build_single_turn(
             owner.delivery_id,
             owner.replies,
             steps=owner.steps,
+            notes=_fleet_notes(part),
         )
         cursor_after = part[-1]["id"]
     else:
@@ -671,6 +766,7 @@ def _build_single_turn(
             owner.delivery_id,
             owner.replies,
             owner.steps,
+            notes=_fleet_notes(part),
         )
         cursor_after = end["id"]
     return (
@@ -717,6 +813,7 @@ def _coalesce_chain(
                 pred_owner.delivery_id,
                 replies,
                 steps=steps,
+                notes=_fleet_notes(combined_rows),
             ),
             rows=tuple(combined_rows),
             delivered_steers=delivered,
