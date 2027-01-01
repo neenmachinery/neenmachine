@@ -234,13 +234,8 @@ const focusName = (page) => page.evaluate(() => {
   return `${el?.localName} ${el?.getAttribute('aria-label') ?? el?.textContent?.trim().slice(0, 40) ?? ''}`
 })
 
-// NM-312: two fonts. Community Sans for prose and controls; Ioskeley Mono for code, kbd, pre, samp, tables (headers
-// included), times and ids (the font-code utility), and every digit by the face's unicode-range. Every element that shows
-// its own text, and every native control that shows text, uses one of them: Ioskeley Mono when it is one of those
-// elements or inside one, Community Sans when none holds it. Inside one, only a label or legend, or an element whose own
-// class asks for the UI font (font-mono or font-ui), may use Community Sans.
+// NM-251: Ioskeley Mono is the only font. Every element that shows its own text, and every native control that shows text, uses it.
 const fonts = (page) => page.evaluate(() => {
-  const code = 'code, kbd, pre, samp, table, time, .font-code'
   const found = new Set()
   for (const el of document.querySelectorAll('body *')) {
     if (!el.getClientRects().length || el.closest('svg')) continue
@@ -248,11 +243,7 @@ const fonts = (page) => page.evaluate(() => {
     // A native control sets its own UA font; one that shows no text (an icon button) shows no font either.
     if (!own && !el.matches('input, textarea, select') && !(el.matches('button, summary') && el.textContent.trim())) continue
     const family = getComputedStyle(el).fontFamily
-    const ui = /^"?Community Sans"?, "?Ioskeley Mono"?,/
-    const expected = !el.closest(code) ? ui
-      : el.matches('label, legend, .font-mono, .font-ui') && !el.matches(code) ? /^"?(Ioskeley Mono|Community Sans)"?,/
-      : /^"?Ioskeley Mono"?,/
-    if (!expected.test(family)) found.add(`${el.localName}.${[...el.classList].slice(0, 2).join('.')} "${(el.getAttribute('aria-label') ?? el.textContent).trim().slice(0, 30)}": ${family}`)
+    if (!/^"?Ioskeley Mono/.test(family)) found.add(`${el.localName}.${[...el.classList].slice(0, 2).join('.')} "${(el.getAttribute('aria-label') ?? el.textContent).trim().slice(0, 30)}": ${family.split(',')[0]}`)
   }
   return [...found]
 })
@@ -348,7 +339,7 @@ async function scenarios(browser, origin, viewport) {
     try {
       await run(page)
       assert.deepEqual(await overflow(page), [], `${label(name)}: horizontal overflow`)
-      assert.deepEqual(await fonts(page), [], `${label(name)}: a font other than Community Sans (UI) and Ioskeley Mono (code)`)
+      assert.deepEqual(await fonts(page), [], `${label(name)}: a font other than Ioskeley Mono`)
       assert.deepEqual(errors, [], `${label(name)}: page errors`)
       console.log(`  pass ${label(name)}`)
     } finally { await context.close() }

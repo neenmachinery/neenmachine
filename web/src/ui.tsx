@@ -141,7 +141,7 @@ export function Segmented<T extends string>({ label, name, value, options, onCha
   return <fieldset className="segmented m-0 inline-flex min-w-0 flex-none gap-[2px] border-0 p-[2px] pointer-coarse:p-0">
     <legend className="sr-only">{label}</legend>
     {options.map((option) => <label key={option.value} title={option.title} data-primitive="" className={classes(target, 'relative inline-flex items-center gap-[6px] whitespace-nowrap px-2 font-mono text-(length:--text-xs) font-medium text-muted select-none cursor-pointer touch-manipulation pointer-coarse:px-[10px] pointer-coarse:text-(length:--text-base) has-checked:text-fg has-checked:underline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-fg -outline-offset-2 forced-colors:has-[:focus-visible]:outline-[Highlight] [@media(hover:hover)_and_(pointer:fine)]:hover:underline')}>
-      <span aria-hidden="true" className="w-[3ch] shrink-0 whitespace-pre font-code [[data-primitive]:not(:has(:checked))>&]:hidden">(*)</span><span aria-hidden="true" className="w-[3ch] shrink-0 whitespace-pre font-code [[data-primitive]:has(:checked)>&]:hidden">( )</span>
+      <span aria-hidden="true" className="w-[3ch] shrink-0 whitespace-pre [[data-primitive]:not(:has(:checked))>&]:hidden">(*)</span><span aria-hidden="true" className="w-[3ch] shrink-0 whitespace-pre [[data-primitive]:has(:checked)>&]:hidden">( )</span>
       <input data-primitive="" className="absolute inset-0 size-full m-0 opacity-0 cursor-inherit" type="radio" name={name} value={option.value} checked={value === option.value} onChange={() => onChange(option.value)} />{option.label}
     </label>)}
   </fieldset>

@@ -372,12 +372,12 @@ function TransitionRow({ row, facts }: { row: ImprovementTransition; facts: Impr
     </div>
     {row.detail && <p className="m-0 font-mono text-xs/[18px] text-fg wrap-anywhere">{transitionText(row.detail, facts)}</p>}
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-2xs text-muted">
-      {row.operator_event_id && <span className="min-w-0 wrap-anywhere">operator event <span className="font-code">{row.operator_event_id}</span></span>}
+      {row.operator_event_id && <span className="min-w-0 wrap-anywhere">operator event {row.operator_event_id}</span>}
       {row.activation_scope && <span>activates: {label(row.activation_scope)}</span>}
-      {revChange && <span className="min-w-0 wrap-anywhere">target rev <span className="font-code">{revChange}</span></span>}
-      {row.memory_id && <span className="min-w-0 wrap-anywhere">memory <span className="font-code">{row.memory_id}{row.memory_revision ? ` (${row.memory_revision.slice(0, 8)})` : ''}</span></span>}
+      {revChange && <span className="min-w-0 wrap-anywhere">target rev {revChange}</span>}
+      {row.memory_id && <span className="min-w-0 wrap-anywhere">memory {row.memory_id}{row.memory_revision ? ` (${row.memory_revision.slice(0, 8)})` : ''}</span>}
       {row.pr_number != null && <span>pr #{row.pr_number}</span>}
-      {row.pr_head_sha && <span className="min-w-0 wrap-anywhere">head <span className="font-code">{row.pr_head_sha}</span></span>}
+      {row.pr_head_sha && <span className="min-w-0 wrap-anywhere">head {row.pr_head_sha}</span>}
       {row.review_verdict && <span>review: {row.review_verdict}</span>}
       {row.ci_state && <span>ci: {ciLabel(row.ci_state)}</span>}
       {row.head_changed_after_review && <StatusBadge tone="warn">head changed after review</StatusBadge>}
@@ -530,7 +530,7 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
             {shown.memory && <>
               <dt className="min-[701px]:leading-target-pointer pointer-coarse:min-[701px]:leading-target-coarse">memory entry</dt>
               <dd className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 text-fg wrap-anywhere">
-                <span><span className="font-code">{shown.memory.entry_id}</span>{shown.memory.revision && <> · rev <span className="font-code">{shown.memory.revision.slice(0, 8)}</span></>}</span>
+                <span>{shown.memory.entry_id}{shown.memory.revision ? ` · rev ${shown.memory.revision.slice(0, 8)}` : ''}</span>
                 <Link to="/agent?memory" className={inlineLink}>
                   open memory
                 </Link>
@@ -558,12 +558,12 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
 
           {/* The proposal's provenance and integrity facts, under its decision facts. */}
           <div className="grid min-w-0 gap-1 font-mono text-2xs text-muted wrap-anywhere">
-            <span><span className="font-code">{shown.id}</span> · created <Ago iso={shown.created_at} /> · updated <Ago iso={shown.updated_at} /></span>
-            {shown.base_revision && <span>base revision <span className="font-code">{shown.base_revision}</span></span>}
-            {shown.content_hash && <span>content hash <span className="font-code">{shown.content_hash}</span></span>}
-            {shown.library?.installed_revision && <span>installed revision <span className="font-code">{shown.library.installed_revision}</span></span>}
+            <span>{shown.id} · created <Ago iso={shown.created_at} /> · updated <Ago iso={shown.updated_at} /></span>
+            {shown.base_revision && <span>base revision {shown.base_revision}</span>}
+            {shown.content_hash && <span>content hash {shown.content_hash}</span>}
+            {shown.library?.installed_revision && <span>installed revision {shown.library.installed_revision}</span>}
             {shown.batch && <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span>review batch <span className="font-code">{shown.batch.id}</span> ({shown.batch.slot})</span>
+              <span>review batch {shown.batch.id} ({shown.batch.slot})</span>
               <StatusBadge tone={deliveryTone[shown.batch.delivery_state]}>{shown.batch.delivery_state}</StatusBadge>
               <span>at r{shown.batch.proposal_revision} · <Ago iso={shown.batch.created_at} /></span>
               <Link to={batchesUrl} className={inlineLink}>all batches</Link>
@@ -597,7 +597,7 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
                 {PR_URL_RE.test(shown.pr.url)
                   ? <a href={shown.pr.url} target="_blank" rel="noopener noreferrer" className={`${inlineLink} wrap-anywhere`}>{shown.pr.url}</a>
                   : shown.pr.url}</dd></>}
-            {shown.pr.head_sha && <><dt>head sha</dt><dd className="m-0 font-code text-fg wrap-anywhere">{shown.pr.head_sha}</dd></>}
+            {shown.pr.head_sha && <><dt>head sha</dt><dd className="m-0 text-fg wrap-anywhere">{shown.pr.head_sha}</dd></>}
             <dt>review</dt>
             <dd className="m-0 flex flex-wrap items-center gap-2">
               <StatusBadge tone={reviewTone(shown.pr.review_verdict)}>{shown.pr.review_verdict ?? (moving ? 'not reviewed yet' : 'not reviewed')}</StatusBadge>
@@ -607,17 +607,17 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
             <dd className="m-0"><StatusBadge tone={ciTone(shown.pr.ci_state)}>{shown.pr.ci_state ? ciLabel(shown.pr.ci_state) : moving ? 'not read yet' : 'not read'}</StatusBadge></dd>
             {facts?.github && <><dt>github</dt><dd className="m-0 text-fg wrap-anywhere">
               {facts.github.outcome === 'closed' ? 'closed without merge'
-                : facts.github.merge_sha ? <>merged as <span className="font-code">{facts.github.merge_sha}</span></> : 'merged'}</dd></>}
+                : facts.github.merge_sha ? `merged as ${facts.github.merge_sha}` : 'merged'}</dd></>}
           </dl>
         </DetailSection>}
 
         {facts && <DetailSection title="code change">
           <dl className="m-0 grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 px-gutter font-mono text-xs max-[700px]:grid-cols-[minmax(0,1fr)] [&_dt]:text-muted max-[700px]:[&_dd+dt]:mt-1.5">
             <dt>branch</dt><dd className="m-0 text-fg wrap-anywhere">{facts.branch}</dd>
-            {facts.base_sha && <><dt>base</dt><dd className="m-0 font-code text-fg wrap-anywhere">{facts.base_sha}</dd></>}
+            {facts.base_sha && <><dt>base</dt><dd className="m-0 text-fg wrap-anywhere">{facts.base_sha}</dd></>}
             <dt>worker</dt><dd className="m-0 text-fg">{childLine(facts.worker, prEnd)}</dd>
             {facts.reviewer && <><dt>reviewer</dt><dd className="m-0 text-fg wrap-anywhere">
-              {childLine(facts.reviewer, prEnd)}{facts.reviewer.head_sha && <> · head <span className="font-code">{facts.reviewer.head_sha}</span></>}
+              {childLine(facts.reviewer, prEnd)}{facts.reviewer.head_sha && ` · head ${facts.reviewer.head_sha}`}
             </dd></>}
           </dl>
           {shown.state === 'approved' && shown.pr?.ci_state === 'red' && <p className="m-0 px-gutter font-mono text-xs text-fg">
@@ -828,7 +828,7 @@ function BatchesTab({ attempt, onOpenProposal, detailUrl, returnTo, home }: {
                       <StatusBadge tone={proposalStateTone[item.state]}>{label(item.state)}</StatusBadge>
                       <StatusBadge tone="neutral">{`${item.target_kind}: ${item.target_name}`}</StatusBadge>
                       {item.risk === 'high' ? <StatusBadge tone={riskTone[item.risk]}>{`risk: ${item.risk}`}</StatusBadge> : <span>risk {item.risk}</span>}
-                      <span className="font-code">{item.proposal_id} r{item.proposal_revision}</span>
+                      <span className="tabular-nums">{item.proposal_id} r{item.proposal_revision}</span>
                     </span>
                     <span className="font-mono text-xs/[18px] text-fg wrap-anywhere">{item.title}</span>
                   </Link>

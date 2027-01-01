@@ -150,7 +150,7 @@ export function ContentTable({ className = '', stickyHead, ...props }: Component
   </div>
 }
 
-export const codeSurface = 'min-w-0 wrap-anywhere border border-code-line bg-code-bg text-code-fg font-code text-2xs [tab-size:4]'
+export const codeSurface = 'min-w-0 wrap-anywhere border border-code-line bg-code-bg text-code-fg font-mono text-2xs [tab-size:4]'
 const codeBar = 'min-w-0 border-b border-code-line bg-code-bar px-[.8rem] py-1.5 text-2xs wrap-anywhere'
 
 // Keep code keyboard-focusable for selection; previews may bound its height, never its lines.
