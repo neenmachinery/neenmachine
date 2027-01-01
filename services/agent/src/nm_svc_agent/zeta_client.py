@@ -1046,6 +1046,9 @@ class MainThreadRunner:
             # The root moved to another account: the turn goes on there.
             self._usage_limits.pop(self._live_turn, None)
             self._hold_after.pop(self._live_turn, None)
+            if self._grace_timer is not None:
+                self._grace_timer.cancel()
+                self._grace_timer = None
 
     async def _create_or_resume(self, client):
         checkpoint = await self.thread.checkpoint()
