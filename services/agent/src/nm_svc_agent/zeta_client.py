@@ -319,17 +319,11 @@ HISTORY_RETRY_DELAYS = (0.5, 1, 2)
 FAILOVER_GRACE_SECONDS = 30.0
 # zeta ends a hold on the same account (a reset passed, a re-login, or its
 # failover `resumed` outcome, which sends no frame) when the provider answers:
-# the turn's next output is one of these root frames.
-RUNNING_AGAIN = frozenset(
-    {
-        "message_start",
-        "assistant_delta",
-        "assistant_message",
-        "tool_start",
-        "tool_output",
-        "tool_end",
-    }
-)
+# every provider starts its answer with `message_start`, the frame zeta's own
+# hold tracking ends a hold on (`_HOLD_ENDS`). Tool frames are no sign: a
+# root-owned background child's finish sends a root `tool_end` at any time,
+# also while the root's own request is held.
+RUNNING_AGAIN = frozenset({"message_start"})
 
 
 def _history_gap(exc):

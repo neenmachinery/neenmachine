@@ -598,10 +598,32 @@ def test_hold_that_ends_in_the_grace_keeps_the_turn(tmp_path, monkeypatch, ends)
     run_peer(tmp_path, check, HoldPeer)
 
 
-def test_child_failover_keeps_the_root_hold(tmp_path, monkeypatch):
-    """A child's failover (it names its `agent_instance_id`) inside the grace
-    does not end the root's hold: once the grace ends the runner stops the
-    held turn and texts the usage notice once."""
+def background_tool_end():
+    """zeta's root `tool_end` for a finished root-owned background child: no
+    `agent_instance_id`, sent at any time, also while the root is held."""
+    return {
+        "data": {
+            "notification_id": "note-1",
+            "tool_call_id": "call-1",
+            "tool_name": "agent",
+            "result": {"content": "child done"},
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        ("account_failover", failover_frame("child-1")),
+        ("tool_end", background_tool_end()),
+    ],
+    ids=["child-failover", "root-background-tool-end"],
+)
+def test_frame_in_the_grace_keeps_the_root_hold(tmp_path, monkeypatch, frame):
+    """A child's failover (it names its `agent_instance_id`) or the root
+    `tool_end` of a finished background child inside the grace does not end
+    the root's hold: no model output came. Once the grace ends the runner
+    stops the held turn and texts the usage notice once."""
     monkeypatch.setattr(zeta_client, "FAILOVER_GRACE_SECONDS", GRACE, raising=False)
 
     async def check(peer, path):
@@ -621,13 +643,63 @@ def test_child_failover_keeps_the_root_hold(tmp_path, monkeypatch):
             for event, fields in hold_frames(item.delivery_id):
                 await peer.push(event, **fields)
             await asyncio.sleep(INSIDE_GRACE)
-            await peer.push("account_failover", **failover_frame("child-1"))
+            await peer.push(frame[0], **frame[1])
             await within(task)
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         assert len(aborts(peer)) == 1
         out = await main.next_outbound("imessage")
+        assert owner(out) == item.id
+        assert out.payload == "out of usage until dec 21 01:00 est"
+        await main.ack_outbound("imessage", out.id)
+        assert await main.next_outbound("imessage") is None
+        assert (await main.ended(item.id))["reason"] == "account_limit"
+
+    run_peer(tmp_path, check, HoldPeer)
+
+
+def test_model_output_after_the_grace_keeps_the_notice(tmp_path):
+    """Root model output that arrives once the grace has ended is too late:
+    the runner has already stopped the held turn, so the frame neither clears
+    the limit nor drops the usage notice."""
+
+    async def check(peer, path):
+        peer.optional = [ABORT_EXPECTED]
+        peer.account = "anthropic:default"
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("held", channel="imessage"))
+        turn = f"delivery-{item.delivery_id}"
+        aborted = asyncio.Event()
+
+        def on_abort():
+            peer.history.extend(ended_turn(turn, "user_stop"))
+            aborted.set()
+
+        peer.on_abort = on_abort
+        peer.abort_end = asyncio.Event()
+        task = asyncio.create_task(
+            runner_for(await MainThread.open(), path).run(until_idle())
+        )
+        try:
+            await within(peer.sent.wait())
+            await within(peer.joined.wait())
+            for event, fields in hold_frames(item.delivery_id):
+                await peer.push(event, **fields)
+            await within(aborted.wait())
+            # The provider answers just after the runner stopped the hold.
+            await peer.push("message_start")
+            await peer.push("assistant_delta", **progress("late"))
+            await asyncio.sleep(0.1)
+            peer.abort_end.set()
+            await within(task)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert len(aborts(peer)) == 1
+        out = await main.next_outbound("imessage")
+        assert out is not None, "the late output dropped the usage notice"
         assert owner(out) == item.id
         assert out.payload == "out of usage until dec 21 01:00 est"
         await main.ack_outbound("imessage", out.id)
