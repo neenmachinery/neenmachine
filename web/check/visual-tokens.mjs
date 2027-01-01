@@ -25,7 +25,7 @@ function auditEntryLayer(file, rules, order) {
   assert.equal(rules[0].nodes, undefined)
   for (const node of rules.slice(1)) {
     assert(node.type === 'atrule' && (['import', 'font-face', 'theme', 'source'].includes(node.name) ||
-      node.name === 'layer' && ['base', 'vendor-overrides', 'code'].includes(node.params) || node.name === 'utility' && node.params === 'focus-indicator'), `${file}: unexpected ${node}`)
+      node.name === 'layer' && ['base', 'vendor-overrides'].includes(node.params) || node.name === 'utility' && node.params === 'focus-indicator'), `${file}: unexpected ${node}`)
   }
 }
 
@@ -46,8 +46,7 @@ function auditStylesheets() {
     'app.css': ['"tailwindcss/theme.css" layer(theme)', '"tailwindcss/utilities.css" layer(utilities) source(none)'],
     'pages/board.css': ['"@excalidraw/excalidraw/index.css" layer(vendor)'],
   }
-  // NM-312: the code layer sits above utilities so code, tables and times keep Ioskeley Mono.
-  const order = 'theme, base, vendor, vendor-overrides, utilities, code'
+  const order = 'theme, base, vendor, vendor-overrides, utilities'
   const files = readdirSync(new URL('src/', web), { recursive: true }).filter(path => path.endsWith('.css')).sort()
   assert.deepEqual(files, ['app.css', 'pages/board.css'])
   for (const file of files) {
@@ -214,24 +213,18 @@ async function check(page, colorScheme, phone) {
   console.log(`${colorScheme} rendered kit code contrast: ${kitContrast.toFixed(2)}:1`)
   console.log(`${colorScheme} rendered code contrast: ${JSON.stringify(codeRatios)}`)
   for (const selector of ['.markdown p', '.markdown li', '.agent-assistant > .markdown', '.agent-markdown-plain', '.agent-user-text', '.page-note-text'])
-    await addProbe(`#visual ${selector}`, ['Community Sans', '14px', '22.4px'])
-  await addProbe('#visual .lede', ['Community Sans', '14px', '22px'])
-  await addProbe('#visual :is(.input, .choice-input)', ['Community Sans', phone ? '16px' : '14px', phone ? '24px' : '22px'])
+    await addProbe(`#visual ${selector}`, ['Ioskeley Mono', '14px', '22.4px'])
+  await addProbe('#visual .lede', ['Ioskeley Mono', '14px', '22px'])
+  await addProbe('#visual :is(.input, .choice-input)', ['Ioskeley Mono', phone ? '16px' : '14px', phone ? '24px' : '22px'])
   for (const [selector, size, leading] of [['#visual > h1', 19, 25], ['#visual > h2', 17, 23], ['#visual .content-header h1', 19, 25]])
-    await addProbe(selector, ['Community Sans', `${size}px`, `${leading}px`])
-  // NM-312: Community Sans for prose and controls (the font-mono utility included); Ioskeley Mono for code, table
-  // headers and times.
-  for (const [selector, size, leading] of [['.sidebar nav a', 12, 18], ['#visual .button', 12, 18], ['#visual label', 11, 17], ['.revision, #visual-key', 11, 17]])
-    await addProbe(selector, ['Community Sans', `${size}px`, `${leading}px`])
-  for (const [selector, size, leading] of [['#visual code', 12, 18], ['#visual th, #visual time', 11, 17]])
     await addProbe(selector, ['Ioskeley Mono', `${size}px`, `${leading}px`])
-  const codeFamilies = await page.locator('#visual :is(pre, code, kbd, samp, table, th, time, .font-code)').evaluateAll(els => els.map(el => getComputedStyle(el).fontFamily))
-  assert(codeFamilies.length >= 4 && codeFamilies.every(family => /^"?Ioskeley Mono"?,/.test(family)), `code, tables and times use Ioskeley Mono: ${codeFamilies}`)
+  for (const [selector, size, leading] of [['.sidebar nav a', 12, 18], ['#visual .button', 12, 18], ['#visual label, #visual th', 11, 17], ['#visual code', 12, 18], ['.revision, #visual-key, #visual time', 11, 17]])
+    await addProbe(selector, ['Ioskeley Mono', `${size}px`, `${leading}px`])
   const numerals = await page.locator('.revision, #visual :is(time, code, #visual-key)').evaluateAll(els => els.map(el => getComputedStyle(el).fontVariantNumeric))
   assert(numerals.every(value => value === 'tabular-nums'), 'tabular numerals in keys and metadata')
   for (const heading of await page.locator('#visual :is(h1,h2,h3,h4,h5,h6)').all()) {
     const [family, weight] = await heading.evaluate(el => { const s = getComputedStyle(el); return [s.fontFamily, s.fontWeight] })
-    assert.match(family, /^"?Community Sans"?,/)
+    assert.match(family, /Ioskeley Mono/)
     assert.equal(weight, '400')
   }
   const button = page.locator('#visual .primary')
@@ -580,8 +573,7 @@ async function marker(locator, expected) {
     }))
   assert.equal(result.length, 1)
   assert.equal(result[0][0], expected)
-  // NM-312: markers keep their shape in the code font (`[ ]` and `( )` collapse in Community Sans).
-  assert.match(result[0][1], /^"?Ioskeley Mono"?,/)
+  assert.match(result[0][1], /Ioskeley Mono/)
   assert.deepEqual(result[0].slice(2), ['0px', 'none'])
   return result[0]
 }
@@ -790,7 +782,7 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
         await page.getByRole('link', { name: /Relay typography proof/ }).click()
         const relayBody = page.getByRole('region', { name: 'message history' }).getByText(relayMessage.body, { exact: true })
         await relayBody.waitFor()
-        await assertTypography(relayBody, ['Community Sans', '14px', '22.4px'])
+        await assertTypography(relayBody, ['Ioskeley Mono', '14px', '22.4px'])
         // Load route-owned styles through Vite's route chunks rather than copying CSS into the probes.
         const lazySheets = []
         for (const [path, sheet] of [['/board/fixture', 'board']]) {
@@ -809,17 +801,15 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
           document.body.prepend(fixture)
         }, { html: probes, primary })
         const loaded = await page.evaluate(async () => {
-          // Community Sans v1.0 is one variable file: every UI weight and the slant come from a real face (400 700).
-          const faces = ['400 15px "Community Sans"', '700 15px "Community Sans"', 'italic 400 15px "Community Sans"', '400 15px "Ioskeley Mono"', '500 15px "Ioskeley Mono"']
+          const faces = ['400 15px "Ioskeley Mono"', '500 15px "Ioskeley Mono"']
           const matches = await Promise.all(faces.map(face => document.fonts.load(face, 'Neenmachine 123')))
           await document.fonts.ready
-          return matches.map(([face]) => face?.status === 'loaded' && (face.family !== 'Community Sans' || face.weight === '400 700'))
+          return matches.map(([face]) => face?.status === 'loaded')
         })
-        assert.deepEqual(loaded, [true, true, true, true, true])
+        assert.deepEqual(loaded, [true, true])
         const fontResponses = [...fonts].sort()
         assert.deepEqual(fontResponses.map(path => path.replace(/-[\w-]{8}\.woff2$/, '')),
-          ['/assets/CommunitySans-1.0', '/assets/IoskeleyMono-Medium-ui', '/assets/IoskeleyMono-Regular-ui'],
-          'the hashed local UI font and the two first-use code subset responses')
+          ['/assets/IoskeleyMono-Medium-ui', '/assets/IoskeleyMono-Regular-ui'], 'two hashed local first-use subset responses')
         for (const url of lazySheets) await page.addStyleTag({ url })
         const minimum = await check(page, colorScheme, phone)
         organizeProof.push({ engine: engine.name(), colorScheme, phone, organize: await checkOrganize(page, phone), shell: await checkShellNav(page, phone) })

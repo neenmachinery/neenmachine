@@ -233,7 +233,7 @@ export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { proje
 
   return (
     <div className={panelStyle}>
-      <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-2xs font-medium text-muted">project <span className="font-code text-2xs shrink-0 text-muted font-normal">{project.key}</span>{project.archived && <span className="inline-block px-[6px] text-muted text-2xs font-medium no-underline whitespace-nowrap">archived</span>}</p>
+      <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-2xs font-medium text-muted">project <span className="font-mono text-2xs shrink-0 text-muted font-normal">{project.key}</span>{project.archived && <span className="inline-block px-[6px] text-muted text-2xs font-medium no-underline whitespace-nowrap">archived</span>}</p>
       {mode === 'edit' ? <>
         {writes.conflict && <Conflict what="project" editing reloaded={writes.conflict === 'reloaded'} onReload={() => void reload().then((fresh) => fresh && writes.setConflict('reloaded'))} />}
         <ProjectForm project={project} busy={writes.busy} gone={deleted} error={writes.error} formRef={writes.form}
@@ -311,7 +311,7 @@ function ProjectOverview({ project, reload, focus, onArcCount }: { project: Proj
     <div className="tasks-section-heading mt-[1.75rem] flex items-center justify-between gap-[12px] border-b border-line-soft [&>h3]:my-0!"><h3>unassigned tickets</h3>{!!unassigned?.items.length && <Link className="pointer-coarse:inline-flex pointer-coarse:box-border pointer-coarse:min-w-(--spacing-target-coarse) pointer-coarse:min-h-(--spacing-target-coarse) pointer-coarse:items-center pointer-coarse:justify-center" to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none`}>view all</Link>}</div>
     {unassigned?.items.length ? <ul className="tasks-nested-list m-0 list-none p-0 [&>li+li]:border-t [&>li+li]:border-line-soft [&_a]:flex [&_a]:items-center [&_a]:min-w-0 [&_a]:min-h-[36px] [&_a]:gap-[8px] [&_a]:px-[2px] [&_a]:py-[4px] [&_a]:text-inherit [&_a]:no-underline [&_a]:hover:bg-hover [&_a]:focus-visible:outline-offset-[-2px] [&_.row-title]:min-w-0 [&_.row-title]:wrap-anywhere pointer-coarse:[&_a]:min-h-(--spacing-target-coarse)">
       {unassigned.items.map((ticket) => <li key={ticket.id}><Link to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none&id=${encodeURIComponent(ticket.key)}`}>
-        <StatusGlyph status={ticket.status} /><span className="font-code text-2xs shrink-0 text-muted font-normal">{ticket.key}</span><span className="row-title wrap-anywhere">{ticket.title}</span>
+        <StatusGlyph status={ticket.status} /><span className="font-mono text-2xs shrink-0 text-muted font-normal">{ticket.key}</span><span className="row-title wrap-anywhere">{ticket.title}</span>
       </Link></li>)}
     </ul> : tickets.isError ? <p className="font-medium" role="alert">{failure(tickets.error)} <Button onClick={() => void tickets.refetch()}>retry</Button></p>
       : <p className="text-muted mt-[1.25rem] mb-0 mx-0">{tickets.isPending ? 'loading tickets…' : 'no unassigned tickets.'}</p>}
@@ -393,7 +393,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
   const partial = loaded?.has_more ? loaded.items.at(-1)?.status : undefined
   return <div className={panelStyle}>
     {back}
-    <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-2xs font-medium text-muted"><ArcStatusGlyph status={arc.status} /> arc <span className="font-code text-2xs shrink-0 text-muted font-normal">{project.key}</span></p>
+    <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-2xs font-medium text-muted"><ArcStatusGlyph status={arc.status} /> arc <span className="font-mono text-2xs shrink-0 text-muted font-normal">{project.key}</span></p>
     {mode === 'edit' ? <>
       {writes.conflict && <Conflict what="arc" editing reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent} />}
       <ArcForm arc={arc} project={project} busy={writes.busy} gone={deleted} error={writes.error} formRef={writes.form}
@@ -410,7 +410,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
           : tickets.items.length ? <div className="[&_h4]:mt-[16px] [&_h4]:mb-[4px] [&_h4]:text-muted [&_h4]:text-2xs/[15px]">{grouped.map(([status, rows]) => rows.length > 0 && <section key={status}>
             <h4>{statusName(status)} <span className="text-muted font-normal">{rows.length}{status === partial && '+'}</span></h4>
             <ul className="tasks-nested-list m-0 list-none p-0 [&>li+li]:border-t [&>li+li]:border-line-soft [&_a]:flex [&_a]:items-center [&_a]:min-w-0 [&_a]:min-h-[36px] [&_a]:gap-[8px] [&_a]:px-[2px] [&_a]:py-[4px] [&_a]:text-inherit [&_a]:no-underline [&_a]:hover:bg-hover [&_a]:focus-visible:outline-offset-[-2px] [&_.row-title]:min-w-0 [&_.row-title]:wrap-anywhere pointer-coarse:[&_a]:min-h-(--spacing-target-coarse)">{rows.map((ticket) => <li key={ticket.id}><Link to={ticketUrl(ticket.key)}>
-              <StatusGlyph status={ticket.status} /><span className="font-code text-2xs shrink-0 text-muted font-normal">{ticket.key}</span><span className="row-title wrap-anywhere">{ticket.title}</span>
+              <StatusGlyph status={ticket.status} /><span className="font-mono text-2xs shrink-0 text-muted font-normal">{ticket.key}</span><span className="row-title wrap-anywhere">{ticket.title}</span>
             </Link></li>)}</ul>
           </section>)}</div> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">no tickets in this arc.</p>}
       {tickets && !('error' in tickets) && tickets.has_more && <Link className="inline-block mt-[12px]" to={ticketUrl()}>view all tickets</Link>}
